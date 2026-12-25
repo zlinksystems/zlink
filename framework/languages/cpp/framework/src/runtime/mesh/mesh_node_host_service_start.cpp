@@ -67,6 +67,13 @@ bool requires_location_owner_state (const mesh::service_mailbox_record_t &record
     }
 }
 
+// Work that a relocation took and returned to this owner was accepted before, so its record
+// already owns its admission when it is claimed again.
+bool returned_by_relocation (const host::receive_record_t &record)
+{
+    return record.application_record && record.application_record->admission.durable ();
+}
+
 } // namespace
 
 auto mesh_node_host_service_t::make_application_owner_work (
@@ -585,12 +592,10 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             co_await node->start (
               [registration] (const stateful::object_ref_t &participant)
                 -> task_t<std::shared_ptr<runtime::serial_execution_queue_t>> {
-                  if (participant.kind == stateful::object_kind_t::actor)
-                      return task_t<std::shared_ptr<runtime::serial_execution_queue_t>> (
-                        result_t<std::shared_ptr<runtime::serial_execution_queue_t>>::success (
-                          nullptr));
-                  return detail::spot_node_runtime_t (registration->spot_state)
-                    .spot_execution_queue (participant.key);
+                  const detail::spot_node_runtime_t spots (registration->spot_state);
+                  return participant.kind == stateful::object_kind_t::actor
+                           ? spots.actor_relocation_queue (participant.key)
+                           : spots.spot_execution_queue (participant.key);
               },
               [registration] (std::string key, std::optional<protocol::spot_route_fence_t> route) {
                   return detail::spot_node_runtime_t (registration->spot_state)
@@ -606,9 +611,10 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                       return;
                   node->application_work_enqueued ();
                   node->application_work_started ();
+                  const bool returned = returned_by_relocation (record);
                   dispatch_application (node, registration, owner, record, std::move (parts), false,
                                         services, serializers, filters, options, {}, executor,
-                                        std::move (permit));
+                                        std::move (permit), returned);
               });
             if (_listener_statuses) {
                 const auto status = node->status ();
@@ -872,6 +878,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                      std::vector<zlink::message_t> parts,
                                      application_job_queue_t::permit_t permit) {
                               node->application_work_enqueued ();
+                              const bool returned = returned_by_relocation (record);
                               item.emplace ();
                               item->name = "actor-native";
                               item->options.application_record = record.application_record;
@@ -911,16 +918,21 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               };
                               item->work = [node, registration, owner, record = std::move (record),
                                             parts = std::move (parts), services, serializers,
-                                            filters, options] (auto complete) mutable {
+                                            filters, options, returned] (auto complete) mutable {
                                   record.application_record->retire_invocation = {};
                                   node->application_work_started ();
                                   dispatch_application (
                                     node, registration, owner, record, std::move (parts), false,
-                                    services, serializers, filters, *options, std::move (complete));
+                                    services, serializers, filters, *options, std::move (complete),
+                                    nullptr, {}, returned);
                               };
                           });
                           return item;
                       });
+              },
+              [node] {
+                  node->application_work_started ();
+                  node->application_work_finished ();
               });
             if (!_application_dispatch->start_role (std::move (role)))
                 throw std::logic_error ("MeshNode receive executor is stopped");

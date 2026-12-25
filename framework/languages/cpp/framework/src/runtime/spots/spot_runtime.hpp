@@ -89,6 +89,13 @@ void report_spot_close_diagnostic (const std::shared_ptr<spot_node_builder_state
                                    std::string_view spot_id,
                                    std::string_view result,
                                    std::exception_ptr error = {}) noexcept;
+/* Ends what the queue of a closed Spot or a retired Actor still holds. A queue that a
+ * relocation sealed starts none of it and never drains by itself (relocation flow §10);
+ * any other queue is left to its own drain. */
+task_t<void>
+cancel_sealed_application (const std::shared_ptr<spot_node_builder_state_t> &owner,
+                           const std::shared_ptr<runtime::serial_execution_queue_t> &queue,
+                           std::string_view spot_id);
 
 using instance_spot_idle_eviction_callback_t = std::function<bool (
   const spot_id_t &, std::string_view, std::uint64_t, std::uint64_t, std::function<void ()>)>;
@@ -96,6 +103,16 @@ using instance_spot_close_begin_callback_t = std::function<task_t<service::spot_
   const spot_id_t &, std::string_view, std::uint64_t, std::uint64_t)>;
 using user_spot_close_begin_callback_t = std::function<task_t<service::spot_close_commit_t> (
   const spot_id_t &, std::uint64_t, std::uint64_t)>;
+// A publish on its way into its Spot's queue.
+struct spot_publish_t
+{
+    std::string topic;
+    // The publisher's own parts, which a relocation carries unchanged.
+    std::vector<zlink::message_t> parts;
+    // Set when a queue sealed for a relocation refuses the publish: the record to hold for it.
+    std::shared_ptr<runtime::serial_application_record_t> refused;
+};
+
 struct instance_spot_retained_message_t
 {
     std::shared_ptr<const runtime::protocol::instance_activation_recovery_t> original_activation;
@@ -732,6 +749,8 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
   private:
     static queue_t::application_start_policy_t
     preparation_policy (const std::shared_ptr<preparation_t> &preparation);
+    queue_t::application_start_policy_t
+    timer_start_policy (const std::shared_ptr<preparation_t> &preparation) const;
 
     void update_preparation_policy (std::shared_ptr<preparation_t> preparation);
 
@@ -865,10 +884,13 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     /* 요청 수락은 owner lane에서 한 번 판정한다. Explicit Close는 intent
      * record를 application FIFO에 보존하며, 닫힌 incarnation은 나머지
      * 메시지를 거부한다. Idle과 운영 seal의 수락 계약은 그대로 유지한다.
-     * claim은 수락한 작업의 terminal에서 leave_callback이 해제한다. */
+     * claim은 수락한 작업의 terminal에서 leave_callback이 해제한다.
+     * returned는 이동이 되돌려 준 작업이다. 이미 받은 수락을 유지하므로 drain이 다시
+     * 거부하지 않는다 (Host relocation §14). */
     bool admit (bool claim = false,
                 const instance_spot_retained_message_t *retained_record = nullptr,
-                std::string_view actor_request_packet_name = {});
+                std::string_view actor_request_packet_name = {},
+                bool returned = false);
     framework_exception_t admission_error () const;
     static framework_exception_t target_not_found (std::string message);
     // Admits a timer callback claim; payload is selected in its execution turn.
@@ -1014,7 +1036,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     // The seal check behind admit and admit_timer_fire; runs on the owner lane.
     bool admit_core (bool claim,
                      const instance_spot_retained_message_t *retained_record = nullptr,
-                     std::string_view actor_request_packet_name = {}) noexcept;
+                     std::string_view actor_request_packet_name = {},
+                     bool returned = false) noexcept;
 
     std::shared_ptr<spot_serial_executor_t>
     ensure_spot_serial_executor_on_lane (runtime::state_lane_t &state_lane);
@@ -1347,6 +1370,8 @@ class spot_node_runtime_t
                                                 std::uint64_t membership_epoch);
     void bind_location_lifecycle (runtime::location_lifecycle_t &lifecycle);
     void resume_location_execution ();
+    // Starts what one Spot kept while a relocation sealed it.
+    void resume_spot_execution (std::string spot_id);
     task_t<void> request_location_execution_discard (
       runtime::serial_execution_queue_t::execution_admission_t allowed,
       isolated_authorities_t isolated = {});
@@ -1412,16 +1437,19 @@ class spot_node_runtime_t
                                           bool entry) const;
     std::vector<spot_context_t> active_contexts () const;
     // Empty success means no handler matched; an admitted handler owns the returned task.
-    result_t<std::optional<task_t<zlink::message_t>>>
-    dispatch_subscription (const spot_context_t &context,
-                           std::string topic,
-                           const std::vector<zlink::message_t> &parts,
-                           service_provider_t &services,
-                           serializer_registry_t &serializers,
-                           runtime::handler_entry_t before_application_handler = {},
-                           std::function<void ()> transfer_owner_reservation = {},
-                           std::size_t transferred_owner_byte_cost = 0,
-                           const service::receive_record_t *multicast = nullptr) const;
+    result_t<std::optional<task_t<zlink::message_t>>> dispatch_subscription (
+      const spot_context_t &context,
+      std::string topic,
+      std::vector<zlink::message_t> parts,
+      service_provider_t &services,
+      serializer_registry_t &serializers,
+      runtime::handler_entry_t before_application_handler = {},
+      std::function<void ()> transfer_owner_reservation = {},
+      std::size_t transferred_owner_byte_cost = 0,
+      const service::receive_record_t *multicast = nullptr,
+      std::function<void ()> on_application_export = {},
+      bool returned = false,
+      std::shared_ptr<runtime::serial_application_record_t> *refused = nullptr) const;
     bool dispatch_mesh_record (
       const service::ready_record_t &owner,
       const service::receive_record_t &record,
@@ -1433,7 +1461,9 @@ class spot_node_runtime_t
       bool *terminal_deferred = nullptr,
       runtime::handler_entry_t before_application_handler = {},
       runtime::serial_execution_queue_t::async_completion_t application_completed = {},
-      runtime::application_dispatch_terminal_owner_t *local_terminal = nullptr);
+      runtime::application_dispatch_terminal_owner_t *local_terminal = nullptr,
+      bool returned = false,
+      std::shared_ptr<runtime::serial_application_record_t> *refused_publish = nullptr);
     void set_route_client (route_client_t route_client);
     void on_destroy_actor (spot_node_builder_state_t::actor_close_authority_t close,
                            spot_node_builder_state_t::actor_delete_authority_t remove);
@@ -1624,6 +1654,10 @@ class spot_node_runtime_t
                                    const char *stop_deadline_message = nullptr);
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     actor_application_queue (std::string_view actor_id) const;
+    // The queue a relocation seals for a participating Actor. A Join has none here: its transfer
+    // stops the Actor, saves its work and returns that work itself.
+    task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
+    actor_relocation_queue (std::string actor_id) const;
     task_t<bool> notify_actor_application_ready (
       std::string actor_id, std::function<std::optional<runtime::serial_prefix_work_t> ()> take);
     task_t<void> seal_actor_application_suffix (const actor_ref_t &actor_ref,
@@ -1675,7 +1709,8 @@ class spot_node_runtime_t
     spot_execution_queue (std::string spot_key) const;
     task_t<std::shared_ptr<runtime::serial_application_target_t>>
     prepare_spot_dispatch (std::string spot_key,
-                           std::optional<runtime::protocol::spot_route_fence_t> route) const;
+                           std::optional<runtime::protocol::spot_route_fence_t> route,
+                           bool returned = false) const;
     task_t<bool> restore_spot_relocation_state (runtime::stateful::frozen_object_state_t frozen,
                                                 runtime::stateful::object_ref_t target,
                                                 std::stop_token cancellation = {});
@@ -1834,6 +1869,7 @@ class spot_node_runtime_t
     task_t<void>
     finish_actor_destroy (actor_ref_t actor,
                           std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation);
+    static void resume_spot_execution_on_lane (const std::shared_ptr<spot_context_state_t> &spot);
     static task_t<void>
     retire_relocation_source_in (spot_node_runtime_t self,
                                  std::vector<runtime::stateful::object_ref_t> sources);

@@ -840,23 +840,28 @@ void spot_node_runtime_t::resume_location_execution ()
 {
     const auto state = _state;
     state->lane.try_post ([state] {
-        for (const auto &[_, context] : state->spot_contexts_by_id) {
-            const auto spot = context._state;
-            if (!spot || !spot->spot_serial_executor)
-                continue;
-            spot->spot_serial_executor->execution_operation_changed ();
-            for (const auto &timer : spot->timers) {
-                bool pending;
-                {
-                    std::lock_guard lock (timer->mutex);
-                    pending = !timer->disposed && !timer->pending_fire && !timer->running
-                              && timer->pending_fire_count != 0;
-                }
-                if (pending)
-                    timer_runtime_t::post_fire_count (spot, timer, timer->serial_queue, 0);
-            }
-        }
+        for (const auto &[_, context] : state->spot_contexts_by_id)
+            resume_spot_execution_on_lane (context._state);
     });
+}
+
+void spot_node_runtime_t::resume_spot_execution (std::string spot_id)
+{
+    const auto state = _state;
+    state->lane.try_post ([state, spot_id = std::move (spot_id)] {
+        const auto found = state->spot_contexts_by_id.find (spot_id);
+        if (found != state->spot_contexts_by_id.end ())
+            resume_spot_execution_on_lane (found->second._state);
+    });
+}
+
+void spot_node_runtime_t::resume_spot_execution_on_lane (
+  const std::shared_ptr<spot_context_state_t> &spot)
+{
+    if (!spot || !spot->spot_serial_executor)
+        return;
+    spot->spot_serial_executor->execution_operation_changed ();
+    timer_runtime_t::post_pending (spot);
 }
 
 } // namespace detail

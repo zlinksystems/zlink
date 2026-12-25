@@ -599,9 +599,11 @@ class service_mailbox_t
                                                        application_job_queue_t::permit_t)>;
     using stateful_take_t = std::function<bool (const application_dispatch_t &)>;
     using stateful_ready_t = std::function<task_t<bool> (const std::string &, stateful_take_t)>;
+    // withdrawn follows each prepared record that a cut takes before any claim of it.
     void bind_application_dispatch (application_prepare_t prepare,
                                     application_ready_t ready,
-                                    stateful_ready_t stateful_ready = {});
+                                    stateful_ready_t stateful_ready = {},
+                                    std::function<void ()> withdrawn = {});
     task_t<bool> notify_stateful_ready (const std::string &owner, stateful_take_t take);
     bool has_application_dispatch () const;
     void begin_application_receive_turn ();
@@ -666,7 +668,11 @@ class service_mailbox_t
             return std::move (*kept);
         if (!next_locked (handle))
             return std::monostate{};
-        return std::move (*slot);
+        auto original = std::move (*slot);
+        // The slot names its claim until the claim's consumer ends the handover.
+        slot->transferred = original.transferred;
+        begin_handover (*handle.claim);
+        return std::move (original);
     }
     std::optional<service_mailbox_record_t> take (const claim_handle_t &handle);
     // Relocation flow §4.2: observe runs in the producer step that transfers the original,
@@ -684,12 +690,15 @@ class service_mailbox_t
     // Relocation flow §4.2 producer cut: in one producer step, takes every original of the
     // owners not taken yet, claimed or not, in FIFO order, then runs cut. A claimed original
     // carries its claim credit. A record enqueued afterwards stays for the ordinary claim.
-    // Nothing is taken and cut does not run when admits refuses one of the originals.
+    // Nothing is taken when admits refuses one of the originals or when cut returns false.
+    // handovers receives the end of each handover that take_unless began for these owners: its
+    // original precedes the ones taken here.
     using cut_admits_t = std::function<bool (const service_mailbox_record_t &)>;
     std::optional<std::vector<std::vector<service_mailbox_record_t>>>
     cut_owners (const std::vector<std::string> &owners,
                 const cut_admits_t &admits,
-                const std::function<void ()> &cut);
+                const std::function<bool ()> &cut,
+                std::vector<task_t<void>> *handovers = nullptr);
     // Settles every credit of the claim still outstanding under one lock. Originals not
     // yet taken are discarded.
     bool release (service_mailbox_claim_t &claim);
@@ -737,6 +746,9 @@ class service_mailbox_t
     };
 
     static bool eligible (const owner_queue_t &queue);
+    static void begin_handover (service_mailbox_claim_t &claim) noexcept;
+    // The end of the claim's current handover, or none when no consumer runs one.
+    static std::optional<task_t<void>> await_handover (service_mailbox_claim_t &claim);
     // All reservation and drain state changes pass through this transition.
     struct state_t;
     enum class ready_step_t
@@ -774,6 +786,7 @@ class service_mailbox_t
         domain_t infrastructure;
         bool closed = false;
         application_prepare_t application_prepare;
+        std::function<void ()> application_withdrawn;
         application_ready_t application_ready;
         stateful_ready_t stateful_ready;
         bool application_receive_turn = false;
@@ -837,8 +850,25 @@ struct service_mailbox_claim_t
         return _remaining.load (std::memory_order_acquire);
     }
 
+    // The consumer calls this once the original it took has its next owner.
+    void end_handover () noexcept;
+    // Whether a relocation cut waits for the current handover.
+    bool cut_awaits_handover () const noexcept
+    {
+        return _handover.load (std::memory_order_acquire) == handover_t::awaited;
+    }
+
   private:
     friend class service_mailbox_t;
+    enum class handover_t : std::uint8_t
+    {
+        none,
+        running,
+        awaited
+    };
+    // One consumer walks a claim, so it has at most one handover.
+    std::atomic<handover_t> _handover{handover_t::none};
+    std::optional<task_completion_source_t<void>> _handover_ended;
     std::weak_ptr<service_mailbox_t::state_t> _mailbox;
     std::atomic_size_t _remaining{0};
     // Independent claims unlink their already-transferred slot node directly into this

@@ -291,12 +291,14 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
 
 // Relocation flow §4.2: the existing seal attempt as the actual execution owner binds it.
 // Preparing the attempt does not activate it; the owner sets bound in the producer cut that
-// takes the participants' accepted, unstarted originals. Abort clears it on the state lane.
+// takes the participants' accepted, unstarted originals. Abort clears it on the state lane; a
+// source that lost its owner stays bound until its Close (§10).
 struct relocation_seal_binding_t
 {
     std::atomic_bool bound{false};
-    // The Kernel invokes this outside StateLane after restoring or committing the source.
-    std::function<task_t<void> (bool)> finish;
+    // The Kernel invokes this outside StateLane after restoring the source. It returns the saved
+    // work to its queues and opens the seal; nothing else opens it.
+    std::function<task_t<void> ()> reopen;
 };
 
 struct stateful_object_runtime_test_access_t;
@@ -353,12 +355,16 @@ class stateful_object_runtime_t
       std::function<task_t<void> (const std::vector<object_ref_t> &)>;
     // Relocation flow §4.2 cut S of the participants' actual execution owner. In one producer
     // step it binds the attempt and takes the accepted, unstarted originals; it returns after
-    // those originals entered their source FIFOs ahead of later ingress. The result holds the
-    // owner's exported native suffix per participant, merged like the Actor suffix, or nullopt
-    // when the attempt did not bind. Without a configured owner the attempt binds on the lane.
+    // those originals entered their source FIFOs ahead of later ingress. The last argument
+    // receives the owner's exported native suffix per participant, merged like the Actor suffix.
+    // The seal attempt owns it from the moment a queue gives it up, also when the cut fails.
+    // Returns false when accepted work stays behind. Without a configured owner the attempt
+    // binds on the lane.
     using relocation_source_cut_t =
-      std::function<task_t<std::optional<std::vector<std::vector<turn_record_t>>>> (
-        std::vector<object_ref_t>, std::shared_ptr<relocation_seal_binding_t>, std::stop_token)>;
+      std::function<task_t<bool> (std::vector<object_ref_t>,
+                                  std::shared_ptr<relocation_seal_binding_t>,
+                                  std::stop_token,
+                                  std::vector<std::vector<turn_record_t>> &)>;
 
     stateful_object_runtime_t ();
     const std::shared_ptr<detail::actor_transfer_coordinator_t> &actor_transfers () const noexcept
@@ -440,6 +446,24 @@ class stateful_object_runtime_t
     task_t<std::vector<object_ref_t>> multicast_local_targets (std::string channel_name,
                                                                std::string topic) const;
     task_t<bool> contains_async (object_ref_t reference) const;
+    // Where a publish that this node matched to a Spot goes next (relocation flow §4.4).
+    enum class publish_route_t
+    {
+        // The Spot's subscription is not open here, so the publish ends.
+        closed,
+        execution_queue,
+        // The Spot is being restored. Its publishes wait behind its saved work.
+        object_queue
+    };
+    task_t<publish_route_t> publish_route_async (object_ref_t spot) const;
+    // Places a publish that the Spot's execution queue does not take: in the ingress hold of a
+    // relocation source, or behind the Spot's own work. False means the subscription is closed.
+    // before_cut marks a publish that the cut took from the mailbox; it joins the saved work.
+    task_t<bool>
+    accept_publish_async (object_ref_t spot, turn_record_t publish, bool before_cut = false);
+    // The target of a relocation matches publishes once that relocation's cutover is verified.
+    task_t<void> open_subscriptions_async (std::vector<object_ref_t> targets,
+                                           relocation_restore_identity_t restore);
     // Observes the existing source seal; does not resolve Store authority.
     bool finalized_relocation_source (object_kind_t kind,
                                       const std::string &key,
@@ -635,6 +659,9 @@ class stateful_object_runtime_t
         queue_t queue;
         std::map<std::uint64_t, logical_timer_t> timers;
         std::set<std::pair<std::string, std::string>> subscriptions;
+        // Whether this node matches publishes to the Spot. Registering a handler does not change
+        // it; the relocation that moves the Spot's authority does (relocation flow §4.4).
+        bool subscription_open = true;
         // Handle of the source seal attempt in _relocation_seals; zero without one.
         std::uint64_t barrier_generation = 0;
     };
@@ -700,6 +727,9 @@ class stateful_object_runtime_t
                                                  turn_record_t record,
                                                  bool after_cut,
                                                  bool restored);
+    // Every change of a Spot's subscription: the source's boundary, its rollback, and the
+    // target's restore and cutover. A unit without the Spot leaves the subscription alone.
+    static void set_subscription_open (object_record_t &object, bool open) noexcept;
     void activate_object_on_lane (object_record_t &object);
     stateful_error_t abort_create_on_lane (std::uint64_t attempt);
     void finalize_relocation_source_on_lane (relocation_seal_state_t &seal);

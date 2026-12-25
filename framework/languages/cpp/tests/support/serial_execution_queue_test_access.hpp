@@ -19,7 +19,7 @@ struct serial_execution_queue_test_access_t
             serial_execution_queue_t::work_item_t item;
             {
                 std::lock_guard lock (queue._mutex);
-                item = queue.take_next_locked ();
+                item = std::move (*queue.take_next_locked ());
                 ++queue._active;
                 queue._active_lane = item.lane;
                 queue._active_bytes = item.byte_cost;

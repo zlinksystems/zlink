@@ -878,7 +878,8 @@ stateful_object_runtime_t::multicast_local_targets (std::string channel_name,
           for (const auto kind : {object_kind_t::user_spot, object_kind_t::instance_spot}) {
               for (auto record = _objects.lower_bound ({kind, {}});
                    record != _objects.end () && record->first.kind == kind; ++record) {
-                  if (record->second.subscriptions.contains (subscription))
+                  if (record->second.subscription_open
+                      && record->second.subscriptions.contains (subscription))
                       targets.push_back (record->second.reference);
               }
           }
@@ -894,6 +895,56 @@ task_t<bool> stateful_object_runtime_t::contains_async (object_ref_t reference) 
     });
 }
 
+void stateful_object_runtime_t::set_subscription_open (object_record_t &object, bool open) noexcept
+{
+    object.subscription_open = open;
+}
+
+task_t<stateful_object_runtime_t::publish_route_t>
+stateful_object_runtime_t::publish_route_async (object_ref_t spot) const
+{
+    return _lane.run_task ([this, spot = std::move (spot)] {
+        stateful_error_t error = stateful_error_t::none;
+        const auto *object = find_record_locked (spot, error);
+        if (!object || !object->subscription_open)
+            return publish_route_t::closed;
+        return object->state == object_state_t::recovering ? publish_route_t::object_queue
+                                                           : publish_route_t::execution_queue;
+    });
+}
+
+task_t<bool> stateful_object_runtime_t::accept_publish_async (object_ref_t spot,
+                                                              turn_record_t publish,
+                                                              bool before_cut)
+{
+    return _lane.run_task (
+      [this, spot = std::move (spot), publish = std::move (publish), before_cut] () mutable {
+          stateful_error_t error = stateful_error_t::none;
+          auto *object = find_record_locked (spot, error);
+          if (!object || !object->subscription_open)
+              return false;
+          const auto *binding = seal_binding_on_lane (*object);
+          return place_application_on_lane (
+                   *object, object->reference, std::move (publish),
+                   !before_cut && binding && binding->bound.load (std::memory_order_acquire), false)
+                   .error
+                 == stateful_error_t::none;
+      });
+}
+
+task_t<void>
+stateful_object_runtime_t::open_subscriptions_async (std::vector<object_ref_t> targets,
+                                                     relocation_restore_identity_t restore)
+{
+    return _lane.run_task ([this, targets = std::move (targets), restore = std::move (restore)] {
+        for (const auto &target : targets) {
+            stateful_error_t error = stateful_error_t::none;
+            auto *object = find_record_locked (target, error);
+            if (object && object->restore_identity == restore)
+                set_subscription_open (*object, true);
+        }
+    });
+}
 
 task_t<std::pair<stateful_error_t, membership_token_t>>
 stateful_object_runtime_t::begin_membership_move_async (const object_ref_t &actor,

@@ -188,7 +188,8 @@ void mesh_node_host_service_t::dispatch_application (
   const detail::retained_dispatch_options_t &dispatch_options,
   serial_execution_queue_t::async_completion_t application_completed,
   offload_executor_t *executor,
-  application_job_queue_t::permit_t application_permit)
+  application_job_queue_t::permit_t application_permit,
+  bool returned)
 {
     const bool admitted = static_cast<bool> (application_permit);
     const bool has_handler_entry = static_cast<bool> (record.before_application_handler);
@@ -233,7 +234,8 @@ void mesh_node_host_service_t::dispatch_application (
             before = terminal.take_application_entry ();
         const auto handled = application_spot_runtime.dispatch_mesh_record (
           owner, record, parts, decoded_header.value (), *services, *serializers, {},
-          &terminal_deferred, std::move (before), application_completed, &terminal);
+          &terminal_deferred, std::move (before), application_completed, &terminal, returned,
+          &record.application_record);
         trace_mesh_application ("framework-dispatch", record, parts.size (),
                                 handled ? "handled" : "not-handled", dispatch_options);
         if (!handled && decoded_header.value ()

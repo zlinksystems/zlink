@@ -163,23 +163,24 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
     // Relocation flow §4.2 cut S: the actual execution owner binds the attempt in the step
     // that takes the participants' accepted, unstarted originals.
     if (plan.cut) {
-        std::optional<std::vector<std::vector<turn_record_t>>> exported;
+        std::vector<std::vector<turn_record_t>> exported (plan.keys.size ());
+        bool complete = false;
         std::exception_ptr cut_error;
         try {
-            exported = co_await plan.cut (plan.sources, plan.binding, cancellation);
+            complete = co_await plan.cut (plan.sources, plan.binding, cancellation, exported);
         }
         catch (...) {
             cut_error = std::current_exception ();
         }
+        // Whatever left a queue is in its source FIFO before the attempt goes on or aborts.
+        for (std::size_t index = 0; index != exported.size (); ++index)
+            co_await adopt_suffix (index, exported[index]);
         if (cut_error) {
             (void) co_await conflict ();
             std::rethrow_exception (cut_error);
         }
-        if (!exported || !plan.binding->bound.load (std::memory_order_acquire))
+        if (!complete || !plan.binding->bound.load (std::memory_order_acquire))
             co_return co_await conflict ();
-        for (std::size_t index = 0; index != exported->size () && index != plan.keys.size ();
-             ++index)
-            co_await adopt_suffix (index, (*exported)[index]);
     } else {
         plan.binding->bound.store (true, std::memory_order_release);
     }
@@ -341,6 +342,9 @@ stateful_object_runtime_t::begin_relocation_boundary (
               return {stateful_error_t::backpressured, {}};
           }
 
+          // The publishes accepted so far are in the batch. No later one matches here (§4.4).
+          for (const auto &key : seal->second.keys)
+              set_subscription_open (_objects.at (key), false);
           seal->second.deliver = std::move (deliver);
           seal->second.source_fence = std::move (source_fence);
           seal->second.ingress_phase = relocation_ingress_phase_t::post_boundary;
@@ -352,8 +356,8 @@ stateful_object_runtime_t::begin_relocation_boundary (
 task_t<stateful_error_t>
 stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
 {
-    std::function<task_t<void> (bool)> finish;
-    const auto error = co_await _lane.run_task ([this, token, &finish] () -> stateful_error_t {
+    std::function<task_t<void> ()> reopen;
+    const auto error = co_await _lane.run_task ([this, token, &reopen] () -> stateful_error_t {
         const auto seal = _relocation_seals.find (token);
         if (seal == _relocation_seals.end ()) {
             return stateful_error_t::not_found;
@@ -381,16 +385,25 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
                 }
             }
             move_held_application_locked (record);
+            // The source accepted all of it, and each record keeps that admission through a
+            // drain that began meanwhile (Host relocation §14).
+            for (auto &accepted : record.queue.application) {
+                if (!accepted.accepted_owner)
+                    accepted.accepted_owner =
+                      std::make_shared<runtime::serial_application_record_t> ();
+                accepted.accepted_owner->admission.take_over ();
+            }
             record.barrier_generation = 0;
+            set_subscription_open (record, true);
         }
         seal->second.binding->bound.store (false, std::memory_order_release);
-        finish = std::move (seal->second.binding->finish);
+        reopen = std::move (seal->second.binding->reopen);
         _relocation_seals.erase (seal);
         notify_quiescence ();
         return stateful_error_t::none;
     });
-    if (finish)
-        co_await finish (true);
+    if (reopen)
+        co_await reopen ();
     co_return error;
 }
 
@@ -398,8 +411,7 @@ task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover 
   std::uint64_t token,
   std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver)
 {
-    std::function<task_t<void> (bool)> finish;
-    const auto result = co_await _lane.run_task ([&, this] () -> stateful_error_t {
+    co_return co_await _lane.run_task ([&, this] () -> stateful_error_t {
         const auto seal = _relocation_seals.find (token);
         if (seal == _relocation_seals.end ())
             return stateful_error_t::not_found;
@@ -414,13 +426,12 @@ task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover 
         }
         if (deliver)
             seal->second.deliver = std::move (*deliver);
-        finish = std::move (seal->second.binding->finish);
+        // The source starts no application work again, so its queues stay sealed until Close
+        // ends them (§4.2, §10).
+        seal->second.binding->reopen = {};
         finalize_relocation_source_on_lane (seal->second);
         return stateful_error_t::none;
     });
-    if (finish)
-        co_await finish (false);
-    co_return result;
 }
 
 void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_seal_state_t &seal)
@@ -575,6 +586,7 @@ stateful_object_runtime_t::restore_relocation (frozen_object_state_t frozen,
                     record.stable_type = frozen.stable_type;
                     record.state = object_state_t::recovering;
                     record.restore_identity = identity;
+                    set_subscription_open (record, false);
                     if (target_spot)
                         record.membership = target_spot->key;
                     for (const auto &pending : frozen.pending_application) {
@@ -1022,6 +1034,7 @@ stateful_object_runtime_t::restore_relocation_aggregate (std::vector<frozen_obje
                         record.stable_type = frozen[index].stable_type;
                         record.state = object_state_t::recovering;
                         record.restore_identity = identity;
+                        set_subscription_open (record, false);
                         if (record.reference.kind == object_kind_t::actor && user_spot_key)
                             record.membership = *user_spot_key;
                         for (const auto &pending : frozen[index].pending_application) {

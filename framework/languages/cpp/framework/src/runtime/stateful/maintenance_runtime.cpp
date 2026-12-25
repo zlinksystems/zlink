@@ -472,6 +472,7 @@ bool maintenance_runtime_t::relocation_units_settled () const noexcept
 
 std::optional<std::vector<protocol::relocation_data_t>>
 maintenance_runtime_t::build_boundary_records (
+  const object_ref_t &source,
   const std::vector<frozen_object_state_t> &participants,
   const eligible_relocation_unit_t::canonical_wire_context_t &context,
   const relocation_ingress_batch_t &batch,
@@ -488,6 +489,12 @@ maintenance_runtime_t::build_boundary_records (
         || !context.send_cutover || !context.abort_target_before_cutover)
         return std::nullopt;
 
+    const auto principal = std::ranges::find (participants, source, &frozen_object_state_t::owner);
+    if (principal == participants.end ())
+        return std::nullopt;
+    const protocol::relocation_object_t object{
+      to_wire_object_kind (source.kind), principal->stable_type, source.key,
+      source.object_generation, source.authority_owner_generation};
     std::vector<protocol::relocation_data_t> records;
     try {
         for (const auto &batch_participant : batch.participants) {
@@ -497,9 +504,6 @@ maintenance_runtime_t::build_boundary_records (
                                               });
             if (frozen == participants.end ())
                 return std::nullopt;
-            const protocol::relocation_object_t object{
-              to_wire_object_kind (frozen->owner.kind), frozen->stable_type, frozen->owner.key,
-              frozen->owner.object_generation, frozen->owner.authority_owner_generation};
             for (const auto &turn : batch_participant.records) {
                 if (!turn.application_record)
                     return std::nullopt;
@@ -540,15 +544,19 @@ task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover 
   std::span<const object_ref_t> before_capture)
 {
     auto resumed = stateful_error_t::none;
-    // §9.4 allows dispatch to reopen before clearing progress on an exact
-    // pre-ready cancellation. After Ready, Preserve still fences the target.
+    // Location runtime §9.4: a cancellation before Ready was accepted neither reads nor writes
+    // the Store to reopen the source. After Ready, Preserve still fences the target, and only a
+    // source whose lease is live reopens (relocation flow §4.4).
     if (before_ready) {
         resumed =
           co_await _objects.abort_relocation_before_cutover (state->seal_attempt.seal.token);
         if (state->context.abort_session_routes)
             co_await state->context.abort_session_routes ();
     }
-    if (!co_await _authority->cancel_source_capture (source_fence (*state))) {
+    const auto fence = source_fence (*state);
+    const bool cancelled = co_await _authority->cancel_source_capture (state->source, fence);
+    if (!cancelled
+        || (!before_ready && !_authority->owner_lease_live (fence.source_owner).value_or (false))) {
         std::vector<object_ref_t> participants (before_capture.begin (), before_capture.end ());
         for (const auto &sealed : state->seal_attempt.seal.participants)
             participants.push_back (sealed.owner);
@@ -1224,7 +1232,7 @@ task_t<bool> maintenance_runtime_t::relocate_boundary_and_send (
           {relocation_terminal_t::blocked, relocation_reason_t::restore_failed, std::nullopt}));
         co_return false;
     }
-    state->records = build_boundary_records ({state->seal_attempt.seal.participants.front ()},
+    state->records = build_boundary_records (state->source, state->seal_attempt.seal.participants,
                                              state->context, state->batch, state->failure);
     if (state->context.target_route) {
         const auto route = state->context.target_route ();
@@ -1446,7 +1454,7 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     auto failure = relocation_reason_t::restore_failed;
     const auto records =
       boundary_error == stateful_error_t::none
-        ? build_boundary_records (seal.participants, state->context, batch, failure)
+        ? build_boundary_records (state->source, seal.participants, state->context, batch, failure)
         : std::nullopt;
     if (state->context.target_route) {
         const auto route = state->context.target_route ();

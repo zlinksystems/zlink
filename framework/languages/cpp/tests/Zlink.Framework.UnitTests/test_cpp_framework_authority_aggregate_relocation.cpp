@@ -1136,7 +1136,8 @@ TEST_F (SpotWideAuthorityRelocation, CancellationRemovesSealedProviderInventory)
     ASSERT_EQ (count_rows (provider, prefix, matches), 6u);
 
     ASSERT_TRUE (
-      authority->cancel_source_capture (relocation_authority_fence_t::from_prepare (spot, prepare))
+      authority
+        ->cancel_source_capture (spot, relocation_authority_fence_t::from_prepare (spot, prepare))
         .result ()
         .value ());
 
@@ -1180,7 +1181,7 @@ TEST_F (SpotWideAuthorityRelocation, FailedPreparingWriteCancellationRemovesInve
       + ":";
     EXPECT_GT (count_rows (provider, prefix, [] (const auto &) { return true; }), 0u);
 
-    ASSERT_TRUE (failing_authority->cancel_source_capture (fence).result ().value ());
+    ASSERT_TRUE (failing_authority->cancel_source_capture (spot, fence).result ().value ());
     EXPECT_EQ (count_rows (provider, prefix, [] (const auto &) { return true; }), 0u);
 }
 

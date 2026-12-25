@@ -95,7 +95,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         if (attempt.authority_fence)
             _aggregate_relocation_authority->abort (*attempt.authority_fence);
         if (co_await _relocation_authority->cancel_source_capture (
-              relocation_target_fence (attempt)))
+              stateful::relocation_primary (attempt.sources), relocation_target_fence (attempt)))
             co_await discard_attempt ();
         co_return false;
     }

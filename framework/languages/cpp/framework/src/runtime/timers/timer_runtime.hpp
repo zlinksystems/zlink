@@ -103,6 +103,9 @@ class timer_runtime_t
                                  const std::shared_ptr<runtime::serial_execution_queue_t> &queue,
                                  std::uint64_t fire_count);
 
+    // Submits the due fires each timer kept while its Spot could not start application work.
+    static void post_pending (const std::shared_ptr<spot_context_state_t> &context);
+
     // Admits and runs one fire directly.
     task_t<timer_tick_t> dispatch_fire_count_async (timer_t &timer, std::uint64_t fire_count) const;
     // For a queued fire the caller retains the claim through terminal. Its

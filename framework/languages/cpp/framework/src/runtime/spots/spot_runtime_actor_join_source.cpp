@@ -345,6 +345,21 @@ spot_node_runtime_t::actor_application_queue (std::string_view actor_id) const
     });
 }
 
+task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
+spot_node_runtime_t::actor_relocation_queue (std::string actor_id) const
+{
+    const auto state = _state;
+    const auto key = co_await state->lane.run_task ([state, actor_id] {
+        const auto type = state->actor_types_by_id.find (actor_id);
+        return type == state->actor_types_by_id.end () ? std::string{}
+                                                       : type->second + ":" + actor_id;
+    });
+    const bool joining = co_await state->actor_transfer_coordinator->blocks_dispatch_async (key);
+    if (joining)
+        co_return std::shared_ptr<runtime::serial_execution_queue_t>{};
+    co_return co_await spot_node_runtime_t (state).actor_application_queue (actor_id);
+}
+
 task_t<bool> spot_node_runtime_t::notify_actor_application_ready (
   std::string actor_id, std::function<std::optional<runtime::serial_prefix_work_t> ()> take)
 {

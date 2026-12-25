@@ -704,10 +704,9 @@ bool verify_seal_cut_takes_gate_and_publications ()
     worker.run_all ();
     bool sealed = false;
     auto cut = gate->take_application_suffix ([&] { sealed = true; },
-                                              [&] (const std::function<void ()> &step) {
+                                              [&] (const std::function<bool ()> &step) {
                                                   passed = post ("p", p, false) && passed;
-                                                  step ();
-                                                  return true;
+                                                  return step ();
                                               });
     worker.run_all ();
     std::vector<std::shared_ptr<serial_application_record_t>> exported;

@@ -555,26 +555,47 @@ bool service_mailbox_t::next_locked (const claim_handle_t &handle)
 std::optional<std::vector<std::vector<service_mailbox_record_t>>>
 service_mailbox_t::cut_owners (const std::vector<std::string> &owners,
                                const cut_admits_t &admits,
-                               const std::function<void ()> &cut)
+                               const std::function<bool ()> &cut,
+                               std::vector<task_t<void>> *handovers)
 {
     std::vector<std::vector<service_mailbox_record_t>> taken (owners.size ());
     std::unique_lock lock (_state->mutex);
     auto &source = _state->application;
-    for (const auto &owner : owners) {
-        const auto found = source.owners.find (owner);
+    for (std::size_t index = 0; index != owners.size (); ++index) {
+        const auto found = source.owners.find (owners[index]);
         if (found == source.owners.end ())
             continue;
+        taken[index].reserve (found->second.records.size ());
         for (const auto &slot : found->second.records)
             if (has_original (slot) && admits && !admits (slot))
                 return std::nullopt;
     }
+    // Mark before the cut so a consumer that meets its seal finds the mark.
+    if (handovers)
+        for (const auto &owner : owners) {
+            const auto found = source.owners.find (owner);
+            if (found == source.owners.end ())
+                continue;
+            service_mailbox_claim_t *previous = nullptr;
+            for (const auto &slot : found->second.records) {
+                if (has_original (slot) || !slot.transferred)
+                    continue;
+                auto *claim = slot.transferred._claim.get ();
+                if (claim == previous)
+                    continue;
+                previous = claim;
+                if (auto ended = await_handover (*claim))
+                    handovers->push_back (std::move (*ended));
+            }
+        }
+    if (cut && !cut ())
+        return std::nullopt;
     for (std::size_t index = 0; index != owners.size (); ++index) {
         const auto found = source.owners.find (owners[index]);
         if (found == source.owners.end ())
             continue;
         auto &queue = found->second;
         auto &records = taken[index];
-        records.reserve (queue.records.size ());
         // The claimed prefix keeps its slots until the claim settles; the remaining
         // unclaimed records leave the FIFO now.
         for (auto slot = queue.records.begin (); slot != queue.unclaimed; ++slot)
@@ -585,14 +606,43 @@ service_mailbox_t::cut_owners (const std::vector<std::string> &owners,
             source.bytes -= bytes;
             --source.messages;
             records.push_back (std::move (*slot));
+            if (_state->application_withdrawn)
+                _state->application_withdrawn ();
         }
         queue.records.erase (queue.unclaimed, queue.records.end ());
         queue.unclaimed = queue.records.end ();
         refresh_ready_locked (*_state, source, owners[index]);
     }
-    if (cut)
-        cut ();
     return taken;
+}
+
+void service_mailbox_t::begin_handover (service_mailbox_claim_t &claim) noexcept
+{
+    claim._handover.store (service_mailbox_claim_t::handover_t::running, std::memory_order_release);
+}
+
+std::optional<task_t<void>> service_mailbox_t::await_handover (service_mailbox_claim_t &claim)
+{
+    using handover_t = service_mailbox_claim_t::handover_t;
+    // Cuts serialize under the mailbox mutex. A refused cut can leave a handover
+    // marked, so another cut can wait on the same completion.
+    const auto state = claim._handover.load (std::memory_order_acquire);
+    if (state == handover_t::awaited)
+        return claim._handover_ended->task ();
+    if (state != handover_t::running)
+        return std::nullopt;
+    auto ended = claim._handover_ended.emplace ().task ();
+    auto expected = handover_t::running;
+    if (!claim._handover.compare_exchange_strong (expected, handover_t::awaited,
+                                                  std::memory_order_acq_rel))
+        return std::nullopt;
+    return ended;
+}
+
+void service_mailbox_claim_t::end_handover () noexcept
+{
+    if (_handover.exchange (handover_t::none, std::memory_order_acq_rel) == handover_t::awaited)
+        (void) _handover_ended->complete (result_t<void>::success ());
 }
 
 std::optional<service_mailbox_record_t> service_mailbox_t::take (const claim_handle_t &handle)
@@ -711,12 +761,14 @@ bool service_mailbox_t::finish_locked (state_t &state, const service_mailbox_cla
 
 void service_mailbox_t::bind_application_dispatch (application_prepare_t prepare,
                                                    application_ready_t ready,
-                                                   stateful_ready_t stateful_ready)
+                                                   stateful_ready_t stateful_ready,
+                                                   std::function<void ()> withdrawn)
 {
     std::lock_guard lock (_state->mutex);
     _state->application_prepare = std::move (prepare);
     _state->application_ready = std::move (ready);
     _state->stateful_ready = std::move (stateful_ready);
+    _state->application_withdrawn = std::move (withdrawn);
 }
 
 task_t<bool> service_mailbox_t::notify_stateful_ready (const std::string &owner,

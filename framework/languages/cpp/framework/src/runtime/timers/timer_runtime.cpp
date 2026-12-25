@@ -51,6 +51,8 @@ struct timer_callback_admission_t
             context->leave_callback ();
     }
     std::shared_ptr<detail::spot_context_state_t> context;
+    // Under the timer's mutex: post_pending met this claim, so a refused submission is made again.
+    bool resubmit = false;
 };
 
 void complete_cancel_if_ready (const std::shared_ptr<detail::timer_state_t> &state)
@@ -366,11 +368,33 @@ void timer_runtime_t::post_fire_count (
           });
     };
     const auto queue_name = "spot-timer:" + state->name;
-    const bool posted = admitted
-                        && (queue ? queue->try_post_async (queue_name, std::move (work))
-                                  : context->try_post_serial_async (queue_name, std::move (work)));
-    if (posted)
+    runtime::serial_work_options_t options;
+    // The timer keeps its due count, so a sealed Spot returns only the claim (relocation flow
+    // §4.2). A relocation that keeps the Spot here submits the count again.
+    options.withdraw = [state, queued = std::weak_ptr (admission)] {
+        const auto admission = queued.lock ();
+        timer_callback_admission_t claimed;
+        std::lock_guard lock (state->mutex);
+        if (!admission || !state->pending_fire
+            || state->pending_fire->lock ().get () != admission.get ())
+            return;
+        claimed.context = std::move (admission->context);
+        state->pending_fire.reset ();
+    };
+    const bool posted =
+      admitted
+      && (queue
+            ? queue->try_post_async (queue_name, std::move (work), std::move (options))
+            : context->try_post_serial_async (queue_name, std::move (work), std::move (options)));
+    if (posted) {
         (void) rollback_pending.release ();
+        return;
+    }
+    // Once the claim is returned, post_pending submits the kept count itself. A call that met
+    // the claim before left that to this submission.
+    rollback_pending.reset ();
+    if (admission->resubmit)
+        post_fire_count (context, state, queue, 0);
 }
 
 namespace
@@ -649,6 +673,22 @@ task_t<timer_tick_t> timer_runtime_t::dispatch_fire_count_async (
         reset_running ();
         co_return result_t<timer_tick_t>::failure (framework_error_kind_t::internal_failure,
                                                    "unknown timer handler failure");
+    }
+}
+
+void timer_runtime_t::post_pending (const std::shared_ptr<spot_context_state_t> &context)
+{
+    for (const auto &timer : context->timers) {
+        bool pending;
+        {
+            std::lock_guard lock (timer->mutex);
+            if (const auto claim = timer->pending_fire ? timer->pending_fire->lock () : nullptr)
+                std::static_pointer_cast<timer_callback_admission_t> (claim)->resubmit = true;
+            pending = !timer->disposed && !timer->pending_fire && !timer->running
+                      && timer->pending_fire_count != 0;
+        }
+        if (pending)
+            post_fire_count (context, timer, timer->serial_queue, 0);
     }
 }
 

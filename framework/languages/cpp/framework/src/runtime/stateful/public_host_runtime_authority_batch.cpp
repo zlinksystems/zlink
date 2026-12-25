@@ -652,6 +652,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 std::optional<std::vector<
                   std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>>
                   verified;
+                std::vector<stateful::object_ref_t> restored;
+                stateful::relocation_restore_identity_t restore;
                 std::optional<relocation_target_attempt_t> mismatched;
                 co_await _relocation_session_terminal_lane.run_task ([&] {
                     const auto found = _relocation_target_attempts.find (key);
@@ -694,6 +696,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         set_relocation_finalize_at_on_lane (
                           found->second, std::chrono::steady_clock::time_point::max ());
                         replies = found->second.replies;
+                        restored = found->second.targets;
+                        restore = found->second.restore_identity;
                         const auto &target = found->second.prepare.target;
                         writer = {target.target_owner_id,
                                   static_cast<std::int64_t> (target.target_owner_lease_generation)};
@@ -713,6 +717,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (verified) {
                     bool staged = true;
                     try {
+                        co_await _objects.open_subscriptions_async (std::move (restored),
+                                                                    std::move (restore));
+                        // Replay already selected the participant from the frozen target.
                         for (auto &[target, data, participant_id] : *verified) {
                             if (!co_await stage_relocation_record (target, data, participant_id,
                                                                    writer, *replies)) {

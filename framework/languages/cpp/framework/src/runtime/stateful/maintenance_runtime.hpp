@@ -248,11 +248,11 @@ class authority_relocation_port_t
                               bool preserve,
                               location_store_cancellation_t cancellation = {}) = 0;
     /* True/false when the Store confirmed the lease state; nullopt when the
-     * read is indeterminate. */
+     * read is indeterminate. An authority without leases never ends one. */
     virtual std::optional<bool> owner_lease_live (const location_owner_token_t &,
                                                   location_store_cancellation_t = {})
     {
-        return std::nullopt;
+        return true;
     }
     /* Enumerates every live authority row (the repository scans the
      * "authority\0…" preimage prefix). The target reconstructs the
@@ -300,7 +300,9 @@ class authority_relocation_port_t
         co_return true;
     }
     virtual relocation_completion::repository_t *relocation_replies () noexcept { return nullptr; }
-    virtual task_t<bool> cancel_source_capture (const relocation_authority_fence_t &)
+    /* True when the source still owns the unit and the relocation can no longer commit. */
+    virtual task_t<bool> cancel_source_capture (const object_ref_t &,
+                                                const relocation_authority_fence_t &)
     {
         co_return true;
     }
@@ -747,7 +749,8 @@ class maintenance_runtime_t
     static void release (shutdown_tracking_state_t &state) noexcept;
     relocation_result_t finish (relocation_result_t result);
     std::optional<std::vector<protocol::relocation_data_t>>
-    build_boundary_records (const std::vector<frozen_object_state_t> &participants,
+    build_boundary_records (const object_ref_t &source,
+                            const std::vector<frozen_object_state_t> &participants,
                             const eligible_relocation_unit_t::canonical_wire_context_t &context,
                             const relocation_ingress_batch_t &batch,
                             relocation_reason_t &failure_reason) const;

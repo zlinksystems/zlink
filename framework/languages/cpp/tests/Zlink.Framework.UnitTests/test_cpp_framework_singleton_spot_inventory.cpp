@@ -117,6 +117,48 @@ class SingletonSpotInventory : public ::testing::Test
           .get<std::string> ();
     }
 
+    // Relocates the Spot to a target whose readiness stays unknown, and returns what a claim of
+    // the source's work then meets.
+    stateful_error_t claim_after_unknown_target ()
+    {
+        stateful_object_runtime_t objects;
+        objects.configure_relocation_state (
+          [] (const object_ref_t &, const std::string &, std::stop_token)
+            -> task_t<frozen_object_state_t> { co_return frozen_object_state_t{}; },
+          [] (const frozen_object_state_t &, const object_ref_t &,
+              std::stop_token) -> task_t<bool> { co_return true; });
+        const auto created = test::begin_reserved_object (objects, source, "Room", {});
+        EXPECT_EQ (objects.commit_create (created.attempt), stateful_error_t::none);
+        in_memory_relocation_store_t state_store;
+        maintenance_runtime_t maintenance (
+          objects, adapter,
+          std::make_shared<public_relocation_store_adapter_t> (
+            std::make_shared<provider_relocation_repository_t> (state_store)));
+        const eligible_relocation_unit_t::canonical_wire_context_t wire{
+          .relocation = relocation,
+          .target_attempt_generation = prepare.target_attempt_generation,
+          .coordinator = prepare.coordinator,
+          .target_node_routing_id = prepare.target.target_node_routing_id,
+          .target_node_generation = prepare.target.target_node_generation,
+          .application_version = prepare.application_version,
+          .prepare_target = [] (const auto &, const auto &) -> task_t<relocation_prepare_result_t> {
+              // No failure reply arrived.
+              co_return relocation_prepare_result_t{stateful::relocation_reason_t::restore_failed};
+          },
+          .send_state_chunk = [] (const auto &) -> task_t<bool> { co_return true; },
+          .send_relocation_data = [] (const auto &, const auto &) -> task_t<bool> {
+              co_return true;
+          },
+          .send_cutover = [] (const auto &) -> task_t<bool> { co_return true; },
+          .abort_target_before_cutover = [] { return true; }};
+        const auto result =
+          maintenance.relocate (source, target.node_id, target_owner, 4096, {}, wire)
+            .result ()
+            .value ();
+        EXPECT_EQ (result.terminal, relocation_terminal_t::blocked);
+        return objects.try_claim (source, turn_domain_t::application).first;
+    }
+
     bool capture ()
     {
         const auto version = authority.begin_source_capture ({source}, fence, 1).result ().value ();
@@ -163,9 +205,38 @@ TEST_F (SingletonSpotInventory, AbortedSourceCaptureRemovesInventory)
     const auto digest = inventory_digest ();
     ASSERT_TRUE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
 
-    EXPECT_TRUE (authority.cancel_source_capture (fence).result ().value ());
+    EXPECT_TRUE (authority.cancel_source_capture (source, fence).result ().value ());
     EXPECT_EQ (store.snapshot->owner.owner_id, source_owner.owner_id);
     EXPECT_FALSE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
+}
+
+TEST_F (SingletonSpotInventory, SourceThatLostItsOwnerCannotCancelTheRelocation)
+{
+    ASSERT_TRUE (capture ());
+    ASSERT_TRUE (authority.record_target_prepared (source, prepare).result ().value ());
+    const object_creation_target_t placement{"play", node_rid_t::from_string ("target"), 3,
+                                             target_owner};
+    const auto published = authority.publish (source, target, target_owner, placement, "ref", 0, {},
+                                              "1", relocation, source_owner, &prepare);
+    ASSERT_EQ (published.status, authority_publish_status_t::published);
+
+    EXPECT_FALSE (authority.cancel_source_capture (source, fence).result ().value ());
+    EXPECT_EQ (store.snapshot->owner.owner_id, target_owner.owner_id);
+}
+
+// Relocation flow §4.4, §9: while the target's readiness is unknown, only a source whose owner
+// lease is live reopens.
+TEST_F (SingletonSpotInventory, LiveSourceReopensAfterAnUnknownTargetResult)
+{
+    const auto now = std::chrono::system_clock::now ();
+    store.owner_lease_read = owner_lease_found_t{source_owner, now + std::chrono::hours (1), now};
+    EXPECT_EQ (claim_after_unknown_target (), stateful_error_t::none);
+}
+
+TEST_F (SingletonSpotInventory, ExpiredSourceStaysClosedAfterAnUnknownTargetResult)
+{
+    store.owner_lease_read = owner_lease_missing_t{};
+    EXPECT_EQ (claim_after_unknown_target (), stateful_error_t::moving);
 }
 
 TEST_F (SingletonSpotInventory, CancelResumesSourceBeforeStoreCleanupAndKeepsShutdownPending)
