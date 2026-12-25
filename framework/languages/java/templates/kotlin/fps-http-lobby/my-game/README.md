@@ -13,7 +13,7 @@ flowchart LR
   matchA <--> matchB
   lobby -->|Get or prepare Room| matchA
   lobby -->|Get or prepare Room| matchB
-  matchA -->|Location / lease| location[(Redis Location Store)]
+  matchA -->|Location / lease| location[(Location server)]
   players -->|HTTP| lobby["API node (matchmaking)"]
 ```
 
@@ -41,7 +41,7 @@ PowerShell:
 
 ## Local server and e2e
 
-Run the first command from this directory to build and start Redis and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and Redis. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
+Run the first command from this directory to build and start the Location server and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and the Location server. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
 
 ```bash
 ./run-server.sh
@@ -65,7 +65,7 @@ The server publishes its endpoints in `.logs/server.json`. Each run keeps node s
 
 The Session client STREAM listener defaults to `ws://127.0.0.1:0` in `server/config/session.json`. Port `0` asks the OS for a free port; use the actual `streamEndpoint` in the process line `READY <json>`, which also contains `id` and `meshEndpoint`. Use the WebSocket address printed by `run-server` for browser clients. The API node defaults to `http://127.0.0.1:0` in `server/config/lobby.json`; its READY JSON provides `httpEndpoint`. Replace `sessionEndpoint` ending in `CHANGE_ME` with the actual Session endpoint before starting Lobby; `e2e/src/main/kotlin/MyGame/e2e/Nodes.kt` performs that wiring for its temporary deployment.
 
-Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and Redis are not game-client endpoints.
+Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and the Location server are not game-client endpoints.
 
 First submit `POST /match` to the API node's HTTP endpoint with JSON `playerId` and optional `mode` (`duel`). Submit both players concurrently: matchmaking waits for a pair. The `MatchResponse` contains `roomId` and `sessionEndpoint`. Connect to that endpoint, then send `JoinRoomRequest(playerId, roomId)`. Only assigned players may join. Admission first pushes `MatchFound(roomId)` and publishes `RoomView`; `ActionRejected` reports rejection. The example waits for `RoomView`; the e2e client also registers `MatchFound` for the complete flow.
 
@@ -147,7 +147,7 @@ suspend fun connectOnce(endpoint: String, playerId: String, roomId: String) {
 
 ## Scenario selection and validation
 
-The runner checks the structure, starts its own Redis Compose project and node processes, and records stdout, stderr, and message-flow diagnostics in `.logs/run-<id>/`. Redis and node listeners use OS-assigned ports; Redis keys use a unique run prefix. Each scenario uses fresh node containers and an independent Redis key prefix. Cleanup failures return exit code 1.
+The runner checks the structure, starts its own Location server and node processes, and records stdout, stderr, and message-flow diagnostics in `.logs/run-<id>/`. Node listeners use OS-assigned ports. Each scenario uses fresh node processes and its own Location server. Cleanup failures return exit code 1.
 
 ```sh
 ./run-e2e.sh
@@ -202,7 +202,7 @@ Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the sa
 
 ## Deployment sequence
 
-Start Redis, then both play nodes (match) using `server/config/match-a.json` and `match-b.json`. Start the session node using `session.json`. Read the actual Session endpoint from its `READY` output, put it in the API node configuration's `sessionEndpoint`, and start the API node using `lobby.json`. Each installed application accepts its configuration path as its only argument. Configuration IDs match the structure node IDs; endpoint port zero requests an OS-assigned port.
+Start the Location server, then both play nodes (match) using `server/config/match-a.json` and `match-b.json`. Start the session node using `session.json`. Read the actual Session endpoint from its `READY` output, put it in the API node configuration's `sessionEndpoint`, and start the API node using `lobby.json`. Each installed application accepts its configuration path as its only argument. Set `locationEndpoint` and `locationNamespace` in every file. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. Configuration IDs match the structure node IDs; endpoint port zero requests an OS-assigned port.
 
 The Match configuration `roomCapacity` sets the positive per-node Room stable-type limit. Deployment configurations allow multiple Rooms. The e2e runner uses a capacity of two for `lobby`, which keeps the duel and ranked Rooms in place while the restarted Lobby provisions a new Room. Other scenarios use a capacity of one so the surviving host is full after relocation and the replacement must handle the next Room.
 
