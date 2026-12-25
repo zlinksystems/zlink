@@ -222,6 +222,8 @@ class spot_node_builder_state_t
     std::unique_ptr<core_timer_drain_loop_t> instance_spot_idle_timer;
     std::atomic_bool stopping{false};
     std::map<std::string, spot_id_t> actor_spot_ids;
+    std::uint64_t next_actor_membership_epoch = 1;
+    std::map<std::string, std::uint64_t> actor_membership_epochs;
     std::map<std::string, std::uint64_t> actor_generations;
     std::map<std::string, runtime::protocol::actor_route_fence_t> actor_authority_fences;
     // A remote Actor PREPARE owns its target Context before user lifecycle
@@ -1203,6 +1205,7 @@ inline void record_actor_route_unlocked (spot_node_builder_state_t &state,
 {
     state.actor_spot_ids[key] = route.spot_id;
     state.actor_routes[key] = std::move (route);
+    state.actor_membership_epochs[key] = state.next_actor_membership_epoch++;
     record_actor_generation_unlocked (state, key, generation);
 }
 
@@ -1213,6 +1216,7 @@ inline void record_actor_spot_location_unlocked (spot_node_builder_state_t &stat
 {
     state.actor_spot_ids[key] = std::move (spot_id);
     state.actor_routes.erase (key);
+    state.actor_membership_epochs[key] = state.next_actor_membership_epoch++;
     record_actor_generation_unlocked (state, key, generation);
 }
 
@@ -2048,7 +2052,8 @@ class spot_node_runtime_t
       std::string operation_id,
       bool &authority_committed,
       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-      std::optional<spot_id_t> source = std::nullopt);
+      std::optional<spot_id_t> source = std::nullopt,
+      std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt);
     /* Commits the membership in this node's Entry Spot, runs its joined callback and submits
      * the leave callback of the source Spot. Completes before the leave callback runs. */
     task_t<actor_ref_t>

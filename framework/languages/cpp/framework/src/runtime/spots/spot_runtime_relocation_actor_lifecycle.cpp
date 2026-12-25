@@ -585,6 +585,7 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
         std::shared_ptr<runtime::host::mesh_node_t> native;
         std::optional<service_provider_t> services;
         std::string node_rid;
+        std::uint64_t source_membership_epoch = 0;
     };
     auto planned = co_await state->lane.run_task ([&] () -> result_t<plan_t> {
         const auto member = state->actor_spot_ids.find (key);
@@ -610,6 +611,9 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
         if (state->location_lifecycle)
             plan.services = state->root_services;
         plan.node_rid = detail::effective_spot_node_rid (state->snapshot);
+        if (const auto epoch = state->actor_membership_epochs.find (key);
+            epoch != state->actor_membership_epochs.end ())
+            plan.source_membership_epoch = epoch->second;
         return result_t<plan_t>::success (std::move (plan));
     });
     if (!planned)
@@ -643,7 +647,8 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
     try {
         leave = co_await owner.commit_accepted_actor_join (
           key, entry_context, committed, actor_type, actor_instance.get (), plan.admission, false,
-          no_request, {}, authority_committed, deadline, source_spot_id);
+          no_request, {}, authority_committed, deadline, source_spot_id,
+          plan.source_membership_epoch);
     }
     catch (...) {
         if (claimed_location && !authority_committed)

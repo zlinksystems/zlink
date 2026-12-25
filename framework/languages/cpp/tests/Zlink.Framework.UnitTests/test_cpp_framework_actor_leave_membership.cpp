@@ -8,6 +8,7 @@
 #include "../support/host_lifecycle_wait.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <coroutine>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -66,6 +68,30 @@ struct signal_t
     }
 
     fw::task_completion_source_t<void> source;
+};
+
+// Signals `entered` only after this coroutine has suspended and registered its continuation on
+// `release`, so `release.set()` cannot complete before `co_await` actually suspends.
+struct suspend_on_t
+{
+    signal_t &entered;
+    signal_t &release;
+
+    bool await_ready () const noexcept { return false; }
+
+    template <typename TPromise> void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        auto wait = release.wait ();
+        auto *done = &entered;
+        wait.await_suspend (continuation);
+        done->set ();
+    }
+
+    void await_resume () const
+    {
+        if (const auto failure = fw::detail::take_serial_resume_failure ())
+            throw fw::framework_exception_t (failure->kind, failure->message);
+    }
 };
 
 using work_t = std::function<fw::task_t<void> ()>;
@@ -420,8 +446,11 @@ class ActorLeaveMembership : public testing::Test
         ASSERT_TRUE (submitted && submitted.value ()) << "No Spot handler accepted the message";
     }
 
-    // Runs work before the next Store write that is conditioned on the Actor's current record.
-    void before_next_commit (std::function<fw::task_t<void> ()> work)
+    // Runs work before or after the next Store write that is conditioned on the Actor's current
+    // record.
+    void before_next_commit (std::function<fw::task_t<void> ()> work,
+                             bool lose_reply = false,
+                             std::function<fw::task_t<void> ()> after_work = {})
     {
         store->before_next_write_when (
           [repository = repository,
@@ -434,7 +463,7 @@ class ActorLeaveMembership : public testing::Test
                     return version && version->expected.value == current->store_version;
                 });
           },
-          std::move (work));
+          std::move (work), lose_reply, std::move (after_work));
     }
 
     std::shared_ptr<shared_t> shared = std::make_shared<shared_t> ();
@@ -451,6 +480,7 @@ class ActorLeaveMembership : public testing::Test
     signal_t commit_reached;
     signal_t commit_release;
     std::atomic<bool> callback_before_return{false};
+    std::atomic<bool> suspended_before_leave{false};
     std::atomic<bool> next_followed_callback{false};
     std::string spot_at_joined;
     std::optional<fw::result_t<void>> left;
@@ -475,17 +505,21 @@ TEST_P (ActorLeaveCallbackTurn, RunsInItsOwnTurnOfTheSpot)
 {
     ASSERT_NO_FATAL_FAILURE (join_room ());
     run_in_room ([this, suspended = GetParam ()] () -> fw::task_t<void> {
-        entered.set ();
         if (suspended)
-            co_await go.wait ();
+            co_await suspend_on_t{entered, go};
+        else
+            entered.set ();
+        suspended_before_leave = !room_state->is_current_callback_thread ();
         left = co_await rt::await_result (leave ());
         callback_before_return = shared->room_leave_entered.is_set ();
         returned.set ();
     });
     ASSERT_TRUE (entered.reached ()) << "The turn did not start";
-    go.set ();
+    if (GetParam ())
+        go.set ();
     ASSERT_TRUE (returned.reached ()) << "The leave call did not return";
     ASSERT_TRUE (left && *left);
+    EXPECT_EQ (GetParam (), suspended_before_leave.load ());
     EXPECT_FALSE (callback_before_return) << "on_leave_actor started inside the calling turn";
 
     ASSERT_TRUE (shared->room_leave_entered.reached ()) << "on_leave_actor did not run";
@@ -571,6 +605,30 @@ TEST_F (ActorLeaveMembership, FailedCommitKeepsTheMembershipAndRunsNoCallback)
     EXPECT_TRUE (shared->room_leave_entered.reached ());
 }
 
+TEST_F (ActorLeaveMembership, NextLeaveFinishesACommitWhoseReplyWasLost)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    before_next_commit ([] () -> fw::task_t<void> { co_return; }, true);
+    const auto lost = leave ().result_for (signal_limit);
+    ASSERT_TRUE (lost.has_value ());
+    ASSERT_FALSE (*lost);
+    ASSERT_EQ (std::string (*entry_id), stored_spot ());
+    ASSERT_EQ (room_id, std::string (*spots->actor_spot (*member)));
+    EXPECT_EQ (0, shared->entry_joined.load ());
+    EXPECT_EQ (0, shared->room_left.load ());
+
+    const auto next = leave ().result_for (signal_limit);
+    ASSERT_TRUE (next && *next);
+    EXPECT_EQ (std::string (*entry_id), std::string (*spots->actor_spot (*member)));
+    EXPECT_EQ (std::string (*entry_id), stored_spot ());
+    ASSERT_TRUE (shared->room_leave_finished.reached ()) << "on_leave_actor did not run";
+    EXPECT_EQ (1, shared->entry_joined.load ());
+    EXPECT_EQ (1, shared->room_left.load ());
+    ASSERT_NO_FATAL_FAILURE (expect_served (43));
+    ASSERT_NO_FATAL_FAILURE (close_room (true));
+}
+
 TEST_F (ActorLeaveMembership, SecondLeaveChangesNothing)
 {
     ASSERT_NO_FATAL_FAILURE (join_room ());
@@ -607,6 +665,46 @@ TEST_F (ActorLeaveMembership, JoinedRoomSurvivesAnOlderLeave)
     EXPECT_EQ ("other-room", stored_spot ());
     EXPECT_EQ (0, shared->entry_joined.load ());
     EXPECT_EQ (1, shared->room_left.load ());
+}
+
+TEST_F (ActorLeaveMembership, SameRoomRejoinSurvivesAnOlderLeave)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    // Hold the first leave after its Store commit has applied Entry, before it touches the lane.
+    before_next_commit ({}, false, [this] () -> fw::task_t<void> {
+        commit_reached.set ();
+        co_await commit_release.wait ();
+    });
+    const auto older = leave ();
+    ASSERT_TRUE (commit_reached.reached ());
+    const auto newer = leave ().result_for (signal_limit);
+    ASSERT_TRUE (newer && *newer);
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    ASSERT_EQ (std::string (*entry_id), stored_spot ());
+
+    shared->room_joined_work = [this] () -> fw::task_t<void> {
+        next_ran.set ();
+        co_return;
+    };
+    ASSERT_NO_FATAL_FAILURE (send_move (room_id));
+    ASSERT_TRUE (next_ran.reached ());
+    ASSERT_NO_FATAL_FAILURE (expect_served (59));
+
+    commit_release.set ();
+    const auto finished = older.result_for (signal_limit);
+    ASSERT_TRUE (finished && *finished);
+    EXPECT_EQ (room_id, stored_spot ());
+    EXPECT_EQ (room_id, std::string (*spots->actor_spot (*member)));
+    EXPECT_EQ (1, shared->entry_joined.load ());
+    EXPECT_EQ (1, shared->room_left.load ());
+    const auto native = node->native_node.lock ();
+    ASSERT_TRUE (native);
+    const auto actor = native->resolve_actor_async (*member).result ().value ();
+    ASSERT_TRUE (actor);
+    EXPECT_EQ (room_id, native->objects ().actor_membership (*actor));
+    ASSERT_NO_FATAL_FAILURE (expect_served (61));
+    ASSERT_NO_FATAL_FAILURE (close_room (false));
 }
 
 TEST_F (ActorLeaveMembership, NewRoomKeepsNativeMembershipAfterEntryReturns)
@@ -811,13 +909,30 @@ TEST_F (ActorLeaveMembership, FailedJoinedCallbackKeepsTheSameNodeJoin)
 }
 
 // The Actor arrives from another node, so its membership was committed by the remote Join.
+// An accepted request during capture keeps normalization after dispatch opens, so leave_actor must
+// wait for relocation publication before reading the Store.
 TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
 {
     using namespace actor_maintenance_join;
     auto evidence = std::make_shared<observations_t> ();
-    auto locations = std::make_shared<rt::in_memory_location_store_t> ();
+    evidence->actor_capture = std::make_shared<actor_relocation_gate_t> ();
+    auto locations = std::make_shared<observed_location_store_t> ();
+    auto repository = std::make_shared<rt::provider_location_repository_t> (*locations);
     auto relocations = std::make_shared<rt::in_memory_relocation_store_t> ();
+    signal_t normalization_reached;
+    signal_t normalization_release;
+    std::string authority_store_key;
     host_t source, target;
+    struct release_gates_t
+    {
+        std::shared_ptr<actor_relocation_gate_t> capture;
+        signal_t &normalization;
+        ~release_gates_t ()
+        {
+            capture->release.complete (fw::result_t<void>::success ());
+            normalization.set ();
+        }
+    } release_gates{evidence->actor_capture, normalization_release};
     release_callbacks_t release_callbacks{*evidence};
     actor_maintenance_join::configure (source, evidence, first_rid, locations, relocations);
     source.start ();
@@ -838,17 +953,59 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
                    .get_or_create (fw::spot_id_t (local_spot), actor_maintenance_join::room_type)
                    .async ()
                    .result ());
+    const auto source_native =
+      fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+        .front ()
+        ->spot_state->native_node.lock ();
+    ASSERT_TRUE (source_native);
     ASSERT_TRUE (source_services.get_required<fw::actor_client_t> ()
                    .send (fw::actor_id_t (actor_id), move_t{local_spot})
                    .async ()
                    .result ());
+    const auto capture_entered = evidence->actor_capture->entered.task ().result_for (signal_limit);
+    ASSERT_TRUE (capture_entered && *capture_entered);
+    const auto accepted_before_probe = kernel_accepted (*source_native).result_for (signal_limit);
+    ASSERT_TRUE (accepted_before_probe && *accepted_before_probe);
+    auto pending_probe = source_services.get_required<fw::actor_client_t> ()
+                           .request (fw::actor_id_t (actor_id), probe_t{37})
+                           .async<probe_t> ();
+    ASSERT_TRUE (wait_kernel_accepted (*source_native, accepted_before_probe->value () + 1,
+                                       evidence->callbacks_released.get_token ()));
+    locations->before_next_write_when (
+      [repository, &authority_store_key, key = rt::actor_authority_key (actor_id)] (
+        const fw::store_write_request_t &request) -> fw::task_t<bool> {
+          const auto row = co_await repository->read_authority (key);
+          const auto *current = std::get_if<fw::authority_snapshot_t> (&row);
+          if (!current || current->allocation.target.node_rid.value () != second_rid)
+              co_return false;
+          const auto member = rt::decode_direct_actor_authority_payload (current->payload);
+          if (!member || !member->has_relocation_state)
+              co_return false;
+          for (const auto &condition : request.conditions) {
+              const auto *version = std::get_if<fw::store_version_condition_t> (&condition);
+              if (version && version->expected.value == current->store_version) {
+                  authority_store_key = version->key.value;
+                  co_return true;
+              }
+          }
+          co_return false;
+      },
+      [&normalization_reached, &normalization_release] () -> fw::task_t<void> {
+          normalization_reached.set ();
+          co_await normalization_release.wait ();
+      });
+    evidence->actor_capture->release.complete (fw::result_t<void>::success ());
     const auto joined = evidence->join_completed.task ().result_for (signal_limit);
     ASSERT_TRUE (joined && *joined);
-    const auto served = source_services.get_required<fw::actor_client_t> ()
-                          .request (fw::actor_id_t (actor_id), probe_t{37})
-                          .async<probe_t> ()
-                          .result_for (signal_limit);
-    ASSERT_TRUE (served && *served);
+    ASSERT_TRUE (normalization_reached.reached ()) << "The remote Join did not defer normalization";
+    ASSERT_FALSE (authority_store_key.empty ());
+    const auto sealed =
+      repository->read_authority (rt::actor_authority_key (actor_id)).result_for (signal_limit);
+    ASSERT_TRUE (sealed && *sealed);
+    const auto *sealed_snapshot = std::get_if<fw::authority_snapshot_t> (&sealed->value ());
+    ASSERT_TRUE (sealed_snapshot);
+    const auto sealed_member = rt::decode_direct_actor_authority_payload (sealed_snapshot->payload);
+    ASSERT_TRUE (sealed_member && sealed_member->has_relocation_state);
 
     const auto node =
       fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
@@ -863,11 +1020,22 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
         instance = node->actor_instances.at (std::string (actor_type) + ":" + actor_id);
     });
     auto context = fw::detail::spot_context_access_t::create (room);
+    // Release normalization only after leave_actor reads the sealed authority row. Without
+    // await_actor_relocation_publication, commit_accepted_actor_join sees that sealed row and
+    // fails with Unavailable.
+    locations->after_next_read (authority_store_key,
+                                [&normalization_release] () -> fw::task_t<void> {
+                                    normalization_release.set ();
+                                    co_return;
+                                });
     // The callbacks are registered for the fixture's Actor type, not for its framework base.
     const auto left =
       context.leave_actor (*static_cast<actor_maintenance_join::actor_t *> (instance.get ()))
         .result_for (signal_limit);
     ASSERT_TRUE (left && *left);
+    const auto served = pending_probe.result_for (signal_limit);
+    ASSERT_TRUE (served && *served);
+    EXPECT_EQ (37, served->value ().value);
     auto manager = target_services.get_required<fw::actor_manager_t> ();
     const auto found = manager.find_spot (fw::actor_id_t (actor_id)).result_for (signal_limit);
     ASSERT_TRUE (found && *found && found->value ());
