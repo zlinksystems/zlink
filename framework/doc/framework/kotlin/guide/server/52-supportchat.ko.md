@@ -226,7 +226,7 @@ timer는 [Timer와 worker](36-timer-worker.ko.md#1-timer--주기-실행)가, 끊
 
 ## 9. 실행과 검증
 
-runner 하나가 Redis 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
+runner 하나가 Location 서버 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
 
 ```bash
 framework/languages/java/samples/kotlin/SupportChat/run_sample.sh

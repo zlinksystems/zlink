@@ -6,8 +6,8 @@
 
 Actor가 다른 Spot으로 Join하면 Framework는 Actor의 membership과 current location을 바꾸고, 다른 node로
 이동하는 경우 state와 아직 처리하지 않은 message도 target runtime으로 전달한다. State handoff payload는
-source–target ordered mesh 연결로 chunk 단위(manifest와 CRC-32C checksum 포함) 직접 전송되며 Relocation
-Store를 경유하지 않는다. Application은 source와 target의 내부 전환 시점을 알거나 message를 다시 보낼
+source–target ordered mesh 연결로 chunk 단위(manifest와 CRC-32C checksum 포함) 직접 전송되며 Location
+Store에 저장하지 않는다. Application은 source와 target의 내부 전환 시점을 알거나 message를 다시 보낼
 필요가 없다.
 
 이 config는 이 동작을 public Join·Relocate·message·binding API로 검증한다. Location Store row, relocation
@@ -38,7 +38,6 @@ operation을 결정한다.
 | Session gateway | 2 | Stream Session을 열고 Actor를 bind하여 relay와 push를 제공한다. |
 | Relocation caller | 1 | 역할 server의 public endpoint에서 Join·Relocate·Actor message를 호출한다. |
 | Location Store | 1 | Public Actor·Spot location 조회와 routing을 제공한다. |
-| Relocation Store | 1 | Instance Spot cold activation 기록과 relocation 뒤 pending request terminal 기록을 보존한다. State handoff payload는 저장하지 않는다. E2E는 내부 record를 읽지 않는다. |
 | Network proxy | 필요할 때 1 | 연결 지연·차단을 만들며 Framework message를 생성하지 않는다. |
 | E2E client | scenario별 | 역할 server endpoint와 Stream connector만 사용한다. |
 
@@ -469,7 +468,7 @@ target으로 바꾸고, target에서 순서대로 계속 처리되는가.
   target에서 같은 state와 generation으로 성공한다. No-candidate variant는 preflight에서
   `Blocked/TargetUnavailable`, selected-target state mismatch variant는 owner CAS 전에
   `Blocked/StateIncompatible`로 끝나고 owner, state와 generation을 source에 유지한다. 모든 variant는
-  relocation 전용 numeric cap을 설정하거나 기대하지 않으며, Relocation Store나 temporary queue를 직접
+  relocation 전용 numeric cap을 설정하거나 기대하지 않으며, Location Store record나 temporary queue를 직접
   검사하지 않는다.
 - 계약 근거: [Framework API](../spec/server/00-foundation/06-framework-api.ko.md)와
   [Host relocation flow](../spec/server/05-location-relocation/05-host-relocation-flow.ko.md)

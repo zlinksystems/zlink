@@ -4,10 +4,10 @@
 
 # Config 6 — Location Store 장애
 
-Location Store는 service와 stateful object의 current 위치를 제공한다. Actor·Spot의 state handoff payload는
-source에서 target으로 직접 전송되며 Store를 경유하지 않는다. Store가 잠시 응답하지 않아도 이미 ready인
-transport connection을 즉시 끊지는 않는다. 이미 실행 중인 Actor·Spot도 Store가 멈춘 것만으로는 멈추지 않는다.
-Owner가 실행을 멈추는 것은 실행권을 잃은 것을 확인했거나 혼자 떨어져 나갔을 때다.
+Location Store는 service와 stateful object의 current 위치, 그리고 relocation 뒤에 끝난 request의 완료 결과를
+보관한다. Actor·Spot의 state handoff payload와 Instance Spot의 첫 message는 저장하지 않고 node 사이로 직접
+보낸다. Store가 잠시 응답하지 않아도 이미 ready인 transport connection을 즉시 끊지는 않는다. 이미 실행 중인 Actor·Spot도
+Store가 멈춘 것만으로는 멈추지 않는다. Owner가 실행을 멈추는 것은 실행권을 잃은 것을 확인했거나 혼자 떨어져 나갔을 때다.
 
 이 config는 Store 중단·지연·복구와 provider crash를 실제 process로 만들고 public status, operation result와
 application handler evidence를 확인한다. E2E client가 descriptor, owner lease, authority row와 relocation
@@ -20,19 +20,19 @@ chunk를 직접 읽거나 해석하지 않는다.
 - Owner lease 만료 뒤 stale provider 제외와 replacement
 - Store 장애 중 실행 중인 Actor·Spot의 계속 실행과 복구
 - Store 응답 지연과 무관한 application 처리의 격리
-- 장기 relocation과 owner replacement
+- Store 장애 중 relocation의 결과, 장기 relocation과 owner replacement
 - Public operational query pagination과 capacity 결과
 
 ## 2. 배포 구성
 
 | 역할 | 수 | 하는 일과 분리 이유 |
 |---|---:|---|
-| Location Store | 1 | Automatic topology, object location과 owner lease를 제공한다. Harness가 이 Store만 중지·지연할 수 있다. |
+| Location Store | 1 | Automatic topology, object location과 owner lease를 제공한다. Location 서버 container 하나이며 harness가 이 container만 중지·지연할 수 있다. |
 | Provider | 2 | Channel handler, Actor·User Spot·Instance Spot factory와 relocation adapter를 제공한다. |
 | Consumer | 1 | Object Client와 Channel caller다. Public RouteMesh·Host status와 object operation endpoint를 제공한다. |
 | E2E client | 1 | 역할 server의 public application endpoint만 호출한다. |
 
-Owner lease renew interval, TTL, polling interval과 Store failure grace는 runner configuration에 명시한다.
+Owner lease renew interval, TTL, owner isolation timeout, polling interval과 Store failure grace는 runner configuration에 명시한다.
 시간 경계는 이 값과 tolerance에서 계산하며 임의의 settle sleep을 더하지 않는다. Store process와 provider
 process의 stop·restart는 runner가 외부에서 수행한다.
 
@@ -41,6 +41,9 @@ process의 stop·restart는 runner가 외부에서 수행한다.
 각 scenario는 fresh Store namespace와 object IDs를 사용한다. Store 장애는 public status와 operation result로
 확인하고, 복구 뒤에는 status ready와 실제 request 성공을 모두 확인한다. Status observer가 모든 중간
 state를 전달한다고 가정하지 않고 마지막 `GetStatus`를 대조한다.
+
+Store를 다시 시작할 때는 멈춘 container를 그대로 켠다. 새 container로 바꾸면 기록이 없는 다른 Store가 되어
+실행 중이던 host가 모든 객체를 폐기하기 때문이다([실행권 판정과 재참여](../spec/server/05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)).
 
 Application handler가 Store와 무관한 요청을 처리하는지 확인할 때는 Store proxy의 response gate를
 application signal로 제어한다. Latency percentile의 작은 차이를 flaky threshold로 비교하지 않는다.
@@ -363,24 +366,23 @@ Relocation은 같은 logical incarnation을 유지하고 explicit close 뒤 recr
 - 세부 동작: [Failover policy §4.1](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)을
   검증한다.
 
-#### SF-F5 Creating owner crash 뒤 public request가 bounded recovery 결과를 얻는다
+#### SF-F5 Creating owner crash 뒤 다음 request가 새 activation을 시작한다
 
 우선순위: `P0`
 
-Instance Spot cold activation 중 owner가 crash해도 stale owner가 신규 업무를 받지 않아야 한다. 생성이
-`Ready`가 되기 전에는 같은 generation의 생성 record를 계속 사용하거나 정확히 취소할 수 있다.
+Instance Spot의 첫 message는 target의 memory에만 있다. Cold activation 중 owner가 crash하면 그 생성을 이어 가지
+않으며, 남은 reservation을 해제한 뒤 다음 request가 새 생성을 시작한다.
 
-**검증 질문:** Creating owner crash 뒤 pending request와 follow-up request가 각각 terminal 하나를
-가지는가.
+**검증 질문:** Creating owner crash 뒤 pending request가 failure 하나로 끝나고, follow-up request가 새 activation에서
+처리되는가.
 
 - 시작 조건: Instance factory initialize를 application gate에서 보류한다.
 - 절차: Cold request가 factory-held인 것을 확인하고 owner process를 강제 종료한다. Pending terminal을
-  수집하고 recovery 조건이 갖춰진 뒤 새 request를 보낸다.
-- 검증: Pending request는 success 또는 정식 failure 중 하나로 한 번 끝난다. Recovery가 같은 generation을
-  계속하면 follow-up request는 그 결과에 합류하고, 취소되어 public resolve가 Ready object를 반환하지 않으면
-  다음 call이 새 activation을 시작한다. 어느 경우에도 old owner evidence는 증가하지 않는다.
-- 세부 동작: [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.ko.md)과
-  [Failure와 failover §4.4](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)를
+  수집하고, 종료된 owner의 reservation이 해제될 수 있게 된 뒤 새 request를 보낸다.
+- 검증: Pending request는 정식 failure 하나로 끝나고 그 handler는 실행되지 않는다. Follow-up request는 새
+  activation에서 한 번 처리된다. Old owner evidence는 증가하지 않는다.
+- 세부 동작: [Message를 받은 node에서 Instance Spot을 처음 만든다](../spec/server/05-location-relocation/01-location-runtime.ko.md#71-message를-받은-node에서-instance-spot을-처음-만든다)와
+  [Failure와 failover §4.4](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md#44-instance-spot-cold-activation과-owner-장애를-구분한다)를
   검증한다.
 
 #### SF-F6 Operational query 중 concurrent 변경을 다음 page cycle에 반영한다
@@ -488,6 +490,30 @@ target에 복원하는가.
   하나를 가진다.
 - 세부 동작: [Actor와 Spot relocation 전체 흐름](../spec/server/05-location-relocation/04-relocation-flow.ko.md)의 payload
   identity 결합과 실패 규칙을 검증한다.
+
+#### SF-F12 Store 장애 중에는 새 relocation을 시작하지 않고 source가 계속 처리한다
+
+우선순위: `P1`
+
+State handoff payload는 source에서 target으로 직접 전송되지만, owner를 바꾸려면 Location Store에 기록해야 한다.
+Store에 닿지 못하는 동안 Framework는 새 relocation을 시작하지 않으며, 옮기려던 object는 source에서 계속
+실행된다. Relocation 뒤에 끝난 request의 reply는 그 결과를 Location Store에 기록한 다음에 보낸다.
+
+**검증 질문:** Store 장애 중 Relocate가 `Blocked/StoreUnavailable`로 끝나고 source가 계속 처리하며, 복구 뒤 새
+Relocate가 같은 state를 옮기는가.
+
+- 시작 조건: Stateful object가 source에 ready이고, consumer가 이 object에 request를 보내 성공한 적이 있다. Store만
+  중지하고 host 사이의 통신은 유지해, 후속 request가 끝날 때까지 source가 실행권을 잃지 않게 한다. 별도
+  variant에서는 relocation 전에 queue에 들어가 target에서 실행되는 request의 handler를 application gate로 보류할 수 있다.
+- 절차: Location Store를 중지하고 public Relocate를 호출한다. Terminal 뒤 source request를 보낸다. Store를 다시
+  시작하고 새 Relocate를 호출한 뒤 target request를 보낸다. 별도 variant에서는 request를 보류한 채 relocation을
+  끝내고, Store를 중지한 다음 gate를 해제한다. 이어서 Store를 다시 시작한다.
+- 검증: 장애 중 Relocate는 `Blocked/StoreUnavailable`로 한 번 끝나고 source request는 성공한다. 복구만으로 앞의
+  relocation이 재개되지 않으며, 새 Relocate 뒤 target request는 같은 state로 성공한다. 별도 variant의 caller는
+  Store가 멈춘 동안 reply를 받지 않고, 전체 실행에서 terminal 하나만 받는다.
+- 세부 동작: [Host relocation 흐름](../spec/server/05-location-relocation/05-host-relocation-flow.ko.md),
+  [Store 장애 중 실행권](../spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)과
+  [Source가 바뀐 뒤 끝난 request](../spec/server/05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)를 검증한다.
 
 ### Track G — Capacity 결과를 public create·relocation으로 검증
 
