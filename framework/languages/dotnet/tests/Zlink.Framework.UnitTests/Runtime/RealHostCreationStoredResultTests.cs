@@ -752,14 +752,25 @@ public sealed class RealHostCreationStoredResultTests
             releaseReserve.TrySetResult();
             if (!firstReplyDisposed && firstCreateTask is not null)
             {
+                var cleanupTask = firstCreateTask.ContinueWith(
+                    static task =>
+                    {
+                        if (task.IsCompletedSuccessfully)
+                            ZLinkMessageParts.DisposeAll(task.Result.Reply);
+                        else
+                            _ = task.Exception;
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
                 try
                 {
-                    var pending = await firstCreateTask.WaitAsync(TimeSpan.FromSeconds(5));
-                    ZLinkMessageParts.DisposeAll(pending.Reply);
+                    await cleanupTask.WaitAsync(TimeSpan.FromSeconds(5));
                 }
                 catch
                 {
-                    // Test cleanup ignores secondary failures after an earlier assertion failure.
+                    // The continuation still disposes any late reply after the bounded wait expires.
                 }
             }
             LookupEntrySpot.Reset(true);
@@ -933,14 +944,25 @@ public sealed class RealHostCreationStoredResultTests
             releaseReserve.TrySetResult();
             if (!firstReplyDisposed && firstCreateTask is not null)
             {
+                var cleanupTask = firstCreateTask.ContinueWith(
+                    static task =>
+                    {
+                        if (task.IsCompletedSuccessfully)
+                            ZLinkMessageParts.DisposeAll(task.Result.Reply);
+                        else
+                            _ = task.Exception;
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
                 try
                 {
-                    var pending = await firstCreateTask.WaitAsync(TimeSpan.FromSeconds(5));
-                    ZLinkMessageParts.DisposeAll(pending.Reply);
+                    await cleanupTask.WaitAsync(TimeSpan.FromSeconds(5));
                 }
                 catch
                 {
-                    // Test cleanup ignores secondary failures after an earlier assertion failure.
+                    // The continuation still disposes any late reply after the bounded wait expires.
                 }
             }
             LookupUserSpot.Reset(true);
