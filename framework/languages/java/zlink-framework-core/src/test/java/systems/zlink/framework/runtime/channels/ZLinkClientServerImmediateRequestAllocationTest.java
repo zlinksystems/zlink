@@ -109,8 +109,7 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                 String uniWhenCompleteStageFrame =
                         CompletableFuture.class.getName() + ".uniWhenCompleteStage";
                 String replyFrame =
-                        ZLinkChannelDispatchReporter.class.getName()
-                                + ".replyRegisteredPayloadAndClose";
+                        ZLinkChannelDispatchReporter.class.getName() + ".encodeRegisteredReply";
                 String headerEncodingClass =
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.class
                                         .getName()
@@ -234,12 +233,11 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                 assertEquals(
                         0,
                         replyHeaderEncodingAllocs,
-                        "replyRegisteredPayloadAndClose must allocate 0 HeaderEncoding instances");
+                        "encodeRegisteredReply must allocate 0 HeaderEncoding instances");
                 assertEquals(
                         0,
                         replyCodecLambdas,
-                        "replyRegisteredPayloadAndClose must allocate 0 Envelope/RecordCodec"
-                                + " lambdas");
+                        "encodeRegisteredReply must allocate 0 Envelope/RecordCodec" + " lambdas");
                 assertTrue(
                         invokeRequestCfAllocs >= SAMPLES,
                         "expected positive control invokeRequestHandler CompletableFuture"

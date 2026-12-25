@@ -19,6 +19,19 @@ public record ZLinkDrainDeadline(Instant wallTime, long monotonicTime, LongSuppl
         return monotonicTime - monotonicNow.getAsLong();
     }
 
+    public static Duration lingerMillis(long remainingNanos) {
+        if (remainingNanos <= 0L) {
+            return Duration.ZERO;
+        }
+        long millis =
+                Math.max(
+                        1L,
+                        Math.min(
+                                (long) Integer.MAX_VALUE,
+                                (remainingNanos + 999_999L) / 1_000_000L));
+        return Duration.ofMillis(millis);
+    }
+
     public boolean expired() {
         return remainingNanos() <= 0;
     }

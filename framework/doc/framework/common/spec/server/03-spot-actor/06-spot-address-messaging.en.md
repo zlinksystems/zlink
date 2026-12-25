@@ -539,9 +539,14 @@ before a message received after the Spot became `Ready`.
   later message for the same Spot waits. If the earlier message fails or expires, only that message ends,
   and the next one proceeds. Each message follows the acceptance conditions of this section and
   [§7](#7-close-and-the-generation-boundary) when it enters the queue.
-- **End of the wait:** A request uses its own deadline. The Store read for a one-way send, which has no
-  deadline, uses the target MeshNode's default request timeout. If the read doesn't finish within it, that
-  send ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
+- **End of the wait:** A request uses its own deadline. The source writes the UTC time at which the request's
+  timeout ends into `ChannelHeader.deadline` of the `spotRequest`, in the same format as
+  [ClientServer Channel §5.4](../02-channel-transport/03-client-server-channel.en.md#54-replies-waiting-for-room-to-send).
+  When the value is absent, cannot be read, or has already passed on receipt, the target treats the request
+  as having no deadline. When a deadline that was valid on receipt passes during the wait, the target ends
+  that request as expired and starts no new Store read for it. The Store read for a request without a deadline or for a one-way send uses the
+  target MeshNode's default request timeout. If the read doesn't finish within it, that
+  message ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
   takes to prepare the local Spot, which has no limit of its own.
 - **Other work isn't blocked:** This wait doesn't stop receiving on that connection. Messages for other
   Spots proceed on their own within the shared limits of
@@ -651,6 +656,13 @@ becomes Ready, so waiting inside it could never complete. If a new User Spot cre
 activation, or a `Reincarnate` is rejected or fails before Ready, there is no incarnation to close and that Close ends with idempotent
 `false`. Relocation target initialization runs after the authority CAS, so it is outside this rule; its failure follows
 the [relocation rules](../05-location-relocation/04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work).
+
+<a id="self-close-wait"></a>
+**A handler or timer callback can request the Close of its own Spot but doesn't wait for it to complete.** The Close
+proceeds only after the handlers and timer callbacks that have already started end. Waiting inside one of them makes the
+handler and the Close wait for each other, and neither ends. The same happens when another asynchronous operation that the
+handler started waits for the Close and the handler waits for that operation. The application requests the Close and lets
+the handler end. The runtime can't know at call time whether the caller will wait, so it doesn't reject the call.
 
 A message placed after the Close work item that has no Instance intent ends with the result of
 [§9](#9-failure-and-observability). If that incarnation no longer exists, idempotent `false`; if a
