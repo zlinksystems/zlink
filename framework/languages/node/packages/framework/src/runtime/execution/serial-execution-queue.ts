@@ -26,6 +26,8 @@ export interface ZLinkSerialWorkOptions {
   readonly onWithdrawable?: (withdraw: () => boolean) => void;
   readonly lane?: ZLinkSerialWorkLane;
   readonly lifecycleOwner?: ZLinkSerialWorkRecord<unknown>;
+  /** The place in the lane of restored work, which runs before the work that waits there. */
+  readonly restoredIndex?: number;
 }
 
 /** Internal per-owner fairness settings; ingress capacity belongs to the host queue. */
@@ -75,6 +77,7 @@ type SerialWorkRecord<T> = Omit<ZLinkSerialWorkRecord<T>, 'acceptedSequence'> & 
   preparationState: 'idle' | 'pending' | 'canceling' | 'ready' | 'failed';
   preparationController?: AbortController;
   preparationError?: unknown;
+  readonly restoredIndex: number | undefined;
 };
 
 interface ZLinkSerialAdmissionLane {
@@ -199,15 +202,19 @@ export class ZLinkSerialExecutionQueue {
     packetAdmission?: () => Promise<T> | T,
     preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
-    return this.admit(
-      operation,
-      options,
-      context,
-      preparation,
-      false,
-      packetAdmission,
-      currentApplicationJobPermit()
-    );
+    const permit = currentApplicationJobPermit();
+    // A started handler has returned its permit. A turn it queues is not a durable
+    // record, so it must not make the records behind it give up their own permits.
+    if (permit?.isReleased === true)
+      return this.admit(
+        bindApplicationJobPermit(operation),
+        options,
+        context,
+        preparation,
+        false,
+        packetAdmission
+      );
+    return this.admit(operation, options, context, preparation, false, packetAdmission, permit);
   }
 
   /** Holds lifecycle FIFO through an operation result while its application turns can run. */
@@ -388,6 +395,7 @@ export class ZLinkSerialExecutionQueue {
       preparation,
       applicationAdmission,
       preparationState: preparation === undefined ? 'ready' : 'idle',
+      restoredIndex: options?.restoredIndex,
       resolve: resolveResult,
       reject: rejectResult,
       release,
@@ -397,7 +405,20 @@ export class ZLinkSerialExecutionQueue {
       }
     };
     const previousLength = target.records.length;
-    const preceding = target.records.at(-1);
+    const restoredIndex = options?.restoredIndex;
+    let insertAt = previousLength;
+    let preceding = target.records.at(-1);
+    if (restoredIndex !== undefined) {
+      for (let index = 0; index < previousLength; index += 1) {
+        const current = target.records[index]!.restoredIndex;
+        if (current === undefined || current > restoredIndex) {
+          insertAt = index;
+          break;
+        }
+      }
+      // Permit release follows execution order, which is the record right before insertAt.
+      preceding = insertAt === 0 ? undefined : target.records[insertAt - 1];
+    }
     if (applicationAdmission !== undefined)
       record.operation = bindApplicationJobPermit(
         boundOperation,
@@ -405,7 +426,8 @@ export class ZLinkSerialExecutionQueue {
       );
     try {
       record.acceptedSequence = this.nextAcceptedSequence;
-      target.records.push(record as SerialWorkRecord<unknown>);
+      if (restoredIndex === undefined) target.records.push(record as SerialWorkRecord<unknown>);
+      else target.records.splice(insertAt, 0, record as SerialWorkRecord<unknown>);
       this.nextAcceptedSequence += 1n;
     } catch (error) {
       target.records.length = previousLength;
@@ -472,6 +494,7 @@ export class ZLinkSerialExecutionQueue {
       operation,
       operationEnvelope: false,
       preparationState: 'ready',
+      restoredIndex: undefined,
       resolve: unexpectedMailboxSettlement,
       reject: unexpectedMailboxSettlement,
       release: unexpectedMailboxSettlement,
@@ -607,13 +630,9 @@ export class ZLinkSerialExecutionQueue {
         prepare: async (signal) => {
           if (initial.reacquire === undefined)
             throw new Error('Accepted ingress requires its host permit source.');
-          prepared = await initial.reacquire(signal);
+          signal.throwIfAborted();
+          prepared = initial.reacquire();
           record.applicationAdmission = prepared;
-          if (signal.aborted) {
-            prepared.releaseAfterInternalProcessing();
-            throw signal.reason;
-          }
-          prepared.markApplicationQueued();
         },
         cancel: () => prepared?.releaseAfterInternalProcessing()
       };

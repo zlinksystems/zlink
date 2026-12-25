@@ -11,10 +11,9 @@ import {
   type ZLinkActor,
   type ZLinkMeshNodeDescriptor,
   type ZLinkActorJoinOperationId,
+  type ZLinkMessage,
   type ZLinkMessageSerializer,
-  type ZLinkSpot,
-  ZLinkEncodedPayload,
-  ZLinkMessage
+  type ZLinkSpot
 } from '../../contracts';
 
 import type { Message } from '../../contracts/Common/Message';
@@ -229,7 +228,9 @@ export class ZLinkActorTransferRuntime {
 
   captureTargetRequest(
     meshName: string,
-    confirm: (signal?: AbortSignal) => Promise<boolean>,
+    confirm: (
+      signal?: AbortSignal
+    ) => Promise<import('../foundation/service-stateful-runtime').ServiceRelocationConfirmation>,
     ...[
       origin,
       message,
@@ -243,7 +244,7 @@ export class ZLinkActorTransferRuntime {
       import('../foundation/service-stateful-runtime').ServiceRelocationActorIngressRouter
     >
   ): boolean {
-    if (reply === undefined || buffers.length < 2) return false;
+    if (buffers.length < 2) return false;
     const { actorId, nodeRid, generation } = message.target.actor;
     const signal = localSignal ?? this.options.shutdownSignal?.() ?? new AbortController().signal;
     const rejected = (cause?: unknown) =>
@@ -259,7 +260,7 @@ export class ZLinkActorTransferRuntime {
       origin,
       actorId,
       parts,
-      true,
+      reply !== undefined,
       undefined,
       { actorId, nodeRid, objectGeneration: generation, meshName },
       undefined,
@@ -269,7 +270,7 @@ export class ZLinkActorTransferRuntime {
       undefined,
       async () => {
         try {
-          if (await confirm(signal)) {
+          if (typeof (await confirm(signal)) === 'bigint') {
             await prepareSource(signal);
             signal.throwIfAborted();
             return;
@@ -283,7 +284,7 @@ export class ZLinkActorTransferRuntime {
     if (captured === undefined) return false;
     void captured
       .then((response) => {
-        if (response !== RELOCATED_REQUEST_OWNED_BY_REQUESTER) {
+        if (reply !== undefined && response !== RELOCATED_REQUEST_OWNED_BY_REQUESTER) {
           reply(
             encodeActorReply(
               buffers[0]!,
@@ -441,17 +442,15 @@ export class ZLinkActorTransferRuntime {
         operationId: completion.operationId,
         actor: currentActorRef,
         reply:
-          completion.rawReply.byteLength === 0
+          completion.replyContentType === undefined
             ? undefined
-            : completion.replyContentType === undefined
-              ? ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(completion.rawReply))
-              : wrapFrameworkPayloadMessage(
-                  RuntimeMessage.from(completion.rawReply),
-                  this.options.messageSerializers,
-                  completion.replyContentType,
-                  undefined,
-                  'reply'
-                )
+            : wrapFrameworkPayloadMessage(
+                RuntimeMessage.from(completion.rawReply),
+                this.options.messageSerializers,
+                completion.replyContentType,
+                undefined,
+                'reply'
+              )
       });
     });
   }

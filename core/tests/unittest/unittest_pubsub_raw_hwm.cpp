@@ -6,6 +6,7 @@
 #include "../testutil_unity.hpp"
 #include "contract_socket_pair_fixture.hpp"
 #include "api/socket/socket_api_internal.hpp"
+#include "core/pipe.hpp"
 #include "core/recv_internal.hpp"
 #include "core/send_internal.hpp"
 
@@ -13,6 +14,8 @@
 #include <chrono>
 #include <cstring>
 #include <cstdio>
+#include <future>
+#include <optional>
 #include <thread>
 
 SETUP_TEARDOWN_TESTCONTEXT
@@ -133,6 +136,75 @@ void test_nodrop_raw_empty_frame_hwm ()
     //  Clean up.
     test_context_socket_close (pub);
     test_context_socket_close (sub);
+}
+
+// Signals the first wait only.
+void signal_credit_wait (void *userdata_)
+{
+    zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
+    static_cast<std::promise<void> *> (userdata_)->set_value ();
+}
+
+// A blocking publish waits until the pipe has room again and completes once
+// the subscriber drains the queue, even when another publish runs meanwhile.
+void test_publish_that_takes_the_room_wakes_the_waiting_publisher ()
+{
+    void *pub = test_context_socket (ZLINK_SOCKET_XPUB);
+    void *sub = test_context_socket (ZLINK_SOCKET_SUB);
+    const int frames = 8;
+    const uint64_t hwm = frames * sizeof (zlink_msg_t);
+    const int nodrop = 1;
+    const int timeout_ms = 3000;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_pub_option (pub, ZLINK_PUB_OPT_NODROP, &nodrop, sizeof (nodrop)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (pub, ZLINK_OPT_SNDHWM, &hwm, sizeof (hwm)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (sub, ZLINK_OPT_RCVHWM, &hwm, sizeof (hwm)));
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (pub, ZLINK_OPT_SNDTIMEO, &timeout_ms, sizeof (timeout_ms)));
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (sub, ZLINK_OPT_RCVTIMEO, &timeout_ms, sizeof (timeout_ms)));
+    contract_socket_pair_t pair (pub, sub, 0, 0, true, hwm);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_subscription (sub, ""));
+    pair.pump ();
+    receive_subscription (pub);
+    for (int i = 0; i != frames; ++i)
+        TEST_ASSERT_EQUAL_INT (0, send_raw_frame (pub, NULL, 0, ZLINK_DONTWAIT));
+
+    std::promise<void> waiting;
+    int waiting_rc = -1;
+    std::thread waiting_publisher ([&] {
+        zlink::test_set_pipe_credit_wait_hook (&signal_credit_wait, &waiting);
+        socket_handle_t handle = as_socket_handle (pub);
+        zlink_msg_t frame;
+        zlink_msg_init (&frame);
+        std::optional<zlink::socket_public_send_scope_t> scope;
+        if (handle.socket->begin_complete_send_scope (&scope))
+            waiting_rc = handle.socket->send_publish_first_frame_scoped (
+              reinterpret_cast<zlink::msg_t *> (&frame), 0, *scope);
+        scope.reset ();
+        zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
+        zlink_msg_close (&frame);
+    });
+    const bool refused = waiting.get_future ().wait_for (std::chrono::seconds (3))
+                         == std::future_status::ready;
+    // The waiting publisher keeps the socket turn until it is refused, so the
+    // publish below comes after that.
+    const int first_read = recv_raw_frame (sub, NULL, 0, 0);
+    const int taking_rc = send_raw_frame (pub, NULL, 0, ZLINK_DONTWAIT);
+    int drained = 0;
+    while (drained != frames && recv_raw_frame (sub, NULL, 0, 0) == 0)
+        ++drained;
+    waiting_publisher.join ();
+    const int last_read = recv_raw_frame (sub, NULL, 0, 0);
+
+    test_context_socket_close_zero_linger (pub);
+    test_context_socket_close_zero_linger (sub);
+    TEST_ASSERT_TRUE (refused);
+    TEST_ASSERT_EQUAL_INT (0, first_read);
+    TEST_ASSERT_EQUAL_INT (0, taking_rc);
+    TEST_ASSERT_EQUAL_INT (frames, drained);
+    TEST_ASSERT_EQUAL_INT_MESSAGE (0, waiting_rc, "the waiting publisher was not woken");
+    TEST_ASSERT_EQUAL_INT (0, last_read);
 }
 
 void test_default_publish_drops_instead_of_backpressuring ()
@@ -338,6 +410,7 @@ int main ()
     setup_test_environment ();
     UNITY_BEGIN ();
     RUN_TEST (test_nodrop_raw_empty_frame_hwm);
+    RUN_TEST (test_publish_that_takes_the_room_wakes_the_waiting_publisher);
     RUN_TEST (test_default_publish_drops_instead_of_backpressuring);
     RUN_TEST (test_a12_xsub_subscription_reports_success_but_is_lost_at_hwm);
     RUN_TEST (test_subscription_snapshot_runs_with_sub_receive_turn);

@@ -325,26 +325,9 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                     assertTrue(System.nanoTime() < deadline, "Core must select both routes");
                     Thread.onSpinWait();
                 }
-                // No pump/tick/framework route observation precedes these first HELLOs.
-                localPort
-                        .send(
-                                localRouter,
-                                remoteRid,
-                                List.of(
-                                        wire.encodeAdmission(
-                                                ServiceRecord.HELLO_FIELD_NUMBER, localDescriptor)))
-                        .toCompletableFuture()
-                        .join();
-                remotePort
-                        .send(
-                                remoteRouter,
-                                localRid,
-                                List.of(
-                                        wire.encodeAdmission(
-                                                ServiceRecord.HELLO_FIELD_NUMBER,
-                                                remoteDescriptor)))
-                        .toCompletableFuture()
-                        .join();
+                ZLinkJavaRawMeshNodeTesting.submitHello(remote, localRid);
+                // The local node has not observed this route when the first HELLO arrives.
+                assertFalse(local.isPeerTransportConnected(remoteRid));
                 long delivered =
                         dispatchNext(
                                 local, localPort, localRouter, ServiceRecord.HELLO_FIELD_NUMBER);
@@ -352,8 +335,9 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 assertEquals(
                         ZLinkJavaRawMeshNode.routeConnectionId(delivered),
                         localTopology.peer(remoteRid).orElseThrow().connectionId());
-                dispatchNext(remote, remotePort, remoteRouter, ServiceRecord.HELLO_FIELD_NUMBER);
+                ZLinkJavaRawMeshNodeTesting.submitHello(local, remoteRid);
                 dispatchNext(remote, remotePort, remoteRouter, ServiceRecord.ADMIT_FIELD_NUMBER);
+                dispatchNext(remote, remotePort, remoteRouter, ServiceRecord.HELLO_FIELD_NUMBER);
                 dispatchNext(local, localPort, localRouter, ServiceRecord.ADMIT_FIELD_NUMBER);
                 assertTrue(localTopology.isReady(remoteRid));
                 assertTrue(remoteTopology.isReady(localRid));
@@ -391,7 +375,9 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
                 dispatchNext(local, localPort, localRouter, ServiceRecord.HELLO_FIELD_NUMBER);
                 assertEquals(
-                        ServiceRecord.REJECT_FIELD_NUMBER, receive(remotePort, remoteRouter, wire));
+                        ServiceRecord.REJECT_FIELD_NUMBER,
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(
+                                receiveAdmissionFrame(remotePort, remoteRouter, wire)));
                 ZLinkTelemetryTestFence.awaitIdle();
                 assertEquals(1, events.warnings.get());
                 assertEquals(2, events.observedCallbacks.get(), "both log callbacks were observed");
@@ -873,6 +859,13 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             var inbound = port.receive(router);
             assertNotNull(inbound);
             if (inbound.frames().getFirst().length == 0) {
+                inbound.close();
+                continue;
+            }
+            // A HELLO tick may also emit a liveness probe; only admission order is checked.
+            if (expectedCommand >= 0
+                    && ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.frames().getFirst())
+                            == ServiceRecord.LIVENESS_PROBE_FIELD_NUMBER) {
                 inbound.close();
                 continue;
             }

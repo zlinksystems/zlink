@@ -6,9 +6,7 @@ import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 
-import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -23,6 +21,7 @@ public final class ZLinkApplicationJobReceiveFlowController implements AutoClose
     private final Object lock = new Object();
     private final ZLinkApplicationJobQueue queue;
     private final Map<Consumer<ReceiveFlowState>, Target> targets = new IdentityHashMap<>();
+    private Target[] targetSnapshot = new Target[0];
     private boolean closed;
 
     ZLinkApplicationJobReceiveFlowController(ZLinkApplicationJobQueue queue) {
@@ -38,6 +37,7 @@ public final class ZLinkApplicationJobReceiveFlowController implements AutoClose
                 throw closedFailure();
             }
             targets.put(setter, target);
+            targetSnapshot = targets.values().toArray(new Target[0]);
             target.desired = queue.pressureSnapshot();
         }
         try {
@@ -55,19 +55,21 @@ public final class ZLinkApplicationJobReceiveFlowController implements AutoClose
     }
 
     void onPressureTransition(ZLinkApplicationJobQueue.PressureSnapshot snapshot) {
-        List<Target> current;
+        Target[] current;
         synchronized (lock) {
             if (closed) {
                 return;
             }
-            for (Target target : targets.values()) {
+            current = targetSnapshot;
+            for (Target target : current) {
                 if (target.desired == null || snapshot.sequence() > target.desired.sequence()) {
                     target.desired = snapshot;
                 }
             }
-            current = new ArrayList<>(targets.values());
         }
-        current.forEach(target -> target.apply(false));
+        for (Target target : current) {
+            target.apply(false);
+        }
     }
 
     void beginClose() {
@@ -76,8 +78,11 @@ public final class ZLinkApplicationJobReceiveFlowController implements AutoClose
                 return;
             }
             closed = true;
-            targets.values().forEach(Target::requestClose);
+            for (Target target : targetSnapshot) {
+                target.requestClose();
+            }
             targets.clear();
+            targetSnapshot = new Target[0];
         }
     }
 
@@ -145,7 +150,9 @@ public final class ZLinkApplicationJobReceiveFlowController implements AutoClose
         public void close() {
             requestClose();
             synchronized (lock) {
-                targets.remove(setter, this);
+                if (targets.remove(setter, this)) {
+                    targetSnapshot = targets.values().toArray(new Target[0]);
+                }
             }
             synchronized (applyLock) {
                 desired = null;

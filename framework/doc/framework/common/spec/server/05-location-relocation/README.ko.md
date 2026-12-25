@@ -62,14 +62,12 @@ sequenceDiagram
 
 | 문서 | 다루는 것 | 층 |
 |---|---|---|
-| [01. Location runtime](01-location-runtime.ko.md) | Location Store 사용 순서, generation 체계, Redis record 상호운용 | 계약 |
-| [02. Location Store (Redis)](02-location-store-redis.ko.md) | Location Store provider SPI와 공식 Redis 구현 | 계약 + 구현 스펙 |
-| [03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) | Relocation Store provider SPI와 공식 Redis 구현 | 계약 + 구현 스펙 |
+| [01. Location runtime](01-location-runtime.ko.md) | Location Store 사용 순서, generation 체계, 언어 간 record 상호운용 | 계약 |
+| [02. Location Store](02-location-store.ko.md) | Location Store provider SPI와 generation counter | 계약 |
 | [04. Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md) | Actor·Spot 하나를 옮기는 단일 handoff 프로토콜 — owner 전환, message 처리 순서와 실패 규칙 | 계약 + 구현 스펙 |
 | [05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md) | Host `Relocate`·`Shutdown`이 여러 unit에 04의 흐름을 적용하는 host 단위 조율 | 계약 |
 | [06. 장애 대응과 failover 범위](06-failure-failover-policy.ko.md) | 장애 시 Framework가 같은 작업을 자동으로 계속하는 범위 | 계약 |
 | [07. Location Store (etcd)](07-location-store-etcd.ko.md) | 합의로 복제해 장애 전환 뒤에도 되돌아가지 않는 공식 etcd provider — 운영 구성, 저장 형식, Store 시각 | 계약 + 구현 스펙 |
-| [08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md) | 동기 복제하는 PostgreSQL에 두 Store를 두는 공식 provider — 운영 구성, table 형식, lock 순서, Store 시각 | 계약 + 구현 스펙 |
 | [09. JSON 저장 형식](09-json-storage-formats.ko.md) | protobuf로 옮기지 않은 저장 형식 — authority key 형식, 저장 JSON 형식의 소유 절 색인, 형식을 바꾸지 않은 bytes 값 | 계약 |
 
 ## 5. 질문으로 찾기
@@ -78,8 +76,8 @@ sequenceDiagram
 |---|---|
 | Framework는 object의 현재 위치를 어떻게 찾는가 | [01. Location runtime](01-location-runtime.ko.md)의 개요 |
 | Location Store는 무엇을 책임지는가 | [01. Location runtime](01-location-runtime.ko.md)의 역할과 책임 절 |
-| Location Store·Relocation Store를 직접 구현하려면 무엇을 보장해야 하는가 | [02. Location Store (Redis)](02-location-store-redis.ko.md) · [03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) |
-| 장애 전환 뒤에도 Location Store가 되돌아가지 않게 운영하려면 무엇을 써야 하는가 | [07. Location Store (etcd)](07-location-store-etcd.ko.md), [08. PostgreSQL](08-location-store-postgresql.ko.md) |
+| Location Store를 직접 구현하려면 무엇을 보장해야 하는가 | [02. Location Store](02-location-store.ko.md) |
+| 장애 전환 뒤에도 Location Store가 되돌아가지 않게 운영하려면 무엇을 써야 하는가 | [07. Location Store (etcd)](07-location-store-etcd.ko.md) |
 | protobuf로 옮기지 않은 저장 형식은 무엇이고 어느 문서가 소유하는가 | [09. JSON 저장 형식](09-json-storage-formats.ko.md) |
 | 같은 ID로 다시 만든 object와 owner가 바뀐 object는 어떻게 구분하는가 | [01. Location runtime](01-location-runtime.ko.md)의 재생성·owner 변경 구분 절 |
 | Actor·Spot을 다른 node로 옮기는 정상 순서는 무엇인가 | [04. Actor와 Spot relocation 전체 흐름 「4. 정상 처리 순서」](04-relocation-flow.ko.md#4-정상-처리-순서) |
@@ -95,15 +93,14 @@ sequenceDiagram
 **처음 읽는 개발자**
 
 1. 이 문서 §1~§3으로 전체 그림을 잡는다.
-2. [01. Location runtime](01-location-runtime.ko.md)의 개요와 역할 절로 두 Store의 책임을
+2. [01. Location runtime](01-location-runtime.ko.md)의 개요와 역할 절로 Location Store의 책임을
    읽는다.
 3. [04. Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md)의 §1~§4로 handoff의
    정상 순서를 읽는다.
 
 **새 언어로 porting하는 개발자** — [04. Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md)의
 정상 처리 순서와 검증 요구 절이 모든 runtime이 같은 구조로 따라야 하는 규칙을 담는다.
-[02](02-location-store-redis.ko.md)·[03](03-relocation-store-redis.ko.md)의 provider SPI와
-공식 Redis key 형식은 다른 저장소로 provider를 새로 구현할 때 반드시 읽는다.
+[02](02-location-store.ko.md)의 provider SPI와 [07](07-location-store-etcd.ko.md)의 저장 형식은 다른 저장소로 provider를 새로 구현할 때 반드시 읽는다.
 
 **운영자·SRE** — [05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)으로 `Relocate`·`Shutdown`
 호출 순서와 완료 결과를, [06. 장애 대응과 failover 범위](06-failure-failover-policy.ko.md)로 장애

@@ -6,5 +6,8 @@ module zlink.framework.json.internal {
 
     exports systems.zlink.framework.runtime.internal.json to
             systems.zlink.framework,
+            zlink.framework.codec.msgpack,
+            zlink.framework.codec.protobuf,
+            zlink.http.client,
             zlink.stream.connector;
 }

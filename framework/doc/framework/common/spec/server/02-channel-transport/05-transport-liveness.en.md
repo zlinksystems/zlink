@@ -115,13 +115,25 @@ separate completion control.
 2. Sends that ID in a `livenessProbe`.
 3. If the next cycle arrives while waiting for a response, resends the same ID instead of
    building a new one.
-4. The peer returns the received ID as-is in a `livenessAck`.
+4. The peer returns the received ID as-is in a `livenessAck`. If the peer uses a Location Store, the
+   ACK also carries the greatest Store time among the responses the peer received directly from the
+   Store, and that Store ID. If the peer has received no response, it leaves both values empty.
 5. The first ACK matching the ID the current connection is waiting for removes that ID.
 
 In this section, the current admitted connection means the Application/Completion pair
 admitted on Core's current selected route. Each such unit keeps one awaited probe ID and one peer deadline,
 with at most one ID still awaiting a response. Probes are still sent every 5 seconds while
 application traffic flows.
+
+**A host whose process paused and resumed replaces the awaited ID with a new ID.** When rule 4 of
+[Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)
+requires confirmation, the host discards the awaited ID, if there is one, and immediately sends a
+probe with a new ID. This is because the ACK of a probe sent before the pause doesn't tell the host
+about the state after it resumed. The probes of the following cycles continue with this new ID.
+
+**The Store time in an ACK isn't used to judge the connection.** The value in an ACK for an ID that
+isn't awaited is also passed to the Location runtime, and Location runtime §5.1 defines how that value
+is used. The framework doesn't make a new Store read to fill in the Store time.
 
 **Every record received on the current admitted connection resets the deadline to 15
 seconds.** A record is a probe or ACK, a request, reply, or error reply, or a regular
@@ -135,13 +147,17 @@ doesn't reset it.
 the host itself stops reading, and probes and ACKs pile up on the same connection too. That silence says
 nothing about the peer.
 
-- Each target stops separately. A RouteMesh peer stops only when no lane of its pair can be read, and a Classic
-  fanout publisher only when its SUB socket can't be read. When a permit is granted at once, nothing stopped.
-- The stop ends **when the host first gets to read that target** after it resumes: a readable lane of that pair for
+- Each target stops separately. A RouteMesh peer stops only when the Application lane of its pair can't be read, and a
+  Classic fanout publisher only when its SUB socket can't be read. The Completion lane is always read without a permit,
+  so it doesn't decide the stop. When a permit is granted at once, nothing stopped.
+- If the deadline has already passed when the stop would begin, it doesn't stop and is handled as expired.
+- The stop ends **when the host first gets to read that target** after it resumes: the Application lane of that pair for
   RouteMesh, and the SUB socket of that publisher for fanout. Reading another target, or reaching the cap of a
   receive rotation, is not that target's turn. If the host receives a record on that turn, it resets the deadline to
-  15 seconds. If there is nothing, it continues with the time that was left before the stop. Repeated stops add no
-  time, so a peer that doesn't respond is closed in the end.
+  15 seconds. If there is nothing, it continues with the time that was left. Repeated stops add no time, so a peer
+  that doesn't respond is closed in the end.
+- A record received on the Completion lane while stopped sets the time left back to 15 seconds. The stop goes on, and
+  those 15 seconds are measured from the end of the stop.
 - It keeps sending its own probes every 5 seconds while stopped. The peer measures its own deadline by applying
   the same rule to its own receiving.
 - A disconnect event and a change of the selected route are handled at once even while stopped.
@@ -199,8 +215,14 @@ connecting, disconnecting, and reconnecting entirely to Core.**
 |---|---|---|
 | The Server process ended or the connection was reset | Core knows of the disconnect at once. | The Server leaves the selection candidates, and only requests waiting on that connection end with `Unavailable`. Core reconnects. |
 | The disconnect isn't delivered, as with a power loss or a network cut | TCP keepalive and the TCP retransmission limit | The operating system drops the connection in about 15 seconds, and the rest is as above. |
-| The Server paused receiving or its queue is full | Core's receive-flow state and HWM | The connection is kept, and another Server with room receives the message. |
-| The process is hung but its operating system still answers | Not checked separately. | A request already sent ends by its own timeout. Once the queue is full, Core skips the Server. In automatic discovery, the connection is closed when the owner lease expires and the descriptor disappears. |
+| The Server paused receiving or its queue is full | Core's receive-flow state and HWM | The connection is kept, and another Server with room receives the message. The exception below the table applies. |
+| The process is hung but its operating system still answers | Not checked separately. The exception below the table applies. | A request already sent ends by its own timeout. Once the queue is full, Core skips the Server. In automatic discovery, the connection is closed when the owner lease expires and the descriptor disappears. |
+
+**Linux can drop the connection of a peer that is alive but does not read.** When the peer cannot take in what was sent for 15
+seconds, Linux drops the connection even though the peer's operating system answers. This happens when the process is hung, does
+not read, or reads very slowly. Windows does not drop it in that case. It is the same whichever of the Client and the Server does
+not read, and what follows is as in the first row of the table. When replies still wait on a connection that
+was not dropped before, the [60-second rule](03-client-server-channel.en.md#reply-wait-stall) applies on both operating systems.
 
 The framework sets the following [Core options](../../../../../../../core/doc/spec/core/socket/README.en.md) on both the
 Client and the Server socket of ClientServer. The values match the 5 and 15 seconds of §2, and the application can't
@@ -212,7 +234,7 @@ change them.
 | `ZLINK_OPT_TCP_KEEPALIVE_IDLE` | `5` | Starts checking after 5 seconds with no traffic. |
 | `ZLINK_OPT_TCP_KEEPALIVE_INTVL` | `5` | Checks again every 5 seconds. |
 | `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | Drops the connection after two checks with no answer. |
-| `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. |
+| `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. On Linux, also when the peer has no room to receive for 15 seconds. |
 
 An option the operating system doesn't support follows that system's default behavior. Windows doesn't allow the number of
 checks to be changed (10), so it takes about a minute to notice the loss of a connection with no traffic. When data has been
@@ -492,6 +514,12 @@ contract test.
   the awaited ID unchanged. A record from another peer or pair, or from a previous lifetime,
   doesn't refresh the target deadline.
 - Probe and ACK aren't delivered to an application handler.
+- An ACK carries the greatest Store time that the sending host received directly from the Store, and
+  the Store ID. It doesn't carry a time heard from another host. An ACK from a host that has never
+  received a Store response, or that doesn't use a Location Store, has neither value.
+- A host that was paused until more than `renew interval + renew timeout` (8 seconds by default) passed
+  since the start of its last renewal attempt sends a probe with a new ID instead of the awaited ID
+  when it resumes.
 - In RouteMesh, even while one node's Application connection is `PAUSED`, both nodes keep
   the connection as long as that node receives replies on the pair's Completion connection,
   the peer receives that node's requests, and each receive interval stays under 15 seconds.

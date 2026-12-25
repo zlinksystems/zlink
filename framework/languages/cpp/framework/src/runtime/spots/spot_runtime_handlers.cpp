@@ -4,6 +4,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/execution/actor_execution_context.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/runtime_metrics.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>

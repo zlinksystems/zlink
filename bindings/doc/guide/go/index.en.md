@@ -20,19 +20,12 @@ this guide focuses on the Go API surface.
 
 ## Installation
 
-> **Not published yet.** This binding is not on the Go module proxy yet; it ships after performance work.
-> The commands below show how it will install. Do not run `go get zlink.systems/zlink` now: the module path does not resolve yet.
+> **Not published yet.** This binding is not on the Go module proxy and the module path does not resolve, so `go get zlink.systems/zlink` fails.
 
-Ships as the **`zlink.systems/zlink`** module. The native core is bundled
-per platform.
-
-```bash
-go get zlink.systems/zlink
-```
+The module path is **`zlink.systems/zlink`**.
 
 - **Go 1.25** or later.
-- No separate native install needed — per-RID `.so`/`.dll` files load
-  automatically.
+- The native core in the module is for Linux x64.
 
 ```go
 import zlink "zlink.systems/zlink"
@@ -185,9 +178,11 @@ or dropped. If you need a memory bound, pace submissions by waiting for the prev
 submission's admission (`Admitted(ctx)`). Contract: [Submit result
 projection](../../spec/README.en.md#submit-result-projection).
 
-Canceling the `context.Context` can stop a pre-submit call or the Go waiter. If
-Core already accepted the payload, admission or request processing may continue
-and the socket owner still drains the late completion. STREAM must call
+`Submit(ctx)` submits nothing when `ctx` was canceled before the call. Canceling
+the `ctx` of `Admitted(ctx)` or `Reply(ctx)` ends only that wait; the binding keeps
+retrying a message that waits for room. Call the same method again on the same
+submission with a new `ctx` to get the result. A waiting message cannot be
+withdrawn, so submitting it again as a new operation can deliver it twice. STREAM must call
 `SetReceiveMode(StreamReceiveRaw)` or `SetReceiveMode(StreamReceivePacket)`
 before bind/connect, then use `Recv` or `RecvPacket` respectively.
 
@@ -331,8 +326,7 @@ if !ok { /* no message */ }
 
 ## Native Library / Deployment
 
-The Go binding embeds a per-platform `.so` (Linux) or `.dylib` (macOS). No
-separate install — just `go get`.
+The Go binding includes `libzlink.so` for Linux x64 in the module.
 
 Checking the native version in use:
 

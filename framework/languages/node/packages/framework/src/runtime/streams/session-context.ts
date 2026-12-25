@@ -72,22 +72,15 @@ interface ZLinkSessionContextRuntime {
   createTextMessage(payload: string): Message;
   createBinaryMessage(payload: Uint8Array): Message;
   createJsonSendFrame: ZLinkStreamFrameMessageFactory['createJsonSendFrame'];
-  createJsonFrameMessage(
-    kind: ZLinkStreamMessageKind,
-    packetName: string,
-    metadata: ReadonlyMap<string, string>,
-    compressed: boolean,
-    requestSeq: bigint | undefined,
-    payload: unknown,
-    correlationId?: string
-  ): Message;
+  createJsonFrameMessage: ZLinkStreamFrameMessageFactory['createJsonFrameMessage'];
   submitReply(
     context: DefaultZLinkSessionContext,
     requestHeader: ZLinkStreamFrameHeader,
     kind: ZLinkStreamReplyMessageKind,
     metadata: ReadonlyMap<string, string>,
     compressed: boolean,
-    payload: unknown
+    payload: unknown,
+    onEncoded?: () => void
   ): Promise<ZLinkSubmitResult>;
   decompressPayload(payload: Message, maxMessageSize: number): Message;
   bind(
@@ -297,7 +290,7 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   }
 
   createJsonSendFrame(packetName: string, metadata: ReadonlyMap<string, string>, payload: unknown) {
-    return this.runtime.createJsonSendFrame(packetName, metadata, payload);
+    return this.runtime.createJsonSendFrame(packetName, metadata, payload, this.sessionId);
   }
 
   createJsonFrameMessage(
@@ -316,7 +309,9 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
       compressed,
       requestSeq,
       payload,
-      correlationId
+      correlationId,
+      undefined,
+      this.sessionId
     );
   }
 
@@ -325,7 +320,8 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     kind: ZLinkStreamReplyMessageKind,
     metadata: ReadonlyMap<string, string>,
     compressed: boolean,
-    payload: unknown
+    payload: unknown,
+    onEncoded?: () => void
   ): Promise<ZLinkSubmitResult> {
     const reply = this.runtime.submitReply(
       this,
@@ -333,7 +329,8 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
       kind,
       metadata,
       compressed,
-      payload
+      payload,
+      onEncoded
     );
     const complete =
       this.currentDispatchHeader === requestHeader ? this.completeDispatchAdmission : undefined;

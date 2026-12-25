@@ -1156,6 +1156,23 @@ void zlink::socket_base_t::recv_record_tail (
     xend_record ();
 }
 
+void zlink::socket_base_t::reject_record_tail (
+  size_t part_count_, socket_receive_record_scope_t &record_scope_)
+{
+    zlink_assert (record_scope_.owns (&receive_runtime ()));
+    pipe_t *const source = xopen_record_source ();
+    zlink_assert (source);
+    // Reading the last part can complete a pipe whose peer already ended, so
+    // keep it alive until its termination was requested.
+    const bool retained = source->retain_lifetime_ref ();
+    source->read_record_tail (NULL, part_count_);
+    xend_record ();
+    if (retained) {
+        source->terminate (false);
+        source->release_lifetime_ref ();
+    }
+}
+
 void zlink::socket_base_t::extract_flags (const msg_t *msg_)
 {
     if (unlikely (msg_->flags () & msg_t::routing_id))

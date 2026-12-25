@@ -29,7 +29,6 @@ public interface IZLinkFrameworkOptions
  void DisableImplicitHandlerAutoRegistration();
  IZLinkMetadataPolicyBuilder ConfigureMetadata();
  void AddLocationStore(IZLinkLocationStore store);
- void AddRelocationStore(IZLinkRelocationStore store);
  ZLinkLocationOptions ConfigureLocations();
  IZLinkNetworkOptions ConfigureNetwork();
  IZLinkDispatchOptions ConfigureDispatch();
@@ -639,6 +638,9 @@ public interface IZLinkMeshNodeSocketConfig
 
 `IPv6`, `TcpNoDelay`, and `Immediate` are applied to the socket only when a value is set. A `null` value isn't applied, so the Core default stays in effect.
 
+`IZLinkStreamSocketConfig.Linger` is [the time to wait for messages sent before the close](../../../04-session/01-stream-session.en.md#close-linger)
+when a connection closes. `null` means 1 second, not infinite. It doesn't apply to a forced stop.
+
 [Submit and completion §6](../../../01-execution/01-submit-and-completion.en.md)
 defines Logical Multicast completion.
 
@@ -681,11 +683,10 @@ is owned by the root's `ConfigureMetadata()`.
 
 A host using automatic discovery, distributed Spot/Actor address, or
 Actor relocation must explicitly register a location store. The official
-Redis location store package is the production default implementation.
+etcd location store package is the production default implementation.
 Without registration, host startup fails. A process-local in-memory
 implementation can only be registered in a single-process contract test.
-The store capability and the Redis constructor/options are owned
-by
-[.NET Location And Maintenance](08-location-maintenance.en.md).
+The store capability is owned by [Location Store provider](08-authority-relocation.en.md), and the etcd
+constructor and options by [Official etcd Location Store](08-location-provider-etcd.en.md).
 
 Defaults and validation for authentication admission are defined by [authentication admission](../../../04-session/03-authentication-admission.en.md).

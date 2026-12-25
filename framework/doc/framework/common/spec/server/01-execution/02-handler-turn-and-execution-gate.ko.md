@@ -307,11 +307,13 @@ local·remote bounded resource의 오류 선택은 [Framework 오류 모델 §5]
 | 호출 | 판정 |
 |---|---|
 | handler가 자기 Actor에 public request를 보내고 결과를 기다린다 | 금지. `Yield` 뒤에도 Actor queue claim을 유지하므로 제출 전에 `InvalidOperation` |
-| handler가 현재 turn을 유지하는 terminal로 자기 Spot이나 같은 gate가 필요한 대상을 기다린다 | 금지. 제출 전에 `InvalidOperation` |
+| handler가 현재 turn을 유지하는 terminal로 자기 Spot이나 같은 gate가 필요한 대상을 기다린다 | 금지. 제출 전에 `InvalidOperation`. 자기 Spot의 close에는 아래의 close 규칙을 적용한다 |
+| handler가 현재 turn을 유지하는 terminal로 다른 gate를 쓰는 대상을 기다리고, 그 대상이 다시 이 Spot gate가 필요한 결과를 기다린다(예: Entry Spot handler가 Actor를 기다리고, 그 Actor가 같은 Entry Spot에 Actor를 만들며 기다린다) | 거부하지 않는다. 어느 호출도 자기가 쥔 gate를 직접 기다리지 않으므로 제출 전에 알 수 없다. 둘 가운데 이른 기한이 `DeadlineExceeded`로 끝낸다 |
 | 허용된 `SpotWide`·Instance 문맥에서 request 또는 Actor·Spot create/get-or-create를 `Yield`로 기다린다 | 허용. Shared gate를 반납하고 완료 뒤 queue 뒤의 새 turn에서 재개한다 |
 | runtime이 handler를 실행하려고 내부적으로 실행 문맥을 합성한다 | 허용. 새 작업의 제출이 아니다 |
 | handler가 결과를 기다리지 않고 자기 대상에 작업을 제출한다 | 허용. 대기열 뒤에 추가한다 |
 | Spot의 lifecycle callback(Join·Leave 등, [§7](#7-lane-분리와-우선순위-구현)) 안에서 그 Spot 자신의 close를 호출한다 | 금지. 결과를 기다리는지와 관계없이 호출 시점에 `InvalidOperation`. Close는 호출과 동시에 terminal을 돌려주어 대기 여부로 나눌 수 없고, 그 Close는 현재 callback이 끝나야 진행한다 |
+| Spot의 handler나 timer callback 안에서 그 Spot 자신의 close를 호출한다 | 요청은 허용. 그 완료를 기다리는 것은 금지하지만, 부른 때에는 기다릴지 알 수 없어 runtime이 거부하지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#self-close-wait)) |
 | [Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)의 두 turn에서 destroy한 Actor의 ActorId로, 같은 turn에서 `GetOrCreate`를 호출한다(runtime이 현재 turn을 알 수 없는 자리는 제외) | 금지. 그 destroy가 끝나는 데 현재 turn의 종료가 필요할 수 있으므로 제출 전에 `InvalidOperation`([Actor 모델 §6.5](../03-spot-actor/04-actor-model.ko.md#65-create와-getorcreate의-차이)) |
 
 "제출 전"이 중요하다. 요청이 나간 뒤에 실패하면 원격에 부작용만 남기고 caller는 실패를
@@ -541,7 +543,7 @@ Instance cold activation의 순서는 다음과 같다.
 1. Application message를 받을 수 있는 상태인
    [`Ready`](../00-foundation/02-glossary.ko.md#ready)를 commit한다. 최초 message는 local queue 선두에 둔다.
 2. 현재 Actor나 Spot을 실제로 실행하는 MeshNode인
-   [Owner](../00-foundation/02-glossary.ko.md#owner)의 lease에서 계산한 admission deadline을 적용한다.
+   [Owner](../00-foundation/02-glossary.ko.md#owner)의 [실행권](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)을 적용한다.
 3. Framework activation barrier를 연다.
 
 ## 15. 오류 처리
@@ -579,7 +581,7 @@ callback, handler 실행 순서를 관찰할 수 있는 side effect, application
 - `SpotWide` member Actor가 `Yield`한 뒤에도 같은 Actor의 다음 record는 먼저 실행되지
   않고, 다른 Actor·Spot handler·timer는 실행된다.
 - 같은 실행 권한 안에서 자기 자신을 기다리는 호출(자기 Actor에 request를 보내고 대기,
-  같은 gate를 기다리는 현재-turn terminal)은 제출 전 `InvalidOperation`으로 끝난다.
+  같은 gate를 기다리는 현재-turn terminal)은 제출 전 `InvalidOperation`으로 끝난다. 자기 Spot의 close는 이 항목에 들지 않는다.
 - 허용된 문맥에서 `Yield`로 기다린 호출은 완료 뒤 원래 queue 뒤의 새 turn에서 재개한다.
 
 **Actor Join과 `Defer()`**

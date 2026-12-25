@@ -173,26 +173,21 @@ smaller than the previous value.
 
 ## 5. Bind and Relay
 
-**Lease replacement and fence copies within the same lifecycle.** During retained execution
-under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)
-in a Store communication outage, keep both existing binding-fence copies and exact-match checks.
-Recovery with a still-valid token keeps the same fence, and a closed gate reopens after Location
-runtime §5.1's validation and renewal. Even after normal expiry, a new claim, and successful per-object
-token-replacement CAS, do not recreate bindings. When reopening its existing gate, the Actor
-owner updates its binding route's Actor lease token to the new token.
+**Store outage and fence copies.** While the Store can't be reached, keep using both existing
+binding-fence copies and the exact-match checks. [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)
+decides whether execution continues. If renewal of the same token succeeds, the fence stays the same.
+If the Actor owner loses its lease, its Actors are discarded, so do not replace the Actor-side fence
+with a new token. When the Session owner confirms a different owner, incarnation, or lifecycle, or a
+Location runtime §6.1 release commit, it invalidates the route under Routing §3.2.
 
-When the existing Location `PollingInterval` descriptor check observes a bound Actor owner's
-lease token differing from the copy, the Session owner exact-reads that Actor authority and
-owner lease. The existing binding manager updates only the copy's lease token at the execution
-gate when owner RID, `descriptorLifecycleGeneration`, `ObjectGeneration`, and
-`AuthorityOwnerGeneration` are unchanged and the currently valid lease token matches both
-authority and descriptor. If the descriptor changed before authority replacement CAS is
-confirmed, keep the copy unchanged and perform the same check on the next existing poll.
-Manual topology uses the same Location polling path; do not read the Store per message or add
-a timer or wire. A confirmed different owner, incarnation, lifecycle, or §6.1 release commit
-invalidates the route under Routing §3.2. When the Session owner's own token changes, the Actor
-owner refreshes its Session-fence copy through the same descriptor-check and owner-lease
-exact-read path, validating the Session owner's same RID and lifecycle.
+**When the Session owner's lease changes, refresh the fence.** A Session is not an object recorded in
+the Location Store, so the client connection and binding remain even when the Session owner loses its
+lease and claims again with the same `OwnerId`. In this case, refresh the Session fence that the Actor
+owner keeps. When the existing Location `PollingInterval` descriptor check shows the Actor owner that
+the Session owner's lease token differs from the copy, the Actor owner exact-reads that owner lease.
+If the RID and lifecycle are the same, the existing binding manager updates only the copy's lease token
+at the execution gate. Manual topology uses the same polling path; do not read the Store per message or
+add a timer or wire.
 
 After observing a changed token and before Store validation, submit no new controls with the
 old fence. Submit and accept relay and commands 42/51/54 after refresh. The Session fence in
@@ -433,10 +428,9 @@ valid, it either delivers exactly once via the active Message Follow route,
 or ends with `Unavailable`. The resubmission boundary for the same message is defined by
 [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 
-The stored route's ordinary lifetime is within the current owner lease and local admission
-deadline. Outage retention of an already established bound route follows
+The stored route's lifetime follows
 [Routing §3.2](../03-spot-actor/08-routing.en.md#32-sending-a-message-using-the-stored-route).
-This does not extend Store leases or ordinary cache lifetime, or guess a new route.
+Do not guess a new route.
 
 If the specified Actor doesn't exist on the target and there's an active
 committed Message Follow route, the original bind control request and reply

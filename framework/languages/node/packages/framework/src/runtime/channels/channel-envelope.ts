@@ -35,10 +35,12 @@ import {
   CHANNEL_JSON_PARSE_OPTIONS,
   unsupportedChannelContentType,
   encodedPayloadFromOwned,
-  selectSerializerWithContentType
+  selectSerializerWithContentType,
+  validateJsonDecodeType
 } from '../messaging/payload-codec';
 import { isCanonicalCodecContentType } from '../../contracts/Configuration/CodecContentType';
 import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
+import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { encodeChannelMultipartApplicationPayload } from '../foundation/service-wire-m6a-codec';
 import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
@@ -283,8 +285,7 @@ export function encodeChannelPublishEnvelopeParts(
   packetName: string | undefined,
   payload: unknown,
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  createFlow = true,
-  metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
+  createFlow = true
 ): readonly MessageLike[] {
   const messageName = resolveFrameworkPacketName(payload, packetName, 'Channel');
   return encodePayload(
@@ -298,7 +299,7 @@ export function encodeChannelPublishEnvelopeParts(
     undefined,
     topic,
     createFlow,
-    metadata
+    EMPTY_OUTBOUND_METADATA
   );
 }
 
@@ -334,6 +335,9 @@ export function encodeChannelReplyParts(
  */
 export const ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY = 'zlink.origin';
 export const ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE = 'framework';
+export const FRAMEWORK_ERROR_REPLY_METADATA: Readonly<Record<string, string>> = Object.freeze({
+  [ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY]: ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE
+});
 
 /**
  * Cross-language errorCode wire names, indexed by ZLinkFrameworkErrorKind.
@@ -550,6 +554,7 @@ export function decodeChannelPayload(
       return payload;
     }
     if (contentType === JSON_CONTENT_TYPE) {
+      validateJsonDecodeType(messageType);
       return materializeZLinkMessageValue(
         parseWireJson(payload.toString(), schemaForInboundChannelEnvelope(header, contract)),
         messageType
@@ -630,27 +635,31 @@ function encodePayload(
   let declaredType;
   let contentType: string;
   let message: MessageLike;
-  if (isZLinkMessage(value) && value.isEncoded()) {
-    const payload = value.toEncodedPayload();
-    contentType = BINARY_CONTENT_TYPE;
-    message = borrowEncodedPayload(payload) ?? payload.data();
-  } else {
-    if (isZLinkMessage(value)) {
-      declaredType = readZLinkMessageDeclaredType(value);
-      value = value.decode();
-    }
-    const selected = selectSerializerWithContentType(value, codecs, declaredType);
-    if (
-      selected !== undefined &&
-      !(Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value))
-    ) {
-      const payload = selected.serializer.serialize(value);
-      contentType = selected.contentType;
+  try {
+    if (isZLinkMessage(value) && value.isEncoded()) {
+      const payload = value.toEncodedPayload();
+      contentType = BINARY_CONTENT_TYPE;
       message = borrowEncodedPayload(payload) ?? payload.data();
     } else {
-      contentType = contentTypeOf(value);
-      message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+      if (isZLinkMessage(value)) {
+        declaredType = readZLinkMessageDeclaredType(value);
+        value = value.decode();
+      }
+      const selected = selectSerializerWithContentType(value, codecs, declaredType);
+      if (
+        selected !== undefined &&
+        !(Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value))
+      ) {
+        const payload = selected.serializer.serialize(value);
+        contentType = selected.contentType;
+        message = borrowEncodedPayload(payload) ?? payload.data();
+      } else {
+        contentType = contentTypeOf(value);
+        message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+      }
     }
+  } catch (error) {
+    throw markPayloadEncodeFailure(error);
   }
   const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
   return writeChannelOutput(

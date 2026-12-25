@@ -341,7 +341,6 @@ public final class ZLinkFrameworkRegistration {
                         .collect(Collectors.toSet());
         int actorCapableNodes = 0;
         boolean objectRoleConfigured = false;
-        boolean relocationStoreRequired = false;
         for (MeshNodeRegistration meshNode : meshNodes) {
             meshNode.validate();
             for (String channelName : meshNode.channelNames()) {
@@ -361,7 +360,6 @@ public final class ZLinkFrameworkRegistration {
                         "Object Client cannot register application Node direct handlers: "
                                 + meshNode.meshName());
             }
-            relocationStoreRequired |= meshNode.requiresRelocationStore();
             if (!meshNode.actorFactories().isEmpty()) {
                 actorCapableNodes++;
             }
@@ -380,10 +378,6 @@ public final class ZLinkFrameworkRegistration {
         if (objectRoleConfigured && !locations.enabled()) {
             throw new ZLinkConfigurationException(
                     "Mesh object Client or Server role requires a Location Store");
-        }
-        if (relocationStoreRequired && relocationStore == null) {
-            throw new ZLinkConfigurationException(
-                    "Relocatable factories or Instance Spot factories require a Relocation Store");
         }
         StreamNodeRegistration.validateAuthenticationAdmission(streamNodes, meshNodes);
         Set<String> streamSessionTypeNames = new LinkedHashSet<>();

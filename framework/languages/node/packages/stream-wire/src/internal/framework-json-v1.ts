@@ -1,4 +1,10 @@
 import type { ZLinkJsonSchema } from './json-contract';
+import {
+  protobufMessageTypes,
+  rejectProtobufAt,
+  rejectProtobufEncode,
+  type ProtobufMessageTypes
+} from './protobuf-message-type';
 
 export const FRAMEWORK_JSON_V1_PROFILE = 'framework-json-v1';
 
@@ -10,6 +16,11 @@ type JsonReplacer = (this: unknown, key: string, value: unknown) => unknown;
 export interface FrameworkJsonParseOptions {
   readonly rejectPropertyName?: (name: string) => boolean;
   readonly onDuplicateProperty?: (name: string, path: readonly string[]) => void;
+}
+
+interface JsonValuePolicy {
+  readonly encodeBytes: (bytes: Uint8Array) => string;
+  readonly protobufTypes: ProtobufMessageTypes;
 }
 
 interface JsonPrimitiveBrands {
@@ -26,8 +37,11 @@ export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeB
 /** @internal Configures platform-specific primitives while keeping JSON policy shared. */
 export function createFrameworkJsonV1Stringifier(
   encodeBytes: (bytes: Uint8Array) => string,
-  primitiveBrands?: JsonPrimitiveBrands
+  primitiveBrands?: JsonPrimitiveBrands,
+  protobufTypes: ProtobufMessageTypes = protobufMessageTypes
 ) {
+  const policy: JsonValuePolicy = { encodeBytes, protobufTypes };
+
   // The shared codec also runs in browser bundles, so the platform setup point
   // supplies Node's wrapper brand checks only to the Node framework stringifier.
   // JSON.stringify has already called toJSON. Read the raw source from the
@@ -37,7 +51,7 @@ export function createFrameworkJsonV1Stringifier(
     key: string,
     item: unknown
   ): unknown {
-    return frameworkJsonV1Value(this[key], item, encodeBytes);
+    return frameworkJsonV1Value(this[key], item, policy);
   }
 
   return function stringifyFrameworkJsonV1(
@@ -50,32 +64,32 @@ export function createFrameworkJsonV1Stringifier(
     }
     if (schema !== undefined) {
       return primitiveBrands === undefined
-        ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer)
-        : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
+        ? stringifyAndValidate(value, schema, policy, replacer, frameworkJsonV1Replacer)
+        : stringifyWithSchema(value, schema, policy, replacer, primitiveBrands);
     }
-    return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
+    return stringifyProjectedJson(value, policy, replacer, frameworkJsonV1Replacer);
   };
 }
 
 function stringifyProjectedJson(
   value: unknown,
-  encodeBytes: (bytes: Uint8Array) => string,
+  policy: JsonValuePolicy,
   replacer: JsonReplacer | undefined,
   defaultReplacer: (key: string, value: unknown) => unknown
 ): string {
   return replacer === undefined
     ? JSON.stringify(value, defaultReplacer)
-    : stringifyWithReplacer(value, replacer, encodeBytes);
+    : stringifyWithReplacer(value, replacer, policy);
 }
 
 function stringifyAndValidate(
   value: unknown,
   schema: ZLinkJsonSchema,
-  encodeBytes: (bytes: Uint8Array) => string,
+  policy: JsonValuePolicy,
   replacer: JsonReplacer | undefined,
   defaultReplacer: (key: string, value: unknown) => unknown
 ): string {
-  const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
+  const encoded = stringifyProjectedJson(value, policy, replacer, defaultReplacer);
   visitJsonWireValue(JSON.parse(encoded), schema, '$');
   return encoded;
 }
@@ -84,12 +98,28 @@ function stringifyAndValidate(
 function stringifyWithReplacer(
   value: unknown,
   replacer: JsonReplacer,
-  encodeBytes: (bytes: Uint8Array) => string
+  policy: JsonValuePolicy
 ): string {
   return JSON.stringify(value, function (key, item) {
-    const transformed = replacer.call(this, key, item);
-    return frameworkJsonV1Value(transformed, transformed, encodeBytes);
+    const transformed = applyReplacer(this, key, item, replacer, policy);
+    return frameworkJsonV1Value(transformed, transformed, policy);
   });
+}
+
+// JSON.stringify calls toJSON before the replacer. When the replacer returns that
+// result unchanged, only the holder still has the Protobuf message it came from.
+function applyReplacer(
+  holder: Record<string, unknown>,
+  key: string,
+  item: unknown,
+  replacer: JsonReplacer,
+  policy: JsonValuePolicy
+): unknown {
+  const transformed = replacer.call(holder, key, item);
+  if (transformed === item && typeof item === 'object' && item !== null) {
+    rejectProtobufEncode(policy.protobufTypes.ofValue(holder[key]));
+  }
+  return transformed;
 }
 
 type JsonWireSchema = Exclude<ZLinkJsonSchema, { type: 'nullable' }>;
@@ -108,7 +138,7 @@ interface JsonEncodeFrame {
 function stringifyWithSchema(
   value: unknown,
   schema: ZLinkJsonSchema,
-  encodeBytes: (bytes: Uint8Array) => string,
+  policy: JsonValuePolicy,
   replacer: JsonReplacer | undefined,
   primitiveBrands: JsonPrimitiveBrands
 ): string {
@@ -133,10 +163,11 @@ function stringifyWithSchema(
   }
 
   const encoded = JSON.stringify(value, function (key, item: unknown) {
-    const transformed = replacer === undefined ? item : replacer.call(this, key, item);
+    const transformed =
+      replacer === undefined ? item : applyReplacer(this, key, item, replacer, policy);
     const source = replacer === undefined ? this[key] : transformed;
     const projected = unboxJsonPrimitive(
-      frameworkJsonV1Value(source, transformed, encodeBytes),
+      frameworkJsonV1Value(source, transformed, policy),
       primitiveBrands
     );
     while (frame !== undefined && frame.holder !== this) frame = finishFrame(frame);
@@ -259,11 +290,7 @@ function readRawJsonScalar(text: string): unknown {
   }
 }
 
-function frameworkJsonV1Value(
-  source: unknown,
-  item: unknown,
-  encodeBytes: (bytes: Uint8Array) => string
-): unknown {
+function frameworkJsonV1Value(source: unknown, item: unknown, policy: JsonValuePolicy): unknown {
   if (typeof source === 'number' && !Number.isFinite(source)) {
     throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
   }
@@ -274,17 +301,16 @@ function frameworkJsonV1Value(
     return source.toString(10);
   }
   if (source instanceof Uint8Array) {
-    return encodeBytes(source);
+    return policy.encodeBytes(source);
   }
   if (source instanceof Date) {
     throw new TypeError('framework-json-v1 does not implicitly encode Date values.');
   }
-  if (
-    typeof source === 'object' &&
-    source !== null &&
-    typeof (source as { readonly toJSON?: unknown }).toJSON === 'function'
-  ) {
-    throw new TypeError('framework-json-v1 does not implicitly invoke custom toJSON methods.');
+  if (typeof source === 'object' && source !== null) {
+    rejectProtobufAt(source, FRAMEWORK_JSON_V1_PROFILE, policy.protobufTypes);
+    if (typeof (source as { readonly toJSON?: unknown }).toJSON === 'function') {
+      throw new TypeError('framework-json-v1 does not implicitly invoke custom toJSON methods.');
+    }
   }
   return item;
 }

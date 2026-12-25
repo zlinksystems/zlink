@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -64,6 +65,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
+import systems.zlink.framework.runtime.internal.messaging.ZLinkLocalActorJoiner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
@@ -78,6 +80,7 @@ import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolv
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
@@ -94,6 +97,8 @@ import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -110,6 +115,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -275,8 +281,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private Supplier<Object> actorCreateContextSupplier = () -> null;
     private Function<ZLinkActor, CompletionStage<Void>> disconnectedNotifier =
             ignored -> CompletableFuture.completedFuture(null);
-    private LocalActorJoiner localActorJoiner =
-            (actor, spotId, request, deadlineNanos) ->
+    private ZLinkLocalActorJoiner localActorJoiner =
+            (actor, spotId, request, contentType, deadlineNanos) ->
                     CompletableFuture.failedFuture(
                             new ZLinkConfigurationException("local Actor Join is unavailable"));
     private Function<String, ZLinkSpot<?>> spotResolver = ignored -> null;
@@ -292,6 +298,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private volatile boolean draining;
     private final AtomicReference<CompletableFuture<Void>> closeStage = new AtomicReference<>();
     private volatile boolean relocating;
+    // Creations of this host without a target command. They take no MeshNode activation admission.
+    private final ZLinkActivationAdmission localCreations =
+            new ZLinkActivationAdmission(Integer.MAX_VALUE);
     private volatile CreationSubmitter creationSubmitter;
     private final ConcurrentMap<String, Set<AcceptedHandoffOperation>> acceptedHandoffOperations =
             new ConcurrentHashMap<>();
@@ -332,12 +341,63 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return draining;
     }
 
-    public void beginRelocation() {
+    /** Refuses new Actors and Joins. The stage ends with the local creations admitted before. */
+    public CompletionStage<Void> beginRelocation() {
         relocating = true;
+        return localCreations.beginRelocation();
     }
 
     public void cancelRelocation() {
+        localCreations.cancelRelocation();
         relocating = false;
+    }
+
+    /** What the relocation check of one local Actor depends on. */
+    public record RelocationActor(
+            String actorId,
+            long objectGeneration,
+            String actorType,
+            String meshName,
+            String spotId) {}
+
+    /**
+     * @param settled the Actor is not being created, moved, joined or destroyed
+     */
+    public record RelocationActorState(RelocationActor actor, boolean settled) {}
+
+    /** Reads every local Actor with its membership in one lane turn. */
+    public List<RelocationActorState> relocationActors() {
+        Set<String> teardowns = dispatches.runningTeardowns().keySet();
+        return inStateLane(
+                () ->
+                        actorRegistry.entries().stream()
+                                .map(
+                                        entry -> {
+                                            var context = entry.context();
+                                            return new RelocationActorState(
+                                                    new RelocationActor(
+                                                            context.actorId(),
+                                                            context.objectGeneration(),
+                                                            entry.actorType(),
+                                                            context.meshName(),
+                                                            context.joinedSpotId()),
+                                                    entry.settled()
+                                                            && !teardowns.contains(
+                                                                    context.actorId()));
+                                        })
+                                .sorted(Comparator.comparing(state -> state.actor().actorId()))
+                                .toList());
+    }
+
+    /** Ends when every Join, move and teardown that runs now has ended, whatever its result. */
+    public CompletionStage<Void> awaitMembershipSettled() {
+        var running =
+                new ArrayList<CompletableFuture<Void>>(dispatches.runningTeardowns().values());
+        actorRegistry.contexts().forEach(context -> running.add(context.membershipSettled()));
+        return CompletableFuture.allOf(
+                running.stream()
+                        .map(stage -> stage.handle((ignored, failure) -> null))
+                        .toArray(CompletableFuture[]::new));
     }
 
     public void setActorJoinAuthorityStore(ZLinkLocationRepository authority) {
@@ -582,7 +642,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             RoutingId targetNodeRid,
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos) {
-        Message request = Message.from(new byte[0]);
+        ZLinkActorSpotJoinCall.Request request = ZLinkActorSpotJoinCall.Request.empty();
         CompletionStage<Boolean> attempt =
                 new ZLinkActorSpotJoinCall(
                                 context,
@@ -593,11 +653,24 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 context.spotJoinServices())
                         .execute(operationId, deadlineNanos)
                         .thenApply(result -> result instanceof ZLinkActorJoinOutcome.Accepted);
-        return attempt.whenComplete((moved, failure) -> request.close());
+        return attempt.whenComplete((moved, failure) -> request.body().close());
     }
 
     public void setMessageFlowTracer(ZLinkMessageFlowTracer flow) {
         this.flow = flow;
+    }
+
+    void reportSessionPushEncodeFailure(ZLinkActor actor, Object message, Throwable failure) {
+        if (flow != null) {
+            flow.reportEncodeFailure(
+                    ZLinkDispatchErrorSurface.STREAM_SESSION,
+                    ZLinkDispatchMessageKind.SEND,
+                    ZLinkPayloadEncoding.resolvePacketName(message),
+                    null,
+                    null,
+                    actor.context().actorId(),
+                    failure);
+        }
     }
 
     ZLinkFlowContext.Scope enterApplicationFlow() {
@@ -961,10 +1034,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         requireActorId(actorId);
         locations.ensureOwnerAdmissionOpen();
         if ((draining || relocating) && intent != ZLinkLocationWriteIntent.TAKEOVER) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.REJECTED,
-                            "actor creation is rejected while the node is draining"));
+            return localCreationRejected();
         }
         if (createRequest == null) {
             throw new ZLinkConfigurationException("createRequest is required");
@@ -977,6 +1047,45 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             }
             return CompletableFuture.completedFuture(existing);
         }
+        ZLinkActivationAdmission.Permit creation;
+        try {
+            creation = localCreations.acquire("Actor '" + actorId + "'");
+        } catch (ZLinkFrameworkException relocationStarted) {
+            return localCreationRejected();
+        }
+        CompletionStage<ZLinkActor> stage;
+        try {
+            stage =
+                    claimAndActivateLocalActor(
+                            actorId,
+                            actorType,
+                            createRequest,
+                            factoryType,
+                            notifyCreated,
+                            intent,
+                            responseSink);
+        } catch (RuntimeException | Error failure) {
+            creation.close();
+            throw failure;
+        }
+        return ZLinkActivationAdmission.releaseWhenDone(creation, stage);
+    }
+
+    private static <T> CompletionStage<T> localCreationRejected() {
+        return CompletableFuture.failedFuture(
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.REJECTED,
+                        "actor creation is rejected while the node is draining"));
+    }
+
+    private CompletionStage<ZLinkActor> claimAndActivateLocalActor(
+            String actorId,
+            String actorType,
+            ZLinkMessage createRequest,
+            Class<? extends ZLinkActorFactory> factoryType,
+            boolean notifyCreated,
+            ZLinkLocationWriteIntent intent,
+            Consumer<ZLinkActorCreateResponse> responseSink) {
         Object createContext = actorCreateContextSupplier.get();
         if (locations.claimsActors(intent)) {
             return locations
@@ -4462,7 +4571,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public void setLocalActorJoiner(LocalActorJoiner joiner) {
-        localActorJoiner = Objects.requireNonNull(joiner, "joiner");
+        Objects.requireNonNull(joiner, "joiner");
+        localActorJoiner =
+                joiner instanceof ZLinkLocalActorJoiner typed
+                        ? typed
+                        : (actor, spotId, request, contentType, deadline) ->
+                                joiner.join(actor, spotId, request, deadline);
     }
 
     public CompletionStage<systems.zlink.framework.spots.ZLinkSpotActorJoinResult> joinLocalActor(
@@ -4474,6 +4588,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public CompletionStage<systems.zlink.framework.spots.ZLinkSpotActorJoinResult> joinLocalActor(
             ZLinkActor actor, String spotId, Message request, long deadlineNanos) {
         return localActorJoiner.join(actor, spotId, request, deadlineNanos);
+    }
+
+    CompletionStage<systems.zlink.framework.spots.ZLinkSpotActorJoinResult> joinLocalActor(
+            ZLinkActor actor,
+            String spotId,
+            Message request,
+            String contentType,
+            long deadlineNanos) {
+        return localActorJoiner.join(actor, spotId, request, contentType, deadlineNanos);
     }
 
     public void setCreatedNotifier(CreatedNotifier createdNotifier) {
@@ -4580,8 +4703,24 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     /** Compares the notification identity in the Actor turn (Session-Actor binding §7). */
     public CompletionStage<Void> notifyDisconnected(
             ZLinkActor actor, ZLinkSessionDisconnected identity) {
+        var started = new AtomicBoolean();
+        Supplier<CompletionStage<Void>> notification =
+                () -> {
+                    started.set(true);
+                    return notifyDisconnectedOnLane(actor, identity);
+                };
         return submitActorDispatch(
-                actor.context().actorId(), () -> notifyDisconnectedOnLane(actor, identity));
+                        null,
+                        actor.context().actorId(),
+                        notification,
+                        null,
+                        turn -> dispatches.enqueueDisconnect(turn, notification))
+                // The closing runtime ends the Actor of a notification that it did not start.
+                .exceptionallyCompose(
+                        failure ->
+                                closing() && !started.get()
+                                        ? CompletableFuture.completedFuture(null)
+                                        : CompletableFuture.failedFuture(failure));
     }
 
     private CompletionStage<Void> notifyDisconnectedOnLane(
@@ -4701,6 +4840,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 actor,
                                 ZLinkActorDispatchSerials.Caller.current())
                         .thenApply(ignored -> null));
+    }
+
+    /** Whether this runtime ends its Actors because the host stops. */
+    public boolean closing() {
+        return closeStage.get() != null;
     }
 
     public void close() {
@@ -5107,6 +5251,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         DefaultActorContext context() {
             return context;
         }
+
+        /** Ready in the Store and neither moving nor joining. */
+        boolean settled() {
+            return !pendingTransfer
+                    && context.membershipSettled().isDone()
+                    && (context.execution == null || context.execution.authorityConfirmed());
+        }
     }
 
     private record PublishPreparedTransfer(
@@ -5204,6 +5355,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         void releaseDeferredJoin(Object claim) {
             state.releaseDeferredJoin(claim);
+        }
+
+        CompletableFuture<Void> membershipSettled() {
+            return state.membershipSettled();
         }
 
         void requireApplicationExecution() {
@@ -5313,7 +5468,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         @Override
         public ZLinkActorJoinCall joinEntrySpot() {
-            return createJoinEntrySpotCall(Message.from(new byte[0]), defaultRequestTimeout);
+            return createJoinEntrySpotCall(
+                    ZLinkActorSpotJoinCall.Request.empty(), defaultRequestTimeout);
         }
 
         @Override
@@ -5321,10 +5477,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (request == null) {
                 throw new ZLinkConfigurationException("request is required");
             }
-            return createJoinEntrySpotCall(messageFromRequest(request), defaultRequestTimeout);
+            return createJoinEntrySpotCall(encodeJoinRequest(request), defaultRequestTimeout);
         }
 
-        private ZLinkActorJoinCall createJoinEntrySpotCall(Message request, Duration timeout) {
+        private ZLinkActorJoinCall createJoinEntrySpotCall(
+                ZLinkActorSpotJoinCall.Request request, Duration timeout) {
             return new ZLinkActorSpotJoinCall(
                     this,
                     requestedTimeout ->
@@ -5344,7 +5501,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (spotId == null) {
                 throw new ZLinkConfigurationException("spotId is required");
             }
-            return createJoinSpotCall(spotId, Message.from(new byte[0]), defaultRequestTimeout);
+            return createJoinSpotCall(
+                    spotId, ZLinkActorSpotJoinCall.Request.empty(), defaultRequestTimeout);
         }
 
         @Override
@@ -5355,11 +5513,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (request == null) {
                 throw new ZLinkConfigurationException("request is required");
             }
-            return createJoinSpotCall(spotId, messageFromRequest(request), defaultRequestTimeout);
+            return createJoinSpotCall(spotId, encodeJoinRequest(request), defaultRequestTimeout);
         }
 
         private ZLinkActorJoinCall createJoinSpotCall(
-                String spotId, Message request, Duration timeout) {
+                String spotId, ZLinkActorSpotJoinCall.Request request, Duration timeout) {
             return new ZLinkActorSpotJoinCall(this, spotId, request, timeout, spotJoinServices());
         }
 
@@ -5377,13 +5535,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     ZLinkActorRuntime.this::renewActorJoinedLocation);
         }
 
-        private Message messageFromRequest(Object request) {
-            if (request instanceof ZLinkMessage message) {
-                return ZLinkMessagePayloads.message(message, serializer);
+        private ZLinkActorSpotJoinCall.Request encodeJoinRequest(Object request) {
+            // A received message can have a codec and no bytes; that is still a request.
+            if (request instanceof ZLinkMessage message
+                    && message.isEmpty()
+                    && ZLinkReceivedPayload.contentType(message, null) == null) {
+                return ZLinkActorSpotJoinCall.Request.empty();
             }
             ZLinkPayloadEncoding.EncodedPayload encoded =
                     ZLinkPayloadEncoding.encode(serializer, request);
-            return encoded.payload().getFirst();
+            return new ZLinkActorSpotJoinCall.Request(
+                    encoded.payload().getFirst(), encoded.contentType());
         }
 
         long bindSession(ZLinkBoundSession boundSession) {

@@ -820,8 +820,20 @@ internal sealed class ZLinkActorInboundPipeline(
             }
             catch (Exception exception) when (frame.Header.Kind == ZlinkStreamMessageKind.Request)
             {
-                runtime.ErrorSink.ReportHandlerException(exception);
-                failure = exception;
+                // While this host stops, its Spots refuse or cancel the notification. That is the
+                // stop, not a handler failure.
+                if (
+                    runtime.DrainAdmission.IsSealedForShutdown
+                    && exception
+                        is OperationCanceledException
+                            or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Rejected }
+                )
+                    failure = CreateShuttingDownError();
+                else
+                {
+                    runtime.ErrorSink.ReportHandlerException(exception);
+                    failure = exception;
+                }
             }
             finally
             {

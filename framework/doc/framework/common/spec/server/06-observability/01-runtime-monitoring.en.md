@@ -285,7 +285,7 @@ capacity counters, aren't provided.
 an Object Server, placement weight is positive, there's headroom in both
 Actor/Spot capacity and activation concurrency, and the host doesn't meet the
 new-work blocking conditions of
-[Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops).**
+[Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage).**
 Activation concurrency's current value and limit aren't exposed as a separate
 field in public status.
 
@@ -504,6 +504,7 @@ objects move to.
 | `zlink.runtime.client_server.state_changed` | ClientServer local role, lifecycle, or ready state changed. |
 | `zlink.runtime.client_server.server_changed` | A ClientServer target's weight, ready, or service state changed. |
 | `zlink.runtime.client_server.wrong_channel` | A Server received a message for another ChannelName. Written at error level for every message ([messages for another channel](../02-channel-transport/03-client-server-channel.en.md#wrong-channel)). |
+| `zlink.runtime.client_server.reply_wait_stalled` | A Server disconnected a connection on which no reply left for 60 seconds. Written once at error level when it disconnects ([replies that wait for room](../02-channel-transport/03-client-server-channel.en.md#reply-wait-stall)). |
 | `zlink.runtime.fanout.publisher_changed` | An automatic publisher's connection target or ready state changed. |
 | `zlink.runtime.location.store_changed` | The Location Store changed between ready and degraded. |
 | `zlink.runtime.host.local_job_backlog_exceeded` | The number of same-host jobs waiting for a host permit exceeded the Application job queue's effective maximum. |

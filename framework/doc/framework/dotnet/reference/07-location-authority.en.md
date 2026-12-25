@@ -2,17 +2,17 @@
 
 [Reference index](README.en.md)
 
-This category covers Location·Relocation Store registration, tuning `ZLinkLocationOptions`, and
+This category covers Location Store registration, tuning `ZLinkLocationOptions`, and
 the entry points `IZLinkLocationReadiness` and `IZLinkLocationRuntimeQuery` provide. The exact
 signatures are owned by the
 [Location configuration and operations exact interface](../../common/spec/server/languages/dotnet/interfaces/08-location-maintenance.en.md)
 and the
-[Official Redis Store exact interface](../../common/spec/server/languages/dotnet/interfaces/08-location-provider-redis.en.md)
+[Official etcd Location Store exact interface](../../common/spec/server/languages/dotnet/interfaces/08-location-provider-etcd.en.md)
 (both Korean-only).
 
 ---
 
-## Location·Relocation Store registration (configuration time)
+## Location Store registration (configuration time)
 
 A host that uses distributed discovery, Instance Spot cold activation, or Actor·Spot relocation
 registers Store implementations at the root.
@@ -21,18 +21,11 @@ registers Store implementations at the root.
 services.AddZLinkFramework(options =>
 {
     options.AddLocationStore(
-        new ZLinkRedisLocationStore(new ZLinkRedisLocationOptions
+        new ZLinkEtcdLocationStore(o =>
         {
-            ConnectionString = "redis-host:6379",
-            KeyPrefix = "zlink:game:location",
+            o.Endpoints.Add("http://127.0.0.1:2379");
+            o.Namespace = "game";
         })); // registers a provider that stores small opaque location records
-
-    options.AddRelocationStore(
-        new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions
-        {
-            ConnectionString = "redis-host:6379",
-            KeyPrefix = "zlink:game:relocation",
-        })); // registers immutable relocation payloads as a separate capability
 });
 ```
 
@@ -41,18 +34,19 @@ services.AddZLinkFramework(options =>
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.AddLocationStore(IZLinkLocationStore)` | without it, distributed discovery·relocation is unavailable | one Store providing exact read, conditional atomic batch, and bounded snapshot scan |
-| `.AddRelocationStore(IZLinkRelocationStore)` | required if any `RecreateOnRelocation`/`PreserveStateWith` factory or Instance Spot factory exists | one Store that stores immutable relocation payloads at a Framework-issued reference |
-| `ZLinkRedisLocationOptions.KeyPrefix` / `ZLinkRedisRelocationOptions.KeyPrefix` | the code initializer is an empty string, but a valid configuration must set a non-empty value (the two must differ if they share one Redis) | the Redis key namespace |
-| `.ConnectionString` or `.ConfigurationOptions` | required (one of the two) | the Redis connection setting. If both are specified, `ConfigurationOptions` is used |
+| `ZLinkEtcdLocationOptions.Endpoints` | Required (at least one) | The etcd client addresses. All `http://` or all `https://` |
+| `.Namespace` | Required | The name that separates records when several services share one store. 1 to 64 UTF-8 bytes |
+| `.Tls`, `.Credentials` | None | The certificates and the etcd user authentication |
+| `.OperationTimeout` | 5 seconds | The time limit of one operation |
 
-**Completion.** Registers synchronously with no return value. Register exactly one Store per
-role — registering the same role twice, or missing a required Store, surfaces as
-`ZLinkConfigurationException` during host startup validation. An `OperationTimeout` of 0 or less
-is rejected with `ArgumentException` before provider I/O.
+**Completion.** Registers synchronously with no return value. Register exactly one
+Store — registering a second one, or having none where one is needed, surfaces as
+`ZLinkConfigurationException` during host startup validation. If an option violates its condition,
+the constructor rejects it with `ArgumentException` before connecting to etcd.
 
 **When to use it.** A node that only uses manual peers and needs no distributed location
-capability can omit this entry and still start. Besides the official Redis provider, any other
-provider implementing the same `IZLinkLocationStore`/`IZLinkRelocationStore` can also be
+capability can omit this entry and still start. Besides the official etcd provider, any other provider implementing
+the same `IZLinkLocationStore` can also be
 registered. After registration, the application does not call Store operations directly or
 swap·dispose the Store.
 
@@ -170,5 +164,5 @@ topology-discovery category's status-query entry.
 
 The full basis is the
 [Location configuration and operations exact interface](../../common/spec/server/languages/dotnet/interfaces/08-location-maintenance.en.md) and the
-[Official Redis Store exact interface](../../common/spec/server/languages/dotnet/interfaces/08-location-provider-redis.en.md)
+[Official etcd Location Store exact interface](../../common/spec/server/languages/dotnet/interfaces/08-location-provider-etcd.en.md)
 (both Korean-only).

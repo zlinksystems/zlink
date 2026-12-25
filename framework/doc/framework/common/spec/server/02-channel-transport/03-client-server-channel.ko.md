@@ -471,6 +471,101 @@ application record의 kind 값도 새로 정한다([wire protocol §2](06-wire-p
 이 문법은 field가 있어야 하는지와 그 값의 의미를 바꾸지 않는다. 그것은 이 문서와
 [channel messaging](02-channel-messaging.ko.md)의 각 절이 정한다.
 
+<a id="reply-wait"></a>
+### 5.4 보낼 자리를 기다리는 reply
+
+Client가 앞선 reply를 아직 꺼내지 않았으면 Server의 `ROUTER`에는 그 Client로 보낼 자리가 없을 수 있다. 이 절은 그때
+reply가 어디에서 기다리고 언제 끝나는지를 정한다. Handler가 돌려준 reply와 Framework가 만든 error reply에 똑같이
+적용하며, 수신을 맡은 스레드가 handler에 넘기지 않고 바로 거절하는 reply도 여기에 든다. RouteMesh의 reply는 한도가 없는
+[Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)으로 가므로 기다리지 않으며, 이 절의 대상이 아니다.
+
+**Reply를 내는 호출은 자리를 기다리지 않는다.** Server는 `ROUTER`의 `ZLINK_OPT_SNDTIMEO`를 `0`으로 두고 낸다. 자리가 없으면
+reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온다.
+
+- **대기열은 Client 연결마다 하나다.** 새 reply는 encode를 마친 뒤 그 연결의 순서에 든다. 앞에 기다리는 reply가 없으면 그
+  자리에서 Core에 제출하고, 있으면 제출하지 않고 뒤에 선다. 다른 연결로 가는 reply는 서로 기다리지 않는다. 연결은 request를 받은 때의
+  RID와 [route generation](../../../../../../../core/doc/spec/core/socket/07-router.ko.md#101-선택-route-관찰)으로 구분한다. 그래서 같은 RID의
+  Client가 다시 연결했으면 다른 연결이다.
+- **한 연결의 reply는 한 번에 하나씩 제출한다.** 앞선 제출의 결과가 정해지고 자리가 없던 reply가 대기열에 들어간 뒤에 다음 reply를
+  낸다. 그래서 뒤의 reply가 앞지르지 않고, 같은 reply를 두 곳에서 함께 내지 않는다.
+- **순서는 여기까지다.** Reply와 다른 message, 서로 다른 연결의 reply 사이에는 순서를 약속하지 않는다. Handler가 끝나는
+  순서는 [Handler turn §2](../01-execution/02-handler-turn-and-execution-gate.ko.md#execution-gate)가 정한다.
+- **기다리는 reply는 handler의 일이 아니다.** Handler의 turn은 handler가 끝나고 reply를 encode해 넘기면 끝난다. 자리를 기다리는
+  동안 execution gate, Actor claim과 permit을 쥐지 않는다. Encode 실패는 그대로 handler turn 안의 실패다.
+- **기다리는 reply는 [job memory](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에 센다.** 그래서 꺼내 가지
+  않는 Client가 많으면 host가 새 request를 받지 않게 된다. 대기열에 들어갈 때 더하고 나갈 때 뺀다. 아래의 규칙으로 다른 reply로
+  바꾸면 바꾼 reply의 크기로 다시 센다. Job의 수에는 세지 않는다.
+- **상한에 닿아도 reply는 대기열에 들어간다.** 이미 실행 중이던 handler의 reply가 상한을 넘겨도 버리거나 막지 않는다. 멈추는 것은
+  새로 받는 일뿐이다.
+
+**다시 내는 때.** Server socket의 수신을 맡은 스레드(또는 루프나 lane)가, 기다리는 reply가 하나라도 있는 동안 `ZLINK_POLLOUT`이 서거나
+5ms가 지날 때마다 연결마다 맨 앞의 reply부터 낸다. 자리가 없는 연결은 그 자리에서 멈추고 다음 연결로 넘어간다. 한 번 도는
+동안에는 돌기 시작한 때 기다리던 reply까지만 내고, 그 사이에 들어온 것은 다음에 낸다. 돌고 나면 수신과 종료를 처리한다. 그래서 한
+연결에 reply가 계속 쌓여도 다른 연결과 수신이 밀리지 않는다. 한 번 돌아 아무것도 나가지 않았으면 `ZLINK_POLLOUT`이 서 있어도 5ms 뒤에 다시 돈다. 첫 reply가 대기열에 들어오면 이 스레드를 깨운다.
+기다리는 reply가 없으면 이 간격을 위한 timer를 두지 않는다.
+
+매번 보관한 reply 전체를 처음과 같은 RID와 reply token으로 다시 낸다.
+
+**받기를 멈춘 동안에도 다시 낸다.** 수신을 맡은 스레드가 permit이나 job memory를 기다리는 동안에도 `ZLINK_POLLOUT`과 5ms 간격은
+그대로 돌고, 기다리던 reply를 낸다. 상한을 채운 것이 기다리는 reply라면 그것을 내보내야 job memory가 내려가므로, 여기서 함께
+멈추면 host가 스스로 풀려나지 못한다.
+
+간격이 필요한 이유는 `ZLINK_POLLOUT`이 socket마다 하나이고, 같은 socket의 다른 제출이 그 신호를 지울 수 있기 때문이다
+([Core ROUTER §10](../../../../../../../core/doc/spec/core/socket/07-router.ko.md#10-result와-readiness)).
+
+**Reply가 끝나는 때.** 다음 가운데 먼저 일어난 것으로 한 번 끝난다. 첫 제출의 결과에도 똑같이 적용한다. Reply 하나가 자리를 기다린 시간만으로는
+끝나지 않는다.
+
+| 일어난 일 | Reply | 기록 |
+|---|---|---|
+| Core가 받았다 | 보냈다 | 지금의 reply 기록 |
+| Request가 온 연결이 끝났다. 제출한 결과가 `NOT_FOUND`나 `NOT_CONNECTED`인 것도 같다 | 버린다 | `zlink.dispatch_error`, `reason=stale_target`, `action=drop` |
+| 종료 기한이 지났거나 강제로 종료했다([§6](#6-drain)). 제출한 결과가 `TERMINATED`인 것도 같다 | 버린다 | `zlink.dispatch_error`, `reason=shutdown`, `action=drop` |
+
+**작은 error reply로 바꾸는 때.** 살아 있는 연결의 reply를 그냥 버리면 그 reply token이 Core에 남고, 남은 token이
+[socket의 상한](../../../../../../../core/doc/spec/core/socket/README.ko.md#request와-reply)에 닿으면 새 request를 받지 못한다. 그래서 다음
+경우에는 대기열의 같은 자리에서 error reply로 바꾸고, 원래 payload를 바로 반납한다. 한 reply는 한 번만 바꾼다. 첫 제출의 결과에도
+똑같이 적용한다. 바뀐 reply는 위의 표로 끝난다. 바뀐 reply를 Core가 다시 거절하면 그 자리에 두고
+다음 차례에 다시 낸다.
+
+| 일어난 일 | 바꾼 reply | 기록 |
+|---|---|---|
+| Request의 기한이 지나고 2초가 더 지났다. 맨 앞이 아니어도 바꾼다 | `DeadlineExceeded` | `zlink.dispatch_error`, `reason=backpressure`, `action=reply_error` |
+| Client의 최대 message 크기를 넘어 Core가 거절했다([wire protocol §2](06-wire-protocol.ko.md#decode-검증과-크기-상한)) | `Rejected` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
+| Core가 두 표에 없는 오류로 거절했다. 메모리를 얻지 못한 것이 그 예다 | `InternalFailure` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
+
+**기한은 대기열에 들 때와 다시 내기 직전에 확인하고, 한 번 돌 때마다 나머지도 확인한다.** 제출하고 있는 reply는
+바꾸지 않는다. 제출의 결과가 언제나 먼저이며, 자리가 없다는 결과일 때만 기한을 본다. 그래서 2초가 이미 지난 reply도 먼저 한 번 내고,
+자리가 없으면 바뀐 reply로 대기열에 든다. 앞에 기다리는 reply가 있어 처음부터 내지 못한 것은 들 때 기한을 확인한다. 기한에서 2초가
+이미 지났으면 바뀐 reply로 들고, 그 밖에는 원본 그대로 든다.
+
+기한이 지난 reply의 `backpressure`는 자리가 없어 기한 안에 내지 못했다는 뜻이다. Client의 request는 대개 이미 끝났으므로 늦게 온
+이 reply는 버려진다.
+
+<a id="reply-wait-stall"></a>
+**60초 동안 하나도 나가지 못하면 연결을 끊는다.** 나갔다는 것은 Core가 reply를 받았다는 뜻이다. 빈 대기열에 첫 reply가
+든 때부터 monotonic clock으로 재고, 하나가 나간 뒤에도 남은 reply가 있으면 그때부터 다시 잰다. 대기열이 비면 재지 않는다. Reply가
+더 들어오거나 작은 reply로 바뀐 것은 시간을 되돌리지 않는다. 60초가 지나면 Server가 그 연결을 끊고 `zlink.runtime.client_server.reply_wait_stalled`를 오류 수준으로 한 번 남긴다. 기다리던 reply는 연결이 끝난 것으로 처리한다. 기한이
+없는 request의 reply와 바뀐 작은 reply도 이 규칙으로 끝난다. 그래서 reply를 꺼내지 않는 Client 하나가 job memory나 reply token을
+끝없이 붙잡지 못한다. 같은 RID에 새 연결이 이미 섰으면 끊지 않는다. 옛 연결은 Core가 이미 끝내고 있기 때문이다. Core는 RID로
+끊으므로, 확인한 바로 다음에 새 연결이 서면 그 연결이 끊길 수 있다. 이때도 Core가 다시 연결한다.
+
+- **Server에서는 바로 끝난다.** 그 연결의 reply token이 끝나고, 기다리던 reply의 job memory가 돌아온다. TCP 연결과 Core가 이미 받아 둔
+  reply는 Client가 꺼내거나 운영체제가 연결을 끊을 때까지 남을 수 있으며, 그 양은 연결 하나의 HWM이 제한한다.
+- **Client가 끊긴 것을 알면 Core가 다시 연결한다.** 멈췄던 Client는 다시 움직인 뒤에 안다. 그 연결에서 reply를 기다리던 request는 [§7](#7-server-재시작)대로 `Unavailable`로 끝나고,
+  다시 연결된 뒤의 request는 평소처럼 처리된다.
+- **정상인 Client도 끊길 수 있다.** 답을 아주 느리게 꺼내거나, 망이 느려 reply 하나를 보내는 데 60초가 넘게 걸리는 경우다. Core는 앞서
+  받은 것이 어느 정도 빠져나가야 다음 reply를 받으므로, 바이트가 계속 흐르고 있어도 60초 동안 하나도 받지 않을 수 있다.
+
+**Request의 기한.** Client는 request마다 `ChannelHeader.deadline`에 자기 timeout이 끝나는 UTC 시각을 적는다. Server는 이 값을
+기다리는 reply를 바꿀 때만 쓴다. 값은 RFC 3339 형식이다. 초 아래의 자리는 있을 수도 없을 수도 있고, 받는 쪽은 `Z`와 숫자 offset을 모두
+읽는다.
+
+- Server는 request를 받은 때 남은 시간을 한 번 계산하고, 그 뒤는 monotonic clock으로 잰다.
+- 2초는 두 host의 시계가 어긋날 수 있는 만큼의 여유다. 시계가 그보다 더 어긋나면 Client가 아직 기다리는 reply를 바꿀 수도 있다.
+- `deadline`이 없거나, 읽을 수 없거나, 받은 때 이미 지난 값이면 기한이 없는 request로 다룬다. 시계가 많이 어긋난 host의 reply를
+  모두 바꾸지 않기 위해서다.
+
 ## 6. Drain
 
 Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이며 다음 순서로
@@ -482,8 +577,11 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
 3. 이미 수락한 handler와 request reply를 [deadline](../00-foundation/02-glossary.ko.md#deadline)까지 진행한다.
 4. 모든 최종 결과가 확정되면 ClientServer Server descriptor와
    [owner lease](../00-foundation/02-glossary.ko.md#owner-lease)를 해제하고 listener를 닫는다.
+   [보낼 자리를 기다리는 reply](#reply-wait)도 최종 결과가 확정되지 않은 것으로 보고 남은 deadline까지 다시 낸다. 수락한 handler가 모두
+   끝나고 기다리는 reply도 없으면 deadline을 기다리지 않고 닫는다. Deadline이 지나거나 강제로 종료하면 먼저 새 제출을 막고, 진행 중인
+   제출의 결과를 반영한 뒤 남은 reply를 버린다. 그 뒤에 끝난 handler의 reply도 대기열에 넣지 않고 버린다.
    제출했지만 아직 송신되지 않은 reply는 남은 deadline까지 송신하고, deadline이 지나면 버린다.
-   Listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
+   ClientServer Server의 `ROUTER` listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
    없으면 0으로 둔다. 정지 호출에 deadline이 없으면 Shutdown 기본 deadline을 쓴다.
 
 - **Weight `0`이 Client에 닿기 직전에 request가 제출될 수 있다.** Server가 이
@@ -519,10 +617,9 @@ Location Store를 사용할 수 없게 되면 Client는 마지막으로 성공�
   Discovery 갱신이 멈춘 것과 이미 확인한 transport 연결의 유효성은 별개이기
   때문이다.
 
-Server가 owner lease를 갱신하지 못한 상태에서 허용된 시간이 지나면 새로운 업무
-message를 받지 않는다. 이 마지막 시점을
-[`fencing deadline`](../00-foundation/02-glossary.ko.md#fencing-deadline)이라 한다. Server는 이때 `ROUTER` socket의 weight를
-`0`으로 바꾸고, 새 valid lease를 확인하면 설정한 weight로 되돌린다. 그 사이에 이미 떠난 request가 도착하면 drain과
+Server는 Store에 닿지 못하는 동안에도 업무 message를 계속 받는다. Host의
+[실행권](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)이 잠시 닫히거나 owner lease를 잃은 것을
+확인했을 때만 `ROUTER` socket의 weight를 `0`으로 바꾸고, 다시 열리거나 새 lease의 descriptor 게시를 확인하면 설정한 weight로 되돌린다. 그 사이에 이미 떠난 request가 도착하면 drain과
 같이 `Rejected`로 끝내고, one-way send는 버리고 한 번 기록한다. Store가 복구되면
 최신 descriptor revision과 lifecycle generation을 기준으로 target 목록을 다시
 맞춘다.
@@ -579,6 +676,33 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
   두 번째 terminal을 만들지 않는다.
 - Reply가 Core physical head에 도달해 completion으로 식별된 뒤에는 Application Job Queue permit을
   얻지 않지만 앞선 DATA와 Core HWM·PAUSED를 건너뛰지는 않는다.
+
+**보낼 자리를 기다리는 reply**
+
+- Client와 Server를 한 process에 두고 큰 reply를 여럿 함께 요청해도 모두 끝나고, 어떤 request도 capacity 부족으로 실패하지 않는다.
+- 한 Client가 reply를 꺼내지 않아도 job memory가 상한 아래이면 다른 Client의 request와 reply가 평소처럼 끝난다. Handler를 실행하는
+  스레드도 막히지 않는다.
+- 꺼내지 않던 Client가 request의 timeout과 60초 규칙에 닿기 전에 다시 꺼내면, 기다리던 reply가 대기열에 든 순서대로 한 번씩 온다.
+- 꺼내지 않던 Client가 끊기거나 종료 기한이 지나면 기다리던 reply가 버려지고 job memory가 돌아온다. 버린 reply마다 기록이 하나 남는다.
+- Request의 기한에서 2초가 지나면 대기열의 어느 자리에 있든 payload의 job memory가 돌아오고 기록이 하나 남는다. Client가 60초
+  규칙에 닿기 전에 다시 꺼내면 바뀐 error reply를 Core가 받고, 그 request의 reply token이 Core에 남지 않는다.
+- 읽지 않는 Client의 대기열에 reply가 남은 채 60초 동안 하나도 나가지 않으면 Linux와 Windows에서 모두 끊긴다. 기한이 없는 request의 reply만 기다려도
+  같다. 끊긴 뒤 job memory와 reply token이 돌아오고 다른 Client의 새 request가 처리된다. 끊긴 Client는 다시 연결되어 새 request를 끝낸다.
+  50초에 하나가 나가고 그 뒤로 나가지 않으면 110초에 끊는다. 대기열이 비었다가 나중에 다시 차면 그때부터 60초를 잰다. 시험은 시계를 바꿔 60초를 실제로 기다리지 않는다.
+- Core가 메모리 부족 같은 오류로 reply를 거절해도 작은 error reply로 바뀌어 나가고 reply token이 남지 않는다. 바뀐 reply도 한 번 거절되면
+  다시 낸다.
+- 한 연결에 reply가 계속 들어와도 다른 연결의 기다리던 reply와 새 request의 수신이 밀리지 않는다.
+- 같은 RID의 Client가 다시 연결하면, 옛 연결의 reply가 남아 있어도 새 연결의 reply가 바로 나간다.
+- 여러 handler의 reply와 바로 거절하는 reply가 겹쳐도 같은 reply가 두 번 나가지 않는다.
+- 네 언어가 서로의 `deadline`을 읽는다. `deadline`이 없는 request와, 받은 때 이미 지난 `deadline`을 가진 request의 reply는 기한 때문에
+  바뀌지 않는다. 받은 뒤에 Server의 시계가 바뀌어도 남은 시간은 달라지지 않는다.
+- 서로에게 Client이자 Server인 두 host의 job memory가 모두 상한에 닿아도, 두 Client가 계속 꺼내면 기다리던 reply가 빠져나가고 두 host가
+  다시 request를 받는다.
+- 기다리는 reply만으로 job memory가 상한에 닿은 뒤 Client가 다시 꺼내면, reply가 모두 나가고 host가 새 request를 받는다.
+- Job memory가 상한에 닿은 뒤에 끝난 handler의 reply도 버려지지 않고 온다.
+- 정상 종료는 기다리는 reply를 종료 기한까지 다시 내고, 받은 일이 모두 끝나고 기다리는 reply가 없으면 기한을 기다리지 않고 닫는다.
+- 강제 종료와 reply의 제출이 겹쳐도, 한 reply가 보냈다는 기록과 버렸다는 기록을 함께 남기지 않고 job memory가 모두 돌아온다.
+- 기다리는 reply가 없는 동안에는 다시 내기 위한 timer가 돌지 않는다(내부 확인 조건).
 
 ---
 

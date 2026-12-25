@@ -93,6 +93,12 @@ def framework_versions() -> dict[str, str]:
     }
 
 
+def location_server_version() -> str:
+    return package_version(
+        "framework/location-server/VERSION", "ZLINK_LOCATION_SERVER_VERSION"
+    )
+
+
 def file_sha256(relative: str) -> str:
     return hashlib.sha256((REPO_ROOT / relative).read_bytes()).hexdigest()
 
@@ -686,7 +692,7 @@ FRAMEWORK_NODE_PACKAGE_REGISTRY = (
     ("framework/languages/node/packages/framework-locations-redis/package.json", "@zlink-systems/framework-locations-redis", 1),
     ("framework/languages/node/packages/framework-locations-postgresql/package.json", "@zlink-systems/framework-locations-postgresql", 1),
     ("framework/languages/node/packages/framework-locations-etcd/package.json", "@zlink-systems/framework-locations-etcd", 1),
-    ("framework/languages/node/packages/http-client/package.json", "@zlink-systems/http-client", 1),
+    ("framework/languages/node/packages/http-client/package.json", "@zlink-systems/http-client", 2),
     ("framework/languages/node/packages/nestjs/package.json", "@zlink-systems/nestjs", 2),
     ("framework/languages/node/packages/stream-connector/package.json", "@zlink-systems/stream-connector", 1),
     ("framework/languages/node/packages/stream-wire/package.json", "@zlink-systems/stream-wire", 0),
@@ -921,7 +927,7 @@ def synchronize_framework(
         node_lock,
         internal_dependency_pattern,
         lambda match, version=version: replace_version_group(match, version),
-        14,
+        15,
     )
     sync.regex(
         node_lock,
@@ -1366,6 +1372,27 @@ def synchronize_connector_examples(sync: Synchronizer, pins: dict[str, str], loc
         synchronize_node_lock(sync, relative, regenerate=not local_packages)
 
 
+def synchronize_location_server(sync: Synchronizer, version: str) -> None:
+    """Every sample and template starts the server image of this version."""
+    for path in sorted(REPO_ROOT.glob("framework/languages/*/location-server-image.txt")):
+        sync.regex(
+            path.relative_to(REPO_ROOT).as_posix(),
+            rf"\A(?P<prefix>ghcr\.io/zlinksystems/zlink-location:){SEMVER}\n\Z",
+            rf"\g<prefix>{version}\n",
+            1,
+        )
+    for path in sorted(REPO_ROOT.glob("framework/languages/*/templates/TEMPLATE_VERSIONS")):
+        sync.transform(
+            path.relative_to(REPO_ROOT).as_posix(),
+            lambda source: re.sub(
+                r"^(ZLINK_TEMPLATE_LOCATION_SERVER_VERSION=).*$",
+                rf"\g<1>{version}",
+                source,
+                flags=re.M,
+            ),
+        )
+
+
 def synchronize_template_versions(
     write: bool, local_packages: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[Path]]:
@@ -1561,12 +1588,6 @@ def synchronize(
         )
     binding_version = bindings["dotnet"]
     sync.regex(
-        "bindings/dotnet/src/Zlink/Zlink.csproj",
-        rf"Core {SEMVER} package",
-        f"Core {core_version} package",
-        7,
-    )
-    sync.regex(
         "bindings/dotnet/src/Zlink/Runtime/Native/NativeLibraryLoader.cs",
         rf"(?<![0-9.]){SEMVER}(?![0-9.])",
         core_version,
@@ -1586,6 +1607,25 @@ def synchronize(
     )
     for pattern, replacement in java_rules:
         sync.regex(java, pattern, replacement, 1)
+    for language in ("ko", "en"):
+        # guide C++ release archives
+        guide = f"bindings/doc/guide/cpp/index.{language}.md"
+        sync.regex(guide, rf"(releases/download/core/v){SEMVER}", rf"\g<1>{core_version}", 1)
+        sync.regex(
+            guide,
+            rf"(releases/download/cpp/v|zlink-cpp-){SEMVER}",
+            rf"\g<1>{bindings['cpp']}",
+            4,
+        )
+        # guide Java/Kotlin Maven coordinates
+        guide = f"bindings/doc/guide/java/index.{language}.md"
+        sync.regex(guide, rf"(systems\.zlink:zlink:){SEMVER}", rf"\g<1>{binding_version}", 1)
+        sync.regex(
+            guide,
+            rf"(<artifactId>zlink</artifactId>\s*<version>){SEMVER}(</version>)",
+            rf"\g<1>{binding_version}\2",
+            1,
+        )
 
     binding_version = bindings["node"]
     sync.regex(
@@ -1764,6 +1804,8 @@ def synchronize(
     )
     framework_sync = Synchronizer(write)
     synchronize_framework(framework_sync, frameworks, local_packages)
+    # Before the templates, which take the version from their TEMPLATE_VERSIONS.
+    synchronize_location_server(framework_sync, location_server_version())
     templates, template_changed = synchronize_template_versions(write, local_packages)
     node_lock = "framework/languages/node/package-lock.json"
     node_lock_path = REPO_ROOT / node_lock
@@ -1834,7 +1876,7 @@ def main() -> int:
         if framework_changed:
             print(
                 "Framework versions must be synchronized "
-                f"(Framework={frameworks}):",
+                f"(Framework={frameworks}, Location server={location_server_version()}):",
                 file=sys.stderr,
             )
             for path in framework_changed:

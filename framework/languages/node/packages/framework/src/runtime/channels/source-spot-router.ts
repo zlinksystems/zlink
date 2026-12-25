@@ -10,12 +10,15 @@ import {
   ZLinkChannelMessageKind,
   type ZLinkChannelEnvelopeCodecRegistry
 } from './channel-envelope';
+import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import { encodeSpotDirectEnvelope } from './spot-direct-envelope';
+import { reportSpotEncodeFailure } from './spot-encode-failure';
 
 export class ZLinkSourceSpotRouter {
   constructor(
     private readonly defaultRequestTimeoutMs: number,
-    private readonly requests = new RequestRuntime()
+    private readonly requests = new RequestRuntime(),
+    private readonly dispatchErrors?: () => ZLinkDispatchErrorReporter
   ) {}
 
   request<TReply>(
@@ -40,14 +43,14 @@ export class ZLinkSourceSpotRouter {
       operation,
       (receiver) => {
         throwIfAborted(signal);
-        parts = [
-          encodeSpotDirectEnvelope(
-            ZLinkChannelMessageKind.Request,
-            target.routerChannelId,
-            packetName,
-            request
-          )
-        ] as readonly Message[];
+        parts = this.encode(
+          ZLinkChannelMessageKind.Request,
+          target,
+          packetName,
+          request,
+          undefined,
+          codecs
+        );
         sourceSpot.requestToSpot(
           target.targetNodeRid,
           target.spotId,
@@ -76,21 +79,44 @@ export class ZLinkSourceSpotRouter {
     target: ZLinkSpotRouteTarget,
     packetName: string | undefined,
     message: unknown,
-    metadata?: ReadonlyMap<string, string>
+    metadata?: ReadonlyMap<string, string>,
+    codecs?: ZLinkChannelEnvelopeCodecRegistry
   ): Promise<void> {
-    const parts = [
-      encodeSpotDirectEnvelope(
-        ZLinkChannelMessageKind.Command,
-        target.routerChannelId,
-        packetName,
-        message,
-        metadata
-      )
-    ] as readonly Message[];
+    const parts = this.encode(
+      ZLinkChannelMessageKind.Command,
+      target,
+      packetName,
+      message,
+      metadata,
+      codecs
+    );
     try {
       await sourceSpot.sendToSpot(target.targetNodeRid, target.spotId, parts);
     } finally {
       closeMessages(parts);
+    }
+  }
+
+  private encode(
+    kind: ZLinkChannelMessageKind.Request | ZLinkChannelMessageKind.Command,
+    target: ZLinkSpotRouteTarget,
+    packetName: string | undefined,
+    message: unknown,
+    metadata: ReadonlyMap<string, string> | undefined,
+    codecs: ZLinkChannelEnvelopeCodecRegistry | undefined
+  ): readonly Message[] {
+    try {
+      return encodeSpotDirectEnvelope(
+        kind,
+        target.routerChannelId,
+        packetName,
+        message,
+        metadata,
+        codecs
+      ) as readonly Message[];
+    } catch (error) {
+      reportSpotEncodeFailure(this.dispatchErrors?.(), error, kind, target, packetName, message);
+      throw error;
     }
   }
 

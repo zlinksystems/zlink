@@ -530,7 +530,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                             && !await target.Confirm().ConfigureAwait(false)
                         )
                         {
-                            target.Reject();
+                            target.Reject?.Invoke();
                             receiveBatch.TakePayloadOwner(record)?.Dispose();
                             continue;
                         }
@@ -547,8 +547,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     {
                         // Spec 04: authority failure belongs to this record;
                         // the rest of the claim still performs its own acceptance.
-                        if (current.SpotTargetAdmission is { } target)
-                            target.Reject();
+                        if (current.SpotTargetAdmission?.Reject is { } reject)
+                            reject();
                         else if (
                             current.Kind
                             is MeshRecordKind.SpotRequest

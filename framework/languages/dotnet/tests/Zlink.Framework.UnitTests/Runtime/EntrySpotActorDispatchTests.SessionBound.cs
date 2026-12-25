@@ -5,14 +5,45 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using BindingIdentity = Zlink.Framework.Contracts.Actors.ZLinkSessionBindingIdentity;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCodec = Zlink.Framework.Runtime.Service.ZLinkServiceWireCodec;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    private static void AssertBindFailure(
+        (RequestResult Result, uint Code, string? Message) response,
+        Pb.FrameworkErrorCode expected,
+        string? message
+    )
+    {
+        var bytes = ZLinkManagedMeshNode.EncodeBindTerminal(
+            new()
+            {
+                Correlation = 77,
+                Binding = new() { Case1 = new() },
+            },
+            response.Result,
+            response.Code,
+            response.Message
+        );
+        Assert.True(
+            WireCodec.TryDecodeBoundSessionTerminal(
+                bytes,
+                Pb.MeshOperationKind.StreamBind,
+                out var reply
+            )
+        );
+        Assert.Equal(expected, reply.FailureCode);
+        Assert.Equal(WireCodec.ToWireRequestResult(response.Result), reply.TerminalResult);
+        Assert.Equal(message, reply.Tail.Case4?.RejectionMessage);
+    }
+
     public static IEnumerable<object[]> SessionBoundRepetitions() =>
         Enumerable.Range(0, 40).Select(index => new object[] { index });
 
@@ -112,6 +143,12 @@ public sealed partial class EntrySpotActorDispatchTests
             await state.ExecuteDispatchAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
             Assert.Equal(accept ? new[] { "decision", "bound" } : new[] { "decision" }, calls);
             Assert.Equal(accept ? RequestResult.Ok : RequestResult.Rejected, replies[^1].Result);
+            if (!accept)
+                AssertBindFailure(
+                    replies[^1],
+                    Pb.FrameworkErrorCode.RequestRejected,
+                    "keep-current"
+                );
             Assert.True(state.TryGetBoundSession(out var current));
             Assert.Equal(accept ? 2UL : 1UL, current.BindingGeneration);
         }
@@ -665,11 +702,99 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    // #866: the binding that relocated with the Actor is the current one until the bind replaces
+    // it, also while its Session owner has not received the route update.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionBound_BindBeforeRelocatedRouteCompletes_ReplacesTheRelocatedBinding(
+        bool accept
+    )
+    {
+        var node = new SessionBoundNotificationNode();
+        var (runtime, _, actorRef, original, state, sessionNode) =
+            await CreateDuplicateBindFixtureAsync(nodeOverride: node);
+        var actor = new SessionBoundActor(original.Context);
+        state.BindActorInstance(actor);
+        var decisions = new List<ulong>();
+        actor.Duplicate = (current, _, _) =>
+        {
+            decisions.Add(current.BindingGeneration);
+            return ValueTask.FromResult<string?>(accept ? null : "keep-current");
+        };
+        var replies = new List<(RequestResult Result, uint Code, string? Message)>();
+        try
+        {
+            state.StageRelocationSessionRoute(
+                "handoff",
+                new ZLinkRemoteActorBoundSessionRoute(
+                    sessionNode,
+                    RoutingId.From("first"),
+                    "relocated",
+                    BindingGeneration: 1,
+                    ObjectGeneration: actorRef.Generation,
+                    AuthorityOwnerGeneration: 40,
+                    MeshName: "play",
+                    TargetNodeGeneration: 1,
+                    OwnerLeaseGeneration: 50,
+                    SessionOwnerNodeGeneration: 61,
+                    AcceptedHighWater: 0,
+                    SessionOwnerId: "session-owner",
+                    SessionOwnerLeaseGeneration: 71
+                )
+            );
+            state.MarkRelocationSessionAuthorityCommitted(
+                "handoff",
+                actorRef,
+                targetAuthorityOwnerGeneration: 41,
+                targetMeshName: ZLinkMeshName.FromBoundary("play", "targetMeshName"),
+                targetNodeGeneration: 1,
+                targetOwnerLeaseGeneration: 51
+            );
+
+            await BindDuplicateSessionAsync(runtime, actorRef, sessionNode, "second", 2, replies);
+            await state.ExecuteDispatchAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
+
+            Assert.Equal(new ulong[] { 1 }, decisions);
+            Assert.Equal(
+                accept ? RequestResult.Ok : RequestResult.Rejected,
+                Assert.Single(replies).Result
+            );
+            if (accept)
+            {
+                var (owner, record) = await node.Retired.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(sessionNode, owner);
+                Assert.Equal(
+                    new WireCodec.BoundSessionReplacedRetiredSession(
+                        sessionNode,
+                        61,
+                        "session-owner",
+                        71,
+                        RoutingId.From("first"),
+                        1
+                    ),
+                    record.RetiredSession
+                );
+            }
+            state.CompleteRelocationSessionRoute("handoff");
+            Assert.True(state.TryGetBoundSession(out var bound));
+            Assert.Equal(accept ? 2UL : 1UL, bound.BindingGeneration);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     private sealed class SessionBoundNotificationNode
         : CapturingSpotNode,
             IZLinkBackendBoundSessionReplacementNotifications
     {
         internal Func<bool>? ReadActorPermission;
+        internal TaskCompletionSource<(
+            RoutingId Owner,
+            WireCodec.BoundSessionReplacedRecord Record
+        )> Retired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<bool> Sent { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -683,6 +808,7 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             Sent.TrySetResult(ReadActorPermission?.Invoke() ?? false);
+            Retired.TrySetResult((targetNodeRid, record));
             return true;
         }
     }

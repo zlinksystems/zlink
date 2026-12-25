@@ -19,7 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -235,14 +235,12 @@ public final class ZLinkSpotRuntimeTestAccess {
     }
 
     public static CompletionStage<?> readInstanceSpotActivationTarget(
-            ZLinkSpotRuntime runtime,
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope) {
+            ZLinkSpotRuntime runtime, ZLinkInstanceActivationRequest envelope) {
         return runtime.readInstanceSpotActivationTarget(envelope);
     }
 
     public static CompletionStage<?> reserveInstanceSpotTarget(
-            ZLinkSpotRuntime runtime,
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope) {
+            ZLinkSpotRuntime runtime, ZLinkInstanceActivationRequest envelope) {
         return runtime.reserveInstanceSpotTarget(envelope);
     }
 
@@ -306,5 +304,14 @@ public final class ZLinkSpotRuntimeTestAccess {
                                 resolver,
                                 requestAdmission),
                 Message::closeAll);
+    }
+
+    /** How many stages follow the Close of a User Spot that runs now. */
+    public static int closeFollowers(ZLinkSpotRuntime spots, String spotId) {
+        return spots.spotLifecycle().userSpotActivations().stream()
+                .filter(activation -> activation.context.spotId().equals(spotId))
+                .map(SpotActivationBase::existingCloseCoordinator)
+                .mapToInt(close -> close.attempt.getNumberOfDependents())
+                .sum();
     }
 }

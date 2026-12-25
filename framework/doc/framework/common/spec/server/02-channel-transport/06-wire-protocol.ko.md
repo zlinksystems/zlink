@@ -285,7 +285,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 3 | `reject` | infrastructure | 없음 | — | `send` | admission 거부 |
 | 4 | `update` | infrastructure | 없음 | — | `send` | admitted descriptor revision 갱신 |
 | 5 | `livenessProbe` | infrastructure | 없음 | — | `send` | 현재 connection의 round-trip 확인 |
-| 6 | `livenessAck` | infrastructure | 없음 | — | `send` | 같은 probe ID 응답 |
+| 6 | `livenessAck` | infrastructure | 없음 | — | `send` | 같은 probe ID 응답. 보낸 host가 Store에서 직접 받은 Store 시각과 Store ID([Transport liveness §3](05-transport-liveness.ko.md)) |
 | 16 | `nodeSend` | application | 필수 | 허용 | `send` | node one-way |
 | 17 | `nodeRequest` | application | 필수 | 허용 | `request` | node request |
 | 18 | `channelSend` | application | 필수 | — | `send` | channel one-way (RouteMesh connection 전용) |
@@ -382,6 +382,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 
 - `DescriptorRevision`만 같은 lifecycle에서 strictly increasing ordering을 가진다.
 - 같은 revision의 같은 descriptor 값은 멱등하고, 같은 revision의 다른 값이나 낮은 revision은 protocol error다. 같은 값인지는 parse한 값으로 비교한다.
+- `hello`·`admit`·`update`에 같은 ordering을 적용한다. 이미 받아들인 것보다 큰 revision은 어느 command로 와도 받아들이며, `hello`나 `admit`에 담겨 왔다는 이유로 거절하지 않는다. 보내는 쪽이 revision을 올린 뒤 `update`보다 `admit`을 먼저 보낼 수 있기 때문이다. 이때도 바뀔 수 있는 값은 `update`와 같다.
 - `update`가 바꿀 수 있는 값은 기존 channel weight, runtime state, placement capacity와 maintenance wave뿐이다.
 - RID, topology, security identity, capability와 application version은 connection을 다시 admit해야 바뀐다.
 
@@ -469,6 +470,7 @@ Actor와 User Spot manager create와 target-owned Instance activation은 generic
 `Creating` row를 만든다.
 
 - Creation record는 object kind, global key, stable type, target descriptor, capacity delta와 provider-issued fence를 보존한다. Actor와 User Spot create는 최대 1 MiB complete request envelope의 content reference·hash도 보존한다. Instance activation은 최초 message를 저장하지 않으므로 이 둘이 없다.
+- <a id="creation-request-envelope"></a>**Actor와 User Spot create의 request envelope:** packet name은 언제나 `ZLinkFrameworkCreationRequest`이고, content type은 그 request를 encode한 codec의 것이다. Target은 이 content type으로 codec을 골라 request를 decode한다. Source는 content type을 고정값으로 바꾸지 않는다. 실제 codec과 다르면 target이 맞지 않는 codec을 고르거나 codec을 찾지 못한다.
 - 객체를 실제로 만드는 application 코드를 [Factory](../00-foundation/02-glossary.ko.md#factory)라고 한다. Factory, initialize와 initial membership이 끝나면 같은 fence로 reservation commit과 `Ready` CAS를 수행한다.
 - Manager `Find`와 ID-only messaging은 `Ready`만 사용한다.
 - Entry Spot은 startup initialization 뒤 host가 `Serving`이 되기 전에 publish하며 caller가 생성하지 않는다.
@@ -553,9 +555,9 @@ Operation identity가 다른 Instance intent는
 ### Actor join 요청 envelope
 
 `actorJoin`(28)은 `[request]`로 보내며, 그 결과는 command 20 reply — 이 request의 `[reply]`
-leg — 로만 돌아온다. `actorJoin`(28)의 요청 body — correlation, actor route fence, `entry` bool 필드와 target spot
-route fence — 는 이 operation의 완전한 cross-language 계약이다. 이 body 외에 wire로 전달되는
-필드는 없다. 특히 runtime이 진행 중인 이동을 내부에서 추적하기 위해 사용하는 transfer 단위
+leg — 로만 돌아온다. `actorJoin`(28)의 요청 body에는 correlation, actor route fence, `entry` bool 필드와 target spot
+route fence가 있고, application request가 있으면 `payload_descriptor`도 있다. 그 밖의 필드는 없으며, 이것이 이 operation의
+완전한 cross-language 계약이다. 특히 runtime이 진행 중인 이동을 내부에서 추적하기 위해 사용하는 transfer 단위
 bookkeeping identifier(예: transfer id)는 language-internal일 뿐 이 body에 나타나지 않는다.
 이런 id가 필요한 runtime은 local에서 생성하고 유지하며 wire에 싣지 않는다. Command 28을
 request/reply pair가 아니라 one-way record로 보내거나 받는 것은 이 operation의 계약 밖이며,
@@ -564,6 +566,11 @@ dispatch 전에 protocol error로 거부한다.
 [15. Spot과 Actor 모델 §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)에
 설명한 기존 준비 뒤에서 대기하는 동작과 later-attempt-wins 규칙을 포함한 수신 측 admission
 semantics는 language-internal id가 아니라 이 body에 실린 actor identity를 key로 삼는다.
+
+Join에 application request가 있으면 source는 그 bytes를 이 record의 payload로 싣고
+[`payload_descriptor`](#2-record-framing과-decode)를 채운다. Packet name은 언제나 `ZLinkFrameworkActorJoinRequest`이고, content type은 그
+request를 encode한 codec의 것이다. Target은 이 content type으로 codec을 골라 request를 decode한다. Source는 content type을 고정값으로
+바꾸지 않는다. 값이 실제 codec과 다르면 target이 잘못된 codec을 고르거나 codec을 찾지 못한다. Application request가 없으면 payload를 싣지 않는다.
 
 Join 수락 reply에 application reply가 있으면 target은 그것을
 [Framework multipart application profile](#framework-multipart-application-profile)로 감싸
@@ -831,6 +838,7 @@ Wire command 자체는 우회 권한이 아니며 ordinary control·malformed re
 - `Hello`의 `wire_major`가 다르면 reject된다.
 - 같은 lifecycle에서 낮은 `DescriptorRevision`이나 같은 revision에 다른 값을 담은 `update`는
   protocol error로 거부되고, 같은 revision·같은 값을 다시 보내면 상태가 그대로 유지된다(idempotent).
+- 같은 lifecycle에서 revision이 커진 `admit`이 같은 revision의 `update`보다 먼저 도착해도 peer는 admitted 상태를 유지하고, 뒤에 온 `update`는 상태를 바꾸지 않는다.
 - Peer deadline의 갱신은 [Transport liveness §3](05-transport-liveness.ko.md#3-routemesh와-clientserver)이 정한다.
 
 **Relocation 전송과 CAS**

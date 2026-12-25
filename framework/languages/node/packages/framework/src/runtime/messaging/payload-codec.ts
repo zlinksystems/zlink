@@ -3,11 +3,13 @@ import {
   ZLinkFrameworkException
 } from '../../contracts/Errors/ZLinkFrameworkException';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
+import { rejectProtobufDecode } from '@zlink-systems/stream-wire/internal/json';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
+import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import {
   isZLinkMessage,
   ZLinkMessage,
@@ -36,6 +38,7 @@ import {
 import {
   FRAMEWORK_PROTOBUF_CONTENT_TYPE,
   frameworkProtobufMessageSerializer,
+  frameworkProtobufMessageTypes,
   isProtobufjsGeneratedMessageType
 } from './protobuf-payload-codec';
 
@@ -89,6 +92,19 @@ export function encodeFrameworkPayloadMessage(
   registry?: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer>,
   packetName?: string,
   contractPart: 'payload' | 'reply' = 'payload'
+): Message {
+  try {
+    return encodePayloadMessage(payload, registry, packetName, contractPart);
+  } catch (error) {
+    throw markPayloadEncodeFailure(error);
+  }
+}
+
+function encodePayloadMessage(
+  payload: unknown,
+  registry: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  packetName: string | undefined,
+  contractPart: 'payload' | 'reply'
 ): Message {
   let declaredType: Type | undefined;
   if (isZLinkMessage(payload)) {
@@ -210,6 +226,7 @@ export function decodeFrameworkPayloadMessage<T>(
 
   const schema = schemaForDecode(decodeType, packetName, contractPart);
   try {
+    validateJsonDecodeType(type);
     const text = Buffer.isBuffer(message) ? message.toString() : message.getString('utf8');
     return materializeZLinkMessageValue(
       parseFrameworkJsonV1(
@@ -459,4 +476,8 @@ export function encodedPayloadFromOwned(bytes: Uint8Array): ZLinkEncodedPayload 
 function rememberContentType(message: Message, contentType: string): Message {
   encodedContentTypes.set(message as object, contentType);
   return message;
+}
+
+export function validateJsonDecodeType(type?: Type): void {
+  rejectProtobufDecode(frameworkProtobufMessageTypes.ofDeclaredType(type));
 }

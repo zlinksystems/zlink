@@ -27,7 +27,7 @@ use crate::internal::{
 use crate::internal::{GENERATION_BITS, GENERATION_MASK, INDEX_BITS, TAG_BITS};
 use crate::native::ffi;
 use crate::runtime::errors::native_errors::{
-    check_recv_rc, request_error_from_result, submit_error_from_rc,
+    ESHUTDOWN, check_recv_rc, request_error_from_result, submit_error_from_rc,
 };
 
 type Wakers = [Option<Waker>; 2];
@@ -209,7 +209,7 @@ impl CompletionEntry {
 
     fn writable_error(&self, phase: u8) -> SubmitError {
         if phase == CLOSED_WRITABLE {
-            return SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN);
+            return SubmitError::new(SubmitResult::Terminated, ESHUTDOWN);
         }
         let bits = self.writable_failure.load(Ordering::Relaxed);
         submit_error_from_rc((bits >> 32) as i32, bits as i32)
@@ -253,10 +253,7 @@ impl CompletionEntry {
     fn reply_result(&self, phase: u8) -> Option<Result<Vec<Message>, RequestError>> {
         match phase {
             REPLY => Some(self.reply.take().expect("one reply consumer")),
-            CLOSED_REPLY => Some(Err(RequestError::new(
-                RequestResult::Terminated,
-                libc::ESHUTDOWN,
-            ))),
+            CLOSED_REPLY => Some(Err(RequestError::new(RequestResult::Terminated, ESHUTDOWN))),
             _ => None,
         }
     }
@@ -276,7 +273,7 @@ impl CompletionEntry {
     }
 
     pub(crate) fn fail_admission(&self, error: SubmitError) -> bool {
-        // Only the admission Future can fail or cancel this stage.
+        // Only the single request driver can fail or cancel this stage.
         assert!(self.admission_failure.put(error));
         loop {
             let phase = self.phase.load(SeqCst);
@@ -291,6 +288,18 @@ impl CompletionEntry {
                 return !matches!(phase, WAIT_WRITABLE | WAIT_REPLY);
             }
         }
+    }
+
+    /// Wakes the reply Future to continue admission. Returns false when that
+    /// Future was dropped.
+    pub(crate) fn wake_reply(&self) -> bool {
+        if self.reply_detached.load(SeqCst) {
+            return false;
+        }
+        if let Some(waker) = self.request_waker.take() {
+            waker.wake();
+        }
+        true
     }
 
     pub(crate) fn detach_reply(&self) -> bool {
@@ -494,7 +503,7 @@ fn closed_submit_error(kind: CompletionEntryKind) -> SubmitError {
         } else {
             SubmitResult::Terminated
         },
-        libc::ESHUTDOWN,
+        ESHUTDOWN,
     )
 }
 
@@ -633,8 +642,10 @@ impl CompletionOwner {
             std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()));
         // Pre-allocate segment 0 so initial steady-state operations incur zero
         // table allocations.
-        if preallocate_seg0 && let Ok(seg0) = try_allocate_segment(0) {
-            segments[0].store(seg0, Ordering::Relaxed);
+        if preallocate_seg0 {
+            if let Ok(seg0) = try_allocate_segment(0) {
+                segments[0].store(seg0, Ordering::Relaxed);
+            }
         }
         Arc::new(Self {
             socket: socket as usize,
@@ -837,7 +848,7 @@ impl CompletionOwner {
 
     pub(crate) fn ensure_open(&self) -> Result<(), SubmitError> {
         if self.closed() {
-            Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN))
+            Err(SubmitError::new(SubmitResult::Terminated, ESHUTDOWN))
         } else {
             Ok(())
         }
@@ -849,7 +860,7 @@ impl CompletionOwner {
 
     fn require_owner(&self, closed: SubmitResult) -> Result<(), SubmitError> {
         if self.closed() {
-            Err(SubmitError::new(closed, libc::ESHUTDOWN))
+            Err(SubmitError::new(closed, ESHUTDOWN))
         } else if self.public_owner.load(Ordering::Acquire) == 0 {
             Err(SubmitError::new(SubmitResult::InvalidState, libc::EBUSY))
         } else {
@@ -932,6 +943,13 @@ impl CompletionOwner {
             Arc::increment_strong_count(raw);
             Some(Arc::from_raw(raw))
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_count(&self) -> usize {
+        let mut count = 0;
+        self.for_each_live(|_, _| count += 1);
+        count
     }
 
     fn try_drain(&self, owner: usize) -> Option<Drain<'_>> {
@@ -1570,13 +1588,13 @@ mod tests {
             entry.poll_request(waker),
             Poll::Ready(Err(ZlinkError::Submit(error)))
                 if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ESHUTDOWN
+                    && error.internal_errno() == ESHUTDOWN
         ));
         assert!(matches!(
             entry.poll_writable(waker),
             Poll::Ready(Err(error))
                 if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ESHUTDOWN
+                    && error.internal_errno() == ESHUTDOWN
         ));
     }
 

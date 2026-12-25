@@ -97,36 +97,38 @@ final class ZLinkApplicationExecutionScheduler {
         int offerClientServerBatch(java.util.List<ChannelRecord> records) {
             int count = records.size();
             if (count == 0) return 0;
-            Slot firstWake = null;
-            java.util.ArrayList<Slot> extraWakes = null;
+            Slot wakeHead = null;
+            Slot wakeTail = null;
             synchronized (ZLinkApplicationExecutionScheduler.this) {
                 if (closingAdmissionSealed) return 0;
                 if (pending.isEmpty()) ready.addLast(this);
                 for (int i = 0; i < count; i++) {
-                    ChannelRecord record = records.get(i);
-                    pending.addLast(record);
-                    ZLinkApplicationJobQueue.Permit permit = record.currentPermit();
-                    if (permit != null) permit.queued();
+                    pending.addLast(records.get(i));
                 }
                 int toWake = Math.min(count, idle.size());
                 for (int i = 0; i < toWake; i++) {
                     Slot slot = reserveOneLocked();
                     if (slot == null) break;
-                    if (firstWake == null) {
-                        firstWake = slot;
+                    slot.nextWake = null;
+                    if (wakeHead == null) {
+                        wakeHead = slot;
                     } else {
-                        if (extraWakes == null) {
-                            extraWakes = new java.util.ArrayList<>(toWake - 1);
-                        }
-                        extraWakes.add(slot);
+                        wakeTail.nextWake = slot;
                     }
+                    wakeTail = slot;
                 }
             }
-            if (firstWake != null) firstWake.submit();
-            if (extraWakes != null) {
-                for (int i = 0; i < extraWakes.size(); i++) {
-                    extraWakes.get(i).submit();
-                }
+            // Account permits and evaluate pressure transitions outside the scheduler monitor so
+            // binding receive-flow calls never run while holding the scheduler lock (spec 04 §6).
+            for (int i = 0; i < count; i++) {
+                ZLinkApplicationJobQueue.Permit permit = records.get(i).currentPermit();
+                if (permit != null) permit.queued();
+            }
+            for (Slot slot = wakeHead; slot != null; ) {
+                Slot next = slot.nextWake;
+                slot.nextWake = null;
+                slot.submit();
+                slot = next;
             }
             return count;
         }
@@ -173,6 +175,7 @@ final class ZLinkApplicationExecutionScheduler {
 
     private final class Slot implements Runnable {
         private ScheduledRecord record;
+        private Slot nextWake;
         private final java.util.function.Consumer<RuntimeException> rejection = this::reject;
 
         void submit() {
@@ -241,7 +244,8 @@ final class ZLinkApplicationExecutionScheduler {
     static final class ChannelRecord
             implements ScheduledRecord,
                     ZLinkSuspendInvocationContext.ApplicationTurn,
-                    ZLinkApplicationJobContext.DirectPermit {
+                    ZLinkApplicationJobContext.DirectPermit,
+                    ZLinkClientServerReplyQueue.Origin {
         private static final VarHandle RECEIVED;
         private static final VarHandle PERMIT;
         private static final VarHandle DRAINS;
@@ -276,6 +280,9 @@ final class ZLinkApplicationExecutionScheduler {
         private volatile boolean replyAttempted;
         private volatile ZLinkChannelEnvelope.Header replyHeader;
         private volatile String packetName;
+        // Set by the receive owner before the record is offered.
+        private ZLinkClientServerReplyQueue.Connection connection;
+        private ZLinkClientServerReplyQueue.Arrival arrival;
         private ZLinkFlowContext.State flow;
 
         ChannelRecord(
@@ -301,6 +308,23 @@ final class ZLinkApplicationExecutionScheduler {
 
         void installFlow(ZLinkFlowContext.State flow) {
             this.flow = flow;
+        }
+
+        void installOrigin(
+                ZLinkClientServerReplyQueue.Connection connection,
+                ZLinkClientServerReplyQueue.Arrival arrival) {
+            this.connection = connection;
+            this.arrival = arrival;
+        }
+
+        @Override
+        public ZLinkClientServerReplyQueue.Connection connection() {
+            return connection;
+        }
+
+        @Override
+        public ZLinkClientServerReplyQueue.Arrival arrival() {
+            return arrival;
         }
 
         void installReplyMetadata(ZLinkChannelEnvelope.Header replyHeader, String packetName) {

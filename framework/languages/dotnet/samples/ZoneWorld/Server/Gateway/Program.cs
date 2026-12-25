@@ -53,8 +53,6 @@ builder.Services.AddZLinkFramework(options =>
         .AddRouteMesh(ZoneWorldNames.MeshName)
         .SetRoutingIdPrefix("gw0")
         .Listen(gateway.MeshEndpoint);
-    if (!string.IsNullOrWhiteSpace(gateway.MeshAdvertiseHost))
-        mesh.SetAdvertiseHost(gateway.MeshAdvertiseHost);
     mesh.Objects().Client();
 });
 

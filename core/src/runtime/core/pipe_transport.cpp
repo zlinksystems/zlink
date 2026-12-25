@@ -35,7 +35,7 @@ bool zlink::pipe_t::rollback_incomplete ()
 {
     const bool incomplete =
       _out_incomplete_bytes != 0 || _out_incomplete_payload_bytes != 0
-      || _out_multipart_started_empty || _out_owner_message_started
+      || _out_owner_message_started
       || _out_owner_message_start_pending;
     if (incomplete)
         rollback_unlocked ();
@@ -138,6 +138,9 @@ void zlink::pipe_t::process_activate_write (uint64_t generation_,
                 && _out_active.compare_exchange_strong (
                   expected, true, std::memory_order_acq_rel,
                   std::memory_order_acquire)) {
+                // Every wait source is satisfied at this activation boundary.
+                // Leave `required` for take_hwm_credit_recovery() to report.
+                clear_record_credit_wait_sources_unlocked ();
                 //  Byte credit removes only the HWM cause. While the peer keeps
                 //  this pipe PAUSED the send-ready edge stays suppressed; the
                 //  resume transition publishes it once every cause is clear.
@@ -177,12 +180,10 @@ void zlink::pipe_t::process_hiccup (void *pipe_, uint64_t generation_)
         const uint64_t incomplete_bytes = _out_incomplete_bytes;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
-        _out_multipart_started_empty = false;
         //  A hiccup discards the outbound queue, including whatever the owner
         //  had accepted for the message in progress.
         _out_owner_message_started = false;
         _out_owner_message_start_pending = false;
-        _decoder_multipart_started_empty = false;
         // A deferred command belongs to the discarded transport generation.
         // The session owner resynchronizes the current absolute policy after
         // publishing the replacement connection id.
@@ -338,15 +339,18 @@ void zlink::pipe_t::process_pipe_term_ack ()
         peer->release_lifetime_ref ();
 
     //  Notify the user that all the references to the pipe should be dropped.
-    zlink_assert (_sink);
+    //  Only the bind half of an inproc connection that never met a binder has
+    //  no user; the reaper ends it.
+    zlink_assert (_sink || get_tid () == ctx_t::reaper_tid);
     // Only a locally initiated close reaches its final ack without a peer
     // term transition. Publish the logical termination exactly once in both
     // orders; owners must retire routes before inbound drain can delay release.
-    if (ack_peer) {
+    if (_sink && ack_peer) {
         _sink->pipe_peer_terminating (this);
         _sink->pipe_peer_terminated (this, true);
     }
-    _sink->pipe_terminated (this);
+    if (_sink)
+        _sink->pipe_terminated (this);
 
     // A Completion reader can still be outside the socket receive mutex after
     // pipe_terminated() returns. Mark the inbound queue terminal now and
@@ -599,7 +603,8 @@ bool zlink::pipe_t::check_hwm () const
            && check_hwm_unlocked ();
 }
 
-zlink::pipe_message_admission_t zlink::pipe_t::check_publish_record_hwm ()
+zlink::pipe_message_admission_t
+zlink::pipe_t::check_publish_record_hwm (bool *wait_ended_out_)
 {
     if (_state != active)
         return pipe_message_admission_inactive;
@@ -619,6 +624,7 @@ zlink::pipe_message_admission_t zlink::pipe_t::check_publish_record_hwm ()
         if (!credit_wait_ready_unlocked ())
             return pipe_message_admission_hwm_full;
         clear_hwm_credit_wait_unlocked ();
+        *wait_ended_out_ = true;
     }
     if (!check_hwm_with_peer_snapshot_unlocked ()) {
         arm_hwm_credit_wait_unlocked ();

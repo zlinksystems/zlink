@@ -25,6 +25,6 @@ No public declarations were removed and no signatures changed.
 
 ## Known issues
 
-- This package contains Core for linux-x64 only.
+- The only published wheel is for CPython 3.11 on linux-x64. There is no file for Windows.
 
 See the [Core 1.34.0 release notes](./core-1.34.0.md) for the full list.
