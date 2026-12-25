@@ -2587,7 +2587,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             shutdown.deferCloseStage(
                     "client_server_quiescence",
                     () -> {
-                        channels().markClientServerDraining();
+                        channels().markClientServerDraining(hostStop.deadline().monotonicTime());
                         if (hostStop.forced().isDone()) {
                             return CompletableFuture.completedFuture(null);
                         }
@@ -2666,7 +2666,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         meshDrains.awaitAllZero()));
                 },
                 () -> {
-                    if (channels() != null) channels().markClientServerDraining();
+                    if (channels() != null) {
+                        channels().markClientServerDraining(hostStop.deadline().monotonicTime());
+                    }
                 },
                 () -> {
                     if (streams != null) streams.beginDrain();

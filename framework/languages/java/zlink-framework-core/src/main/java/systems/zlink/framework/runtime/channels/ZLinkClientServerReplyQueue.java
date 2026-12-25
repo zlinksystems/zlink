@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
+import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
@@ -170,6 +171,11 @@ final class ZLinkClientServerReplyQueue {
                 new End(ZLinkDispatchErrorReason.STALE_TARGET, null);
     }
 
+    /** Null while running; otherwise the monotonic stop deadline, or {@link #FORCED}. */
+    private record Stop(long deadlineNanos) {}
+
+    private static final Stop FORCED = new Stop(0L);
+
     private final String channelName;
     private final ZLinkBackendRouterSocket router;
     private final ZLinkApplicationJobQueue jobs;
@@ -177,14 +183,15 @@ final class ZLinkClientServerReplyQueue {
     private final LongSupplier nanoTime;
     private final LongSupplier wallMillis;
     private final Object lock = new Object();
-    // Connections with a listed reply. Guarded by lock, like the count and drained.
+    // Connections with a listed reply. Guarded by lock, like waiting, finishing and drained.
     private final LinkedHashSet<Connection> listedConnections = new LinkedHashSet<>();
     // The connections whose replies need the receive owner.
     private volatile int waiting;
+    // Replies removed by takeAll whose release and outcome have not returned yet.
+    private int finishing;
     private CompletableFuture<Void> drained;
-    // Written before the listed connections are read. A turn reads it after each submit.
-    private volatile boolean stopped;
-    private volatile Long stopDeadline;
+    // One volatile read on the fast path.
+    private volatile Stop stop;
     private volatile Runnable wakeOwner = () -> {};
 
     // Receive owner only.
@@ -310,11 +317,12 @@ final class ZLinkClientServerReplyQueue {
                 Failure failure) {
             WaitingReply reply = null;
             synchronized (this) {
-                if (stopped || submitting || hasReplies()) {
+                boolean ending = isStopped();
+                if (ending || submitting || hasReplies()) {
                     reply =
                             new WaitingReply(
                                     client, requestArrival, received, message, request, failure);
-                    if (!stopped) {
+                    if (!ending) {
                         add(reply);
                         return false;
                     }
@@ -350,7 +358,7 @@ final class ZLinkClientServerReplyQueue {
             charge(reply);
             list();
             replies.addLast(reply);
-            if (waits) beginToWait(reply);
+            beginToWait(reply);
         }
 
         private void list() {
@@ -402,20 +410,27 @@ final class ZLinkClientServerReplyQueue {
                         replies.addFirst(current);
                         current = null;
                     }
-                    if (!stopped && !refused && left > 0 && hasReplies()) {
+                    boolean ending = isStopped();
+                    if (!ending && !refused && left > 0 && hasReplies()) {
                         current = replies.removeFirst();
                     } else {
                         submitting = false;
-                        if (stopped) dropped = takeAll();
-                        wake = leaveOrWait();
+                        if (ending) dropped = takeAll();
+                        wake = leaveOrWait(dropped == null ? 0 : dropped.size());
                     }
                 }
                 if (current == null) {
-                    if (dropped != null) dropped.forEach(waiting -> finish(waiting, End.STOPPED));
+                    if (dropped != null) finishDropped(dropped, End.STOPPED);
                     if (wake) wakeOwner.run();
                     return sent;
                 }
                 left--;
+                try {
+                    replaceIfExpired(current);
+                } catch (RuntimeException | Error failure) {
+                    // The error reply could not be made. The reply still holds its token.
+                    LOGGER.log(Level.WARNING, "a ClientServer reply stays queued", failure);
+                }
                 result = submitAgain(current);
             }
         }
@@ -431,7 +446,7 @@ final class ZLinkClientServerReplyQueue {
          * Leaves the listed connections when no reply is left. Otherwise the replies wait for the
          * receive owner. Returns whether it must be woken, because no other connection had one.
          */
-        private boolean leaveOrWait() {
+        private boolean leaveOrWait(int finishingCount) {
             if (!listed) return false;
             CompletableFuture<Void> empty = null;
             boolean first = false;
@@ -439,12 +454,10 @@ final class ZLinkClientServerReplyQueue {
                 nextExpiry = null;
                 listed = false;
                 synchronized (lock) {
+                    finishing += finishingCount;
                     listedConnections.remove(this);
                     if (waits) waiting--;
-                    if (listedConnections.isEmpty()) {
-                        empty = drained;
-                        drained = null;
-                    }
+                    empty = takeDrainedIfEmpty();
                 }
                 waits = false;
             } else if (!waits) {
@@ -502,9 +515,7 @@ final class ZLinkClientServerReplyQueue {
                         tooLarge
                                 ? "server reply exceeded maximum message size"
                                 : "server reply could not be sent",
-                        tooLarge
-                                ? ZLinkDispatchErrorReason.PAYLOAD_ENCODE_FAILED
-                                : ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
+                        ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
                         refusal);
                 refusal = submitAgain(reply);
                 if (refusal == null) return End.SENT;
@@ -560,7 +571,7 @@ final class ZLinkClientServerReplyQueue {
             synchronized (this) {
                 // Another turn, or a stop, already takes care of the replies.
                 if (passReplies == 0 || submitting || !hasReplies()) return false;
-                replaceExpired();
+                if (!isStopped()) replaceExpired();
                 submitting = true;
             }
             boolean sent = finishTurn(false, null, null, passReplies);
@@ -588,16 +599,8 @@ final class ZLinkClientServerReplyQueue {
                 // Core already ends this one.
                 if (selected()) {
                     router.disconnectPeer(client);
-                    LOGGER.log(
-                            Level.SEVERE,
-                            () ->
-                                    "ClientServer channel '"
-                                            + channelName
-                                            + "' disconnected client "
-                                            + client
-                                            + ": it took no reply for "
-                                            + STALL_LIMIT.toSeconds()
-                                            + " seconds while replies were waiting");
+                    ZLinkRuntimeEventDispatcher.publishClientServerReplyWaitStalled(
+                            channelName, client.toString(), STALL_LIMIT.toSeconds());
                 }
             } catch (RuntimeException failure) {
                 LOGGER.log(
@@ -632,9 +635,9 @@ final class ZLinkClientServerReplyQueue {
                 // The result of a submit in progress comes first. Its thread then drops the rest.
                 if (submitting) return;
                 dropped = takeAll();
-                leaveOrWait();
+                leaveOrWait(dropped.size());
             }
-            dropped.forEach(reply -> finish(reply, end));
+            finishDropped(dropped, end);
         }
     }
 
@@ -675,6 +678,34 @@ final class ZLinkClientServerReplyQueue {
         return Duration.ofMillis((remaining + 999_999L) / 1_000_000L);
     }
 
+    private void finishDropped(List<WaitingReply> dropped, End end) {
+        if (dropped.isEmpty()) return;
+        try {
+            dropped.forEach(reply -> finish(reply, end));
+        } finally {
+            CompletableFuture<Void> empty;
+            synchronized (lock) {
+                finishing -= dropped.size();
+                empty = takeDrainedIfEmpty();
+            }
+            completeDrained(empty);
+        }
+    }
+
+    private CompletableFuture<Void> takeDrainedIfEmpty() {
+        if (!listedConnections.isEmpty() || finishing != 0) return null;
+        CompletableFuture<Void> empty = drained;
+        drained = null;
+        return empty;
+    }
+
+    private boolean isStopped() {
+        Stop current = stop;
+        // The stop deadline is a value of System.nanoTime.
+        return current != null
+                && (current == FORCED || System.nanoTime() - current.deadlineNanos >= 0L);
+    }
+
     /**
      * Receive owner only: submits the waiting replies again when the interval passed, or when the
      * socket reported send space after a pass that made progress. One pass submits only what waited
@@ -685,13 +716,11 @@ final class ZLinkClientServerReplyQueue {
             watchSendSpace(true);
             return;
         }
-        if (!(sendReady && lastPassSent) && nextPass - nanoTime.getAsLong() > 0L) return;
-        Long deadline = stopDeadline;
-        // The stop deadline is a value of this clock.
-        if (deadline != null && System.nanoTime() - deadline >= 0L) {
+        if (isStopped()) {
             abandon();
             return;
         }
+        if (!(sendReady && lastPassSent) && nextPass - nanoTime.getAsLong() > 0L) return;
         List<Connection> pass = listedConnections();
         pass.forEach(Connection::beginPass);
         boolean sent = false;
@@ -716,16 +745,31 @@ final class ZLinkClientServerReplyQueue {
         }
     }
 
+    /** Records the shutdown deadline so no new submit starts after it passed. */
+    void stopBy(long deadlineNanos) {
+        synchronized (lock) {
+            recordStopDeadline(deadlineNanos);
+        }
+    }
+
     /**
      * Completes when no reply is left. The receive owner drops what still waits at the deadline.
      */
     CompletionStage<Void> finishBy(long deadlineNanos) {
         synchronized (lock) {
-            Long current = stopDeadline;
-            if (current == null || deadlineNanos - current < 0L) stopDeadline = deadlineNanos;
-            if (listedConnections.isEmpty()) return CompletableFuture.completedFuture(null);
+            recordStopDeadline(deadlineNanos);
+            if (listedConnections.isEmpty() && finishing == 0) {
+                return CompletableFuture.completedFuture(null);
+            }
             if (drained == null) drained = new CompletableFuture<>();
             return drained;
+        }
+    }
+
+    private void recordStopDeadline(long deadlineNanos) {
+        Stop current = stop;
+        if (current == null || (current != FORCED && deadlineNanos - current.deadlineNanos < 0L)) {
+            stop = new Stop(deadlineNanos);
         }
     }
 
@@ -734,8 +778,12 @@ final class ZLinkClientServerReplyQueue {
      * its result first and then drops the rest of its connection.
      */
     void abandon() {
-        stopped = true;
-        for (Connection connection : listedConnections()) {
+        List<Connection> listed;
+        synchronized (lock) {
+            stop = FORCED;
+            listed = new ArrayList<>(listedConnections);
+        }
+        for (Connection connection : listed) {
             connection.dropAll(End.STOPPED);
         }
     }

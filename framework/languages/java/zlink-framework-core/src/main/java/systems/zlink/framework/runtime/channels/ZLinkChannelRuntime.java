@@ -1387,6 +1387,10 @@ public final class ZLinkChannelRuntime
         sockets.markClientServerDraining();
     }
 
+    public void markClientServerDraining(long deadlineNanos) {
+        sockets.markClientServerDraining(deadlineNanos);
+    }
+
     public AutoCloseable bindOwnerAdmission(
             systems.zlink.framework.runtime.locations.ZLinkLocationRuntime locationRuntime) {
         Objects.requireNonNull(locationRuntime, "locationRuntime");
@@ -1439,7 +1443,12 @@ public final class ZLinkChannelRuntime
                 } catch (Exception ignored) {
                 }
             }
-            markClientServerDraining();
+            long stopDeadline =
+                    deadline != null
+                            ? deadline
+                            : System.nanoTime()
+                                    + ZLinkChannelSocketRegistry.DEFAULT_STOP_BUDGET.toNanos();
+            markClientServerDraining(stopDeadline);
             beginClose();
             // Location stop removes native connections, so settle their liveness callers first.
             timeoutExecutor.shutdownNow();
@@ -1451,14 +1460,7 @@ public final class ZLinkChannelRuntime
             // before removing Store descriptors.
             Throwable quiescenceFailure = null;
             try {
-                awaitWithinDeadline(
-                        awaitClientServerQuiescence(
-                                deadline != null
-                                        ? deadline
-                                        : System.nanoTime()
-                                                + ZLinkChannelSocketRegistry.DEFAULT_STOP_BUDGET
-                                                        .toNanos()),
-                        deadline);
+                awaitWithinDeadline(awaitClientServerQuiescence(stopDeadline), deadline);
             } catch (InterruptedException | TimeoutException | ExecutionException failure) {
                 quiescenceFailure = failure;
             }

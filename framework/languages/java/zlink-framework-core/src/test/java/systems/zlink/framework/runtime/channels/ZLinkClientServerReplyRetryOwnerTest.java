@@ -196,6 +196,46 @@ final class ZLinkClientServerReplyRetryOwnerTest {
         }
     }
 
+    @Test
+    void newRequestsAreReceivedWhileRepliesKeepEntering() throws Exception {
+        int maxAdded = 200;
+        try (var server = new Server(1024L * 1024L)) {
+            server.start();
+            server.receive("seed");
+            var seed = server.handled.take();
+            server.router.blocked = true;
+            seed.sendReply();
+            server.router.awaitPollTimeout(ZLinkClientServerReplyQueue.RETRY_INTERVAL);
+
+            var added = new AtomicInteger();
+            var incomingHandled = new java.util.concurrent.atomic.AtomicBoolean();
+            server.router.onReply =
+                    () -> {
+                        if (!incomingHandled.get() && added.get() < maxAdded) {
+                            String label = "added-" + added.incrementAndGet();
+                            seed.sendAnother(label, server.router.registerToken(label));
+                        }
+                    };
+            server.router.blocked = false;
+            server.receive("incoming");
+
+            Request next = server.handled.poll(5, TimeUnit.SECONDS);
+            incomingHandled.set(true);
+            assertEquals("incoming", next.name);
+            int addedAtIncoming = added.get();
+            assertTrue(
+                    addedAtIncoming < maxAdded,
+                    "new request waited for all " + addedAtIncoming + " added replies");
+            server.router.onReply = () -> {};
+            next.received.close();
+            while (server.replies.hasWaiting()) {
+                server.router.elapse();
+                Thread.yield();
+            }
+            assertEquals(0L, server.jobs.jobMemoryBytes());
+        }
+    }
+
     private static final class Request {
         final String name;
         private final Received received;
@@ -212,6 +252,24 @@ final class ZLinkClientServerReplyRetryOwnerTest {
             Message reply = Message.from(new byte[REPLY_BYTES]);
             try (received) {
                 origin.connection().submit(origin.arrival(), received, reply, header(name), null);
+            }
+        }
+
+        /** Submits another reply on the same connection while replies keep arriving. */
+        void sendAnother(String label, long token) {
+            Received extra = new Received();
+            ContractAccess.receivedPopulateRoutedSinglePart(
+                    extra,
+                    RoutingId.from("client").toBytes(),
+                    Message.from(label),
+                    token,
+                    true,
+                    (parts, flags) -> {},
+                    null);
+            ContractAccess.receivedSetReplyTokenOwner(extra, this);
+            Message reply = Message.from(new byte[REPLY_BYTES]);
+            try (extra) {
+                origin.connection().submit(origin.arrival(), extra, reply, header(label), null);
             }
         }
     }
@@ -347,6 +405,7 @@ final class ZLinkClientServerReplyRetryOwnerTest {
         volatile boolean readableEnabled = true;
         volatile boolean polling;
         volatile Thread owner;
+        volatile Runnable onReply = () -> {};
         private boolean ended;
         private boolean closed;
 
@@ -452,9 +511,17 @@ final class ZLinkClientServerReplyRetryOwnerTest {
         }
 
         private final Map<Long, String> names = new java.util.concurrent.ConcurrentHashMap<>();
+        private final AtomicLong nextExtraToken = new AtomicLong(10_000L);
+
+        long registerToken(String label) {
+            long token = nextExtraToken.incrementAndGet();
+            names.put(token, label);
+            return token;
+        }
 
         @Override
         public void reply(RoutingId routingId, ReplyToken token, Message reply) {
+            onReply.run();
             submit(names.get(ContractAccess.replyTokenValue(token)), reply);
         }
 

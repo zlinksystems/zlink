@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
+import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 
 import java.time.Duration;
 import java.util.List;
@@ -425,7 +427,7 @@ final class ZLinkClientServerReplyQueueTest {
 
     /** The second reply came during a submit that then found no send space. */
     @Test
-    void aLateReplyThatIsLeftToAnotherThreadIsReplacedWhenItBeginsToWait() {
+    void aLateReplyThatIsLeftToAnotherThreadIsReplacedWhenItEnters() {
         try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
             var client = fixture.client("client");
             var arrival = fixture.receivedNow();
@@ -435,7 +437,7 @@ final class ZLinkClientServerReplyQueueTest {
             fixture.router.duringSubmit =
                     () -> {
                         fixture.submit(client, "late", deadline, 0, arrival);
-                        assertEquals(List.of(), fixture.outcomes());
+                        assertEquals(List.of("late:backpressure:reply_error"), fixture.outcomes());
                     };
 
             fixture.submit(client, "first");
@@ -444,6 +446,31 @@ final class ZLinkClientServerReplyQueueTest {
             client.blocked = false;
             fixture.pass();
             assertEquals(List.of("first", "deadline_exceeded:late"), client.delivered);
+        }
+    }
+
+    @Test
+    void aReplyWhoseDeadlinePassesMidPassIsReplacedBeforeItIsSubmitted() {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.blocked = true;
+            fixture.submit(client, "first", null, LARGE);
+            fixture.submit(client, "second", fixture.deadlineIn(Duration.ofSeconds(1)), LARGE);
+            fixture.elapse(Duration.ofMillis(2990));
+            client.blocked = false;
+            fixture.router.duringSubmit = () -> fixture.elapse(Duration.ofMillis(20));
+
+            fixture.pass();
+
+            assertEquals(List.of("first", "deadline_exceeded:second"), client.delivered);
+            assertEquals(
+                    List.of(
+                            "first:sent",
+                            "second:backpressure:reply_error",
+                            "second:replacement-sent"),
+                    fixture.outcomes());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
         }
     }
 
@@ -532,10 +559,10 @@ final class ZLinkClientServerReplyQueueTest {
                     client.delivered);
             assertEquals(
                     List.of(
-                            "at-once:encode_error:reply_error",
+                            "at-once:reply_path_missing:reply_error",
                             "at-once:replacement-sent",
                             "waits:sent",
-                            "large:encode_error:reply_error",
+                            "large:reply_path_missing:reply_error",
                             "large:replacement-sent",
                             "next:sent"),
                     fixture.outcomes());
@@ -628,6 +655,11 @@ final class ZLinkClientServerReplyQueueTest {
             fixture.elapse(Duration.ofSeconds(120));
             fixture.pass();
             assertEquals(1, log.records.size());
+            assertTrue(
+                    log.records
+                            .getFirst()
+                            .contains(ZLinkRuntimeEventDispatcher.REPLY_WAIT_STALLED_EVENT),
+                    log.records.getFirst());
             assertTrue(log.records.getFirst().contains("stuck"), log.records.getFirst());
             assertTrue(fixture.submit(other, "other"));
             assertTrue(fixture.submit(fixture.client("stuck"), "again"));
@@ -901,6 +933,80 @@ final class ZLinkClientServerReplyQueueTest {
         }
     }
 
+    @Test
+    void stopDeadlineDuringATurnStopsTheNextSubmitAndKeepsTheInFlightResult() {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.blocked = true;
+            fixture.submit(client, "first");
+            fixture.submit(client, "second");
+            client.blocked = false;
+            fixture.router.duringSubmit = () -> fixture.queue.stopBy(System.nanoTime());
+
+            fixture.pass();
+
+            assertEquals(List.of("first"), client.delivered);
+            assertEquals(List.of("first:sent", "second:shutdown:drop"), fixture.outcomes());
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
+    void stopDeadlineBeforeFinishByBlocksNewSubmits() {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            fixture.queue.stopBy(System.nanoTime());
+
+            assertFalse(fixture.submit(client, "after"));
+
+            assertEquals(List.of(), client.delivered);
+            assertEquals(List.of("after:shutdown:drop"), fixture.outcomes());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
+    void drainedCompletesOnlyAfterTheLastDroppedReplyIsReleasedAndRecorded() throws Exception {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.blocked = true;
+            fixture.submit(client, "last", null, LARGE);
+            var drainedBefore =
+                    fixture.queue
+                            .finishBy(System.nanoTime() + TimeUnit.MINUTES.toNanos(1))
+                            .toCompletableFuture();
+            var drainedDuring = new CompletableFuture<CompletionStage<Void>>();
+            var doneBefore = new CompletableFuture<Boolean>();
+            var doneDuring = new CompletableFuture<Boolean>();
+            fixture.onFailed =
+                    () -> {
+                        var concurrent =
+                                fixture.queue.finishBy(
+                                        System.nanoTime() + TimeUnit.MINUTES.toNanos(1));
+                        drainedDuring.complete(concurrent);
+                        // Wait for any already-scheduled completion on the teardown executor.
+                        var flushed = new CompletableFuture<Void>();
+                        ZLinkTeardownExecutor.execute(() -> flushed.complete(null));
+                        flushed.orTimeout(5, TimeUnit.SECONDS).join();
+                        doneBefore.complete(drainedBefore.isDone());
+                        doneDuring.complete(concurrent.toCompletableFuture().isDone());
+                    };
+
+            fixture.queue.abandon();
+
+            assertFalse(doneBefore.get(5, TimeUnit.SECONDS));
+            assertFalse(doneDuring.get(5, TimeUnit.SECONDS));
+            drainedBefore.get(5, TimeUnit.SECONDS);
+            drainedDuring.get(5, TimeUnit.SECONDS).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("last:shutdown:drop"), fixture.outcomes());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
     /** Runs the action to its end while the calling thread is inside a submit. */
     static void onAnotherThread(Runnable action) {
         var run = CompletableFuture.runAsync(action, Thread.ofPlatform().daemon()::start);
@@ -909,7 +1015,7 @@ final class ZLinkClientServerReplyQueueTest {
 
     private static final class SevereLog extends Handler implements AutoCloseable {
         final List<String> records = new CopyOnWriteArrayList<>();
-        private final Logger logger = Logger.getLogger(ZLinkClientServerReplyQueue.class.getName());
+        private final Logger logger = Logger.getLogger("systems.zlink.framework.runtime");
 
         SevereLog() {
             logger.addHandler(this);
@@ -917,7 +1023,11 @@ final class ZLinkClientServerReplyQueueTest {
 
         @Override
         public void publish(LogRecord record) {
-            if (record.getLevel() == Level.SEVERE) records.add(record.getMessage());
+            if (record.getLevel() == Level.SEVERE
+                    && record.getMessage()
+                            .contains(ZLinkRuntimeEventDispatcher.REPLY_WAIT_STALLED_EVENT)) {
+                records.add(record.getMessage());
+            }
         }
 
         @Override

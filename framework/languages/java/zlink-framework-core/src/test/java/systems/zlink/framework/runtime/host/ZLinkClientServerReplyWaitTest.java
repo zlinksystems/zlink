@@ -31,6 +31,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
@@ -294,6 +295,28 @@ final class ZLinkClientServerReplyWaitTest {
 
     @Test
     void aConnectionThatTakesNoReplyForSixtySecondsEndsAndItsClientReturns() throws Exception {
+        Logger runtimeLogger = Logger.getLogger("systems.zlink.framework.runtime");
+        List<String> stalledEvents = new CopyOnWriteArrayList<>();
+        Handler stalledHandler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getLevel() == Level.SEVERE
+                                && record.getMessage()
+                                        .contains(
+                                                ZLinkRuntimeEventDispatcher
+                                                        .REPLY_WAIT_STALLED_EVENT)) {
+                            stalledEvents.add(record.getMessage());
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        runtimeLogger.addHandler(stalledHandler);
         try (var server = new Server(0);
                 var stuck = new Client(server.endpoint(), "stuck");
                 var other = new Client(server.endpoint(), "other")) {
@@ -305,18 +328,25 @@ final class ZLinkClientServerReplyWaitTest {
             server.skippedNanos.addAndGet(TimeUnit.SECONDS.toNanos(30));
             other.request("before", null).get(10, TimeUnit.SECONDS);
             assertEquals(List.of(), recorded());
+            assertEquals(List.of(), stalledEvents);
 
             server.skippedNanos.addAndGet(TimeUnit.SECONDS.toNanos(30));
             await(() -> server.jobs().jobMemoryBytes() == 0L, "the connection did not end");
             List<String> drops = recorded();
             assertFalse(drops.isEmpty());
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=stale_target")));
+            assertEquals(1, stalledEvents.size(), stalledEvents.toString());
+            assertTrue(stalledEvents.getFirst().contains("stuck"), stalledEvents.getFirst());
+            assertTrue(stalledEvents.getFirst().contains(CHANNEL), stalledEvents.getFirst());
             other.request("after", null).get(10, TimeUnit.SECONDS);
 
             stuck.readUntilConnectedAgain();
             stuck.request("again", null).get(10, TimeUnit.SECONDS);
             assertEquals("again", stuck.replies.getLast());
             assertEquals(drops, recorded());
+            assertEquals(1, stalledEvents.size(), stalledEvents.toString());
+        } finally {
+            runtimeLogger.removeHandler(stalledHandler);
         }
     }
 
@@ -468,6 +498,26 @@ final class ZLinkClientServerReplyWaitTest {
             assertTrue(
                     recorded().stream().allMatch(text -> text.contains("reason=shutdown")),
                     recorded().getLast());
+        }
+    }
+
+    @Test
+    void aHandlerThatEndsAfterTheStopDeadlineDoesNotSubmitItsReply() throws Exception {
+        try (var server = new Server(0, 0, 0, true);
+                var client = new Client(server.endpoint(), "client")) {
+            client.read();
+            client.request("held", null);
+            await(() -> server.handled.get() == 1, "the handler did not start");
+
+            ZLinkFrameworkRuntimeTestAccess.channels(server.runtime)
+                    .markClientServerDraining(System.nanoTime());
+            server.held.complete(null);
+
+            await(() -> dropped.size() == 1, "the reply after the deadline was not dropped");
+            assertTrue(recorded().getFirst().contains("reason=shutdown"), recorded().toString());
+            assertTrue(recorded().getFirst().contains("action=drop"), recorded().toString());
+            assertEquals(0L, server.jobs().jobMemoryBytes());
+            assertEquals(List.of(), client.replies);
         }
     }
 

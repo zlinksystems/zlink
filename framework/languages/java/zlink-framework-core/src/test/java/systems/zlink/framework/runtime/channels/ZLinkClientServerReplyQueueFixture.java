@@ -147,6 +147,7 @@ final class ZLinkClientServerReplyQueueFixture implements AutoCloseable {
     private final AtomicLong nextGeneration = new AtomicLong();
     final AtomicInteger sentAtOnce = new AtomicInteger();
     volatile RuntimeException outcomeFailure;
+    volatile Runnable onFailed = () -> {};
 
     final ZLinkClientServerReplyQueue queue =
             new ZLinkClientServerReplyQueue(
@@ -176,6 +177,7 @@ final class ZLinkClientServerReplyQueueFixture implements AutoCloseable {
                                             + (action == ZLinkDispatchErrorAction.DROP
                                                     ? "drop"
                                                     : "reply_error"));
+                            onFailed.run();
                         }
                     },
                     nanos::get,

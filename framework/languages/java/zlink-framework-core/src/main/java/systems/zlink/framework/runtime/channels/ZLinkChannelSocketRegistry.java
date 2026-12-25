@@ -245,8 +245,16 @@ final class ZLinkChannelSocketRegistry {
     }
 
     void markClientServerDraining() {
+        markClientServerDraining(null);
+    }
+
+    void markClientServerDraining(Long deadlineNanos) {
         for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
             serverState.markDraining();
+            if (deadlineNanos != null) {
+                ZLinkClientServerReplyQueue replies = serverState.replies();
+                if (replies != null) replies.stopBy(deadlineNanos);
+            }
         }
         signalTopologyChanged();
     }
