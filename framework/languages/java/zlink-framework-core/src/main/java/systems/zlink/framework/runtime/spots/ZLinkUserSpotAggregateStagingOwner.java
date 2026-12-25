@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAcce
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -259,6 +260,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     void setCommittedAuthorities(Staged staged, Map<String, ZLinkAuthoritySnapshot> snapshots) {
         requireActive(staged);
+        staged.committed = Map.copyOf(snapshots);
         staged.spot.setCommittedAuthority(
                 snapshots.get(ZLinkAuthorityKeyCodec.spot(staged.request.spotId())));
         for (int index = 0; index < staged.actors.size(); index++) {
@@ -266,6 +268,11 @@ final class ZLinkUserSpotAggregateStagingOwner {
             backend.setCommittedActorAuthority(
                     staged.actors.get(index), snapshots.get(ZLinkAuthorityKeyCodec.actor(actorId)));
         }
+    }
+
+    void setMovingSessions(Staged staged, ZLinkMovingSessions sessions) {
+        requireActive(staged);
+        staged.sessions = sessions;
     }
 
     CompletionStage<Void> publishHidden(
@@ -555,7 +562,17 @@ final class ZLinkUserSpotAggregateStagingOwner {
                         assert (obligation = "temporary:" + ingress.laneId() + ":" + temporaryIndex)
                                 != null;
                         temporaryIndex++;
-                        var record = ingress.bindRecord().apply(staged.spot);
+                        var record =
+                                atCommittedGeneration(
+                                        staged,
+                                        ingress.laneId(),
+                                        ingress.bindRecord().apply(staged.spot));
+                        if (!ingress.laneId().equals(SPOT_LANE)
+                                && !staged.sessions.queueWaiting(
+                                        record.get(), ingress.confirmation(), ingress.failure())) {
+                            assert backlog.debugProbe.complete(obligation);
+                            continue;
+                        }
                         CompletionStage<Void> admitted =
                                 enqueueBacklogTurn(
                                         staged,
@@ -581,12 +598,30 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 });
     }
 
+    /** A message that waited for the commit is queued with the generation the commit gave. */
+    private static Supplier<WireRecord> atCommittedGeneration(
+            Staged staged, String laneId, Supplier<WireRecord> record) {
+        if (staged.request.spotKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT) return record;
+        var snapshot =
+                staged.committed.get(
+                        laneId.equals(SPOT_LANE)
+                                ? ZLinkAuthorityKeyCodec.spot(staged.request.spotId())
+                                : ZLinkAuthorityKeyCodec.actor(
+                                        laneId.substring("actor:".length())));
+        return snapshot == null
+                ? record
+                : () ->
+                        ZLinkServiceFrozenRecordCodec.withAuthorityOwnerGeneration(
+                                record.get(), snapshot.authorityOwnerGeneration());
+    }
+
     private CompletionStage<Void> enqueueAcceptedBacklogTurn(
             DurableBacklog backlog,
             List<QueuedTurn> dispatches,
             String laneId,
             ZLinkQueuedWireRecord record) {
         var frozen = record.payload();
+        backlog.staged.sessions.queueAccepted(frozen);
         return enqueueBacklogTurn(
                 backlog.staged,
                 dispatches,
@@ -643,9 +678,20 @@ final class ZLinkUserSpotAggregateStagingOwner {
             if (ingress.laneId().equals(SPOT_LANE)) {
                 replay = replaySpot(staged, ZLinkSpotAcceptedJournal.decode(record));
             } else {
+                var accepted = ZLinkActorAcceptedJournal.decode(record);
                 replay =
-                        replayActor(staged, ZLinkActorAcceptedJournal.decode(record))
-                                .thenApply(reply -> reply.stream().toList());
+                        replayActor(staged, accepted)
+                                .thenApply(
+                                        reply ->
+                                                reply.stream()
+                                                        .map(
+                                                                payload ->
+                                                                        ActorPacketFrames
+                                                                                .encodeReplayedReply(
+                                                                                        accepted
+                                                                                                .header(),
+                                                                                        payload))
+                                                        .toList());
             }
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
@@ -1140,6 +1186,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
         private AsyncDrainProbe debugProbe;
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
         DurableBacklog durableBacklog;
+        private Map<String, ZLinkAuthoritySnapshot> committed = Map.of();
+        private ZLinkMovingSessions sessions = ZLinkMovingSessions.NONE;
         private boolean published;
         private boolean ingressClosed;
         private boolean backlogSealed;

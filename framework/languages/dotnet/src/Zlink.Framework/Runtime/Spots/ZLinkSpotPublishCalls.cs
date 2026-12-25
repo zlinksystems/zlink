@@ -35,7 +35,8 @@ internal sealed class ZLinkCurrentSpotPublishCall<TEvent>(
         );
         cancellationToken.ThrowIfCancellationRequested();
         var metadata = ZLinkCallMetadata.Encode(_metadata);
-        var parts = ZLinkSpotPublishEnvelope.EncodeParts(
+        var parts = ZLinkSpotPublishEnvelope.EncodeOutboundParts(
+            activation.Flow,
             channelName,
             _messageName,
             topic,
@@ -100,7 +101,8 @@ internal sealed class ZLinkExternalSpotPublishCall<TEvent>(
         var bundle = runtime.GetSpotPublisherBundle(channelName);
         var packetName = _messageName;
         var metadata = ZLinkCallMetadata.Encode(_metadata);
-        var parts = ZLinkSpotPublishEnvelope.EncodeParts(
+        var parts = ZLinkSpotPublishEnvelope.EncodeOutboundParts(
+            runtime.Flow,
             channelName,
             packetName,
             topic,
@@ -349,6 +351,34 @@ internal static class ZLinkLogicalMulticastOutcome
 
 internal static class ZLinkSpotPublishEnvelope
 {
+    internal static IReadOnlyList<Message> EncodeOutboundParts<TEvent>(
+        ZLinkMessageFlowTracer flow,
+        string channelName,
+        string messageName,
+        string topic,
+        TEvent message,
+        ZLinkCodecRegistryBuilder codecs
+    ) =>
+        ZLinkOutboundEncoding.Encode(
+            flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.SpotSubscription,
+                ZLinkDispatchMessageKind.Publish,
+                messageName,
+                channelName,
+                Topic: topic
+            ),
+            (channelName, messageName, topic, message, codecs),
+            static state =>
+                EncodeParts(
+                    state.channelName,
+                    state.messageName,
+                    state.topic,
+                    state.message,
+                    state.codecs
+                )
+        );
+
     public static IReadOnlyList<Message> EncodeParts<TEvent>(
         string channelName,
         string messageName,

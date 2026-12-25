@@ -1089,6 +1089,23 @@ public final class ZLinkServiceM6BWireCodec {
                 boolean request, Long correlation, String sourceSpotId, SpotRouteFence target) {
             this(request, correlation, 1, 1, 0, sourceSpotId, target);
         }
+
+        public SpotMessage withAuthorityOwnerGeneration(long generation) {
+            return new SpotMessage(
+                    request,
+                    correlation,
+                    operationHigh,
+                    operationLow,
+                    messageFollowHopCount,
+                    sourceSpotId,
+                    new SpotRouteFence(
+                            target.spotId(),
+                            target.spotGeneration(),
+                            target.targetNodeRid(),
+                            target.targetNodeGeneration(),
+                            generation,
+                            target.ownerLeaseGeneration()));
+        }
     }
 
     public record ActorRouteFence(
@@ -1150,6 +1167,22 @@ public final class ZLinkServiceM6BWireCodec {
                 ActorRouteFence target,
                 BoundSessionTail boundSession) {
             this(request, correlation, 1, 1, 0, sourceActor, target, boundSession);
+        }
+
+        public ActorMessage withAuthorityOwnerGeneration(long generation) {
+            return new ActorMessage(
+                    request,
+                    correlation,
+                    operationHigh,
+                    operationLow,
+                    messageFollowHopCount,
+                    sourceActor,
+                    new ActorRouteFence(
+                            target.actor(),
+                            target.targetNodeGeneration(),
+                            generation,
+                            target.ownerLeaseGeneration()),
+                    boundSession);
         }
     }
 

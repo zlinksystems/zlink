@@ -1,5 +1,6 @@
 import { ConnectionAttemptState, type ConnectionAttempt } from '@zlink-systems/zlink';
 import type { OperationHandle, PendingOperation } from './operation-registry';
+import { isAbortError } from '../abort';
 import { remainingRequestTimeout } from '../messaging/request-deadline';
 import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
 import {
@@ -252,7 +253,10 @@ export function requestDurableService(
           },
           (error) => {
             finished();
-            reject(error);
+            // A withdrawn request ends with the result its operation already has.
+            if (isAbortError(error) && !pending.isPending())
+              resolve(pending.promise as Promise<readonly Buffer[]>);
+            else reject(error);
           }
         );
       },
