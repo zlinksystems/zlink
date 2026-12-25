@@ -39,5 +39,17 @@ struct raw_stateful_dispatch_test_access_t
         const std::unique_lock lock (dispatch._mutex, std::try_to_lock);
         return lock.owns_lock ();
     }
+
+    static std::optional<object_ref_t> pending_owner (raw_stateful_dispatch_t &dispatch,
+                                                      const object_ref_t &owner,
+                                                      std::uint64_t sequence)
+    {
+        std::lock_guard lock (dispatch._mutex);
+        const auto found =
+          dispatch._pending.find (raw_stateful_dispatch_t::delivery_key (owner, sequence));
+        if (found == dispatch._pending.end ())
+            return std::nullopt;
+        return found->second.owner;
+    }
 };
 } // namespace zlink::framework::runtime::stateful
