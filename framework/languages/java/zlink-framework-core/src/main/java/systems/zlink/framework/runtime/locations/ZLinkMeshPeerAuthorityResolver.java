@@ -182,7 +182,7 @@ public final class ZLinkMeshPeerAuthorityResolver
                             : currentState.peers().get(key);
             if (entry == null) continue;
             synchronized (entry) {
-                if (!entry.removed)
+                if (isCurrentEntry(currentState, entry))
                     applyDescriptor(currentState, key, entry, readIdentity.sequence(), descriptor);
             }
         }
@@ -208,7 +208,7 @@ public final class ZLinkMeshPeerAuthorityResolver
             PeerEntry entry = currentState.peers().get(key);
             if (entry == null) continue;
             synchronized (entry) {
-                if (!entry.removed)
+                if (isCurrentEntry(currentState, entry))
                     applyDescriptor(currentState, key, entry, readIdentity.sequence(), descriptor);
             }
         }
@@ -237,7 +237,7 @@ public final class ZLinkMeshPeerAuthorityResolver
             CompletableFuture<Optional<PeerAuthorityFence>> waiter = null;
             VerifiedOwner updated = null;
             synchronized (entry) {
-                if (entry.removed
+                if (!isCurrentEntry(currentState, entry)
                         || entry.descriptor == null
                         || !ownerId.equals(entry.descriptor.ownerId())) {
                     continue;
@@ -280,8 +280,7 @@ public final class ZLinkMeshPeerAuthorityResolver
             VerifiedOwner expectedVerified) {
         Optional<PeerAuthorityFence> value = null;
         synchronized (entry) {
-            if (state == expectedState
-                    && !entry.removed
+            if (isCurrentEntry(expectedState, entry)
                     && entry.inFlight == expectedWaiter
                     && entry.descriptor != null
                     && expectedVerified.token().equals(tokenOf(entry.descriptor))) {
@@ -295,6 +294,10 @@ public final class ZLinkMeshPeerAuthorityResolver
         if (value != null) {
             expectedWaiter.complete(value);
         }
+    }
+
+    private boolean isCurrentEntry(StoreState expectedState, PeerEntry entry) {
+        return state == expectedState && !entry.removed;
     }
 
     @Override
@@ -318,7 +321,7 @@ public final class ZLinkMeshPeerAuthorityResolver
             CompletableFuture<Optional<PeerAuthorityFence>> created = null;
             ZLinkMeshNodeDescriptor descriptor;
             synchronized (entry) {
-                if (entry.removed || state != currentState) continue;
+                if (!isCurrentEntry(currentState, entry)) continue;
                 VerifiedOwner current = usableVerified(entry);
                 if (current != null) {
                     return CompletableFuture.completedFuture(Optional.of(current.toFence(key)));
@@ -354,18 +357,20 @@ public final class ZLinkMeshPeerAuthorityResolver
         try {
             foundStage = find(key, null);
         } catch (Throwable failure) {
-            finishValidation(key, entry, target, failure);
+            finishValidation(currentState, key, entry, target, failure);
             return;
         }
         foundStage.whenComplete(
                 (found, failure) -> {
                     if (failure != null || found.isEmpty()) {
-                        finishValidation(key, entry, target, failure);
+                        finishValidation(currentState, key, entry, target, failure);
                         return;
                     }
                     ZLinkMeshNodeDescriptor nextDescriptor = null;
+                    boolean current;
                     synchronized (entry) {
-                        if (!entry.removed) {
+                        current = isCurrentEntry(currentState, entry);
+                        if (current) {
                             applyDescriptor(
                                     currentState,
                                     key,
@@ -375,8 +380,8 @@ public final class ZLinkMeshPeerAuthorityResolver
                             if (usableVerified(entry) == null) nextDescriptor = entry.descriptor;
                         }
                     }
-                    if (nextDescriptor == null) {
-                        finishValidation(key, entry, target, null);
+                    if (!current || nextDescriptor == null) {
+                        finishValidation(currentState, key, entry, target, null);
                         return;
                     }
                     verifyLease(
@@ -402,19 +407,19 @@ public final class ZLinkMeshPeerAuthorityResolver
         try {
             leaseStage = store.readOwnerLease(descriptor.ownerId(), () -> false);
         } catch (Throwable failure) {
-            finishValidation(key, entry, target, failure);
+            finishValidation(currentState, key, entry, target, failure);
             return;
         }
         leaseStage.whenComplete(
                 (result, failure) -> {
                     if (failure != null) {
-                        finishValidation(key, entry, target, failure);
+                        finishValidation(currentState, key, entry, target, failure);
                         return;
                     }
                     boolean rereadDescriptor = false;
                     ZLinkMeshNodeDescriptor updatedDescriptor = null;
                     synchronized (entry) {
-                        if (!entry.removed) {
+                        if (isCurrentEntry(currentState, entry)) {
                             applyLease(entry, leaseIdentity.sequence(), expectedToken, result);
                             if (usableVerified(entry) == null && allowRereadOnMismatch) {
                                 boolean descriptorTokenChanged =
@@ -438,7 +443,7 @@ public final class ZLinkMeshPeerAuthorityResolver
                     } else if (rereadDescriptor) {
                         findAndVerify(key, currentState, entry, target, false);
                     } else {
-                        finishValidation(key, entry, target, null);
+                        finishValidation(currentState, key, entry, target, null);
                     }
                 });
     }
@@ -485,6 +490,7 @@ public final class ZLinkMeshPeerAuthorityResolver
     }
 
     private void finishValidation(
+            StoreState currentState,
             Key key,
             PeerEntry entry,
             CompletableFuture<Optional<PeerAuthorityFence>> target,
@@ -493,7 +499,7 @@ public final class ZLinkMeshPeerAuthorityResolver
         Throwable toFail = null;
         synchronized (entry) {
             if (entry.inFlight == target) entry.inFlight = null;
-            if (!entry.removed) {
+            if (isCurrentEntry(currentState, entry)) {
                 VerifiedOwner current = usableVerified(entry);
                 if (current != null) value = Optional.of(current.toFence(key));
                 else if (failure != null) toFail = failure;

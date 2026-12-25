@@ -68,7 +68,7 @@ final class ZLinkFrameworkRuntimePeerOwnerObservationTest {
 
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(provider);
-        options.configureLocations().setPollingInterval(Duration.ofSeconds(30));
+        options.configureLocations().setPollingInterval(Duration.ofDays(1));
         options.addRouteMesh(MESH)
                 .setRoutingIdPrefix(SELF_RID.toString())
                 .listen("inproc://host-peer-owner-obs");
@@ -145,7 +145,7 @@ final class ZLinkFrameworkRuntimePeerOwnerObservationTest {
             throws Exception {
         var claimed =
                 (ZLinkOwnerLeaseClaimed)
-                        writer.claimOwnerLease(ownerId, Duration.ofSeconds(30))
+                        writer.claimOwnerLease(ownerId, Duration.ofDays(1))
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS);
         var descriptor =

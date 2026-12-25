@@ -54,7 +54,8 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         this.storeIds = new ZLinkStoreIdRecord(this.provider);
         this.owners = new ZLinkProviderOwnerLeaseRepository(this.provider, observation);
         this.descriptors =
-                new ZLinkProviderDescriptorRepository(this.provider, this.ownerLeaseWait);
+                new ZLinkProviderDescriptorRepository(
+                        this.provider, this.ownerLeaseWait, this.observation);
         this.authority =
                 new ZLinkProviderAuthorityRepository(
                         this.provider, this.descriptors, this.ownerLeaseWait, this.writer);

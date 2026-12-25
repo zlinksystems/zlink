@@ -6,7 +6,6 @@ import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
-import systems.zlink.framework.locationprovider.ZLinkStoreScanCursor;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
@@ -17,7 +16,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,26 +32,13 @@ final class ZLinkStoreObservation {
     /** Counters of single IDs are permanent, so the oldest ones are forgotten beyond this many. */
     static final int REMEMBERED_ID_COUNTERS = 10_000;
 
-    /** Maximum number of MeshNode scan continuation cursors remembered for ordering. */
-    static final int REMEMBERED_SCAN_CURSORS = 10_000;
-
     private static final long NOT_STORED = 0L;
     private static final long UNREADABLE = -1L;
-
-    private record ScanCursorKey(String prefix, ZLinkStoreScanCursor cursor) {}
 
     private final ZLinkWriterLease writer;
     private volatile ZLinkStoreObserver observer;
     private volatile ZLinkLocationRepository.PeerOwnerReadObserver peerOwnerObserver;
     private volatile Namespace current;
-    private final Map<ScanCursorKey, ZLinkOwnerLeaseReadOrder.ReadIdentity> meshScanCursors =
-            new LinkedHashMap<>(16, 0.75f, false) {
-                @Override
-                protected boolean removeEldestEntry(
-                        Map.Entry<ScanCursorKey, ZLinkOwnerLeaseReadOrder.ReadIdentity> eldest) {
-                    return size() > REMEMBERED_SCAN_CURSORS;
-                }
-            };
 
     /**
      * @param writer the lease of this host, whose record any request may read
@@ -70,6 +55,10 @@ final class ZLinkStoreObservation {
         peerOwnerObserver = value;
     }
 
+    ZLinkLocationRepository.PeerOwnerReadObserver peerOwnerObserver() {
+        return peerOwnerObserver;
+    }
+
     boolean isObserved() {
         return observer != null;
     }
@@ -81,7 +70,6 @@ final class ZLinkStoreObservation {
 
     void forget() {
         current = null;
-        clearMeshScanCursors();
     }
 
     /** The Store as this host knows it now, or {@code null} before it is identified. */
@@ -151,62 +139,18 @@ final class ZLinkStoreObservation {
     Consumer<ZLinkStoreScanResult> scan(ZLinkStoreScanRequest request) {
         Namespace asked = current;
         ZLinkLocationRepository.PeerOwnerReadObserver peerListener = peerOwnerObserver;
-        boolean watchMeshNodes =
-                peerListener != null
-                        && request.prefix()
-                                .startsWith(ZLinkProviderDescriptorRepository.MESH_NODE_PREFIX);
         boolean watchLeases =
-                !watchMeshNodes
-                        && peerListener != null
+                peerListener != null
                         && request.prefix().startsWith(ZLinkOwnerLeaseRecordCodec.PREFIX);
-        ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity;
-        if (watchMeshNodes) {
-            readIdentity =
-                    request.cursor() == null
-                            ? ZLinkOwnerLeaseReadOrder.begin(peerListener.storeEpoch())
-                            : takeMeshScanCursor(
-                                    new ScanCursorKey(request.prefix(), request.cursor()));
-        } else if (watchLeases) {
-            readIdentity = ZLinkOwnerLeaseReadOrder.begin(peerListener.storeEpoch());
-        } else {
-            readIdentity = null;
-        }
+        ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity =
+                watchLeases ? ZLinkOwnerLeaseReadOrder.begin(peerListener.storeEpoch()) : null;
         if (asked == null && readIdentity == null) return answer -> {};
         return answer -> {
             if (answer instanceof ZLinkStoreScanPageResult page) {
                 if (asked != null) answered(asked, page.value().storeNow());
-                if (watchMeshNodes && readIdentity != null) {
-                    if (page.value().nextCursor() != null
-                            && readIdentity.storeEpoch() == peerListener.storeEpoch()) {
-                        rememberMeshScanCursor(
-                                new ScanCursorKey(request.prefix(), page.value().nextCursor()),
-                                readIdentity);
-                    }
-                    notifyMeshNodePage(peerListener, readIdentity, page);
-                } else if (watchLeases && readIdentity != null) {
-                    notifyLeasePage(peerListener, readIdentity, page);
-                }
+                if (watchLeases) notifyLeasePage(peerListener, readIdentity, page);
             }
         };
-    }
-
-    private ZLinkOwnerLeaseReadOrder.ReadIdentity takeMeshScanCursor(ScanCursorKey key) {
-        synchronized (meshScanCursors) {
-            return meshScanCursors.remove(key);
-        }
-    }
-
-    private void rememberMeshScanCursor(
-            ScanCursorKey key, ZLinkOwnerLeaseReadOrder.ReadIdentity identity) {
-        synchronized (meshScanCursors) {
-            meshScanCursors.putIfAbsent(key, identity);
-        }
-    }
-
-    private void clearMeshScanCursors() {
-        synchronized (meshScanCursors) {
-            meshScanCursors.clear();
-        }
     }
 
     private static void notifyOwnerLease(
@@ -250,30 +194,6 @@ final class ZLinkStoreObservation {
                                     found.value().bytes())));
         } catch (RuntimeException ignored) {
             // Observation must not delay or fail callers; readers report corrupt records.
-        }
-    }
-
-    private static void notifyMeshNodePage(
-            ZLinkLocationRepository.PeerOwnerReadObserver listener,
-            ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity,
-            ZLinkStoreScanPageResult page) {
-        var items = page.value().items();
-        if (items.isEmpty()) return;
-        List<ZLinkMeshNodeDescriptor> descriptors = new ArrayList<>(items.size());
-        for (var item : items) {
-            try {
-                descriptors.add(
-                        ZLinkProviderDescriptorRepository.decodeMeshNodeRecord(
-                                item.value().bytes()));
-            } catch (RuntimeException ignored) {
-                // Readers report corrupt records.
-            }
-        }
-        if (descriptors.isEmpty()) return;
-        try {
-            listener.onMeshNodesRead(readIdentity, descriptors);
-        } catch (RuntimeException ignored) {
-            // Observation must not delay or fail callers.
         }
     }
 

@@ -602,6 +602,8 @@ final class ZLinkPeerOwnerStoreObservationTest {
 
     @Test
     void unknownScanCursorIsNotObservedAsNewer() throws Exception {
+        // A continuation token minted while no peer observer was attached carries no ReadIdentity
+        // (v1), so replaying it under an observed repository must not overwrite a newer owner.
         RoutingId peer = RoutingId.from("peer-unknown-cursor");
         var fixture = new Fixture();
         var token1 = fixture.claimAndPublish(peer, 1, "owner-uc-1", 1);
@@ -628,7 +630,7 @@ final class ZLinkPeerOwnerStoreObservationTest {
                                         new ZLinkStoreScanPageResult(
                                                 new ZLinkStoreScanPage(List.of(), unseen, T0)))
                                 : null;
-        String fabricatedToken =
+        String tokenWithoutOrder =
                 new ZLinkProviderLocationRepository(mintProvider)
                         .listMeshNodes(
                                 MESH,
@@ -645,7 +647,7 @@ final class ZLinkPeerOwnerStoreObservationTest {
                 .listMeshNodes(
                         MESH,
                         new systems.zlink.framework.locations.ZLinkPageRequest(
-                                100, fabricatedToken))
+                                100, tokenWithoutOrder))
                 .toCompletableFuture()
                 .get(5, TimeUnit.SECONDS);
 
@@ -655,7 +657,257 @@ final class ZLinkPeerOwnerStoreObservationTest {
                         new PeerAuthorityFence(
                                 peer, 1, token1.ownerId(), token1.leaseGeneration())),
                 fixture.resolve(peer, 1),
-                "page with an unseen continuation cursor must not be observed");
+                "page token without ReadIdentity must not be observed as newer");
+    }
+
+    @Test
+    void twoListsWithSameCursorKeepIndependentOrder() throws Exception {
+        RoutingId peer1 = RoutingId.from("peer-sc-1");
+        RoutingId peer2 = RoutingId.from("peer-sc-2");
+        var fixture = new Fixture();
+        fixture.claimAndPublish(peer1, 1, "owner-sc-1", 1);
+        var tokenA = fixture.claimAndPublish(peer2, 1, "owner-sc-a", 1);
+        assertEquals(
+                Optional.of(
+                        new PeerAuthorityFence(
+                                peer2, 1, tokenA.ownerId(), tokenA.leaseGeneration())),
+                fixture.resolve(peer2, 1));
+
+        String prefix = "mesh-node\0" + MESH + "\0";
+        var allA =
+                ((ZLinkStoreScanPageResult)
+                                fixture.backing
+                                        .scan(
+                                                new ZLinkStoreScanRequest(prefix, null, 100),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS))
+                        .value()
+                        .items();
+        var sharedCursor = new ZLinkStoreScanCursor("shared-cursor");
+        var page1 =
+                new ZLinkStoreScanPageResult(
+                        new ZLinkStoreScanPage(List.of(allA.get(0)), sharedCursor, T0));
+        var page2A =
+                new ZLinkStoreScanPageResult(
+                        new ZLinkStoreScanPage(List.of(allA.get(1)), null, T0));
+
+        // List 1 reads page 1 (earliest sequence).
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix()) && request.cursor() == null
+                                ? CompletableFuture.completedFuture(page1)
+                                : null;
+        String tokenList1 =
+                fixture.repo
+                        .listMeshNodes(
+                                MESH,
+                                new systems.zlink.framework.locations.ZLinkPageRequest(100, null))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS)
+                        .continuationToken();
+
+        // Rotate peer2 to owner-sc-b and verify it (middle sequence).
+        fixture.releaseOwnerLease("owner-sc-a");
+        fixture.claimAndPublish(peer2, 1, "owner-sc-b", 2);
+        fixture.provider.scanOverride = request -> null;
+        fixture.resolvers.listLiveMeshNodes(MESH).toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        // Rotate peer2 to owner-sc-c and let List 2 read page 1 with the SAME cursor string
+        // (newest sequence).
+        fixture.releaseOwnerLease("owner-sc-b");
+        var tokenC = fixture.claimAndPublish(peer2, 1, "owner-sc-c", 3);
+        var allC =
+                ((ZLinkStoreScanPageResult)
+                                fixture.backing
+                                        .scan(
+                                                new ZLinkStoreScanRequest(prefix, null, 100),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS))
+                        .value()
+                        .items();
+        var page2C =
+                new ZLinkStoreScanPageResult(
+                        new ZLinkStoreScanPage(List.of(allC.get(1)), null, T0));
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix()) && request.cursor() == null
+                                ? CompletableFuture.completedFuture(page1)
+                                : null;
+        String tokenList2 =
+                fixture.repo
+                        .listMeshNodes(
+                                MESH,
+                                new systems.zlink.framework.locations.ZLinkPageRequest(100, null))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS)
+                        .continuationToken();
+
+        // List 2's page 2 applies owner-sc-c (newest sequence).
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix()) && sharedCursor.equals(request.cursor())
+                                ? CompletableFuture.completedFuture(page2C)
+                                : null;
+        fixture.repo
+                .listMeshNodes(
+                        MESH,
+                        new systems.zlink.framework.locations.ZLinkPageRequest(100, tokenList2))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        // List 1's page 2 arrives afterwards with owner-sc-a (oldest sequence); must NOT overwrite
+        // owner-sc-c.
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix()) && sharedCursor.equals(request.cursor())
+                                ? CompletableFuture.completedFuture(page2A)
+                                : null;
+        fixture.repo
+                .listMeshNodes(
+                        MESH,
+                        new systems.zlink.framework.locations.ZLinkPageRequest(100, tokenList1))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        // Resolve sees owner-sc-c without needing another descriptor scan.
+        fixture.provider.scanOverride =
+                request -> {
+                    throw new AssertionError("descriptor scan must not be needed for owner-sc-c");
+                };
+        assertEquals(
+                Optional.of(
+                        new PeerAuthorityFence(
+                                peer2, 1, tokenC.ownerId(), tokenC.leaseGeneration())),
+                fixture.resolve(peer2, 1));
+    }
+
+    @Test
+    void retriedPageReusesSameOrderAndIsObserved() throws Exception {
+        RoutingId peer1 = RoutingId.from("peer-rt-1");
+        RoutingId peer2 = RoutingId.from("peer-rt-2");
+        var fixture = new Fixture();
+        fixture.claimAndPublish(peer1, 1, "owner-rt-1", 1);
+        var tokenA = fixture.claimAndPublish(peer2, 1, "owner-rt-a", 1);
+        assertEquals(
+                Optional.of(
+                        new PeerAuthorityFence(
+                                peer2, 1, tokenA.ownerId(), tokenA.leaseGeneration())),
+                fixture.resolve(peer2, 1));
+
+        fixture.releaseOwnerLease("owner-rt-a");
+        fixture.claimAndPublish(peer2, 1, "owner-rt-b", 2);
+        String prefix = "mesh-node\0" + MESH + "\0";
+        var allItems =
+                ((ZLinkStoreScanPageResult)
+                                fixture.backing
+                                        .scan(
+                                                new ZLinkStoreScanRequest(prefix, null, 100),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS))
+                        .value()
+                        .items();
+        var cursor = new ZLinkStoreScanCursor("retry-page-2");
+        var page1 =
+                new ZLinkStoreScanPageResult(
+                        new ZLinkStoreScanPage(List.of(allItems.get(0)), cursor, T0));
+        var page2 =
+                new ZLinkStoreScanPageResult(
+                        new ZLinkStoreScanPage(List.of(allItems.get(1)), null, T0));
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix()) && request.cursor() == null
+                                ? CompletableFuture.completedFuture(page1)
+                                : null;
+        String token =
+                fixture.repo
+                        .listMeshNodes(
+                                MESH,
+                                new systems.zlink.framework.locations.ZLinkPageRequest(100, null))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS)
+                        .continuationToken();
+
+        // First attempt at page 2 fails; retry with the same token succeeds and must be observed.
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix()) && cursor.equals(request.cursor())
+                                ? CompletableFuture.failedFuture(new StoreOutage())
+                                : null;
+        assertThrows(
+                ExecutionException.class,
+                () ->
+                        fixture.repo
+                                .listMeshNodes(
+                                        MESH,
+                                        new systems.zlink.framework.locations.ZLinkPageRequest(
+                                                100, token))
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS));
+
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix()) && cursor.equals(request.cursor())
+                                ? CompletableFuture.completedFuture(page2)
+                                : null;
+        fixture.repo
+                .listMeshNodes(
+                        MESH, new systems.zlink.framework.locations.ZLinkPageRequest(100, token))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        // Old owner-rt-a must have been dropped by the retried page 2.
+        fixture.provider.failReads.set(true);
+        assertThrows(
+                ExecutionException.class,
+                () -> fixture.resolve(peer2, 1),
+                "retried page must observe the new owner descriptor");
+    }
+
+    @Test
+    void originalVerificationReturnsEmptyWhenStoreReplacedBeforeFinish() throws Exception {
+        RoutingId peer = RoutingId.from("peer-replace-mid");
+        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var writer = new ZLinkProviderLocationRepository(backing);
+        var claimed =
+                (ZLinkOwnerLeaseClaimed)
+                        writer.claimOwnerLease("owner-rm", Duration.ofDays(1))
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS);
+        writer.updateMeshNode(
+                        descriptor(peer, 1, 1, "owner-rm", claimed.token().leaseGeneration()),
+                        ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        // Trigger storeReplaced() while verifyLease's applyLease holds synchronized(entry), so
+        // state advances to epoch 1 while entry.removed is still false when finishValidation runs.
+        var resolverRef = new AtomicReference<ZLinkMeshPeerAuthorityResolver>();
+        var replaced = new AtomicBoolean();
+        var repo = new ZLinkProviderLocationRepository(backing);
+        var resolver =
+                new ZLinkMeshPeerAuthorityResolver(
+                        repo,
+                        expiresAt -> {
+                            var r = resolverRef.get();
+                            if (r != null && replaced.compareAndSet(false, true)) {
+                                Thread.ofVirtual().start(r::storeReplaced);
+                                while (r.storeEpoch() == 0L) {
+                                    Thread.onSpinWait();
+                                }
+                            }
+                            return false;
+                        });
+        resolverRef.set(resolver);
+
+        Optional<PeerAuthorityFence> result =
+                resolver.resolve(MESH, peer, 1).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertEquals(
+                Optional.empty(),
+                result,
+                "in-flight verification from before storeReplaced must return empty");
     }
 
     @Test

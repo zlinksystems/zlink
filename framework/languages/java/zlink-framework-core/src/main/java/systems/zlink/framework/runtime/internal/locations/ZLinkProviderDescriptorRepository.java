@@ -34,6 +34,7 @@ import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.locations.ZLinkSpotTypeCapacity;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -121,7 +122,9 @@ public final class ZLinkProviderDescriptorRepository {
     private static final String WIRE_STATE_STOPPED = "stopped";
     private static final String WIRE_STATE_ERROR = "error";
     private static final String CONTINUATION_VERSION = "v1";
+    private static final String MESH_CONTINUATION_VERSION = "v2";
     private static final int CONTINUATION_COMPONENT_COUNT = 3;
+    private static final int MESH_CONTINUATION_COMPONENT_COUNT = 5;
 
     private static final String MESH_NODE_RECORD = "mesh-node";
     static final String MESH_NODE_PREFIX = MESH_NODE_RECORD + "\0";
@@ -132,15 +135,24 @@ public final class ZLinkProviderDescriptorRepository {
     private static final int MAXIMUM_CONTINUATION_CHARACTERS = 5600;
     private final ZLinkLocationStore provider;
     private final ZLinkOwnerLeaseWaitTracker ownerLeaseWait;
+    private final ZLinkStoreObservation observation;
 
     ZLinkProviderDescriptorRepository(ZLinkLocationStore provider) {
-        this(provider, new ZLinkOwnerLeaseWaitTracker(System::nanoTime, Duration.ZERO));
+        this(provider, new ZLinkOwnerLeaseWaitTracker(System::nanoTime, Duration.ZERO), null);
     }
 
     ZLinkProviderDescriptorRepository(
             ZLinkLocationStore provider, ZLinkOwnerLeaseWaitTracker ownerLeaseWait) {
+        this(provider, ownerLeaseWait, null);
+    }
+
+    ZLinkProviderDescriptorRepository(
+            ZLinkLocationStore provider,
+            ZLinkOwnerLeaseWaitTracker ownerLeaseWait,
+            ZLinkStoreObservation observation) {
         this.provider = Objects.requireNonNull(provider, "provider");
         this.ownerLeaseWait = Objects.requireNonNull(ownerLeaseWait, "ownerLeaseWait");
+        this.observation = observation;
     }
 
     CompletionStage<ZLinkLocationWriteResult> updateMeshNode(
@@ -594,10 +606,23 @@ public final class ZLinkProviderDescriptorRepository {
             throw new IllegalArgumentException(
                     "pageSize must be in the range 1.." + MAXIMUM_PAGE_SIZE);
         }
-        ZLinkStoreScanCursor cursor =
-                request.continuationToken() == null
-                        ? null
-                        : decodeContinuation(prefix, request.continuationToken());
+        boolean watchMeshNodes = prefix.startsWith(MESH_NODE_PREFIX);
+        ZLinkLocationRepository.PeerOwnerReadObserver peerListener =
+                watchMeshNodes && observation != null ? observation.peerOwnerObserver() : null;
+        ZLinkStoreScanCursor cursor;
+        ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity;
+        if (request.continuationToken() == null) {
+            cursor = null;
+            readIdentity =
+                    peerListener == null
+                            ? null
+                            : ZLinkOwnerLeaseReadOrder.begin(peerListener.storeEpoch());
+        } else {
+            DecodedContinuation decoded =
+                    decodeContinuation(prefix, request.continuationToken(), watchMeshNodes);
+            cursor = decoded.cursor();
+            readIdentity = decoded.readIdentity();
+        }
         return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, pageSize), cancellation)
                 .thenApply(
                         result -> {
@@ -616,11 +641,22 @@ public final class ZLinkProviderDescriptorRepository {
                                     page.items().stream()
                                             .map(item -> decode.apply(item.value().bytes()))
                                             .toList();
+                            if (peerListener != null && readIdentity != null && !items.isEmpty()) {
+                                try {
+                                    @SuppressWarnings("unchecked")
+                                    List<ZLinkMeshNodeDescriptor> descriptors =
+                                            (List<ZLinkMeshNodeDescriptor>) items;
+                                    peerListener.onMeshNodesRead(readIdentity, descriptors);
+                                } catch (RuntimeException ignored) {
+                                    // Observation must not delay or fail callers.
+                                }
+                            }
                             return new ZLinkLocationPage<>(
                                     items,
                                     page.nextCursor() == null
                                             ? null
-                                            : encodeContinuation(prefix, page.nextCursor()));
+                                            : encodeContinuation(
+                                                    prefix, page.nextCursor(), readIdentity));
                         });
     }
 
@@ -1156,21 +1192,44 @@ public final class ZLinkProviderDescriptorRepository {
         return ZLinkOpaqueRecordKey.of("fanout-publisher", channelName).value() + "\0";
     }
 
-    private static String encodeContinuation(String prefix, ZLinkStoreScanCursor cursor) {
+    private record DecodedContinuation(
+            ZLinkStoreScanCursor cursor, ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity) {}
+
+    private static String encodeContinuation(
+            String prefix,
+            ZLinkStoreScanCursor cursor,
+            ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity) {
         byte[] cursorBytes = cursor.value().getBytes(StandardCharsets.UTF_8);
         if (cursorBytes.length < 1 || cursorBytes.length > 4096) {
             throw new IllegalStateException("Location Store returned an invalid snapshot cursor.");
         }
-        return CONTINUATION_VERSION + "." + base64(digest(prefix)) + "." + base64(cursorBytes);
+        String base = base64(digest(prefix)) + "." + base64(cursorBytes);
+        if (readIdentity == null) {
+            return CONTINUATION_VERSION + "." + base;
+        }
+        return MESH_CONTINUATION_VERSION
+                + "."
+                + base
+                + "."
+                + Long.toHexString(readIdentity.storeEpoch())
+                + "."
+                + Long.toHexString(readIdentity.sequence());
     }
 
-    private static ZLinkStoreScanCursor decodeContinuation(String prefix, String token) {
+    private static DecodedContinuation decodeContinuation(
+            String prefix, String token, boolean allowReadIdentity) {
         if (token.length() < 1 || token.length() > MAXIMUM_CONTINUATION_CHARACTERS) {
             throw invalidContinuation();
         }
-        String[] parts = token.split("\\.", CONTINUATION_COMPONENT_COUNT);
-        if (parts.length != CONTINUATION_COMPONENT_COUNT
-                || !CONTINUATION_VERSION.equals(parts[0])) {
+        String[] parts = token.split("\\.", -1);
+        boolean v1 =
+                parts.length == CONTINUATION_COMPONENT_COUNT
+                        && CONTINUATION_VERSION.equals(parts[0]);
+        boolean v2 =
+                allowReadIdentity
+                        && parts.length == MESH_CONTINUATION_COMPONENT_COUNT
+                        && MESH_CONTINUATION_VERSION.equals(parts[0]);
+        if (!v1 && !v2) {
             throw invalidContinuation();
         }
         try {
@@ -1189,7 +1248,16 @@ public final class ZLinkProviderDescriptorRepository {
                             .onUnmappableCharacter(CodingErrorAction.REPORT)
                             .decode(ByteBuffer.wrap(cursor))
                             .toString();
-            return new ZLinkStoreScanCursor(value);
+            ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity = null;
+            if (v2) {
+                long storeEpoch = Long.parseUnsignedLong(parts[3], 16);
+                long sequence = Long.parseUnsignedLong(parts[4], 16);
+                if (sequence == 0L) {
+                    throw invalidContinuation();
+                }
+                readIdentity = new ZLinkOwnerLeaseReadOrder.ReadIdentity(storeEpoch, sequence);
+            }
+            return new DecodedContinuation(new ZLinkStoreScanCursor(value), readIdentity);
         } catch (IllegalArgumentException | CharacterCodingException error) {
             throw invalidContinuation();
         }
