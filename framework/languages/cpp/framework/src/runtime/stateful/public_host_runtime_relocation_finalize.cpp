@@ -241,6 +241,12 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         co_await discard_attempt ();
         co_return false;
     }
+    for (std::size_t index = 0; index != attempt.targets.size (); ++index) {
+        if (index >= attempt.ready.size () || !attempt.ready[index])
+            continue;
+        if (auto confirm = co_await prepare_store_ready (attempt.targets[index]))
+            co_await confirm (attempt.ready[index]);
+    }
     if (attempt.spot_restore) {
         // The committed raw owner supplies the saved and relayed prefix to the
         // same execution gate that admits new native Spot messages.

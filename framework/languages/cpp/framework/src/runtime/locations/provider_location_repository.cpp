@@ -469,14 +469,27 @@ task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_l
     const auto expected_owner = access && access->owner ? access->owner () : std::nullopt;
     const auto owner_key = key_owner (owner_id);
     const auto store_id = co_await join_store ();
+    const auto parent_is_current = parent_attempt.is_current;
+    const auto parent_deadline = parent_attempt.deadline;
+    const auto parent_store_changed = [&] {
+        return std::chrono::steady_clock::now () < parent_deadline
+               && (!parent_is_current || parent_is_current ())
+               && remembered_store_id () != store_id;
+    };
     auto attempt = begin_isolation_attempt (std::move (parent_attempt), expected_owner, store_id);
-    if (!attempt.active ())
+    if (!attempt.active ()) {
+        if (parent_store_changed ())
+            co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "owner lease claim is no longer active");
+    }
     for (;;) {
-        if (!attempt.active ())
+        if (!attempt.active ()) {
+            if (parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease claim is no longer active");
+        }
         auto owner = co_await _store.read (owner_key);
         if (std::holds_alternative<store_found_t> (owner))
             co_return owner_lease_claim_result_t{owner_lease_conflict_t{}};
@@ -498,9 +511,12 @@ task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_l
           store_put_t{counter_key, to_bytes (std::to_string (generation + 1)), std::nullopt});
         const location_owner_token_t token{owner_id, generation};
         auto scan = co_await acknowledge_isolation (token, request, attempt);
-        if (!scan || !attempt.active ())
+        if (!scan || !attempt.active ()) {
+            if (parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease claim is no longer active");
+        }
         auto written =
           co_await write_async (std::move (request), nullptr, {}, "compare_exchange",
                                 std::chrono::steady_clock::time_point::max (), {}, attempt);
@@ -1317,7 +1333,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     fence.target = creation_target;
     fence.capacity_bundle = request.capacity_bundle;
     authority_snapshot_t creating{aggregate_status::pending,
-                                  request.creating_payload,
+                                  std::move (creating_payload),
                                   *object_generation,
                                   *owner_generation,
                                   creation_target.owner,

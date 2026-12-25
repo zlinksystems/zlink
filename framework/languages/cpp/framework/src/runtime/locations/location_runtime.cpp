@@ -739,8 +739,17 @@ void location_runtime_t::request_execution_update (
             try {
                 runtime->update_execution_on_lane ();
             }
+            catch (const std::exception &error) {
+                // Keep the state machine alive so a pending or later change still runs.
+                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                    line << "zlink execution update failed: " << error.what ();
+                });
+            }
             catch (...) {
                 // Keep the state machine alive so a pending or later change still runs.
+                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                    line << "zlink execution update failed: unknown exception";
+                });
             }
             auto expected = execution_update_state_t::running;
             if (state->compare_exchange_strong (expected, execution_update_state_t::idle,
@@ -784,8 +793,21 @@ void location_runtime_t::update_execution_on_lane ()
         discard_executions_on_lane ();
     if (opened)
         for (const auto &observer : *_execution_discard_requests)
-            if (observer.resume)
-                observer.resume ();
+            if (observer.resume) {
+                try {
+                    observer.resume ();
+                }
+                catch (const std::exception &error) {
+                    detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                        line << "zlink execution resume observer failed: " << error.what ();
+                    });
+                }
+                catch (...) {
+                    detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                        line << "zlink execution resume observer failed: unknown exception";
+                    });
+                }
+            }
     confirm_peers_on_lane ();
 }
 

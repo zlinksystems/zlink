@@ -723,30 +723,41 @@ TEST_P (StoreOutage, TermChangeDuringObserverDeliversDiscardWithoutExtraRenewal)
     claim (runtime);
     const auto token = runtime.descriptor_publication_owner ();
     ASSERT_TRUE (token);
-    std::atomic_bool changed{false};
+    std::atomic_bool triggered{false};
+    std::atomic_bool ready{false};
     std::atomic_int discards{0};
     std::atomic_int discards_before_change{0};
+    struct flush_guard_t
+    {
+        location_runtime_t &runtime;
+        ~flush_guard_t () { flush (runtime); }
+    } flush_guard{runtime};
     runtime
       .on_execution_discard (
         [&] (auto) { discards.fetch_add (1, std::memory_order_acq_rel); }, {},
         [&] {
-            if (!changed.exchange (true, std::memory_order_acq_rel)) {
+            if (!triggered.exchange (true, std::memory_order_acq_rel)) {
                 discards_before_change.store (discards.load (std::memory_order_acquire),
                                               std::memory_order_release);
                 std::thread changer (
                   [&runtime, token = *token] { lease_access::right (runtime).lease_lost (token); });
                 changer.join ();
+                ready.store (true, std::memory_order_release);
             }
         })
       .result ()
       .value ();
     execution_right_test_access_t::withdraw_publication (lease_access::right (runtime));
+    flush (runtime);
     ASSERT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
     lease_access::right (runtime).descriptor_published (*token);
-    ASSERT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
-    ASSERT_TRUE (changed.load (std::memory_order_acquire));
-    const auto expected_discards = discards_before_change.load (std::memory_order_acquire) + 1;
     const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (!ready.load (std::memory_order_acquire) && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (ready.load (std::memory_order_acquire));
+    flush (runtime);
+    EXPECT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
+    const auto expected_discards = discards_before_change.load (std::memory_order_acquire) + 1;
     while (discards.load (std::memory_order_acquire) < expected_discards
            && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
@@ -759,19 +770,26 @@ TEST_P (StoreOutage, QueuedUpdateSurvivesObserverExceptionAndDeliversConcurrentC
     claim (runtime);
     const auto token = runtime.descriptor_publication_owner ();
     ASSERT_TRUE (token);
-    std::atomic_bool threw{false};
+    std::atomic_bool triggered{false};
+    std::atomic_bool ready{false};
     std::atomic_int discards{0};
     std::atomic_int discards_before_change{0};
+    struct flush_guard_t
+    {
+        location_runtime_t &runtime;
+        ~flush_guard_t () { flush (runtime); }
+    } flush_guard{runtime};
     runtime
       .on_execution_discard (
         [&] (auto) { discards.fetch_add (1, std::memory_order_acq_rel); }, {},
         [&] {
-            if (!threw.exchange (true, std::memory_order_acq_rel)) {
+            if (!triggered.exchange (true, std::memory_order_acq_rel)) {
                 discards_before_change.store (discards.load (std::memory_order_acquire),
                                               std::memory_order_release);
                 std::thread changer (
                   [&runtime, token = *token] { lease_access::right (runtime).lease_lost (token); });
                 changer.join ();
+                ready.store (true, std::memory_order_release);
                 throw std::runtime_error ("observer-resume-failed");
             }
         })
@@ -782,9 +800,11 @@ TEST_P (StoreOutage, QueuedUpdateSurvivesObserverExceptionAndDeliversConcurrentC
     ASSERT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
     lease_access::right (runtime).descriptor_published (*token);
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (!threw.load (std::memory_order_acquire) && std::chrono::steady_clock::now () < deadline)
+    while (!ready.load (std::memory_order_acquire) && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
-    ASSERT_TRUE (threw.load (std::memory_order_acquire));
+    ASSERT_TRUE (ready.load (std::memory_order_acquire));
+    flush (runtime);
+    EXPECT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
     const auto expected_discards = discards_before_change.load (std::memory_order_acquire) + 1;
     while (discards.load (std::memory_order_acquire) < expected_discards
            && std::chrono::steady_clock::now () < deadline)
