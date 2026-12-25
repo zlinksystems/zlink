@@ -409,7 +409,7 @@ function committedInstanceSendScenario(scenario) {
         .addLocationStore(locationStore)
         .addRelocationStore(relocationStore);
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1_100);
       const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
       route.channel(mesh).server();
       class App {}

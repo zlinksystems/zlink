@@ -1,7 +1,6 @@
 package systems.zlink.samples.kotlin.zoneworld.server
 
 import java.nio.file.Path
-import java.time.Duration
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.ApplicationRunner
 import org.springframework.boot.WebApplicationType
@@ -19,8 +18,8 @@ import systems.zlink.framework.channels.ZLinkRouteClient
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
 import systems.zlink.framework.spots.ZLinkSpotManager
@@ -53,12 +52,11 @@ import systems.zlink.samples.kotlin.zoneworld.shared.ZoneWorldNames
 )
 class Program {
     @Bean
-    fun locationStore(topology: SampleTopology): ZLinkRedisLocationStore =
-        ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(topology.redisValue())
-                .setKeyPrefix("${topology.prefixValue()}locations:")
-                .setCommandTimeout(Duration.ofMillis(500))
+    fun locationStore(topology: SampleTopology): ZLinkEtcdLocationStore =
+        ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(topology.locationEndpointValue()))
+                .setNamespace(topology.locationNamespaceValue())
         )
 
     @Bean(destroyMethod = "close")
@@ -94,7 +92,7 @@ class Program {
     @Bean
     fun framework(
         topology: SampleTopology,
-        locations: ZLinkRedisLocationStore,
+        locations: ZLinkEtcdLocationStore,
     ): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         topology.validate()
         options.configureLocations()

@@ -15,7 +15,7 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.configureDispatch
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.spots.ZLinkSpotManager
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -45,7 +45,7 @@ class SupportApplication {
     @Bean
     fun supportFramework(
         topology: SampleTopology,
-        locations: ZLinkRedisLocationStore,
+        locations: ZLinkEtcdLocationStore,
     ): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         options.addLocationStore(locations)
         val support = topology.support()
@@ -86,7 +86,7 @@ class SupportApplication {
     }
 
     @Bean
-    fun locationStore(topology: SampleTopology): ZLinkRedisLocationStore =
+    fun locationStore(topology: SampleTopology): ZLinkEtcdLocationStore =
         SampleLocationStore.create(topology)
 
     @Bean fun supportActorDirectory(): SupportActorDirectory = SupportActorDirectory()

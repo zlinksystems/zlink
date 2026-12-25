@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Bean;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkSpotRelocationCoordinationMode;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -45,7 +45,7 @@ public final class PlayServerApplication {
 
     @Bean
     ZLinkFrameworkConfigurer playFramework(
-            SampleTopology topology, ZLinkRedisLocationStore locations) {
+            SampleTopology topology, ZLinkEtcdLocationStore locations) {
         return options -> {
             options.addLocationStore(locations);
             options.configureDispatch().messageFlow(topology.diagnosticsLevel());
@@ -83,7 +83,7 @@ public final class PlayServerApplication {
     }
 
     @Bean
-    ZLinkRedisLocationStore locationStore(SampleTopology topology) {
+    ZLinkEtcdLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }
 

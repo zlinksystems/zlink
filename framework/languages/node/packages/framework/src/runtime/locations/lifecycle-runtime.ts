@@ -92,12 +92,15 @@ export interface ZLinkExecutionRecovery {
 }
 
 export interface IZLinkLocationLifecycleRuntime {
+  captureExecutionTerm?(): number;
+  checkExecutionTerm?(createdIn: number): import('../admission').ZLinkExecutionDecision;
   trackExecution?(
     owner: object,
     steadyReady: () => boolean,
     discard: (error: unknown) => void | Promise<void>,
     captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined,
-    key?: import('./internal-location-contracts').ZLinkAuthorityKey
+    key?: import('./internal-location-contracts').ZLinkAuthorityKey,
+    createdInTerm?: number
   ): void;
   forgetExecution?(owner: object): void;
   discardExecution?(owner: object): void;

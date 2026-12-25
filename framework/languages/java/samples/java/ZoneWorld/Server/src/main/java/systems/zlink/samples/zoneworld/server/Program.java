@@ -16,7 +16,7 @@ import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
@@ -80,7 +80,7 @@ public final class Program {
     }
 
     @Bean
-    ZLinkRedisLocationStore locationStore(SampleTopology topology) {
+    ZLinkEtcdLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }
 
@@ -128,7 +128,7 @@ public final class Program {
 
     @Bean
     ZLinkFrameworkConfigurer zoneWorldFramework(
-            SampleTopology topology, ZLinkRedisLocationStore locations) {
+            SampleTopology topology, ZLinkEtcdLocationStore locations) {
         topology.validateServer();
         return options -> {
             options.configureLocations();

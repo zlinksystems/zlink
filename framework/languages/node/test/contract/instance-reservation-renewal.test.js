@@ -70,7 +70,7 @@ test('a host deletes its late reservation when it renews the owner lease', LIMIT
     .zlinkFramework()
     .addLocationStore(store)
     .addRelocationStore(new MemoryRelocationStore());
-  builder.configureLocations().ownerLeaseFencingMarginMs(1).ownerLeaseRenewIntervalMs(50);
+  builder.configureLocations().ownerLeaseFencingMarginMs(1_100).ownerLeaseRenewIntervalMs(50);
   builder
     .addRouteMesh('renewal')
     .listen('tcp://127.0.0.1:0')

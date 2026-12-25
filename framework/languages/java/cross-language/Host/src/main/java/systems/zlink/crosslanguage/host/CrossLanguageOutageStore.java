@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -17,7 +17,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.zip.CRC32C;
 
-/** Test-only fault injection at the opaque Store boundary; Redis owns all data. */
+/** Test-only fault injection at the opaque Store boundary; the Location Store owns all data. */
 public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoCloseable {
     private Consumer<String> events = ignored -> {};
     private volatile long cutoffNanos;
@@ -68,7 +68,7 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
             throw new IllegalStateException("Preserve confirmations missing");
     }
 
-    private final ZLinkRedisLocationStore redis;
+    private final ZLinkEtcdLocationStore store;
     private final ZLinkStoreKey descriptorKey;
     private final ZLinkStoreKey actorKey;
     private volatile long lastLeaseWriteStartedNanos;
@@ -83,19 +83,19 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
     private final CompletableFuture<Void> casRelease = new CompletableFuture<>();
 
     public CrossLanguageOutageStore(
-            ZLinkRedisLocationStore redis, String meshName, String nodeRid, String actorId) {
-        this.redis = redis;
+            ZLinkEtcdLocationStore store, String meshName, String nodeRid, String actorId) {
+        this.store = store;
         descriptorKey = key("mesh-node", meshName, RoutingId.from(nodeRid).toHex());
         actorKey = key("authority", "actor", actorId);
     }
 
     @Override
     public void close() {
-        redis.close();
+        store.close();
     }
 
     public CompletionStage<Authority> readAuthority() {
-        return redis.read(actorKey, () -> false)
+        return store.read(actorKey, () -> false)
                 .thenApply(
                         result -> {
                             if (!(result instanceof ZLinkStoreReadFound found))
@@ -105,7 +105,7 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
     }
 
     public CompletionStage<Long> readOwnerLease(String ownerId) {
-        return redis.read(key("owner-lease", ownerId), () -> false)
+        return store.read(key("owner-lease", ownerId), () -> false)
                 .thenApply(
                         result ->
                                 result instanceof ZLinkStoreReadFound found
@@ -169,13 +169,13 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
     public CompletionStage<ZLinkStoreReadResult> read(
             ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
         if (unavailable) return failure();
-        return redis.read(key, cancellation);
+        return store.read(key, cancellation);
     }
 
     @Override
     public CompletionStage<ZLinkStoreScanResult> scan(
             ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
-        return unavailable ? failure() : redis.scan(request, cancellation);
+        return unavailable ? failure() : store.scan(request, cancellation);
     }
 
     @Override
@@ -219,7 +219,7 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
                 return CompletableFuture.failedFuture(new IllegalStateException(timingFailure));
             }
         }
-        return writeRedis(request, cancellation)
+        return writeStore(request, cancellation)
                 .thenCompose(
                         result -> {
                             if (!(result instanceof ZLinkStoreWriteApplied))
@@ -280,7 +280,7 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
                         });
     }
 
-    private CompletionStage<ZLinkStoreWriteResult> writeRedis(
+    private CompletionStage<ZLinkStoreWriteResult> writeStore(
             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
         long started = System.nanoTime();
         boolean leaseWrite =
@@ -289,7 +289,7 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
                                 mutation ->
                                         mutation instanceof ZLinkStorePut put
                                                 && put.key().value().startsWith("owner-lease\0"));
-        return redis.write(request, cancellation)
+        return store.write(request, cancellation)
                 .thenApply(
                         result -> {
                             if (leaseWrite && result instanceof ZLinkStoreWriteApplied)

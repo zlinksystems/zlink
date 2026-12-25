@@ -3,6 +3,7 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -106,7 +107,7 @@ public sealed class RouteMeshReceiveFlowTests
             ZLinkApplicationJobOrigin.Remote
         );
         Assert.Equal(2, context.Router.FlowCalls);
-        await serverLease.ReleaseForHandlerStartAsync();
+        serverLease.Dispose();
         Assert.Equal(3, context.Router.FlowCalls);
         Assert.Equal(0, context.Dealer!.FlowCalls);
     }
@@ -128,7 +129,8 @@ public sealed class RouteMeshReceiveFlowTests
         await using var innerContext = Systems.Zlink.Zlink.CreateContext();
         var context = new CapturingRouterContext(innerContext);
         using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         var endpoint = $"inproc://route-mesh-receive-flow-{Guid.NewGuid():N}";
         var nodeRid = RoutingId.From("receive-flow-node");
@@ -159,7 +161,7 @@ public sealed class RouteMeshReceiveFlowTests
             ZLinkApplicationJobOrigin.Remote
         );
         await ReceiveFlowMonitor.ReceiveAsync(monitor, MonitorEventType.SendFlowPaused);
-        await lease.ReleaseForHandlerStartAsync();
+        lease.Dispose();
         await ReceiveFlowMonitor.ReceiveAsync(monitor, MonitorEventType.SendFlowResumed);
 
         await node.DisposeAsync();

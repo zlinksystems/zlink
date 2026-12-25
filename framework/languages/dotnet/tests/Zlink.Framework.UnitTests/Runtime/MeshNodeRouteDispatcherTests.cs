@@ -227,7 +227,8 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var capture = new MeshChannelTurnCapture();
         using var admissionQueue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 2, 1, 2)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 2, 1, 2),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(2)
         );
         capture.Admissions["first"] = await admissionQueue.AcquireAsync(
             CancellationToken.None,

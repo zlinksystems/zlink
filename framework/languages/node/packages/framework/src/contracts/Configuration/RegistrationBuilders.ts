@@ -396,8 +396,8 @@ export class DefaultLocationOptionsBuilder implements ZLinkLocationOptions {
     return this;
   }
 
-  storeOutageRetention(value: boolean): this {
-    this.options.storeOutageRetention = value;
+  ownerIsolationTimeoutMs(value: number): this {
+    this.options.ownerIsolationTimeoutMs = value;
     return this;
   }
 

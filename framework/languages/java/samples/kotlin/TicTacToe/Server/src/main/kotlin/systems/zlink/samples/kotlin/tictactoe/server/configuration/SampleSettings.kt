@@ -17,8 +17,8 @@ data class SampleSettings(
     val spotEndpoints: List<String>,
     val spotPubSubEndpoint: String,
     val spotPubSubEndpoints: List<String>,
-    val redisEndpoint: String,
-    val redisKeyPrefix: String,
+    val locationEndpoint: String,
+    val locationNamespace: String,
     val peerSpotEndpoint: String,
     val peerSpotPubSubEndpoint: String,
     val logDirectory: String,
@@ -34,8 +34,8 @@ data class SampleSettings(
         require(playEndpoint.isNotBlank()) { "sample.playEndpoint is required" }
         require(spotEndpoint.isNotBlank()) { "sample.spotEndpoint is required" }
         require(spotPubSubEndpoint.isNotBlank()) { "sample.spotPubSubEndpoint is required" }
-        require(redisEndpoint.isNotBlank()) { "sample.redisEndpoint is required" }
-        require(redisKeyPrefix.isNotBlank()) { "sample.redisKeyPrefix is required" }
+        require(locationEndpoint.isNotBlank()) { "sample.locationEndpoint is required" }
+        require(locationNamespace.isNotBlank()) { "sample.locationNamespace is required" }
         require(logDirectory.isNotBlank()) { "sample.logDirectory is required" }
     }
 

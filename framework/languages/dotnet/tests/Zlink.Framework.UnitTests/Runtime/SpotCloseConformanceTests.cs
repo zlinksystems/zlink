@@ -1803,6 +1803,109 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         }
     }
 
+    // The first message of an Instance Spot is in memory while the Spot is created. Its job
+    // does not wait for memory, but it counts until its handler starts (spec 04 §3).
+    [Fact]
+    public async Task First_instance_message_counts_as_a_job_and_never_waits_for_memory()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var jobs = host.Runtime.ApplicationJobQueue!;
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        var full = jobs.CountHeld(
+            ZLinkApplicationJobOrigin.Local,
+            checked((long)jobs.JobMemoryLimitBytes)
+        );
+        var held = jobs.JobMemoryBytes;
+        var waiting = jobs.AcquireLocalAsync(0, CancellationToken.None).AsTask();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.State.OnInstanceHandler = cancellationToken =>
+        {
+            entered.TrySetResult();
+            return release.Task.WaitAsync(cancellationToken);
+        };
+        var spotId = $"first-message-{Guid.NewGuid():N}";
+        try
+        {
+            var created = host.RequestInstanceAsync(spotId);
+            await entered.Task.WaitAsync(Wait);
+            Assert.Equal(held, jobs.JobMemoryBytes);
+            Assert.False(waiting.IsCompleted);
+
+            // The running handler keeps the next activation message in the Spot's queue.
+            var (activation, authority) = await GetInstanceActivationAsync(host, spotId);
+            var second = await AdmitRetainedIntentAsync(
+                    host,
+                    activation,
+                    authority,
+                    spotId,
+                    "second"
+                )
+                .WaitAsync(Wait);
+            Assert.False(waiting.IsCompleted);
+            Assert.Equal(2UL, jobs.GetStatus().QueuedApplicationJobs);
+            // One record costs 4096 bytes and twice its payload.
+            Assert.True(jobs.JobMemoryBytes > held + 4096);
+
+            release.TrySetResult();
+            Assert.Equal("initial", (await created.WaitAsync(Wait)).Marker);
+            Assert.Equal(RequestResult.Ok, (await second.WaitAsync(Wait)).Result);
+            Assert.Equal(held, jobs.JobMemoryBytes);
+            Assert.False(waiting.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            full.Dispose();
+            (await waiting.WaitAsync(Wait)).Dispose();
+        }
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+    }
+
+    // The job counts before its record exists. A message that cannot become a record gives it back.
+    [Fact]
+    public async Task Activation_message_that_cannot_become_a_record_returns_its_job()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var jobs = host.Runtime.ApplicationJobQueue!;
+        var spotId = $"unreadable-message-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(spotId);
+        var (activation, authority) = await GetInstanceActivationAsync(host, spotId);
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        var repeated = new Pb.MetadataFrame();
+        repeated.Items.Add(new Pb.MetadataEntry { Key = "key", Value = "first" });
+        repeated.Items.Add(new Pb.MetadataEntry { Key = "key", Value = "second" });
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            AdmitRetainedIntentAsync(host, activation, authority, spotId, "refused", repeated)
+        );
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        Assert.Equal(0UL, jobs.GetStatus().QueuedApplicationJobs);
+    }
+
+    private static async Task<(
+        ZLinkSpotActivation Activation,
+        ZLinkAuthoritySnapshot Authority
+    )> GetInstanceActivationAsync(SpotCloseHost host, string spotId)
+    {
+        var authority = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(
+                await host
+                    .Runtime.Registration.Locations.ResolveStore()!
+                    .ReadAuthorityAsync(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId))
+            )
+            .Snapshot;
+        var activation = await host
+            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+            .Catalog.TryGetInstanceActivationAsync(
+                spotId,
+                SpotCloseHost.InstanceType,
+                authority.ObjectGeneration
+            );
+        Assert.NotNull(activation);
+        return (activation, authority);
+    }
+
     // The reply to the message that activated a Spot can precede the end of the activation's
     // lifecycle item. A Close requested between them starts behind that item, and the messages
     // before it still run on this incarnation (Spot messaging §7 step 1).
@@ -1818,7 +1921,8 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         ZLinkSpotActivation activation,
         ZLinkAuthoritySnapshot authority,
         string spotId,
-        string marker
+        string marker,
+        Pb.MetadataFrame? metadata = null
     )
     {
         var node = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
@@ -1868,7 +1972,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     authority.AuthorityOwnerGeneration,
                     checked((ulong)authority.OwnerLeaseGeneration),
                     parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
-                    null,
+                    metadata,
                     true,
                     CancellationToken.None,
                     operation

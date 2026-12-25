@@ -105,6 +105,7 @@ export class ZLinkSerialExecutionQueue {
   private lifecycleDebt = false;
   private claimStartedAt?: number;
   private closed: boolean | 'pending' | 'destroyed' = false;
+  private pendingClose?: Promise<boolean>;
   private executionPolicy?: ZLinkExecutionPolicy;
   private captureExecutionOwner?: () => object | undefined;
 
@@ -314,15 +315,26 @@ export class ZLinkSerialExecutionQueue {
    */
   async closeAdmissionOnSuccess(accept: () => Promise<void>): Promise<void> {
     if (this.admissionClosed) return await accept();
+    let settle!: (accepted: boolean) => void;
+    this.pendingClose = new Promise((resolve) => (settle = resolve));
     try {
       this.closed = 'pending';
       await accept().then(() => {
         if (this.closed === 'pending') this.closed = 'destroyed';
       });
+      settle(true);
     } catch (error) {
       if (this.closed === 'pending') this.closed = false;
+      settle(false);
       throw error;
+    } finally {
+      this.pendingClose = undefined;
     }
+  }
+
+  /** While a lifecycle close waits to be accepted: settles with whether it was. */
+  get closeAcceptance(): Promise<boolean> | undefined {
+    return this.pendingClose;
   }
 
   get admissionClosed(): boolean {

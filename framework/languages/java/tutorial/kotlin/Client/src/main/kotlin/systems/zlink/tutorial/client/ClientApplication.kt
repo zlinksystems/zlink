@@ -4,8 +4,8 @@ import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
 import org.springframework.context.annotation.Bean
 import systems.zlink.contracts.core.RoutingId
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
 
@@ -17,13 +17,13 @@ class ClientApplication {
     fun zlink(): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         // --8<-- [start:location-store-client]
         // Rooms are looked up by whoever calls them, so a node that hosts none
-        // still needs the store, pointed at the same prefix. Every other peer
+        // still needs the store, with the same namespace. Every other peer
         // this node needs is named by hand below.
         options.addLocationStore(
-            ZLinkRedisLocationStore(
-                ZLinkRedisLocationOptions()
-                    .setConnectionString("127.0.0.1:6379")
-                    .setKeyPrefix("zlink-tutorial-kotlin:location:")
+            ZLinkEtcdLocationStore(
+                ZLinkEtcdLocationOptions()
+                    .setEndpoints(listOf("http://127.0.0.1:2379"))
+                    .setNamespace("zlink")
             )
         )
         // --8<-- [end:location-store-client]

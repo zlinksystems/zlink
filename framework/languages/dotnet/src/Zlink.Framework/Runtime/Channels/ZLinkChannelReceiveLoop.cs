@@ -33,7 +33,8 @@ internal sealed class ZLinkChannelReceiveLoop(
             replyGate,
             channelName,
             router,
-            identity.ServerRidHex
+            identity.ServerRidHex,
+            applicationJobQueue
         );
         replies.Attach(
             receivePoller.Wake,
@@ -159,20 +160,14 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     received = receiveStoragePool.Rent();
                                     if (!router.Recv(received, RecvFlags.DontWait))
                                         break;
-                                    admission = reservation.Claim()!;
-                                    records++;
                                     var isSinglePart = received.IsSinglePart;
                                     var firstPart = isSinglePart ? received.FirstPart() : null;
-                                    bytes = checked(
-                                        bytes
-                                        + (
-                                            isSinglePart
-                                                ? Math.Max(firstPart!.Size, 0)
-                                                : ZLinkReceiveBatchBudget.MeasureParts(
-                                                    received.Parts
-                                                )
-                                        )
-                                    );
+                                    var recordBytes = isSinglePart
+                                        ? Math.Max(firstPart!.Size, 0)
+                                        : ZLinkReceiveBatchBudget.MeasureParts(received.Parts);
+                                    admission = reservation.Claim(recordBytes)!;
+                                    records++;
+                                    bytes = checked(bytes + recordBytes);
 
                                     if (
                                         received.ReplyToken is null
@@ -688,6 +683,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             await RunFanoutReceive(
                     channelName,
                     subscriber,
+                    receiveClock: null,
                     onActivity: null,
                     onProtocolError: () =>
                         // A reserved topic carrying anything else is a protocol error. Leaving
@@ -715,6 +711,7 @@ internal sealed class ZLinkChannelReceiveLoop(
     public ValueTask RunFanoutConnectionLoop(
         string channelName,
         ISubSocket subscriber,
+        ZLinkReceiveClock receiveClock,
         Action onActivity,
         Action onProtocolError,
         ZLinkApplicationJobQueue applicationJobQueue,
@@ -724,6 +721,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         RunFanoutReceive(
             channelName,
             subscriber,
+            receiveClock,
             onActivity,
             onProtocolError,
             applicationJobQueue,
@@ -734,6 +732,7 @@ internal sealed class ZLinkChannelReceiveLoop(
     private async ValueTask RunFanoutReceive(
         string channelName,
         ISubSocket subscriber,
+        ZLinkReceiveClock? receiveClock,
         Action? onActivity,
         Action onProtocolError,
         ZLinkApplicationJobQueue applicationJobQueue,
@@ -759,13 +758,24 @@ internal sealed class ZLinkChannelReceiveLoop(
                         )
                     )
                         continue;
-                    reservation = await applicationJobQueue
-                        .AcquireBatchAsync(
-                            ZLinkReceiveBatchBudget.MaximumRecords,
-                            cancellationToken,
-                            ZLinkApplicationJobOrigin.Remote
-                        )
-                        .ConfigureAwait(false);
+                    reservation = new(
+                        applicationJobQueue,
+                        ZLinkApplicationJobOrigin.RemoteWithoutPause,
+                        0
+                    );
+                    reservation.ReserveAvailable(ZLinkReceiveBatchBudget.MaximumRecords);
+                    if (reservation.Count == 0)
+                    {
+                        // The publisher's time stands still from here to the first read.
+                        receiveClock?.Stop();
+                        reservation = await applicationJobQueue
+                            .AcquireBatchAsync(
+                                ZLinkReceiveBatchBudget.MaximumRecords,
+                                cancellationToken,
+                                ZLinkApplicationJobOrigin.RemoteWithoutPause
+                            )
+                            .ConfigureAwait(false);
+                    }
                     await receivePoller.ResumeAsync().ConfigureAwait(false);
                     var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                     long bytes = 0;
@@ -783,10 +793,11 @@ internal sealed class ZLinkChannelReceiveLoop(
                         {
                             if (!subscriber.Subscribe(topicMessage!, RecvFlags.DontWait))
                                 break;
-                            admission = reservation.Claim()!;
-                            bytes = checked(
-                                bytes + ZLinkReceiveBatchBudget.MeasureParts(topicMessage!.Parts)
+                            var recordBytes = ZLinkReceiveBatchBudget.MeasureParts(
+                                topicMessage!.Parts
                             );
+                            admission = reservation.Claim(recordBytes)!;
+                            bytes = checked(bytes + recordBytes);
                             // Beacons share the PUB socket but never enter application queues.
                             if (ZLinkFanoutLivenessProtocol.IsReservedTopic(topicMessage.Topic))
                             {
@@ -822,6 +833,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                         finally
                         {
                             admission?.Dispose();
+                            // What the first read after a wait found is recorded by now.
+                            receiveClock?.Resume();
                         }
                     }
                 }

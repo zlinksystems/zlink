@@ -1433,6 +1433,11 @@ source·target `AuthorityOwnerGeneration`과 owner fence를 검증한다. Owner 
 target 제한이 아니라 같은 incarnation의 이동인지 확인한다. 실행 중 변경한
 `MessageFollowDuration`은 새 relocation부터 적용한다.
 
+**이전 owner node의 application이 이동 뒤 스스로 보낸 message도 처음 보내는 것부터 같은 규칙을 따른다.** 목적지는 다른
+node의 application이 보낼 때와 같은 발신 규칙과 위의 cache 규칙으로 정한다. 정한 목적지가 이 node의 이전 위치이면 이 node는 위의
+Message Follow 규칙으로 전달하며, 자기가 이제 owner가 아니라는 이유만으로 `Unavailable`로 끝내지 않는다. 전달 단계에서는
+route를 찾으려고 Store를 다시 읽지 않는다.
+
 **Ready Instance Spot one-way(command 39, operation ID 0)는 command 55 `instanceSpotFollow`로 전달한다.**
 Spot 전달 command 21·22는 0이 아닌 operation ID와 source Spot ID를 요구하므로, 이 message를 그
 command로 바꾸면 operation ID가 바뀌거나 원래 발신자 정보가 사라진다. Command 55는 operation ID를 0으로
@@ -2305,6 +2310,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   `RouteCacheMaxAge`가 지난 entry를 다시 읽지 않고 쓰지 않으며, 확인한 Store 시각이 그 owner lease의 `ExpiresAt`에 닿은
   entry는 어느 때든 쓰지 않는다. 이전 owner를 통한 전달은 최대 8번이며 보관량에는 상한이 없다
   (§7.3).
+- 이동이 commit된 뒤 이전 owner node의 application이 옮긴 Actor와 Spot에 이전 위치로 처음 보내는 send와 request가, 같은
+  `ObjectGeneration`의 유효한 Message Follow route가 있으면 새 owner에서 한 번씩 실행된다. 발신 단계에서 새 owner를 읽은
+  경우에도 새 owner에서 실행된다. Route가 없거나 만료됐으면 `Unavailable`, generation이 다르면 `InvalidOperation`이다(§7.3).
 - 완료 결과 row는 target commit batch에서 수락 request마다 하나씩 생기고, 결과 CAS는 request마다 한 번만 성공하며,
   전달 확인은 원 requester 응답 또는 source lease 종료로만 바뀐다. 다른 terminal 상태로의 두 번째 전이와 writer lease가
   끝난 CAS는 거절된다(§9.3).

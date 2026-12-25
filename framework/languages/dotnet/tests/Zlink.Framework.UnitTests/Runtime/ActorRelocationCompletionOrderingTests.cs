@@ -102,7 +102,8 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
     public async Task Ingress_after_the_last_durable_claim_keeps_its_ordinary_initial_permit()
     {
         using var host = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var mailbox = new ZLinkActorSerialExecutor();
         var entered = Signal();
@@ -116,7 +117,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
                     async _ =>
                     {
                         using var invocation = ZLinkApplicationJobQueueInvocation.Enter(prepared!);
-                        await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+                        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                         order.Add("last-prefix");
                         entered.SetResult();
                         await finish.Task;
@@ -135,7 +136,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
         {
             using var invocation = ZLinkApplicationJobQueueInvocation.Enter(initial);
             using var turn = await mailbox.EnterAsync(default);
-            await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             order.Add("ordinary");
         }
         var q = Ingress();
@@ -208,7 +209,8 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
     )
     {
         using var host = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         using var blocker = preparedPhase
             ? null
@@ -399,7 +401,8 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
     public async Task Actor_fifo_takes_Q_after_owned_P2_and_returns_its_initial_permit()
     {
         using var host = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var mailbox = new ZLinkActorSerialExecutor();
         var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -413,7 +416,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
                 async _ =>
                 {
                     using var invocation = ZLinkApplicationJobQueueInvocation.Enter(permit!);
-                    await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+                    ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                     events.Enqueue(name);
                     if (name == "P1")
                     {
@@ -440,7 +443,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
         {
             using var invocation = ZLinkApplicationJobQueueInvocation.Enter(initial);
             using var turn = await mailbox.EnterAsync(default);
-            await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             events.Enqueue("Q");
         }
         var q = Ingress();

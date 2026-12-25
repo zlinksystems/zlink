@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // Actor (Object Server) x1. One operation: requestToActor starts and ends when the typed echo has
 // been validated. request,
 // ordinary; 4096 bytes; one unbound Actor per logical stream, created during setup.
-// Store: run Docker Redis. Null: physical connections, Spot, worker, fanout and
+// Store: Location server. Null: physical connections, Spot, worker, fanout and
 // actor.sourceAdmission (no send).
 public final class ActorNoBindRequestEchoScenario {
     private final RoleConfig config;

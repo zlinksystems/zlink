@@ -42,7 +42,10 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 ),
             logger: services.GetService<ILogger<ZLinkApplicationJobQueue>>(),
             telemetrySubmission: telemetrySubmission,
-            loggerFailureSink: errorSink
+            loggerFailureSink: errorSink,
+            jobMemoryLimitBytes: ZLinkApplicationJobQueueCapacityResolver.ResolveJobMemoryLimit(
+                context.GetCoreHwmBudgetSnapshot().ResolvedMemoryLimitBytes
+            )
         );
         context.ConfigureApplicationJobQueue(ApplicationJobQueue);
         Capacity = new ZLinkHostCapacityProjection(

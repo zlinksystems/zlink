@@ -812,6 +812,9 @@ public sealed class SharedAsyncDisposalTests
                 // backend context during construction; this dispose-sharing test
                 // does not exercise that path, so the proxy accepts it as a no-op.
                 nameof(IZLinkBackendRuntimeContext.ConfigureApplicationJobQueue) => null,
+                nameof(IZLinkBackendRuntimeContext.GetCoreHwmBudgetSnapshot) => Common
+                    .EmptyCoreHwmBudget
+                    .Snapshot,
                 nameof(IZLinkBackendRuntimeContext.Shutdown) => null,
                 nameof(IAsyncDisposable.DisposeAsync) => Dispose(),
                 _ => throw new NotSupportedException(targetMethod.Name),

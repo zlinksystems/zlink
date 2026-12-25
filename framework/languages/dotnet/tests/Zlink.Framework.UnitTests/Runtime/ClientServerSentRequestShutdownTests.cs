@@ -324,33 +324,93 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         await loop.WaitUntilHeldAsync(Task.WhenAll(calls.Select(static call => call.Sent)));
         var requests = calls.Select(static call => call.Reply).ToArray();
 
-        // Fill the queue, and stand in line for every permit the held loop will return.
-        var taken = jobs.TryReserveBatch(int.MaxValue);
-        var line = Enumerable
-            .Range(0, (int)jobs.GetStatus().ReservedSupplyPermits - taken)
-            .Select(_ =>
-                jobs.AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote).AsTask()
-            )
-            .ToArray();
-        Assert.NotEmpty(line);
-        var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
-        await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
-        // This also outlasts the time budget of the held read batch, which is 1 ms.
-        await GiveTimeToEndEarlyAsync(shutdown);
-        loop.Release();
+        // Only memory stops this source. With it full, the loop cannot start another batch.
+        using var full = jobs.CountHeld(ZLinkApplicationJobOrigin.Local, uint.MaxValue);
+        Task<ZLinkDrainForceReason?> shutdown;
+        try
+        {
+            shutdown = ShutDownAsync(hosts.Client, LongDeadline);
+            await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
+            // This also outlasts the time budget of the held read batch, which is 1 ms.
+            await GiveTimeToEndEarlyAsync(shutdown);
+        }
+        finally
+        {
+            loop.Release();
+        }
 
-        // Once the line has every permit, the loop has none left to read with. Over its time
-        // budget it read one request at most.
-        var permits = await Task.WhenAll(line).WaitAsync(Guard);
+        // Over its time budget the held batch read one request at most, and now the loop waits.
+        await WaitUntilAsync(() => jobs.GetStatus().CapacityWaiters == 1);
         Assert.InRange(requests.Count(static request => !request.IsCompleted), 2, 3);
         Assert.False(shutdown.IsCompleted);
 
-        jobs.ReleaseReserved(taken);
-        foreach (var permit in permits)
-            permit.Dispose();
+        full.Dispose();
         foreach (var request in requests)
             Assert.Equal(ZLinkFrameworkErrorKind.Rejected, await FailureKindAsync(request));
         Assert.Null(await shutdown.WaitAsync(Guard));
+    }
+
+    // Spec 04 §10: only the servers' sockets are paused, so answers still arrive.
+    [Fact]
+    public async Task Paused_client_host_receives_the_answers_it_waits_for()
+    {
+        await using var hosts = await Hosts.StartAsync();
+        var jobs = hosts.ClientState.ApplicationJobQueue;
+        var held = Enumerable
+            .Range(0, (int)jobs.GetStatus().PausePermitCount)
+            .Select(_ => jobs.CountHeld(ZLinkApplicationJobOrigin.Local, 1_000_000))
+            .ToArray();
+        try
+        {
+            Assert.Equal(
+                ZLinkApplicationJobQueuePressureState.Paused,
+                jobs.GetStatus().PressureState
+            );
+            Assert.Equal("done", (await hosts.RequestAsync("echo", LongDeadline)).Value);
+        }
+        finally
+        {
+            foreach (var job in held)
+                job.Dispose();
+        }
+    }
+
+    // Spec 04 §3: a server reads what already arrived however many jobs wait.
+    [Fact]
+    public async Task Server_past_the_job_count_answers_every_request_that_arrived()
+    {
+        const int limit = 2;
+        var loop = new ReceiveLoopHold();
+        await using var hosts = await Hosts.StartInOneHostAsync(loop, limit);
+        var jobs = hosts.ClientState.ApplicationJobQueue;
+        loop.HoldNextRead();
+        var calls = Enumerable
+            .Range(0, limit * 3)
+            .Select(_ => hosts.Request("echo", LongDeadline))
+            .ToArray();
+        await loop.WaitUntilHeldAsync(Task.WhenAll(calls.Select(static call => call.Sent)));
+        var waiting = Enumerable
+            .Range(0, limit * 2)
+            .Select(_ => jobs.CountHeld(ZLinkApplicationJobOrigin.Remote, 1))
+            .ToArray();
+        try
+        {
+            Assert.Equal(
+                ZLinkApplicationJobQueuePressureState.Paused,
+                jobs.GetStatus().PressureState
+            );
+            loop.Release();
+            foreach (var call in calls)
+                Assert.Equal("done", (await call.Reply.WaitAsync(Guard)).Value);
+        }
+        finally
+        {
+            loop.Release();
+            foreach (var job in waiting)
+                job.Dispose();
+        }
+        await WaitUntilAsync(() => jobs.GetStatus().PermitsInUse == 0);
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
     }
 
     // A shutdown that ignores the request ends here and fails it. One that waits stays pending,
@@ -533,13 +593,19 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             return hosts;
         }
 
-        internal static async Task<Hosts> StartInOneHostAsync(ReceiveLoopHold loop)
+        internal static async Task<Hosts> StartInOneHostAsync(
+            ReceiveLoopHold loop,
+            int? maximumJobs = null
+        )
         {
             var probe = new WorkProbe();
             var host = Build(
                 probe,
                 options =>
                 {
+                    if (maximumJobs is { } maximum)
+                        options.ConfigureInboundDispatch().MaxQueuedApplicationJobs =
+                            (ulong)maximum;
                     AddServer(options);
                     options.AddClientServerChannel(ChannelNameText).Client();
                 }

@@ -15,6 +15,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:BINGO_LOG_DIR "
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+$LocationContainer = $null
 $RedisContainer = $null
 
 function Print-Logs {
@@ -32,6 +33,9 @@ function Cleanup {
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) {
         $process = $Processes[$i]
         Stop-ZlinkSampleProcessTree -Process $process
+    }
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     if ($RedisContainer) {
         Remove-ZlinkSampleRedis $RedisContainer
@@ -141,6 +145,8 @@ try {
     $apiBMatchmaking = Split-Endpoint $endpoints[11]
     $matchmakingRouter = Split-Endpoint $endpoints[12]
 
+    $location = Start-ZlinkSampleLocation "zlink-location-kotlin-sample-bingo" -Language Kotlin
+    $LocationContainer = $location.ContainerId
     $redis = Start-ZlinkSampleRedis "zlink-redis-kotlin-sample-bingo" -Language Kotlin
     $RedisContainer = $redis.ContainerId
     $redisEndpoint = $redis.Endpoint
@@ -159,6 +165,8 @@ sample.play-b-spot-router-endpoint=tcp://$($playBRouter.Host):$($playBRouter.Por
 sample.matchmaking-router-endpoint=tcp://$($matchmakingRouter.Host):$($matchmakingRouter.Port)
 sample.session-a-stream-endpoint=tcp://$($sessionAStream.Host):$($sessionAStream.Port)
 sample.session-b-stream-endpoint=tcp://$($sessionBStream.Host):$($sessionBStream.Port)
+sample.location-endpoint=$($location.Endpoint)
+sample.location-namespace=$($location.Namespace)
 sample.redis-endpoint=$redisEndpoint
 sample.redis-key-prefix=$redisKeyPrefix
 sample.log-directory=$env:BINGO_LOG_DIR
@@ -192,7 +200,7 @@ sample.session-node=a
         ":zlink-framework-core:jar",
         ":zlink-framework-spring-boot-starter:jar",
         ":zlink-framework-kotlin:jar",
-        ":zlink-framework-locations-redis:jar",
+        ":zlink-framework-locations-etcd:jar",
         ":zlink-framework-codec-protobuf:jar",
         ":zlink-stream-connector:jar",
         "--quiet")
