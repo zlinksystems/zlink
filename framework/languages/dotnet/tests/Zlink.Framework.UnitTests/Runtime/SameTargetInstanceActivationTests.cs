@@ -137,10 +137,8 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var oldOwner = Assert
                 .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
-                    await store.ClaimOwnerLeaseAsync(
-                        "ended-instance-owner",
-                        TimeSpan.FromMinutes(2)
-                    )
+                    await PeerLocationStore(runtime)
+                        .ClaimOwnerLeaseAsync("ended-instance-owner", TimeSpan.FromMinutes(2))
                 )
                 .Token;
             var oldDescriptor = descriptor with
@@ -288,7 +286,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await target.ActivateAsync(Operation(99), null, payload, CancellationToken.None)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-            time.Advance(TimeSpan.FromSeconds(15));
+            await PassReleaseWaitAsync(runtime, time);
             if (policy == "disabled")
             {
                 var results = await Task.WhenAll(

@@ -3060,7 +3060,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         bool actorRelocationEnabled = false,
         IZLinkRelocationStore? relocationStore = null,
         bool relocateInstances = false,
-        Action<IZLinkCodecRegistryBuilder>? configureCodecs = null
+        Action<IZLinkCodecRegistryBuilder>? configureCodecs = null,
+        Action<ZLinkLocationOptions>? configureLocations = null
     )
     {
         var store =
@@ -3084,6 +3085,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
             configureCodecs?.Invoke(options.Codecs);
             options.AddRelocationStore(relocationStore ?? new InMemoryRelocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            configureLocations?.Invoke(options.ConfigureLocations());
             if (clientOnly)
             {
                 options

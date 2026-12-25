@@ -85,9 +85,34 @@ public sealed class RedisAggregateInventoryMatrixTests
                     mutation
                 ))
                 .ToArray();
+            var writerLease = new ZLinkStoreCondition.Value(
+                ZLinkProviderLocationRepository.OwnerKey("writer"),
+                ZLinkProviderLocationRepository.EncodeOwnerLeaseRecordForGoldenTest("writer", 1)
+            );
+            Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await store.WriteAsync(
+                    new(
+                        [],
+                        [
+                            new ZLinkStoreMutation.Put(
+                                writerLease.Key,
+                                writerLease.Expected,
+                                TimeSpan.FromMinutes(5)
+                            ),
+                        ]
+                    )
+                )
+            );
             Assert.Equal(
                 digest,
-                await ZLinkAggregateInventory.SealAsync(store, Prefix, fence, participants, default)
+                await ZLinkAggregateInventory.SealAsync(
+                    store,
+                    Prefix,
+                    fence,
+                    writerLease,
+                    participants,
+                    default
+                )
             );
             foreach (var record in vector.GetProperty("pages").EnumerateArray().Prepend(root))
             {

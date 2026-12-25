@@ -24,6 +24,7 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task ColdActivation_ExcludesExpiredDescriptorAndSelectsLiveOwner()
     {
         var time = new ManualTimeProvider();
+        var requestTime = new ControllableTimeProvider();
         var node = new CapturingSpotNode();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
@@ -32,19 +33,20 @@ public sealed partial class EntrySpotActorDispatchTests
             instanceSpotType: typeof(RecoveryColdSpot),
             relocationStore: new InMemoryRelocationStore(),
             locationTimeProvider: time,
-            joinTimeProvider: new ControllableTimeProvider()
+            joinTimeProvider: requestTime
         );
         try
         {
             var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 "expired-cold-owner",
                 RoutingId.From("expired-cold-node"),
                 TimeSpan.FromSeconds(1),
                 placementWeight: 10_000
             );
             time.Advance(TimeSpan.FromSeconds(2));
+            requestTime.AdjustUtc(TimeSpan.FromSeconds(2));
 
             await RequestInstanceReadyAsync(runtime, "cold-expired-owner");
 
@@ -180,9 +182,8 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         try
         {
-            var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 corruptOwnerId,
                 RoutingId.From("corrupt-cold-node"),
                 TimeSpan.FromMinutes(1),
@@ -216,9 +217,8 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         try
         {
-            var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 "expired-entry-owner",
                 RoutingId.From("expired-entry-node"),
                 TimeSpan.FromSeconds(1),
@@ -264,7 +264,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await RenewEntryDescriptorAsync(store, local with { PlacementWeight = 0 });
             await ObserveEntryDiscoveryAsync(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 corruptOwnerId,
                 RoutingId.From("corrupt-entry-node"),
                 TimeSpan.FromMinutes(1),
@@ -316,7 +316,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await fixture.Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType).Async()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-        fixture.Time.Advance(TimeSpan.FromSeconds(15));
+        await PassReleaseWaitAsync(fixture.Runtime, fixture.Time);
         var result = await fixture
             .Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType)
             .Async();
@@ -449,7 +449,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     .Async()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-            fixture.Time.Advance(TimeSpan.FromSeconds(15));
+            await PassReleaseWaitAsync(fixture.Runtime, fixture.Time);
             var wrongType = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await manager
                     .GetOrCreate(fixture.ObjectId, fixture.StableType + "-other")
@@ -630,7 +630,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 "response-loss-owner",
                 targetRid,
                 TimeSpan.FromMinutes(1),
@@ -793,8 +793,27 @@ public sealed partial class EntrySpotActorDispatchTests
         runtime.Registration.Locations.ResolveStore()
         ?? throw new InvalidOperationException("A Location Store is required.");
 
+    /// <summary>The repository of another host on the same Store.</summary>
+    private static ZLinkProviderLocationRepository PeerLocationStore(
+        ZLinkFrameworkRuntime runtime
+    ) => new(runtime.Registration.Locations.StoreInstance!);
+
+    /// <summary>The wait passes while the host of the runtime keeps its owner lease.</summary>
+    private static async Task PassReleaseWaitAsync(
+        ZLinkFrameworkRuntime runtime,
+        ManualTimeProvider time
+    )
+    {
+        var locations = runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
+        for (var passed = 0; passed < 35; passed += 5)
+        {
+            Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+            time.Advance(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private static async Task<ZLinkLocationOwnerToken> PublishCandidateAsync(
-        IZLinkLocationRepository store,
+        ZLinkFrameworkRuntime runtime,
         string ownerId,
         RoutingId routingId,
         TimeSpan leaseTtl,
@@ -802,6 +821,7 @@ public sealed partial class EntrySpotActorDispatchTests
         string? actorType = null
     )
     {
+        var store = PeerLocationStore(runtime);
         var owner = await store.ClaimLiveOwnerAsync(ownerId, leaseTtl);
         var local = Assert.Single(
             (await store.ListMeshNodesAsync("entry", new ZLinkPageRequest(100))).Items,
@@ -885,7 +905,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var store = RequireLocationStore(runtime);
             var owner = await PublishCandidateAsync(
-                store,
+                runtime,
                 ownerId,
                 ownerNodeRid,
                 leaseTtl,

@@ -1183,7 +1183,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.ReserveAsync(next)
         );
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
 
         var changed = false;
         provider.Inspect = async write =>
@@ -1287,7 +1287,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         var conflicts = 0;
         if (!inMemory)
             provider.Inspect = async write =>
@@ -1426,7 +1426,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             new ZLinkInMemoryProviderLocationStore()
         );
         var repository = new ZLinkProviderLocationRepository(provider);
-        var other = new ZLinkProviderLocationRepository(provider);
+        var other = await StartedRepositoryAsync(provider);
         var owner = await ClaimAsync(repository, "capacity-local");
         var descriptor = Descriptor("source", owner);
         var key = new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid);
@@ -1585,8 +1585,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 provider.Inspect = null;
                 if (outcome == "failed")
                     throw new IOException("takeover failed");
+                var competitor = await StartedRepositoryAsync(provider);
                 Assert.IsType<ZLinkObjectReserveResult.Reserved>(
-                    await new ZLinkProviderLocationRepository(provider).ReserveAsync(request)
+                    await competitor.ReserveAsync(request)
                 );
             };
         if (outcome == "failed")
@@ -1818,7 +1819,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await repository.ReserveAsync(next)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-            time.Advance(TimeSpan.FromSeconds(15));
+            time.Advance(ReleaseWaitTime);
         }
         var expired = false;
         if (scenario is "firstPageMember" or "snapshotExpired" or "storeFailure")
@@ -2439,7 +2440,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             await repository.ReserveAsync(next)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, releaseWait.Kind);
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         if (scenario == "memberCapacityCorrupt")
         {
             var capacityKey = CapacityKey(memberDescriptor);
@@ -2551,16 +2552,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             // Actor slot was returned before accepting the next reservation.
             var memberOwnerAgain = await ClaimAsync(repository, "member-node-owner-next");
             var memberNodeAgain = MemberNodeDescriptor(memberOwnerAgain);
-            Assert.Equal(
-                ZLinkLocationWriteStatus.ReleaseWaitPending,
-                (
-                    await repository.UpdateMeshNodeAsync(
-                        memberNodeAgain,
-                        ZLinkLocationWriteIntent.NewClaim
-                    )
-                ).Status
-            );
-            time.Advance(TimeSpan.FromSeconds(15));
+            if (oneOwner)
+            {
+                // No released member belonged to the owner of this node, so its wait starts here.
+                Assert.Equal(
+                    ZLinkLocationWriteStatus.ReleaseWaitPending,
+                    (
+                        await repository.UpdateMeshNodeAsync(
+                            memberNodeAgain,
+                            ZLinkLocationWriteIntent.NewClaim
+                        )
+                    ).Status
+                );
+                time.Advance(ReleaseWaitTime);
+            }
             await PublishAsync(repository, memberNodeAgain, ZLinkLocationWriteIntent.NewClaim);
             var again = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(
@@ -2695,7 +2700,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task EndedReadyActorReleaseWaitsForThreeMargins(bool inMemory)
+    public async Task EndedReadyActorReleaseWaitsForTheReleaseWait(bool inMemory)
     {
         var time = new ManualTimeProvider();
         var provider = new ZLinkInMemoryProviderLocationStore(time);
@@ -2752,7 +2757,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 .Snapshot.StoreVersion
         );
 
-        time.Advance(TimeSpan.FromSeconds(15) - TimeSpan.FromTicks(1));
+        time.Advance(ReleaseWaitTime - TimeSpan.FromTicks(1));
         waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.ReserveAsync(request)
         );
@@ -2873,14 +2878,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
                 .Snapshot.StoreVersion
         );
-        time.Advance(TimeSpan.FromSeconds(15));
-        repository = new ZLinkProviderLocationRepository(provider, time);
+        time.Advance(ReleaseWaitTime);
+        repository = await StartedRepositoryAsync(provider, time);
         var restartedWait = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.ReserveAsync(request)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, restartedWait.Kind);
 
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         Assert.IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(request));
     }
 
@@ -2969,10 +2974,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var pending = repository.ReserveAsync(request).AsTask();
         await scanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Empty(scannedKeys);
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         releaseScan.TrySetResult();
 
-        Assert.IsType<ZLinkObjectReserveResult.Reserved>(await pending);
+        // This attempt knows only the Store time from before the scan.
+        var early = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => pending);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, early.Kind);
+        provider.ScanOverride = null;
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(request));
     }
 
     [Theory]
@@ -3074,7 +3083,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         _ = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.ReserveAsync(request)
         );
-        time.Advance(TimeSpan.FromSeconds(10));
+        time.Advance(ReleaseWaitTime - TimeSpan.FromSeconds(5));
         _ = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.ReserveAsync(request)
         );
@@ -3165,6 +3174,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
 
+    // Location runtime §6.1 with the default times.
+    private static readonly TimeSpan ReleaseWaitTime = TimeSpan.FromSeconds(35);
+
     private static ZLinkOwnerLeaseReleaseWait ReleaseWait(IZLinkLocationRepository repository) =>
         repository switch
         {
@@ -3195,12 +3207,23 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(0, secondMeshStore.DescriptorWriteCount);
     }
 
+    // The host passes the release wait in one step and keeps its own lease.
+    private static readonly TimeSpan FixedRidReleaseWait = TimeSpan.FromSeconds(23);
+
+    private static void ConfigureFixedRidLocations(IZLinkFrameworkOptions options)
+    {
+        var locations = options.ConfigureLocations();
+        locations.PollingInterval = TimeSpan.FromDays(1);
+        locations.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+        locations.OwnerIsolationTimeout =
+            locations.OwnerLeaseTtl + FixedRidReleaseWait - locations.OwnerLeaseFencingMargin;
+    }
+
     private static ServiceProvider CreateFixedRidHostServices(
         ManualTimeProvider time,
         IZLinkLocationStore store,
         string meshName,
-        RoutingId fixedRid,
-        TimeSpan fencingMargin
+        RoutingId fixedRid
     )
     {
         var services = new ServiceCollection();
@@ -3208,8 +3231,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             options.UseTestTimeProvider(time);
             options.AddLocationStore(store);
-            options.ConfigureLocations().PollingInterval = TimeSpan.FromDays(1);
-            options.ConfigureLocations().OwnerLeaseFencingMargin = fencingMargin;
+            ConfigureFixedRidLocations(options);
             options
                 .AddRouteMesh(meshName)
                 .Listen("tcp://127.0.0.1:0")
@@ -3379,7 +3401,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await repository.ReserveAsync(next)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, releaseWait.Kind);
-            time.Advance(TimeSpan.FromSeconds(15));
+            time.Advance(ReleaseWaitTime);
         }
         if (scenario == "recreate")
         {
@@ -4921,7 +4943,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MeshNewClaimWaitsWhenPreviousDescriptorWasRemoved(bool inMemory)
+    public async Task MeshNewClaimDoesNotWaitOnceThePreviousDescriptorIsRemoved(bool inMemory)
     {
         var time = new ManualTimeProvider();
         var provider = new ZLinkInMemoryProviderLocationStore(time);
@@ -4953,17 +4975,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 previousOwner
             )
         );
-        Assert.Equal(0, ObservationCount(repository));
 
-        var waiting = await repository.UpdateMeshNodeAsync(
-            Descriptor("removed-descriptor", successor),
-            ZLinkLocationWriteIntent.FixedRidNewClaim
-        );
-
-        Assert.Equal(ZLinkLocationWriteStatus.ReleaseWaitPending, waiting.Status);
-        Assert.Equal(1, ObservationCount(repository));
-        Assert.Empty((await repository.ListMeshNodesAsync("play", default)).Items);
-        time.Advance(TimeSpan.FromSeconds(15));
         Assert.Equal(
             ZLinkLocationWriteStatus.Stored,
             (
@@ -4973,30 +4985,34 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
             ).Status
         );
-        Assert.Equal(0, ObservationCount(repository));
     }
 
     [Fact]
-    public void DescriptorReleaseWaitRestartsAfterValidityAndPreservesAnotherTokenObservation()
+    public void TheReleaseWaitNeedsTheMonotonicClockAndTheStoreTime()
     {
-        var time = new ManualTimeProvider();
-        var wait = new ZLinkOwnerLeaseReleaseWait(time);
+        var time = new ControllableTimeProvider();
+        var wait = new ZLinkOwnerLeaseReleaseWait(time, ReleaseWaitTime);
         var first = new ZLinkLocationOwnerToken("wait-owner", 1);
-        var replacement = new ZLinkLocationOwnerToken("wait-owner", 2);
+        var next = new ZLinkLocationOwnerToken("wait-owner", 2);
+        var storeNow = time.GetUtcNow();
+        var storeDone = storeNow + ReleaseWaitTime;
+        var tick = TimeSpan.FromTicks(1);
 
-        Assert.False(wait.HasElapsed("record", first, TimeSpan.FromSeconds(5)));
-        time.Advance(TimeSpan.FromSeconds(10));
-        wait.ForgetIfTokenMatches("record", first);
-        Assert.Equal(0, wait.Count);
-        Assert.False(wait.HasElapsed("record", first, TimeSpan.FromSeconds(5)));
-        Assert.False(wait.HasElapsed("record", first, TimeSpan.FromSeconds(5)));
+        Assert.False(wait.HasElapsed(first, storeNow));
+        // The Store time went ahead alone.
+        Assert.False(wait.HasElapsed(first, storeDone));
+        time.AdvanceMonotonic(ReleaseWaitTime - tick);
+        Assert.False(wait.HasElapsed(first, storeDone));
+        time.AdvanceMonotonic(tick);
+        // The monotonic clock went ahead alone.
+        Assert.False(wait.HasElapsed(first, storeDone - tick));
+        Assert.True(wait.HasElapsed(first, storeDone));
 
-        Assert.False(wait.HasElapsed("record", replacement, TimeSpan.FromSeconds(5)));
-        wait.ForgetIfTokenMatches("record", first);
-        Assert.Equal(1, wait.Count);
-        Assert.False(wait.HasElapsed("record", replacement, TimeSpan.FromSeconds(5)));
-        wait.ForgetIfTokenMatches("record", replacement);
-        Assert.Equal(0, wait.Count);
+        // Another token of the same owner has its own start.
+        Assert.False(wait.HasElapsed(next, storeDone));
+        Assert.Equal(2, wait.Count);
+        wait.ForgetStore();
+        Assert.False(wait.HasElapsed(first, storeDone));
     }
 
     [Theory]
@@ -5030,7 +5046,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var deletedAuthority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await repository.ReadAuthorityAsync(deletedReservation.Key)
         );
-        releaseWait.Observe(owner);
+        releaseWait.Observe(owner, time.GetUtcNow());
         Assert.Equal(1, releaseWait.Count);
         Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
             await repository.CompareExchangeAuthorityAsync(
@@ -5049,14 +5065,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Reservation("release-wait-aborted-actor", descriptor, owner)
             )
         );
-        releaseWait.Observe(owner);
+        releaseWait.Observe(owner, time.GetUtcNow());
         Assert.IsType<ZLinkObjectAbortResult.Aborted>(
             await repository.AbortAsync(abortedReservation.Reservation)
         );
         Assert.Equal(1, releaseWait.Count);
 
         var ownerRemovalReservation = await CreateActiveActorAsync("release-wait-owner-actor");
-        releaseWait.Observe(owner);
+        releaseWait.Observe(owner, time.GetUtcNow());
         Assert.Equal(1, await repository.RemoveAllByOwnerAsync(owner));
         Assert.Equal(1, releaseWait.Count);
     }
@@ -5107,7 +5123,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         Assert.Equal(expiredOwner.OwnerId, stillOwnedByPreviousLifecycle.OwnerId);
 
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         Assert.Equal(
             ZLinkLocationWriteStatus.Stored,
             (
@@ -5143,7 +5159,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var successor = await ClaimAsync(
             repository,
             "restarted-descriptor-successor",
-            TimeSpan.FromMinutes(1)
+            TimeSpan.FromMinutes(5)
         );
 
         Assert.Equal(
@@ -5155,7 +5171,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
             ).Status
         );
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         var restartedRepository = new ZLinkProviderLocationRepository(provider, time);
         Assert.Equal(
             ZLinkLocationWriteStatus.ReleaseWaitPending,
@@ -5167,7 +5183,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ).Status
         );
 
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         Assert.Equal(
             ZLinkLocationWriteStatus.Stored,
             (
@@ -5180,7 +5196,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
-    public async Task FixedRidHostStaysPreparingUntilTheReleaseWaitExpires()
+    public async Task FixedRidHostWaitsOnlyWhileAnEndedOwnerStillHasItsDescriptor()
     {
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-restart");
@@ -5223,14 +5239,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             backingStore,
             ZLinkProviderLocationRepository.MeshKey(meshName, fixedRid)
         );
-        var fencingMargin = TimeSpan.FromMilliseconds(10);
-        var serviceProvider = CreateFixedRidHostServices(
-            time,
-            locationStore,
-            meshName,
-            fixedRid,
-            fencingMargin
-        );
+        var serviceProvider = CreateFixedRidHostServices(time, locationStore, meshName, fixedRid);
         var hosted = serviceProvider
             .GetServices<IHostedService>()
             .Single(static service => service is ZLinkFrameworkHostedService);
@@ -5252,7 +5261,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     .OwnerId
             );
 
-            time.Advance(TimeSpan.FromMilliseconds(30) - TimeSpan.FromTicks(1));
+            time.Advance(FixedRidReleaseWait - TimeSpan.FromTicks(1));
             Assert.Equal(
                 ZLinkLocationWriteStatus.ReleaseWaitPending,
                 (
@@ -5287,8 +5296,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 time,
                 restartedStore,
                 meshName,
-                fixedRid,
-                fencingMargin
+                fixedRid
             );
             var restartedHosted = restartedServices
                 .GetServices<IHostedService>()
@@ -5300,20 +5308,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             var restartedStartup = Assert.IsType<ZLinkMeshNodeStartupState>(
                 restartedNode.StartupState
             );
-            Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, restartedStartup.Descriptor.State);
-            Assert.Equal(0UL, restartedStartup.StoreGeneration);
-            Assert.Equal(0, restartedStore.DescriptorWriteCount);
-            Assert.Empty((await seedingRepository.ListMeshNodesAsync(meshName, default)).Items);
-
-            time.Advance(TimeSpan.FromMilliseconds(30) - TimeSpan.FromTicks(1));
-            Assert.True(await restartedRuntime.RenewOwnerLeaseOnceAsync());
-            Assert.Equal(0, restartedStore.DescriptorWriteCount);
-            Assert.Equal(
-                ZLinkFrameworkRuntimeState.Preparing,
-                restartedNode.StartupState!.Descriptor.State
-            );
-
-            time.Advance(TimeSpan.FromTicks(1));
+            // The stopped host removed its descriptor, so there is no owner to wait for.
+            Assert.True(restartedStartup.StoreGeneration > 0);
             await RenewOwnerLeaseUntilAsync(
                 restartedRuntime,
                 restartedStore.SecondDescriptorWritten
@@ -5358,9 +5354,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             },
             ZLinkLocationWriteIntent.NewClaim
         );
+        // Each owner token has one observation, so another owner shows that both were made.
+        var otherPreviousOwner = await ClaimAsync(
+            seedRepository,
+            "fixed-rid-multi-other-previous-owner",
+            TimeSpan.FromSeconds(1)
+        );
         await PublishAsync(
             seedRepository,
-            Descriptor("fixed-rid-mesh-b", previousOwner) with
+            Descriptor("fixed-rid-mesh-b", otherPreviousOwner) with
             {
                 MeshName = secondMeshName,
                 Rid = secondRid,
@@ -5369,7 +5371,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             },
             ZLinkLocationWriteIntent.NewClaim
         );
-        var fencingMargin = TimeSpan.FromMilliseconds(10);
         var startupStore = new ApplyThenThrowLocationStore(backingStore) { BlockWrites = true };
         var firstMeshStore = new FixedRidTrackingLocationStore(
             startupStore,
@@ -5384,8 +5385,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             options.UseTestTimeProvider(time);
             options.AddLocationStore(secondMeshStore);
-            options.ConfigureLocations().PollingInterval = TimeSpan.FromDays(1);
-            options.ConfigureLocations().OwnerLeaseFencingMargin = fencingMargin;
+            ConfigureFixedRidLocations(options);
             options
                 .AddRouteMesh(firstMeshName)
                 .Listen("tcp://127.0.0.1:0")
@@ -5420,7 +5420,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
 
-            time.Advance(TimeSpan.FromTicks(fencingMargin.Ticks * 3));
+            time.Advance(FixedRidReleaseWait);
             await RenewOwnerLeaseUntilAsync(
                 locationRuntime,
                 Task.WhenAll(
@@ -5487,7 +5487,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await PublishAsync(seedRepository, previousDescriptor, ZLinkLocationWriteIntent.NewClaim);
         time.Advance(TimeSpan.FromSeconds(1));
 
-        var fencingMargin = TimeSpan.FromMilliseconds(10);
         var winnerStore = new FixedRidTrackingLocationStore(
             backingStore,
             ZLinkProviderLocationRepository.MeshKey(meshName, fixedRid)
@@ -5500,15 +5499,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             time,
             winnerStore,
             meshName,
-            fixedRid,
-            fencingMargin
+            fixedRid
         );
         await using var loserServices = CreateFixedRidHostServices(
             time,
             loserStore,
             meshName,
-            fixedRid,
-            fencingMargin
+            fixedRid
         );
         var winnerHosted = FrameworkHostedService(winnerServices);
         var loserHosted = FrameworkHostedService(loserServices);
@@ -5540,7 +5537,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 loserFailure.TrySetResult(exception);
             };
 
-            time.Advance(TimeSpan.FromMilliseconds(30));
+            time.Advance(FixedRidReleaseWait);
             var winnerLocationRuntime = winnerServices.GetRequiredService<ZLinkLocationRuntime>();
             Assert.True(await winnerLocationRuntime.RenewOwnerLeaseOnceAsync());
             await winnerStore.SecondDescriptorWritten.WaitAsync(TimeSpan.FromSeconds(5));
@@ -5556,7 +5553,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(0, loserStore.DescriptorWriteCount);
 
             Assert.Equal(ZLinkFrameworkRuntimeState.Error, loserHost.Status.State);
-            time.Advance(TimeSpan.FromMilliseconds(30));
+            time.Advance(FixedRidReleaseWait);
             _ = await loserLocationRuntime.RenewOwnerLeaseOnceAsync();
             Assert.Equal(ZLinkFrameworkRuntimeState.Error, loserHost.Status.State);
             Assert.Equal(0, loserStore.DescriptorWriteCount);
@@ -5627,14 +5624,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
 
         var contender = await ClaimAsync(seedRepository, "descriptor-cas-contender");
-        var fencingMargin = TimeSpan.FromMilliseconds(10);
+        var releaseWait = TimeSpan.FromMilliseconds(10);
         var conflictStore = new DescriptorCasConflictLocationStore(
             backingStore,
             DescriptorConflictMutation.RenewPredecessorLease,
             renewedPredecessorOwnerId: previousOwner.OwnerId,
             renewedPredecessorGeneration: previousOwner.LeaseGeneration + 2
         );
-        var repository = new ZLinkProviderLocationRepository(conflictStore, time, fencingMargin);
+        var repository = new ZLinkProviderLocationRepository(conflictStore, time, releaseWait);
         var descriptor = Descriptor("source", contender);
 
         Assert.Equal(
@@ -5647,7 +5644,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ).Status
         );
         conflictStore.Arm();
-        time.Advance(TimeSpan.FromTicks(fencingMargin.Ticks * 3));
+        time.Advance(releaseWait);
 
         var result = await repository.UpdateMeshNodeAsync(
             descriptor,
@@ -5702,13 +5699,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             conflictStore,
             ZLinkProviderLocationRepository.MeshKey(meshName, fixedRid)
         );
-        var fencingMargin = TimeSpan.FromMilliseconds(10);
         await using var services = CreateFixedRidHostServices(
             time,
             locationStore,
             meshName,
-            fixedRid,
-            fencingMargin
+            fixedRid
         );
         var hosted = FrameworkHostedService(services);
         var framework = services.GetRequiredService<ZLinkFrameworkRuntime>();
@@ -5722,7 +5717,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Interlocked.Increment(ref failureCount);
             conflictStore.Arm();
             var firstWrite = conflictStore.WaitForNextDescriptorWriteAttemptAsync();
-            time.Advance(TimeSpan.FromMilliseconds(30));
+            time.Advance(FixedRidReleaseWait);
             Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
 
             await firstWrite;
@@ -5783,7 +5778,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
 
         var observation = repositoryA.OwnerLeaseReleaseWaitTestAccess;
-        observation.Observe(owner);
+        observation.Observe(owner, time.GetUtcNow());
         Assert.Equal(1, observation.Count);
         Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
             await repositoryB.CompareExchangeAuthorityAsync(
@@ -5813,16 +5808,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var wait = repository.OwnerLeaseReleaseWaitTestAccess;
         var first = new ZLinkLocationOwnerToken("delayed-authority-owner", 1);
         var replacement = new ZLinkLocationOwnerToken("delayed-authority-owner", 2);
-        wait.Observe(first);
+        wait.Observe(first, time.GetUtcNow());
 
         var read = repository.ReadAuthorityAsync(key).AsTask();
         await delayedStore.ReadEntered.WaitAsync(TimeSpan.FromSeconds(5));
-        wait.Observe(replacement);
+        wait.Observe(replacement, time.GetUtcNow());
         delayedStore.ReleaseRead();
 
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await read);
         Assert.Equal(2, wait.Count);
-        Assert.False(wait.HasElapsed(replacement, TimeSpan.FromSeconds(5)));
+        Assert.False(wait.HasElapsed(replacement, time.GetUtcNow()));
     }
 
     [Fact]
@@ -5832,7 +5827,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var repository = new ZLinkInMemoryLocationStore(time);
         var key = ZLinkAuthorityKeyCodec.EncodeActor("missing-authority-observation");
         repository.OwnerLeaseReleaseWaitTestAccess.Observe(
-            new ZLinkLocationOwnerToken("missing-authority-owner", 1)
+            new ZLinkLocationOwnerToken("missing-authority-owner", 1),
+            time.GetUtcNow()
         );
 
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await repository.ReadAuthorityAsync(key));
@@ -5989,7 +5985,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task SharedOpaqueProvider_CreatesAndReadsAuthorityAcrossRepositories()
     {
         var provider = new ZLinkInMemoryProviderLocationStore();
-        var source = new ZLinkProviderLocationRepository(provider);
+        var source = await StartedRepositoryAsync(provider);
         var target = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(target, "target-owner");
         var descriptor = Descriptor("target", owner);
@@ -6217,7 +6213,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var first = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await source.ReserveAsync(Reservation(key, sourceDescriptor, sourceOwner, objectKind))
         );
-        var repository = new ZLinkProviderLocationRepository(
+        var repository = await StartedRepositoryAsync(
             new ExpiredOwnerLeaseReadLocationStore(
                 inner,
                 ZLinkProviderLocationRepository.OwnerKey(sourceOwner.OwnerId)
@@ -6773,7 +6769,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         )
             Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(key));
 
-        var recovering = new ZLinkProviderLocationRepository(provider);
+        var recovering = await StartedRepositoryAsync(provider);
         Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await recovering.PrepareAggregateAsync(
                 new(
@@ -8976,7 +8972,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         var keysBefore = await ScanKeysAsync(fixture.Provider, aggregatePrefix);
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
         var next = fixture.Request with
         {
             AggregateId = Guid.NewGuid(),
@@ -9030,7 +9026,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         var keysBefore = await ScanKeysAsync(fixture.Provider, prefix);
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
 
         Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await recovering.PrepareAggregateAsync(next)
@@ -9081,7 +9077,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
             )
         );
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
         var next = fixture.Request with
         {
             AggregateId = Guid.NewGuid(),
@@ -9138,7 +9134,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
             )
         );
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
         var next = fixture.Request with
         {
             AggregateId = Guid.NewGuid(),
@@ -9212,7 +9208,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
 
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
         if (recoverOnStartup)
         {
             var next = fixture.Request with
@@ -9367,7 +9363,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
 
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
         if (recoverOnStartup)
         {
             var next = fixture.Request with
@@ -9469,7 +9465,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 : new ZLinkStoreScanResult.Expired();
         };
 
-        var recovering = new ZLinkProviderLocationRepository(store);
+        var recovering = await StartedRepositoryAsync(store);
         Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await recovering.PrepareAggregateAsync(empty with { AggregateId = Guid.NewGuid() })
         );
@@ -9534,7 +9530,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 return Task.CompletedTask;
             },
         };
-        var recovering = new ZLinkProviderLocationRepository(observed);
+        var recovering = await StartedRepositoryAsync(observed);
         Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await recovering.PrepareAggregateAsync(request with { AggregateId = Guid.NewGuid() })
         );
@@ -9596,7 +9592,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
 
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
         if (recoverOnStartup)
         {
             var next = fixture.Request with
@@ -9955,7 +9951,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Participants = [],
             Capacity = new ZLinkCapacityVector(0, 0, null),
         };
-        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var recovering = await StartedRepositoryAsync(fixture.Provider);
 
         Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await recovering.PrepareAggregateAsync(next)
@@ -10371,6 +10367,17 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         new(
             $"zlink:v12:capacity\0{descriptor.MeshName}\0{descriptor.Rid.ToHex()}\0actors\0{(pending ? "pending" : "active")}"
         );
+
+    /// <summary>The repository of a host that holds its own owner lease.</summary>
+    private static async Task<ZLinkProviderLocationRepository> StartedRepositoryAsync(
+        IZLinkLocationStore store,
+        TimeProvider? time = null
+    )
+    {
+        var repository = new ZLinkProviderLocationRepository(store, time);
+        _ = await ClaimAsync(repository, $"host-{Guid.NewGuid():N}");
+        return repository;
+    }
 
     private static async ValueTask<ZLinkLocationOwnerToken> ClaimAsync(
         IZLinkLocationRepository repository,

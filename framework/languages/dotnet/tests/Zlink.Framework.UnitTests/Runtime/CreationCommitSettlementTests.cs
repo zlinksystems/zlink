@@ -666,7 +666,15 @@ internal sealed class SettlementHost : IAsyncDisposable
         var host = await SpotCloseHost.StartAsync(
             new SpotCloseFaultStore(store),
             timeProvider: time,
-            relocationStore: relocations
+            relocationStore: relocations,
+            configureLocations: locations =>
+            {
+                if (time is null)
+                    return;
+                // The release wait is 23 seconds, so the host passes it and keeps its lease.
+                locations.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+                locations.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
+            }
         );
         return new SettlementHost(host, store, relocations, kind, time) { _messages = messages };
     }
@@ -842,8 +850,9 @@ internal sealed class SettlementHost : IAsyncDisposable
 
     internal void PassReleaseWait()
     {
-        var margin = _options.OwnerLeaseFencingMargin;
-        _time!.AdvanceMonotonicWithoutTimers(margin + margin + margin);
+        var releaseWait = ZLinkLocationTimeRules.ReleaseWait(_options);
+        _time!.AdjustUtc(releaseWait);
+        _time.AdvanceMonotonicWithoutTimers(releaseWait);
     }
 
     internal Task StopAsync() => _host.StopAsync();

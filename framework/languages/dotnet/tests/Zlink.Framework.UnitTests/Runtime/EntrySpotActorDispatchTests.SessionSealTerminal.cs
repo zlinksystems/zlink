@@ -45,13 +45,9 @@ public sealed partial class EntrySpotActorDispatchTests
             node,
             userSpotType: typeof(SourceLeaveProbeSpot),
             retireTarget: target,
-            relocationStore: blobs,
-            locationStoreWrapper: store =>
-            {
-                authorityStore = new ZLinkProviderLocationRepository(store);
-                return store;
-            }
+            relocationStore: blobs
         );
+        authorityStore = RequireLocationStore(runtime);
         try
         {
             var created = await runtime.GetOrCreateAsync<SourceLeaveProbeSpot>(

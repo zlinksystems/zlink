@@ -1461,8 +1461,8 @@ public sealed class RuntimeConformanceFixtureTests
             locations.PollingInterval = TimeSpan.FromMilliseconds(10);
             locations.OwnerLeaseRenewInterval = Millis(lease, "renewIntervalMs");
             locations.OwnerLeaseRenewTimeout = leaseDeadline;
-            locations.OwnerLeaseTtl = Millis(lease, "ttlMs");
-            locations.OwnerLeaseFencingMargin = Millis(lease, "fencingMarginMs");
+            // The vector's ttlMs and fencingMarginMs cannot start a host: Location runtime §6.1
+            // needs a margin of more than one second. Placement depends on neither.
             for (var index = 0; index < nodes.Length; index++)
             {
                 var meshName = nodes[index].GetProperty("meshName").GetString()!;

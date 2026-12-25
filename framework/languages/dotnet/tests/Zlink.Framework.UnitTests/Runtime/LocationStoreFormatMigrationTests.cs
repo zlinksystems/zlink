@@ -525,9 +525,14 @@ public sealed class LocationStoreFormatMigrationTests
                 .Any(mutation =>
                     mutation.Key.Value.StartsWith(LegacyPrefix, StringComparison.Ordinal)
                 );
+            // Location runtime §5.1: the Store ID precedes the storage format.
             var writesFormatMetadata =
                 request.Mutations is [ZLinkStoreMutation.Put put]
-                && (put.Key == Floor || put.Key == Format);
+                && (
+                    put.Key == Floor
+                    || put.Key == Format
+                    || put.Key == ZLinkProviderLocationRepository.StoreIdKey
+                );
             if (
                 !convertsRecord
                 && !writesFormatMetadata
