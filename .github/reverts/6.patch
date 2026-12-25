@@ -1,0 +1,10 @@
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
+@@ -661,7 +661,6 @@
+ {
+     // A forced stop gives the peers no time, even if some is left until the deadline.
+     const auto listeners = with_listeners ([this] (const listeners_t &owned) {
+-        _shutdown_deadline.reset ();
+         return owned;
+     });
+     for (const auto &listener : listeners)

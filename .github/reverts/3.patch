@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
+@@ -545,7 +545,7 @@
+         _core_monitor->close ();
+         _core_monitor.reset ();
+     }
+-    (void) _runtime_failures->capture ([&] { apply_linger (deadline); });
++    (void) deadline;
+ #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+     probe_stream_startup (stream_startup_event_t::before_socket_close, shared_from_this ());
+ #endif

@@ -1,0 +1,13 @@
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
+@@ -612,7 +612,9 @@
+     }
+     catch (...) {
+         // A failed start gives the peers no time, even if a shutdown has fixed its deadline.
+-        stop_listeners (admission_t::inactive, std::nullopt);
++        stop_listeners (admission_t::inactive, with_listeners ([this] (const listeners_t &) {
++                            return _shutdown_deadline;
++                        }));
+ #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+         probe_stream_startup (stream_startup_event_t::rollback_complete);
+ #endif

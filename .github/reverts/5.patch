@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
+@@ -664,8 +664,6 @@
+         _shutdown_deadline.reset ();
+         return owned;
+     });
+-    for (const auto &listener : listeners)
+-        (void) _runtime_failures->capture ([&] { listener->apply_linger (std::nullopt); });
+     force_close_sessions (stream_close_reason_t::server_drain, "drain force stop");
+ }
+ 

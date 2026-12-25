@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
+@@ -529,7 +529,7 @@
+ {
+     const std::lock_guard lock (_core_socket_mutex);
+     if (_core_socket)
+-        apply_shutdown_linger (*_core_socket, deadline, stream_linger);
++        apply_shutdown_linger (*_core_socket, deadline);
+ }
+ 
+ void stream_host_service_t::listener_t::close_core_resources (

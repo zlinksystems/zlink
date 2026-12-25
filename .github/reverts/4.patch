@@ -1,0 +1,10 @@
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_service.cpp
+@@ -695,7 +695,6 @@
+ #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+             probe_stream_startup (stream_startup_event_t::before_drain_listener, listener);
+ #endif
+-            listener->apply_linger (deadline);
+             listener->begin_drain_sessions ();
+         }
+         catch (...) {

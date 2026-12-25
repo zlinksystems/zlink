@@ -1,0 +1,10 @@
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
+@@ -366,7 +366,6 @@
+         {
+             auto socket = std::make_unique<zlink::stream_socket_t> (
+               _mesh_node ? _mesh_node->native_context () : *_core_context);
+-            socket->options ().linger (stream_linger);
+             // A shutdown can already look for the socket to change its linger.
+             const std::lock_guard lock (_core_socket_mutex);
+             _core_socket = std::move (socket);

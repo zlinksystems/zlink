@@ -1,0 +1,21 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp b/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
+--- a/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
++++ b/framework/languages/cpp/framework/src/runtime/streams/stream_host_core.cpp
+@@ -260,17 +260,6 @@
+             observe_core_reply_admission (std::move (*pending), std::move (admission_reply),
+                                           std::move (completion));
+             co_await accepted;
+-        } else if (header.kind () == stream_message_kind_t::control
+-                   && header.packet_name () == "session-closing") {
+-            // Core did not accept session-closing because the peer's send queue is full.
+-            // Do not wait separately for queue space before closing
+-            // (01-stream-session.ko.md#close-linger): linger only bounds delivery of frames Core
+-            // already accepted.
+-            trace_stream_host ("core-write", _stream, header,
+-                               "rid=" + rid.to_hex () + " bytes=" + std::to_string (frame_bytes)
+-                                 + " result=dropped_backpressured",
+-                               &_runtime.dispatch_options_ref ());
+-            co_return;
+         } else {
+             co_await std::move (*pending);
+         }
