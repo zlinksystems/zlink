@@ -429,6 +429,18 @@ Closing acceptance does not by itself reject an Actor destroy or a Spot `Close`;
 of the `Closing` CAS and the source seal is settled first. After the authority of a `PerActor` User Spot has moved to the
 target, the target handles a Join to that Spot.
 
+**After acceptance is closed, this host does not start creating an Actor or User Spot either.** From then on, `Create` and
+`GetOrCreate` called on this host end with `Unavailable` before the Location Store is read, and no factory runs. This holds
+even when the object already exists or another node could host it. Use `Find` to look up an object that already exists. When
+acceptance was closed for a shutdown, the call ends with `ShuttingDown`.
+
+- An error for misusing the call, such as `InvalidOperation`, is decided before this rule.
+- When this coincides with the execution right being [temporarily closed](01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage), this rule applies first.
+- When a creation request from another node is received after acceptance was closed, this host counts as a target that is not
+  `Serving` and answers according to the table in [Location runtime §7](01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
+  If the operation already has a final result, the rule to answer with that result still applies.
+- A message that causes an Instance Spot to be created is outside this rule. This host is left out of that placement.
+
 Host relocation runs the following batch order. A batch means units with the same
 dependency; it isn't a fixed-size chunk based on a numeric unit count.
 
@@ -985,7 +997,7 @@ The path from the source runtime to the current owner is called an
 | Node direct application request | An existing owner's requests are accepted until unit seal. | No local stateful owner, so new requests aren't accepted. | New requests end with a shutdown result. |
 | Node direct infrastructure control | Keeps accepting relocation, completion, binding, and recovery control. | Keeps accepting monitoring and shutdown control. | Only accepts the control needed for the termination barrier, up to the deadline. |
 | Spot/Actor direct | Keeps processing payload and timers until unit seal. | No local stateful owner, so new payload isn't accepted. | Rejects new payload; only already-accepted turns are processed. |
-| Spot/Actor create, Join, and `LeaveActor` | Rejects new owner and membership admission (§7). | Keeps the same rejection. | Rejects new admission. The error is `ShuttingDown`. |
+| Spot/Actor create, Join, and `LeaveActor` | Rejects new owner and membership admission. The error is `Unavailable` (§7). | Keeps the same rejection. | Rejects new admission. The error is `ShuttingDown`. |
 | Instance Spot placement | Excluded from new target claims; existing direct routes are kept until seal. | Excluded from new target claims. | Only activations accepted before seal are processed to a terminal state. |
 | STREAM | Excluded from new binding; existing sessions are handled via unit barrier. | Excluded from new binding; infrastructure connection is kept. | Doesn't accept new sessions; only pending reply and binding barrier are processed. |
 | ClientServer server | Excluded from new selection; accepted handlers and reply routes are kept. | Service connection is kept but excluded from new selection. | Closes handler admission; only accepted requests' reply routes are kept. |
@@ -1085,6 +1097,10 @@ this section covers only items observable at the host level. Each item maps to o
 
   When the call then ends with `Relocated/None`, A and B are on the target with their original membership and C stays on its
   original node.
+- When the host is `Relocating` or `Relocated`, calling `Create` or `GetOrCreate` for an Actor or User Spot on it ends with
+  `Unavailable`. The call runs no factory, and with a new ID there is no authority record for that ID after it ends. `GetOrCreate` with an ID that already exists ends the
+  same way. When the host is `Draining`, the call ends with `ShuttingDown`.
+- In any of these three states, a creation called on another node with a new ID does not run a factory on this host.
 - When `Relocate` is called while a create, Join, or `LeaveActor` accepted before acceptance was closed is in progress, the host
   does not become `Relocating` until it reaches a terminal state. When the call then ends with `Relocated/None`, each Actor
   the source owned when the inventory was fixed is relocated once with its final membership, and an Actor that joined a Spot on
