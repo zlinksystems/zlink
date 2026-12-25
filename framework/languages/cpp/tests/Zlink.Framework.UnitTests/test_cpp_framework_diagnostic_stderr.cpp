@@ -2,6 +2,7 @@
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
+#include "runtime/diagnostics/telemetry_record.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include "runtime/mesh/raw_mesh_node_internal.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"

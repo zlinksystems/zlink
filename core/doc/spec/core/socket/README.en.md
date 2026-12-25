@@ -485,6 +485,28 @@ HWM in total, the receiver never receives the record even though the sender repo
 one part or raise the receiver's HWM. Either way frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
 whole-transaction reservation for this exception.
 
+On PAIR, DEALER, ROUTER, and STREAM, when there is no room for a message's accounted size, later
+messages to the same peer are not admitted either until that room is there, even when they are small
+enough for the room that is left. For a message larger than the HWM, that room is there once every
+earlier message has left the pipe. Until then a later `NONE` submission waits as well, and a
+`DONTWAIT` submission ends with `ZLINK_SUBMIT_BACKPRESSURED`. Messages to other peers are not
+affected. DEALER skips a peer that is blocked this way and picks another candidate. Only when no
+candidate can admit the message does `NONE` wait and `DONTWAIT` end with
+`ZLINK_SUBMIT_BACKPRESSURED`.
+
+When a waiting `NONE` submission ends without success, for example because its time limit passed or
+its target was removed, the block it caused ends too. Unless another message blocks the same peer,
+later messages are judged by their own size.
+
+A message refused with `DONTWAIT` is different: even if it is not sent again, later messages are not
+admitted until there is room for its size. The block ends when that room is there. WRITABLE can
+arrive before there is that much room. A `NONE` submission with `ZLINK_OPT_SNDTIMEO` 0 that is
+refused for lack of room leaves the same block, but creates no wait token.
+
+Which of the submissions of several threads is admitted first once there is room is not specified.
+For a multipart record judged one frame at a time, this applies each time there is room for its
+leading frames.
+
 Admission charges one frame at a time. An ordinary frame is charged its
 payload byte count plus `sizeof(zlink_msg_t)`, so an empty frame is not free
 and a pipe holding many small frames reaches its HWM before its payload sum
@@ -692,7 +714,18 @@ ZLINK_EXPORT zlink_close_result_t zlink_close (void *s_);
 
 Closes the socket and releases all associated resources. Any outstanding
 messages in the send queue are discarded or sent depending on the
-`ZLINK_OPT_LINGER` setting. Public handles follow a tiered contract: hot-path
+`ZLINK_OPT_LINGER` setting.
+
+Once a connection has sent everything it had to send, Core ends its sending side
+first, discards what still arrives until the peer closes, and then closes the
+connection. It waits for the rest of the `ZLINK_OPT_LINGER` period or one second,
+whichever is shorter; for one second with `-1`, and not at all with `0`. Messages
+that the peer does not receive within that time may not be delivered. A connection
+whose required transport or protocol handshake is not complete is closed at once.
+The waits of several connections run at the same time and do not add up. The
+`zlink_close` call itself does not wait for this.
+
+Public handles follow a tiered contract: hot-path
 send operations can be called concurrently from multiple threads,
 low-frequency control paths serialize for correctness, and close/destroy uses
 a stricter lifecycle gate. If another thread has an in-flight API call on the
@@ -1621,6 +1654,9 @@ connection, options, send/receive/completion functions, return values, and
 
 **HWM admission** ([Transport/Buffer](#transportbuffer))
 - Queue-byte accounting and oversize admission verification refer to [Auto HWM message processing sequence](../systems/06-auto-hwm.en.md#message-processing-sequence); completion-lane HWM and accounting verification refer to [Auto HWM §2 completion-lane HWM and accounting](../systems/06-auto-hwm.en.md#2-auto-hwm-budget-calculation).
+- While a message larger than the HWM waits for room, a later small message to the same peer ends with `ZLINK_SUBMIT_BACKPRESSURED` under `DONTWAIT`, and a ROUTER still admits messages to other peers. Once every earlier message has been read and no other submission competes, the waiting large message is admitted.
+- When a waiting `NONE` submission ends without success, later messages that fit the remaining room are admitted.
+- When a large message was refused with `DONTWAIT` and is not sent again, later messages are admitted once every earlier message has been read.
 
 **Receive**
 - `zlink_recv` succeeds only on raw `PAIR`, `DEALER`, and `STREAM`. On raw

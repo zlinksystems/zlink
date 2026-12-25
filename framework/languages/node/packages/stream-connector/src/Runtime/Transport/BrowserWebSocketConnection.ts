@@ -210,11 +210,12 @@ async function waitForOpen(
 ): Promise<void> {
   throwIfAborted(signal);
   await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(
-      () => finish(connectorError(ZlinkStreamErrorCode.ConnectTimeout, 'Connect timed out.')),
-      connectTimeoutMs
-    );
-    const onOpen = () => finish();
+    const deadline = performance.now() + connectTimeoutMs;
+    const onTimeout = () =>
+      finish(connectorError(ZlinkStreamErrorCode.ConnectTimeout, 'Connect timed out.'));
+    const timeout = setTimeout(onTimeout, connectTimeoutMs);
+    // A suspended application runs its timers late; the open event does not extend the deadline.
+    const onOpen = () => (performance.now() < deadline ? finish() : onTimeout());
     const onClose = () =>
       finish(connectorError(ZlinkStreamErrorCode.Disconnected, 'Connect closed before opening.'));
     const onError = () =>
@@ -230,6 +231,8 @@ async function waitForOpen(
       if (error === undefined) {
         resolve();
       } else {
+        // React Native on Android ignores a close before the socket opens and opens it anyway.
+        socket.addEventListener('open', () => socket.close(), { once: true });
         socket.close();
         reject(error);
       }
