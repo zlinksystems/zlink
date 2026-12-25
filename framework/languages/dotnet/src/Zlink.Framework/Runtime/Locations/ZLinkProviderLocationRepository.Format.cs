@@ -10,7 +10,8 @@ internal sealed partial class ZLinkProviderLocationRepository
     private const string LegacyCapacityPrefix = Prefix + "capacity:";
     private static readonly ZLinkStoreKey FormatKey = Key("zlink:v12:format");
     private static readonly ZLinkStoreKey GenerationFloorKey = Key("zlink:v12:generation-floor");
-    private static readonly byte[] ConvertedFormat = "converted"u8.ToArray();
+    private static readonly byte[] SingleStoreFormat = "single-store"u8.ToArray();
+    private static readonly byte[] EarlierVersionFormat = "converted"u8.ToArray();
     private ulong _generationFloor;
 
     public async ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken)
@@ -18,18 +19,18 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (Volatile.Read(ref _generationFloor) != 0)
             return;
 
+        // Store §8.1: the marker decides before this host writes any key.
         var format = await _provider.ReadAsync(FormatKey, cancellationToken).ConfigureAwait(false);
         ulong floor;
-        ReadOnlyMemory<byte> marker;
         if (format is ZLinkStoreReadResult.Found found)
         {
-            marker = found.Value.Bytes;
+            RequireSingleStoreFormat(found.Value.Bytes);
             var storedFloor = await _provider
                 .ReadAsync(GenerationFloorKey, cancellationToken)
                 .ConfigureAwait(false);
             if (storedFloor is not ZLinkStoreReadResult.Found)
                 throw new ZLinkConfigurationException(
-                    "The converted Location Store has no generation floor."
+                    "The Location Store has no generation floor."
                 );
             floor = DecodeMigrationGeneration(storedFloor);
         }
@@ -38,16 +39,24 @@ internal sealed partial class ZLinkProviderLocationRepository
             await SettleLegacyAggregatesAsync(cancellationToken).ConfigureAwait(false);
             floor = await EnsureGenerationFloorAsync(cancellationToken).ConfigureAwait(false);
             await MoveLegacyCapacityAsync(cancellationToken).ConfigureAwait(false);
-            marker = await PutMissingMigrationKeyAsync(
-                    FormatKey,
-                    ConvertedFormat,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // The marker that is stored decides again, whoever wrote it.
+            RequireSingleStoreFormat(
+                await PutMissingMigrationKeyAsync(FormatKey, SingleStoreFormat, cancellationToken)
+                    .ConfigureAwait(false)
+            );
         }
-        if (!marker.Span.SequenceEqual(ConvertedFormat))
-            throw new ZLinkConfigurationException("The Location Store format is unrecognized.");
         Volatile.Write(ref _generationFloor, floor);
+    }
+
+    private static void RequireSingleStoreFormat(ReadOnlyMemory<byte> marker)
+    {
+        if (marker.Span.SequenceEqual(SingleStoreFormat))
+            return;
+        throw new ZLinkConfigurationException(
+            marker.Span.SequenceEqual(EarlierVersionFormat)
+                ? "The Location Store was used by Framework 0.36 or earlier. Stop every server, empty the store, and start again."
+                : "The Location Store format is unrecognized."
+        );
     }
 
     private async ValueTask<ulong> EnsureGenerationFloorAsync(CancellationToken cancellationToken)
@@ -87,13 +96,22 @@ internal sealed partial class ZLinkProviderLocationRepository
             [new ZLinkStoreCondition.Missing(key)],
             [new ZLinkStoreMutation.Put(key, value, null)]
         );
-        while (!await WriteMigrationBatchAsync(request, cancellationToken).ConfigureAwait(false))
+        ZLinkFrameworkException? failure = null;
+        while (true)
         {
+            var (applied, failed) = await TryWriteMigrationBatchAsync(request, cancellationToken)
+                .ConfigureAwait(false);
+            if (applied)
+                return value;
+            // After a Conflict or a write without an answer the stored value decides.
             var current = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
             if (current is ZLinkStoreReadResult.Found found)
                 return found.Value.Bytes;
+            // The second write in a row without an answer ends this attempt.
+            if (failed is not null && failure is not null)
+                throw failed;
+            failure = failed;
         }
-        return value;
     }
 
     private static ulong DecodeMigrationGeneration(ZLinkStoreReadResult result) =>
@@ -289,6 +307,18 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask<bool> WriteMigrationBatchAsync(
         ZLinkStoreWriteRequest request,
         CancellationToken cancellationToken
+    ) =>
+        (
+            await TryWriteMigrationBatchAsync(request, cancellationToken).ConfigureAwait(false)
+        ).Applied;
+
+    // Failure is set when the Store gave no answer to the write.
+    private async ValueTask<(
+        bool Applied,
+        ZLinkFrameworkException? Failure
+    )> TryWriteMigrationBatchAsync(
+        ZLinkStoreWriteRequest request,
+        CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -299,8 +329,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false);
             return result switch
             {
-                ZLinkStoreWriteResult.Applied => true,
-                ZLinkStoreWriteResult.Conflict => false,
+                ZLinkStoreWriteResult.Applied => (true, null),
+                ZLinkStoreWriteResult.Conflict => (false, null),
                 _ => throw new ZLinkConfigurationException(
                     "The Location Store rejected a conversion batch."
                 ),
@@ -317,7 +347,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             // A write may have committed before its response was lost. The caller reads its
             // conditions and mutations before deciding whether another write is needed.
-            return false;
+            return (false, error);
         }
     }
 
