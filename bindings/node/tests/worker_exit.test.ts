@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const packagePath = path.resolve(__dirname, '../../dist');
 const addonPath = path.resolve(__dirname, '../../build/Release/zlink.node');
+const tlsCertDir = path.resolve(__dirname, '../../../../core/tests/certs/gen');
 
 // What a Worker still has open when it ends. Each body runs in workerSource()
 // and stores what must stay reachable in `kept`.
@@ -122,7 +123,7 @@ function runChild(script: string, { body, shared, ending }: WorkerEnd): void {
     const { Worker } = require('node:worker_threads');
     const { once } = require('node:events');
     const assert = require('node:assert/strict');
-    const data = ${JSON.stringify({ packagePath, addonPath, shared, ending })};
+    const data = ${JSON.stringify({ packagePath, addonPath, tlsCertDir, shared, ending })};
     const workerSource = ${JSON.stringify(workerSource(body))};
     async function endWorker(endpoint) {
       const worker = new Worker(workerSource, {
@@ -264,6 +265,33 @@ for (const shared of [false, true]) {
 }
 
 test('a process that ends right after its Worker ends normally', () => {
+  const tlsBody = `
+    const path = require('node:path');
+    const router = z.createRouterSocket(ctx);
+    const dealer = z.createDealerSocket(ctx);
+    const poller = z.createPoller();
+    router.setTlsServer(
+      path.join(workerData.tlsCertDir, 'server.crt'),
+      path.join(workerData.tlsCertDir, 'server.key'),
+      false,
+    );
+    dealer.setTlsClient(
+      path.join(workerData.tlsCertDir, 'ca.crt'),
+      'localhost',
+      false,
+    );
+    router.bind('tls://127.0.0.1:0');
+    dealer.connect(router.options.lastEndpoint);
+    dealer.send().message('ready').submit_sync();
+    const hello = new z.Received();
+    assert.equal(router.recv(hello), true);
+    hello.close();
+    poller.add(dealer, [z.PollEventFlag.PollCompletion], 1);
+    dealer.setReadableHandler(() => {});
+    kept.push(dealer.request().message('question').timeout(60_000).submit());
+    const received = new z.Received();
+    assert.equal(router.recv(received), true);
+    kept.push(router, dealer, poller, received);`;
   for (let round = 0; round < 40; round += 1) {
     runChild(`
       await endWorker('inproc://worker-exit-request-' + process.pid + '-' + ${round});
@@ -271,6 +299,17 @@ test('a process that ends right after its Worker ends normally', () => {
       await new Promise(() => {});
     `, {
       body: openResources['an unanswered request'],
+      shared: round % 2 === 1,
+      ending: 'terminate',
+    });
+  }
+  for (let round = 0; round < 20; round += 1) {
+    runChild(`
+      await endWorker();
+      process.stdout.write('alive', () => process.exit());
+      await new Promise(() => {});
+    `, {
+      body: tlsBody,
       shared: round % 2 === 1,
       ending: 'terminate',
     });

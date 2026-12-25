@@ -539,16 +539,6 @@ bool start_detached_thread (thread_entry_t entry, void *arg)
 bool ensure_background_termination_worker ()
 {
     background_terminations_t &terminations = background_terminations ();
-    {
-        std::lock_guard<std::mutex> lock (terminations.sync);
-        if (terminations.standby_started)
-            return true;
-    }
-#ifndef _WIN32
-    // Windows ends the other threads before it destroys static objects.
-    static std::once_flag once;
-    std::call_once (once, [] { atexit (wait_for_background_terminations); });
-#endif
     std::lock_guard<std::mutex> lock (terminations.sync);
     if (terminations.standby_started)
         return true;
@@ -562,6 +552,12 @@ void terminate_context_in_background (background_termination_t *task)
 {
     task->next = NULL;
     background_terminations_t &terminations = background_terminations ();
+#ifndef _WIN32
+    // Register after lazy library init (such as OpenSSL) so this wait runs
+    // first in LIFO atexit order. Windows ends other threads before static teardown.
+    static std::once_flag once;
+    std::call_once (once, [] { atexit (wait_for_background_terminations); });
+#endif
     {
         std::lock_guard<std::mutex> lock (terminations.sync);
         ++terminations.running;
