@@ -1433,7 +1433,11 @@ test('authority payload bytes match the schema fixture shape and reject malforme
   assert.equal(decodeServiceReadySpotAuthority(malformed), undefined);
 
   // The bytes that an earlier version wrote: a Ready that names a stored first message.
-  const withRecovery = Buffer.concat([ready.subarray(0, -9), Buffer.from('0100000001ff', 'hex'), Buffer.alloc(4)]);
+  const withRecovery = Buffer.concat([
+    ready.subarray(0, -9),
+    Buffer.from('0100000001ff', 'hex'),
+    Buffer.alloc(4)
+  ]);
   withRecovery.writeUInt32BE(ready.readUInt32BE(7) + 1, 7);
   withRecovery.writeUInt32BE(crc32c(withRecovery.subarray(0, -4)), withRecovery.byteLength - 4);
   assert.equal(decodeServiceReadySpotAuthority(withRecovery), undefined);
