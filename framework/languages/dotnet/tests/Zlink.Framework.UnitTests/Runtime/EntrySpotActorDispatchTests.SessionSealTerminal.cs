@@ -173,9 +173,7 @@ public sealed partial class EntrySpotActorDispatchTests
         ZLinkSpotDrainResult spotResult;
         try
         {
-            var created = await runtime.GetOrCreateAsync<SourceLeaveProbeSpot>(
-                "seal-partial-spot"
-            );
+            var created = await runtime.GetOrCreateAsync<SourceLeaveProbeSpot>("seal-partial-spot");
             var activation = GetSpotActivation(runtime, created.Spot.SpotId);
             var actor = RegisterProbeActor(runtime, actorRef);
             Assert.True(
