@@ -12,6 +12,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
@@ -60,33 +61,41 @@ public final class ZLinkChannelCalls implements ZLinkClient, ZLinkFanoutClient, 
     @Override
     public ZLinkSendCall sendToChannel(String channelName, Object message) {
         rejectAfterRelocationReady("Channel send");
-        Class<?> payloadType = ZLinkPayloadEncoding.declaredType(message);
-        var selected = codecs.sendSelectionFor(payloadType);
+        var selected = codecs.sendSelectionFor(ZLinkPayloadEncoding.declaredType(message));
+        String contentType = ZLinkReceivedPayload.contentType(message, selected.contentType());
         String packetName = ZLinkPayloadEncoding.resolvePacketName(message);
-        ZLinkFrameworkMultipartView payload;
-        try {
-            payload =
-                    ZLinkPayloadEncoding.encodeMessage(serializer, message, selected.contentType());
-        } catch (RuntimeException failure) {
-            reportEncodeFailure(
-                    ZLinkDispatchErrorSurface.CHANNEL,
-                    ZLinkDispatchMessageKind.SEND,
-                    packetName,
-                    channelName,
-                    null,
-                    failure);
-            throw failure;
-        }
+        var payload =
+                encodeSend(
+                        message,
+                        contentType,
+                        packetName,
+                        ZLinkDispatchErrorSurface.CHANNEL,
+                        channelName);
         return new ChannelSendCall(
                 access,
                 channelName,
                 null,
                 payload,
                 packetName,
-                selected.contentType(),
+                contentType,
                 channelEnvelopeNames.get(channelName),
                 selected.names(),
                 null);
+    }
+
+    private ZLinkFrameworkMultipartView encodeSend(
+            Object message,
+            String contentType,
+            String packetName,
+            ZLinkDispatchErrorSurface surface,
+            String channelName) {
+        try {
+            return ZLinkPayloadEncoding.encodeMessage(serializer, message, contentType);
+        } catch (RuntimeException failure) {
+            reportEncodeFailure(
+                    surface, ZLinkDispatchMessageKind.SEND, packetName, channelName, null, failure);
+            throw failure;
+        }
     }
 
     private ZLinkPayloadEncoding.EncodedPayload encodePayload(Object message) {
@@ -217,21 +226,12 @@ public final class ZLinkChannelCalls implements ZLinkClient, ZLinkFanoutClient, 
 
     @Override
     public ZLinkSendCall sendToNode(String meshName, RoutingId target, Object message) {
-        String contentType = codecs.contentTypeFor(ZLinkPayloadEncoding.declaredType(message));
+        String contentType =
+                ZLinkReceivedPayload.contentType(
+                        message, codecs.contentTypeFor(ZLinkPayloadEncoding.declaredType(message)));
         String packetName = ZLinkPayloadEncoding.resolvePacketName(message);
-        ZLinkFrameworkMultipartView payload;
-        try {
-            payload = ZLinkPayloadEncoding.encodeMessage(serializer, message, contentType);
-        } catch (RuntimeException failure) {
-            reportEncodeFailure(
-                    ZLinkDispatchErrorSurface.NODE,
-                    ZLinkDispatchMessageKind.SEND,
-                    packetName,
-                    null,
-                    null,
-                    failure);
-            throw failure;
-        }
+        var payload =
+                encodeSend(message, contentType, packetName, ZLinkDispatchErrorSurface.NODE, null);
         return new RouteSendCall(
                 access, meshName, null, target, payload, packetName, contentType, null);
     }
