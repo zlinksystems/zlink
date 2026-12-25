@@ -993,6 +993,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     // the host relocation lifecycle to complete.
     if (spotManager === undefined || actorManager === undefined) return;
     const groupedActorIds = new Set<string>();
+    const resolvedActorStates = new WeakSet<ZLinkActorRuntimeState>();
     const shells: Array<Pick<ServiceRelocationUnit, 'id' | 'relocate'>> = [];
     const actors: typeof shells = [];
     const aggregates: typeof shells = [];
@@ -1007,10 +1008,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         relocate: async (relocationSignal) => {
           // An Actor that left this node by its own Join has nothing to relocate.
           if (actorManager.getState(state.actorId) !== state) {
-            skippedUnits.add(id);
+            resolvedActorStates.add(state);
+            markCurrentRelocationUnitSkipped();
             return;
           }
           await relocate(relocationSignal);
+          resolvedActorStates.add(state);
         }
       });
     };
@@ -1042,6 +1045,20 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         for (const state of states) {
           addActor(state, async (relocationSignal) => {
             if (await this.shouldSkipClosingActor(state, false, relocationSignal)) {
+              markCurrentRelocationUnitSkipped();
+              return;
+            }
+            if (state.spotId === undefined) {
+              await this.relocateStandaloneActor(
+                meshName,
+                state,
+                undefined,
+                targetApplicationVersion,
+                relocationSignal
+              );
+              return;
+            }
+            if (String(state.spotId) !== String(activation.spotId)) {
               markCurrentRelocationUnitSkipped();
               return;
             }
@@ -1100,48 +1117,87 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         )
       );
     }
-    const unitCount = shells.length + actors.length + aggregates.length;
-    if (unitCount === 0) return;
-    const maintenance = new ServiceMaintenanceRuntime({
-      preflight: async () => true,
-      publishState: () => undefined,
-      forceStop: () => undefined
-    });
     const started: Array<{ readonly id: string; readonly run: Promise<void> }> = [];
-    for (const batch of [shells, actors, aggregates]) {
-      maintenance.enqueueBatch(
-        batch.map((unit) => ({
-          id: unit.id,
-          ready: () => true,
-          relocate: (relocationSignal) => {
-            const tracker = { skipped: false };
-            const run = relocationUnitOutcome
-              .run(tracker, () => unit.relocate(relocationSignal))
-              .then(() => {
-                if (tracker.skipped) skippedUnits.add(unit.id);
-              });
-            if (isStructuralGuardEnabled()) {
-              trackDiagnosticCompletion(run, `relocation ${unit.id}`);
-            }
-            started.push({ id: unit.id, run });
-            return run;
-          }
-        }))
-      );
-    }
+    let unitCount = shells.length + actors.length + aggregates.length;
+    if (unitCount === 0) return;
     const operationSignal = signal ?? new AbortController().signal;
     const deadlineMs =
       signal === undefined
         ? RELOCATION_OPERATION_TIMEOUT_MS
         : RELOCATION_ABORTABLE_OPERATION_TIMEOUT_MS;
-    let failure: unknown;
-    try {
+    const runBatches = async (batches: ReadonlyArray<typeof shells>): Promise<void> => {
+      const maintenance = new ServiceMaintenanceRuntime({
+        preflight: async () => true,
+        publishState: () => undefined,
+        forceStop: () => undefined
+      });
+      for (const batch of batches) {
+        maintenance.enqueueBatch(
+          batch.map((unit) => ({
+            id: unit.id,
+            ready: () => true,
+            relocate: (relocationSignal) => {
+              const tracker = { skipped: false };
+              const run = relocationUnitOutcome
+                .run(tracker, () => unit.relocate(relocationSignal))
+                .then(() => {
+                  if (tracker.skipped) skippedUnits.add(unit.id);
+                });
+              if (isStructuralGuardEnabled()) {
+                trackDiagnosticCompletion(run, `relocation ${unit.id}`);
+              }
+              started.push({ id: unit.id, run });
+              return run;
+            }
+          }))
+        );
+      }
       const result = await raceAbort(
         maintenance.start('retire', deadlineMs, stopStartingSignal, operationSignal),
         operationSignal
       );
       if (result.state === 'completed') return;
-      failure = result.terminalError ?? new Error(`Host relocation ended in '${result.state}'.`);
+      throw result.terminalError ?? new Error(`Host relocation ended in '${result.state}'.`);
+    };
+    let failure: unknown;
+    try {
+      await runBatches([shells, actors, aggregates]);
+      for (;;) {
+        const departedActors: typeof shells = [];
+        for (const state of actorManager.snapshotStates()) {
+          if (
+            state.actor === undefined ||
+            (state.meshName ?? meshName) !== meshName ||
+            state.spotId !== undefined ||
+            resolvedActorStates.has(state)
+          ) {
+            continue;
+          }
+          const id = `actor:${state.actorId}`;
+          departedActors.push({
+            id,
+            relocate: async (relocationSignal) => {
+              if (actorManager.getState(state.actorId) !== state) {
+                resolvedActorStates.add(state);
+                markCurrentRelocationUnitSkipped();
+                return;
+              }
+              await this.relocateStandaloneActor(
+                meshName,
+                state,
+                undefined,
+                targetApplicationVersion,
+                relocationSignal
+              );
+              resolvedActorStates.add(state);
+            }
+          });
+        }
+        if (departedActors.length === 0) break;
+        unitCount += departedActors.length;
+        await runBatches([departedActors]);
+      }
+      return;
     } catch (error) {
       failure = error;
     }
@@ -1931,20 +1987,29 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
+    if ((await this.ensureSpotActivationRelocatable(meshName, activation, signal)) === 'skipped') {
       return 'skipped';
     }
-    return await activation.serial.executeControlLifecycleOperation(() =>
-      this.relocateSpotAggregateCore(
-        meshName,
-        activation,
-        kind,
-        actorStates,
-        target,
-        targetApplicationVersion,
-        signal
-      )
-    );
+    let enteredCore = false;
+    try {
+      return await activation.serial.executeControlLifecycleOperation(() => {
+        enteredCore = true;
+        return this.relocateSpotAggregateCore(
+          meshName,
+          activation,
+          kind,
+          actorStates,
+          target,
+          targetApplicationVersion,
+          signal
+        );
+      });
+    } catch (error) {
+      if (!enteredCore && this.isCapturedSpotClosingOrClosed(meshName, activation)) {
+        return 'skipped';
+      }
+      throw error;
+    }
   }
 
   private async relocateSpotAggregateCore(
@@ -1956,14 +2021,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
+    if ((await this.ensureSpotActivationRelocatable(meshName, activation, signal)) === 'skipped') {
       return 'skipped';
     }
     const store = this.requireLocationStore();
     const spotKey = encodeAuthorityKey(kind, String(activation.spotId));
     const readSpotAuthority = await store.readAuthority(spotKey, signal);
     if (readSpotAuthority.kind !== 'snapshot') {
-      if (this.isSpotClosing(meshName, activation.spotId)) {
+      if (this.isCapturedSpotClosingOrClosed(meshName, activation)) {
         return 'skipped';
       }
       throw new Error(`Authority '${spotKey.value}' is missing.`);
@@ -1972,8 +2037,20 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (this.isSpotAuthorityClosing(spotAuthority)) {
       return 'skipped';
     }
+    const actorManager = (
+      this.options as Partial<Pick<ZLinkHostRelocationOptions, 'actorManager'>>
+    ).actorManager?.();
+    const liveActorStates =
+      actorManager === undefined
+        ? actorStates
+        : actorStates.filter(
+            (state) =>
+              actorManager.getState(state.actorId) === state &&
+              state.actor !== undefined &&
+              String(state.spotId) === String(activation.spotId)
+          );
     const actorAuthorities = new Map<string, ZLinkAuthoritySnapshot>();
-    for (const state of actorStates) {
+    for (const state of liveActorStates) {
       actorAuthorities.set(
         state.actorId,
         await requireAuthority(store, encodeAuthorityKey('actor', state.actorId), signal)
@@ -2000,7 +2077,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           policy: spotRegistration.relocation.kind,
           count: 1
         },
-        ...actorStates.map((state) => {
+        ...liveActorStates.map((state) => {
           const actorAuthority = actorAuthorities.get(state.actorId)!;
           return {
             objectKind: 'actor' as const,
@@ -2026,7 +2103,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         // Relocation 04 §4.1: every bound member's Session is sealed before
         // the Spot capture stops member dispatch.
         const preparations = await Promise.allSettled(
-          actorStates.map(async (state) => ({
+          liveActorStates.map(async (state) => ({
             state,
             actor: state.actor!,
             prepared: await this.options.actorTransfer.prepareMaintenanceSession(
@@ -2188,7 +2265,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       discardSeal: () =>
         this.discardSpotSeal(meshName, activation, spotCapture, spotMessageFollowSeal)
     };
-    const actorUnits = actorStates.map((state) =>
+    const actorUnits = liveActorStates.map((state) =>
       this.actorCaptureUnit(
         state,
         actorAuthorities.get(state.actorId)!,
@@ -2201,7 +2278,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         false
       )
     );
-    const memberships = actorStates.map((state) => ({
+    const memberships = liveActorStates.map((state) => ({
       actorKey: encodeAuthorityKey('actor', state.actorId).value,
       spotKey: spotKey.value,
       spotObjectGeneration: spotAuthority.objectGeneration,
@@ -2501,18 +2578,27 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
+    if ((await this.ensureSpotActivationRelocatable(meshName, activation, signal)) === 'skipped') {
       return 'skipped';
     }
-    return await activation.serial.executeControlLifecycleOperation(() =>
-      this.relocatePerActorSpotShellCore(
-        meshName,
-        activation,
-        target,
-        targetApplicationVersion,
-        signal
-      )
-    );
+    let enteredCore = false;
+    try {
+      return await activation.serial.executeControlLifecycleOperation(() => {
+        enteredCore = true;
+        return this.relocatePerActorSpotShellCore(
+          meshName,
+          activation,
+          target,
+          targetApplicationVersion,
+          signal
+        );
+      });
+    } catch (error) {
+      if (!enteredCore && this.isCapturedSpotClosingOrClosed(meshName, activation)) {
+        return 'skipped';
+      }
+      throw error;
+    }
   }
 
   private async relocatePerActorSpotShellCore(
@@ -2522,13 +2608,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
+    if ((await this.ensureSpotActivationRelocatable(meshName, activation, signal)) === 'skipped') {
       return 'skipped';
     }
     const spotKey = encodeAuthorityKey('user_spot', String(activation.spotId));
     const readSpotAuthority = await this.requireLocationStore().readAuthority(spotKey, signal);
     if (readSpotAuthority.kind !== 'snapshot') {
-      if (this.isSpotClosing(meshName, activation.spotId)) {
+      if (this.isCapturedSpotClosingOrClosed(meshName, activation)) {
         return 'skipped';
       }
       throw new Error(`Authority '${spotKey.value}' is missing.`);
@@ -6577,11 +6663,48 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return (signal === undefined ? decision : raceAbort(decision, signal)).then(sealAfterDecision);
   }
 
-  private isSpotClosing(meshName: string, spotId: RoutingId): boolean {
+  private isCapturedSpotClosed(activation: ZLinkSpotActivation): boolean {
+    const candidate = activation as Partial<Pick<ZLinkSpotActivation, 'isClosed'>> & {
+      readonly executionBarrier?: { readonly isCloseSealed?: boolean };
+    };
+    return candidate.isClosed === true || candidate.executionBarrier?.isCloseSealed === true;
+  }
+
+  private isCapturedSpotClosingOrClosed(
+    meshName: string,
+    activation: ZLinkSpotActivation
+  ): boolean {
+    if (this.isCapturedSpotClosed(activation)) return true;
     const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'spotManager'>>;
     const manager = options.spotManager?.() as
-      Partial<Pick<DefaultZLinkSpotManager, 'isSpotClosing'>> | undefined;
-    return manager?.isSpotClosing?.(meshName, spotId) === true;
+      | Partial<Pick<DefaultZLinkSpotManager, 'resolveRelocationActivation' | 'isSpotClosing'>>
+      | undefined;
+    const current = manager?.resolveRelocationActivation?.(meshName, activation.spotId);
+    if (current !== undefined && current !== activation) return false;
+    return manager?.isSpotClosing?.(meshName, activation.spotId) === true;
+  }
+
+  private async ensureSpotActivationRelocatable(
+    meshName: string,
+    activation: ZLinkSpotActivation,
+    signal?: AbortSignal
+  ): Promise<'active' | 'skipped'> {
+    if (this.isCapturedSpotClosed(activation)) return 'skipped';
+    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
+      return 'skipped';
+    }
+    if (this.isCapturedSpotClosed(activation)) return 'skipped';
+    const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'spotManager'>>;
+    const manager = options.spotManager?.() as
+      Partial<Pick<DefaultZLinkSpotManager, 'resolveRelocationActivation'>> | undefined;
+    if (typeof manager?.resolveRelocationActivation === 'function') {
+      const current = manager.resolveRelocationActivation(meshName, activation.spotId);
+      if (current !== activation) {
+        if (this.isCapturedSpotClosingOrClosed(meshName, activation)) return 'skipped';
+        throw new Error(`Spot '${String(activation.spotId)}' activation is no longer active.`);
+      }
+    }
+    return 'active';
   }
 
   private async awaitSpotCloseDecision(

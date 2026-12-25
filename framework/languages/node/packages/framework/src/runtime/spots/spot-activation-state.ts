@@ -78,6 +78,7 @@ export class ZLinkSpotActivation {
   private readonly departedActorIds = new Set<string>();
   private readonly externalActorCount: () => number;
   private closeRequested = false;
+  private closed = false;
   private idleEvictionRequested = false;
   private relocationReadyWaiter?: {
     readonly resolve: () => void;
@@ -375,6 +376,14 @@ export class ZLinkSpotActivation {
 
   requestClose(): void {
     this.closeRequested = true;
+  }
+
+  markClosed(): void {
+    this.closed = true;
+  }
+
+  get isClosed(): boolean {
+    return this.closed || this.executionBarrier.isCloseSealed;
   }
 
   beginIdleEviction(): boolean {
