@@ -1088,6 +1088,7 @@ class frame_reader_t
         last_buffer_read (0),
         last_direct_read (0),
         delivered (0),
+        refused (0),
         _decoder (max_read_size_, -1),
         _refuse_admission (false),
         _pos (0)
@@ -1121,9 +1122,10 @@ class frame_reader_t
         size_t size = 0;
         _decoder.get_buffer (&data, &size);
 
-        const unsigned char *const body =
-          static_cast<const unsigned char *> (_decoder.msg ()->data ());
-        const bool direct = data >= body && data < body + _decoder.msg ()->size ();
+        const uintptr_t target = reinterpret_cast<uintptr_t> (data);
+        const uintptr_t body = reinterpret_cast<uintptr_t> (_decoder.msg ()->data ());
+        const bool direct = target >= body && target < body + _decoder.msg ()->size ();
+        last_direct_read = 0;
         if (direct) {
             last_direct_read = size;
         } else {
@@ -1165,6 +1167,7 @@ class frame_reader_t
     void check_all_delivered ()
     {
         TEST_ASSERT_EQUAL_UINT64 (_bodies.size (), delivered);
+        TEST_ASSERT_EQUAL_UINT64 (_refuse_admission ? _bodies.size () : 0, refused);
         while (!_held.empty ())
             close_oldest ();
     }
@@ -1173,6 +1176,7 @@ class frame_reader_t
     size_t last_buffer_read;
     size_t last_direct_read;
     size_t delivered;
+    size_t refused;
 
   private:
     void decode (unsigned char *data_, size_t size_)
@@ -1192,6 +1196,7 @@ class frame_reader_t
         if (rc == -1) {
             TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
             TEST_ASSERT_TRUE (_decoder.allocation_backpressured ());
+            ++refused;
             _admission.allow = true;
             rc = _decoder.retry_frame_admission ();
         }
@@ -1433,6 +1438,8 @@ void test_large_body_refused_in_the_handshake_buffer_keeps_the_input ()
         reader.append (65536, 2);
         reader.append (100, 3000);
         reader.read_from_handshake_buffer (300);
+        //  The large body has started, and it is the third frame.
+        TEST_ASSERT_EQUAL_UINT64 (refuse ? 3 : 0, reader.refused);
         reader.read_all (frame_reader_t::everything);
         reader.check_all_delivered ();
         TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader.last_buffer_read);
