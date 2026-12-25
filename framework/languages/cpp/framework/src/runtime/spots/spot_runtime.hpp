@@ -216,6 +216,15 @@ class spot_node_builder_state_t
     std::atomic_bool relocation_admission_sealed{false};
     std::size_t active_leave_actors = 0;
     std::vector<std::shared_ptr<task_completion_source_t<void>>> leave_actor_drain_waiters;
+    std::vector<std::shared_ptr<task_completion_source_t<void>>> creation_drain_waiters;
+    void notify_creation_drain_waiters_on_lane ()
+    {
+        if (!pending_spot_creations_by_id.empty () || !pending_actor_contexts.empty ())
+            return;
+        auto waiters = std::exchange (creation_drain_waiters, {});
+        for (auto &waiter : waiters)
+            waiter->complete (result_t<void>::success ());
+    }
     std::optional<framework_error_kind_t> host_relocation_admission_rejection () const noexcept
     {
         if (host_draining () || stopping.load (std::memory_order_acquire))

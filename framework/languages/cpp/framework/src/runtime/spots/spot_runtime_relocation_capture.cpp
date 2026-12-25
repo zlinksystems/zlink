@@ -341,6 +341,7 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
                 return false;
             }
             state->pending_spot_creations_by_id.erase (current);
+            state->notify_creation_drain_waiters_on_lane ();
             return true;
         });
         if (completed_reservation) {
@@ -369,6 +370,7 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
                     return false;
                 }
                 state->pending_spot_creations_by_id.erase (current);
+                state->notify_creation_drain_waiters_on_lane ();
                 return true;
             });
             if (owned)

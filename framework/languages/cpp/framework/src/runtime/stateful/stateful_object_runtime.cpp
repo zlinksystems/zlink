@@ -400,6 +400,7 @@ task_t<stateful_error_t> stateful_object_runtime_t::commit_create_async (std::ui
         activate_object_on_lane (record->second);
         record->second.attempt = 0;
         _attempts.erase (attempt_entry);
+        notify_quiescence ();
         return stateful_error_t::none;
     });
 }
@@ -749,6 +750,7 @@ stateful_error_t stateful_object_runtime_t::abort_create_on_lane (std::uint64_t 
     release_pending_capacity_locked (record->second);
     erase_object_on_lane (record);
     _attempts.erase (attempt_entry);
+    notify_quiescence ();
     return stateful_error_t::none;
 }
 
@@ -1782,9 +1784,10 @@ stateful_object_runtime_t::try_begin_maintenance_inventory (
         for (;;) {
             auto [snapshot, waiter] = co_await _lane.run_task ([this, actors_only] {
                 for (const auto &[_, object] : _objects) {
-                    if (actors_only && !is_inventory_actor_on_lane (object))
-                        continue;
-                    if (state_on_lane (object) == object_state_t::recovering) {
+                    const auto state = state_on_lane (object);
+                    if (state == object_state_t::creating
+                        || ((!actors_only || is_inventory_actor_on_lane (object))
+                            && state == object_state_t::recovering)) {
                         auto next = std::make_shared<detail::lane_completion_waiter_t> ();
                         _quiescence_waiters.push_back (next);
                         return std::pair<std::optional<std::vector<object_inventory_t>>,

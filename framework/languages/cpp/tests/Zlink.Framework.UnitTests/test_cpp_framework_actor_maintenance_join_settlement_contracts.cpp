@@ -46,6 +46,176 @@ bool is_owner_lease_key (const fw::store_key_t &key)
            && std::string_view (key.value).substr (0, prefix.size ()) == prefix;
 }
 
+bool is_mesh_node_key (const std::string &value)
+{
+    static constexpr std::string_view prefix{"mesh-node\0", sizeof ("mesh-node\0") - 1};
+    return value.size () >= prefix.size ()
+           && std::string_view (value).substr (0, prefix.size ()) == prefix;
+}
+
+class preflight_store_t final : public fw::location_store_t
+{
+  public:
+    explicit preflight_store_t (std::shared_ptr<fw::location_store_t> inner) :
+        _inner (std::move (inner))
+    {
+    }
+
+    void watch_relocation_scan (std::atomic_bool *sealed_flag, bool hold_post_seal)
+    {
+        _sealed_flag.store (sealed_flag, std::memory_order_release);
+        _hold_post_seal_scan.store (hold_post_seal, std::memory_order_release);
+        _record_mesh_scans.store (true, std::memory_order_release);
+    }
+
+    void release_held_scan () { _release_post_seal_scan.complete (fw::result_t<void>::success ()); }
+
+    fw::task_t<void> mesh_scan_completed () { return _mesh_scan_completed.task (); }
+    fw::task_t<void> post_seal_scan_entered () { return _post_seal_scan_entered.task (); }
+    int relocating_descriptor_writes () const
+    {
+        return _relocating_descriptor_writes.load (std::memory_order_acquire);
+    }
+
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        co_return co_await _inner->read (std::move (key));
+    }
+
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        const bool mesh_scan = is_mesh_node_key (request.prefix);
+        if (mesh_scan && _hold_post_seal_scan.load (std::memory_order_acquire)) {
+            const auto *sealed = _sealed_flag.load (std::memory_order_acquire);
+            if (sealed && sealed->load (std::memory_order_acquire)
+                && !_held_post_seal.exchange (true, std::memory_order_acq_rel)) {
+                _post_seal_scan_entered.complete (fw::result_t<void>::success ());
+                co_await _release_post_seal_scan.task ();
+            }
+        }
+        auto result = co_await _inner->scan (std::move (request));
+        if (mesh_scan && _record_mesh_scans.load (std::memory_order_acquire))
+            _mesh_scan_completed.complete (fw::result_t<void>::success ());
+        co_return result;
+    }
+
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        for (const auto &mutation : request.mutations) {
+            const auto *put = std::get_if<fw::store_put_t> (&mutation);
+            if (!put || !is_mesh_node_key (put->key.value))
+                continue;
+            try {
+                const auto doc = nlohmann::json::parse (put->bytes);
+                if (doc.contains ("state") && doc["state"].is_string ()
+                    && doc["state"].get<std::string> () == "relocating") {
+                    _relocating_descriptor_writes.fetch_add (1, std::memory_order_acq_rel);
+                }
+            }
+            catch (...) {
+            }
+        }
+        co_return co_await _inner->write (std::move (request));
+    }
+
+  private:
+    std::shared_ptr<fw::location_store_t> _inner;
+    std::atomic<std::atomic_bool *> _sealed_flag{nullptr};
+    std::atomic<bool> _record_mesh_scans{false};
+    std::atomic<bool> _hold_post_seal_scan{false};
+    std::atomic<bool> _held_post_seal{false};
+    std::atomic<int> _relocating_descriptor_writes{0};
+    fw::task_completion_source_t<void> _mesh_scan_completed;
+    fw::task_completion_source_t<void> _post_seal_scan_entered;
+    fw::task_completion_source_t<void> _release_post_seal_scan;
+};
+
+struct spot_create_gate_t
+{
+    std::atomic<bool> hold_next{false};
+    std::atomic<int> create_calls{0};
+    fw::task_completion_source_t<void> entered;
+    fw::task_completion_source_t<void> release;
+    ~spot_create_gate_t () { release.complete (fw::result_t<void>::success ()); }
+};
+
+class holding_spot_t final : public fw::spot_t<actor_t>
+{
+  public:
+    holding_spot_t (fw::spot_context_t context, std::shared_ptr<spot_create_gate_t> gate) :
+        _context (std::move (context)), _gate (std::move (gate))
+    {
+    }
+    fw::spot_context_t &context () noexcept override { return _context; }
+    const fw::spot_context_t &context () const noexcept override { return _context; }
+    void configure () override { _context.handlers ().add_handler<&holding_spot_t::probe> (); }
+    fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
+    {
+        if (_gate) {
+            _gate->create_calls.fetch_add (1, std::memory_order_acq_rel);
+            if (_gate->hold_next.exchange (false, std::memory_order_acq_rel)) {
+                _gate->entered.complete (fw::result_t<void>::success ());
+                co_await _gate->release.task ();
+            }
+        }
+        co_return fw::spot_create_response_t::accept ();
+    }
+    fw::task_t<probe_t> probe (const probe_t &request) { co_return probe_t{request.value}; }
+    fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
+                                                            const fw::message_t &) override
+    {
+        co_return fw::spot_actor_join_result_t::accept ();
+    }
+    fw::task_t<void> on_actor_joined (actor_t &) override { co_return; }
+    fw::task_t<void> on_leave_actor (actor_t &) override { co_return; }
+
+  private:
+    fw::spot_context_t _context;
+    std::shared_ptr<spot_create_gate_t> _gate;
+};
+
+constexpr auto holding_room_type = "holding-room";
+
+void configure_holding_host (host_t &host,
+                             const std::shared_ptr<observations_t> &observations,
+                             const std::shared_ptr<spot_create_gate_t> &gate,
+                             const std::string &rid,
+                             std::shared_ptr<fw::location_store_t> store,
+                             std::shared_ptr<fw::relocation_store_t> relocations,
+                             std::optional<int> placement_weight = std::nullopt)
+{
+    auto &options = host.app.add_zlink_framework ();
+    options.configure_locations ().owner_lease_renew_interval = 10ms;
+    options.configure_locations ().owner_lease_fencing_margin = 1ms;
+    options.add_location_store (std::move (store));
+    options.add_relocation_store (std::move (relocations));
+    auto mesh = options.add_route_mesh (mesh_name);
+    mesh.set_object_role (fw::object_role_t::server)
+      .set_routing_id (zlink::routing_id_t::from (rid))
+      .listen ("tcp://127.0.0.1:0");
+    if (placement_weight)
+        mesh.set_placement_weight (*placement_weight);
+    mesh
+      .add_entry_spot<entry_t> ([evidence = observations] (fw::entry_spot_context_t context) {
+          return std::make_shared<entry_t> (std::move (context), evidence);
+      })
+      .add_spot_factory<room_t> (
+        room_type,
+        [evidence = observations] (fw::spot_context_t context) {
+            return std::make_shared<room_t> (std::move (context), evidence);
+        },
+        [] (auto &factory) { factory.recreate_on_relocation (); })
+      .add_spot_factory<holding_spot_t> (
+        holding_room_type,
+        [gate] (fw::spot_context_t context) {
+            return std::make_shared<holding_spot_t> (std::move (context), gate);
+        },
+        [] (auto &factory) { factory.recreate_on_relocation (); })
+      .add_actor_factory<actor_t, factory_t> (
+        actor_type, std::make_shared<factory_t> (observations),
+        [] (auto &factory) { factory.recreate_on_relocation (); });
+}
+
 std::optional<std::string> contract_relocation_phase (const std::vector<std::byte> &bytes)
 {
     try {
@@ -1312,12 +1482,13 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto source_store = std::make_shared<preflight_store_t> (shared);
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
-               entry_kind_t::member, 1);
+    configure (source, evidence, first_rid, source_store, relocations, default_follow_duration, 0,
+               true, entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -1332,11 +1503,12 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     const auto source_state = spot_state_of (source);
     ASSERT_NE (source_state, nullptr);
     fw::detail::spot_node_runtime_t source_spots (source_state);
+    source_store->watch_relocation_scan (&source_state->relocation_admission_sealed, false);
 
     // No target exists yet; Relocate must wait with admission open.
     auto reloc_task =
       source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 10s});
-    std::this_thread::sleep_for (120ms);
+    ASSERT_TRUE (contract_wait_task (source_store->mesh_scan_completed (), 10s));
     EXPECT_FALSE (reloc_task.await_ready ());
     EXPECT_FALSE (source_state->relocation_admission_sealed.load (std::memory_order_acquire));
     EXPECT_EQ (source_services.get_required<fw::framework_runtime_t> ().status ().state,
@@ -1413,36 +1585,46 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto source_store = std::make_shared<preflight_store_t> (shared);
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto gate = std::make_shared<spot_create_gate_t> ();
+    gate->hold_next.store (true, std::memory_order_release);
 
     host_t source;
+    struct gate_release_t
+    {
+        std::shared_ptr<spot_create_gate_t> g;
+        ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
+    } gate_release{gate};
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, false,
-               entry_kind_t::member, 1);
+    configure_holding_host (source, evidence, gate, first_rid, source_store, relocations, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
     const auto source_state = spot_state_of (source);
     ASSERT_NE (source_state, nullptr);
 
-    // Zero existing units, but an in-flight create reservation keeps relocation waiting.
-    source_state->lane
-      .run ([&] {
-          source_state->pending_actor_contexts.emplace ("member:inflight",
-                                                        fw::spot_id_t ("pending-spot"));
-      })
-      .get ();
+    // Zero existing units, but an in-flight Spot on_create keeps relocation waiting for a target.
+    auto create_task = source_services.get_required<fw::spot_manager_t> ()
+                         .get_or_create (fw::spot_id_t ("inflight-create-spot"), holding_room_type)
+                         .timeout (wait_budget)
+                         .async ();
+    ASSERT_TRUE (contract_wait_task (gate->entered.task (), 10s));
 
+    source_store->watch_relocation_scan (&source_state->relocation_admission_sealed, false);
     auto reloc_task =
       source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 10s});
-    std::this_thread::sleep_for (120ms);
+    ASSERT_TRUE (contract_wait_task (source_store->mesh_scan_completed (), 10s));
     EXPECT_FALSE (reloc_task.await_ready ());
     EXPECT_FALSE (source_state->relocation_admission_sealed.load (std::memory_order_acquire));
     EXPECT_EQ (source_services.get_required<fw::framework_runtime_t> ().status ().state,
                fw::framework_runtime_state_t::serving);
 
-    source_state->lane.run ([&] { source_state->pending_actor_contexts.erase ("member:inflight"); })
-      .get ();
+    gate->release.complete (fw::result_t<void>::success ());
+    auto created = create_task.result ();
+    ASSERT_TRUE (created) << (created.error () ? created.error ()->what () : "");
+    ASSERT_TRUE (
+      source_services.get_required<fw::spot_manager_t> ().close (created.value ().spot).result ());
 
     const auto relocated = reloc_task.result ();
     ASSERT_TRUE (relocated);
@@ -1570,6 +1752,204 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (relocated.value ().reason);
     EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::none);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      HostRelocationDrainsAdmittedSpotCreationBeforeInventorySnapshot)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto gate = std::make_shared<spot_create_gate_t> ();
+    gate->hold_next.store (true, std::memory_order_release);
+
+    host_t source, target;
+    struct gate_release_t
+    {
+        std::shared_ptr<spot_create_gate_t> g;
+        ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
+    } gate_release{gate};
+    release_callbacks_t release{*evidence};
+    configure_holding_host (source, evidence, gate, first_rid, shared, relocations, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    configure_holding_host (target, evidence, nullptr, second_rid, shared, relocations, 0);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+
+    const auto source_state = spot_state_of (source);
+    const auto target_state = spot_state_of (target);
+    ASSERT_NE (source_state, nullptr);
+    ASSERT_NE (target_state, nullptr);
+
+    const fw::spot_id_t spot_id ("first-admitted-spot");
+    auto create_task = source_services.get_required<fw::spot_manager_t> ()
+                         .get_or_create (spot_id, holding_room_type)
+                         .timeout (wait_budget)
+                         .async ();
+    ASSERT_TRUE (contract_wait_task (gate->entered.task (), 10s));
+    ASSERT_TRUE (set_published_placement_weight (target_services, 10, &source_services));
+
+    auto reloc_task =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 10s});
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return source_state->relocation_admission_sealed.load (std::memory_order_acquire); },
+      10s));
+    EXPECT_FALSE (reloc_task.await_ready ());
+
+    gate->release.complete (fw::result_t<void>::success ());
+    auto created = create_task.result ();
+    ASSERT_TRUE (created) << (created.error () ? created.error ()->what () : "");
+
+    const auto relocated = reloc_task.result ();
+    ASSERT_TRUE (relocated);
+    EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (relocated.value ().reason);
+    EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::none);
+
+    bool on_target = false;
+    target_state->lane
+      .run ([&] { on_target = target_state->spot_contexts_by_id.contains (std::string (spot_id)); })
+      .get ();
+    EXPECT_TRUE (on_target);
+
+    auto route = target.app.advanced ().zlink ().route_client (
+      target_services.get_required<fw::serializer_registry_t> ());
+    auto probe = route.request_to_spot (spot_id, probe_t{77}).async<probe_t> ().result ();
+    ASSERT_TRUE (probe) << (probe.error () ? probe.error ()->what () : "");
+    EXPECT_EQ (probe.value ().value, 77);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      HostRelocationDeadlineReopensAdmissionWhileSpotCreationIsInFlight)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto gate = std::make_shared<spot_create_gate_t> ();
+    gate->hold_next.store (true, std::memory_order_release);
+
+    host_t source, target;
+    struct gate_release_t
+    {
+        std::shared_ptr<spot_create_gate_t> g;
+        ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
+    } gate_release{gate};
+    release_callbacks_t release{*evidence};
+    configure_holding_host (source, evidence, gate, first_rid, shared, relocations, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    configure_holding_host (target, evidence, nullptr, second_rid, shared, relocations, 0);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+
+    auto create_task = source_services.get_required<fw::spot_manager_t> ()
+                         .get_or_create (fw::spot_id_t ("held-spot"), holding_room_type)
+                         .timeout (wait_budget)
+                         .async ();
+    ASSERT_TRUE (contract_wait_task (gate->entered.task (), 10s));
+    ASSERT_TRUE (set_published_placement_weight (target_services, 10, &source_services));
+
+    auto reloc_task =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 250ms});
+    const auto relocated = reloc_task.result ();
+    ASSERT_TRUE (relocated);
+    EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::deadline_exceeded);
+    EXPECT_EQ (source_services.get_required<fw::framework_runtime_t> ().status ().state,
+               fw::framework_runtime_state_t::serving);
+    EXPECT_FALSE (source_state->relocation_admission_sealed.load (std::memory_order_acquire));
+
+    fw::detail::spot_node_runtime_t source_spots (source_state);
+    const fw::spot_id_t reopened_id ("spot-after-creation-deadline");
+    auto reopened =
+      source_spots.get_or_create_spot_async (room_type, reopened_id, zlink::message_t{}).result ();
+    ASSERT_TRUE (reopened) << (reopened.error () ? reopened.error ()->what () : "");
+
+    gate->release.complete (fw::result_t<void>::success ());
+    auto created = create_task.result ();
+    ASSERT_TRUE (created) << (created.error () ? created.error ()->what () : "");
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      HostRelocationRejectsRelocatingWhenPostSealPreflightExceedsDeadline)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto source_store = std::make_shared<preflight_store_t> (shared);
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+
+    host_t source, target;
+    struct scan_release_t
+    {
+        std::shared_ptr<preflight_store_t> s;
+        ~scan_release_t () { s->release_held_scan (); }
+    } scan_release{source_store};
+    release_callbacks_t release{*evidence};
+    configure_holding_host (source, evidence, nullptr, first_rid, source_store, relocations, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    configure_holding_host (target, evidence, nullptr, second_rid, shared, relocations, 0);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+
+    auto spot_created = source_services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (fw::spot_id_t ("post-seal-unit"), room_type)
+                          .timeout (wait_budget)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
+    ASSERT_TRUE (set_published_placement_weight (target_services, 10, &source_services));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    source_store->watch_relocation_scan (&source_state->relocation_admission_sealed, true);
+
+    auto reloc_task =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 300ms});
+    ASSERT_TRUE (contract_wait_task (source_store->post_seal_scan_entered (), 10s));
+
+    const auto relocated = reloc_task.result ();
+    ASSERT_TRUE (relocated);
+    EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::deadline_exceeded);
+
+    source_store->release_held_scan ();
+    std::this_thread::sleep_for (150ms);
+
+    EXPECT_EQ (source_store->relocating_descriptor_writes (), 0);
+    EXPECT_EQ (source_services.get_required<fw::framework_runtime_t> ().status ().state,
+               fw::framework_runtime_state_t::serving);
+    EXPECT_FALSE (source_state->relocation_admission_sealed.load (std::memory_order_acquire));
+
+    ASSERT_TRUE (set_published_placement_weight (target_services, 0, &source_services));
+    auto reopened = source_services.get_required<fw::spot_manager_t> ()
+                      .get_or_create (fw::spot_id_t ("spot-after-post-seal-deadline"), room_type)
+                      .timeout (wait_budget)
+                      .async ()
+                      .result ();
+    ASSERT_TRUE (reopened) << (reopened.error () ? reopened.error ()->what () : "");
 }
 
 } // namespace

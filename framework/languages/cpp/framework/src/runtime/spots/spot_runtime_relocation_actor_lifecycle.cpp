@@ -547,16 +547,21 @@ struct leave_actor_scope_t
     {
         if (!node)
             return;
-        const auto lane = node;
-        (void) lane->lane.try_post ([node = std::move (node)] {
-            if (node->active_leave_actors > 0)
-                --node->active_leave_actors;
-            if (node->active_leave_actors != 0)
+        auto finish = [owner = node] {
+            if (owner->active_leave_actors > 0)
+                --owner->active_leave_actors;
+            if (owner->active_leave_actors != 0)
                 return;
-            auto waiters = std::exchange (node->leave_actor_drain_waiters, {});
+            auto waiters = std::exchange (owner->leave_actor_drain_waiters, {});
             for (auto &waiter : waiters)
                 waiter->complete (result_t<void>::success ());
-        });
+        };
+        if (node->lane.is_on_lane ()) {
+            finish ();
+            return;
+        }
+        const auto lane = node;
+        (void) lane->lane.try_post (std::move (finish));
     }
 };
 } // namespace

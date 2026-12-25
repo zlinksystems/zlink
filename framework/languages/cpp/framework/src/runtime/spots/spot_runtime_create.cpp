@@ -572,6 +572,14 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             result.pending = pending->second.completion;
             return result;
         }
+        /* Host relocation §7.1 / §15: reject new Spot creation before reserving
+         * a pending creation slot once admission closes or host drains. */
+        if (const auto rejected = state->host_relocation_admission_rejection ()) {
+            throw framework_exception_t (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new spot creation"
+                           : "spot node is relocating and rejects new spot creation");
+        }
         result.completion = std::make_shared<task_completion_source_t<void>> ();
         if (state->next_pending_spot_creation_reservation == 0) {
             throw framework_exception_t (framework_error_kind_t::internal_failure,
@@ -622,6 +630,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             || found->second.reservation != admission.reservation)
             return false;
         state->pending_spot_creations_by_id.erase (found);
+        state->notify_creation_drain_waiters_on_lane ();
         return true;
     });
     if (failure) {

@@ -970,7 +970,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   if (relocated.reason
                       != runtime::stateful::relocation_reason_t::authority_unsettled_at_stop) {
                       co_await self->settle_remote_application_actor_join_source (
-                        std::move (source), std::move (relocated), std::move (target), true);
+                        std::move (source), std::move (relocated), std::move (target));
                       co_return;
                   }
                   // Host relocation §14: complete the waiting Join and leave authority sealed.
@@ -1007,8 +1007,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
 task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
   std::shared_ptr<remote_actor_join_state_t> s,
   runtime::stateful::relocation_result_t relocated,
-  actor_ref_t target_actor,
-  bool deliver_source_preserved)
+  actor_ref_t target_actor)
 {
     spot_node_runtime_t spot (_state->spot_state);
     if (relocated.terminal != runtime::stateful::relocation_terminal_t::completed) {
@@ -1050,7 +1049,6 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
           : (source_preserved && _state->spot_state->stopping.load (std::memory_order_acquire))
             ? framework_error_kind_t::shutting_down
             : framework_error_kind_t::internal_failure;
-        (void) deliver_source_preserved;
         throw framework_exception_t (
           failure_kind,
           "canonical Actor Join relocation did not complete (terminal="
