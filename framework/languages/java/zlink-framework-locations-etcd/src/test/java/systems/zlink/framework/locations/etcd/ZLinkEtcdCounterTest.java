@@ -1521,6 +1521,279 @@ class ZLinkEtcdCounterTest {
         }
     }
 
+    @Test
+    void applyAuthRetryReevaluatesWithoutCancelledSiblingAndRetriesOnce() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store =
+                        new ZLinkEtcdLocationStore(
+                                backend.options()
+                                        .setCredentials(
+                                                new ZLinkEtcdCredentials("user", "password")))) {
+            // Case 1: grouped [A, B] where A is cancelled during re-authentication after apply
+            // returns an auth error. B requires KEY + 1 <= 1 and must re-evaluate against 0.
+            backend.record(KEY.value(), decimal("0"), null);
+            var gate = holdFirstTxn(backend, true);
+            var first = store.write(add(new ZLinkStoreKey("gate"), 1), NEVER);
+            assertTrue(gate.entered.await(2, TimeUnit.SECONDS));
+
+            var aCancelFlag = new AtomicBoolean();
+            var aRef = new AtomicReference<CompletionStage<ZLinkStoreWriteResult>>();
+            var a = store.write(add(KEY, 1), aCancelFlag::get);
+            aRef.set(a);
+            var b = store.write(reserve(KEY, 1), NEVER);
+
+            var applyAttempts = new AtomicInteger();
+            var authDuringApply = new AtomicBoolean();
+            backend.authReply =
+                    reply -> {
+                        if (authDuringApply.compareAndSet(true, false)) {
+                            aCancelFlag.set(true);
+                            try {
+                                aRef.get()
+                                        .toCompletableFuture()
+                                        .handle((ignored, error) -> null)
+                                        .get(5, TimeUnit.SECONDS);
+                            } catch (Exception error) {
+                                throw new RuntimeException(error);
+                            }
+                        }
+                        return reply;
+                    };
+            backend.txnFault =
+                    (request, out) -> {
+                        if (applying(request) && applyAttempts.getAndIncrement() == 0) {
+                            authDuringApply.set(true);
+                            out.onError(
+                                    Status.UNAUTHENTICATED
+                                            .withDescription("etcdserver: invalid auth token")
+                                            .asRuntimeException());
+                            return;
+                        }
+                        backend.transact(request, out);
+                    };
+            gate.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first));
+            assertFailure(IOException.class, () -> await(a));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(b));
+            assertEquals(2, backend.authCalls.get());
+            assertEquals(2, applyAttempts.get());
+            assertArrayEquals(decimal("1"), found(store, KEY.value()).value().bytes());
+
+            // Case 2: single write cancelled during re-authentication is not resent.
+            var singleKey = new ZLinkStoreKey("single-auth-cancel");
+            var singleCancel = new AtomicBoolean();
+            var singleApplies = new AtomicInteger();
+            var authDuringSingle = new AtomicBoolean();
+            backend.authReply =
+                    reply -> {
+                        if (authDuringSingle.compareAndSet(true, false)) singleCancel.set(true);
+                        return reply;
+                    };
+            backend.txnFault =
+                    (request, out) -> {
+                        if (applying(request)) {
+                            singleApplies.incrementAndGet();
+                            authDuringSingle.set(true);
+                            out.onError(
+                                    Status.UNAUTHENTICATED
+                                            .withDescription("etcdserver: invalid auth token")
+                                            .asRuntimeException());
+                            return;
+                        }
+                        backend.transact(request, out);
+                    };
+            assertFailure(
+                    IOException.class,
+                    () -> await(store.write(add(singleKey, 1), singleCancel::get)));
+            assertEquals(1, singleApplies.get());
+            assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(singleKey, NEVER)));
+
+            // Case 3: grouped apply re-authenticates only once when auth keeps failing.
+            var repeatKey = new ZLinkStoreKey("repeat-auth");
+            var gate2 = holdFirstTxn(backend, true);
+            var first2 = store.write(add(new ZLinkStoreKey("gate2"), 1), NEVER);
+            assertTrue(gate2.entered.await(2, TimeUnit.SECONDS));
+
+            var authBefore = backend.authCalls.get();
+            var repeatApplies = new AtomicInteger();
+            var r1 = store.write(add(repeatKey, 1), NEVER);
+            var r2 = store.write(add(repeatKey, 1), NEVER);
+            backend.authReply = reply -> reply;
+            backend.txnFault =
+                    (request, out) -> {
+                        if (applying(request)) {
+                            repeatApplies.incrementAndGet();
+                            out.onError(
+                                    Status.UNAUTHENTICATED
+                                            .withDescription("etcdserver: invalid auth token")
+                                            .asRuntimeException());
+                            return;
+                        }
+                        backend.transact(request, out);
+                    };
+            gate2.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first2));
+            assertFailure(IOException.class, () -> await(r1));
+            assertFailure(IOException.class, () -> await(r2));
+            assertEquals(authBefore + 1, backend.authCalls.get());
+            assertEquals(2, repeatApplies.get());
+            assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(repeatKey, NEVER)));
+        }
+    }
+
+    @Test
+    void closeInsideConflictCallbackAfterSiblingStoppedInReadPayloadsFinishesWithoutDeadlock()
+            throws Exception {
+        try (var backend = new EtcdTestServer()) {
+            var store = new ZLinkEtcdLocationStore(backend.options());
+            backend.record(KEY.value(), decimal("0"), null);
+            var gate = holdFirstTxn(backend, true);
+            var first = store.write(add(new ZLinkStoreKey("gate"), 1), NEVER);
+            assertTrue(gate.entered.await(2, TimeUnit.SECONDS));
+
+            // Stop A only on the batch thread inside readPayloads (after decision finishes),
+            // leaving the watcher thread inactive so snapshotLive removes A while B confirms
+            // Conflict synchronously on the same thread without an extra payload read.
+            var decisionFinished = new AtomicBoolean();
+            var stopInReadPayloads = new AtomicBoolean();
+            ZLinkStoreCancellation aCancel =
+                    () -> {
+                        if (Thread.currentThread().getName().equals("zlink-etcd-cancellation"))
+                            return false;
+                        return decisionFinished.get() && stopInReadPayloads.get();
+                    };
+            var closeDone = new CountDownLatch(1);
+            var a = store.write(add(KEY, 1), aCancel);
+            var b =
+                    store.write(reserve(KEY, 0), NEVER)
+                            .handle(
+                                    (result, error) -> {
+                                        assertInstanceOf(ZLinkStoreWriteConflict.class, result);
+                                        store.close();
+                                        closeDone.countDown();
+                                        return result;
+                                    });
+
+            backend.txnFault =
+                    (request, out) -> {
+                        if (!applying(request)) {
+                            decisionFinished.set(true);
+                            stopInReadPayloads.set(true);
+                        }
+                        backend.transact(request, out);
+                    };
+            gate.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first));
+            assertFailure(CancellationException.class, () -> await(a));
+            assertInstanceOf(ZLinkStoreWriteConflict.class, await(b));
+            assertTrue(closeDone.await(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void dispatchLoopReleasesStoppedEntriesBeforeRunningNextBatch() throws Exception {
+        var watcher = new AtomicReference<Thread>();
+        var scheduler =
+                Executors.newSingleThreadScheduledExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "test-etcd-watcher");
+                            thread.setDaemon(true);
+                            watcher.set(thread);
+                            return thread;
+                        });
+        try {
+            var released = new java.util.concurrent.CopyOnWriteArrayList<EtcdClient.Operation>();
+            var firstBatch = new java.util.concurrent.CompletableFuture<Void>();
+            var thirdBatch = new java.util.concurrent.CompletableFuture<Void>();
+            var asyncStoppedFlag = new AtomicBoolean();
+            var syncStoppedFlag = new AtomicBoolean();
+            var asyncReleasedBeforeNext = new AtomicBoolean();
+            var syncReleasedBeforeNext = new AtomicBoolean();
+            var asyncNextStarted = new CountDownLatch(1);
+            var syncNextStarted = new CountDownLatch(1);
+            var step = new AtomicInteger();
+
+            ZLinkStoreCancellation asyncCancel =
+                    () -> Thread.currentThread() != watcher.get() && asyncStoppedFlag.get();
+            ZLinkStoreCancellation syncCancel =
+                    () -> Thread.currentThread() != watcher.get() && syncStoppedFlag.get();
+
+            var firstOp = new EtcdClient.Operation(TimeUnit.SECONDS.toNanos(5), null, scheduler);
+            var asyncStoppedOp =
+                    new EtcdClient.Operation(TimeUnit.SECONDS.toNanos(5), asyncCancel, scheduler);
+            var asyncNextOp =
+                    new EtcdClient.Operation(TimeUnit.SECONDS.toNanos(5), null, scheduler);
+            var syncStoppedOp =
+                    new EtcdClient.Operation(TimeUnit.SECONDS.toNanos(5), syncCancel, scheduler);
+            var syncNextOp = new EtcdClient.Operation(TimeUnit.SECONDS.toNanos(5), null, scheduler);
+
+            var req = add(KEY, 1);
+            var e1 = new EtcdSharedWrites.Entry(req, java.util.Set.of(KEY), 1, firstOp);
+            var eAsyncStopped =
+                    new EtcdSharedWrites.Entry(req, java.util.Set.of(KEY), 1, asyncStoppedOp);
+            var eAsyncNext = new EtcdSharedWrites.Entry(req, java.util.Set.of(KEY), 1, asyncNextOp);
+            var eSyncStopped =
+                    new EtcdSharedWrites.Entry(req, java.util.Set.of(KEY), 1, syncStoppedOp);
+            var eSyncNext = new EtcdSharedWrites.Entry(req, java.util.Set.of(KEY), 1, syncNextOp);
+
+            var sharedWritesRef = new AtomicReference<EtcdSharedWrites>();
+            var sharedWrites =
+                    new EtcdSharedWrites(
+                            scheduler,
+                            batch -> {
+                                int index = step.getAndIncrement();
+                                if (index == 0) return firstBatch;
+                                if (index == 1) {
+                                    // Async branch: eAsyncStopped was drained alongside eAsyncNext.
+                                    asyncReleasedBeforeNext.set(released.contains(asyncStoppedOp));
+                                    asyncNextStarted.countDown();
+                                    // Set up sync branch: enqueue next wave and complete inline.
+                                    var sw = sharedWritesRef.get();
+                                    sw.enqueue(eSyncStopped);
+                                    sw.enqueue(eSyncNext);
+                                    syncStoppedFlag.set(true);
+                                    return java.util.concurrent.CompletableFuture.completedFuture(
+                                            null);
+                                }
+                                // Sync branch: eSyncStopped is in stoppedAfter when eSyncNext runs.
+                                syncReleasedBeforeNext.set(released.contains(syncStoppedOp));
+                                syncNextStarted.countDown();
+                                return thirdBatch;
+                            },
+                            ops -> {
+                                for (var op : ops) op.close();
+                                released.addAll(ops);
+                            });
+            sharedWritesRef.set(sharedWrites);
+
+            sharedWrites.enqueue(e1);
+            sharedWrites.enqueue(eAsyncStopped);
+            sharedWrites.enqueue(eAsyncNext);
+            asyncStoppedFlag.set(true);
+            firstBatch.complete(null);
+
+            assertTrue(asyncNextStarted.await(2, TimeUnit.SECONDS));
+            assertTrue(syncNextStarted.await(2, TimeUnit.SECONDS));
+            assertTrue(
+                    asyncReleasedBeforeNext.get(),
+                    "stopped entry must be released before next batch runs (async)");
+            assertTrue(
+                    syncReleasedBeforeNext.get(),
+                    "stopped entry must be released before next batch runs (sync)");
+            assertFailure(CancellationException.class, () -> await(eAsyncStopped.result));
+            assertFailure(CancellationException.class, () -> await(eSyncStopped.result));
+            thirdBatch.complete(null);
+            firstOp.close();
+            asyncNextOp.close();
+            syncNextOp.close();
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
     private static boolean comparesKey(TxnRequest request, String etcdKey) {
         ByteString target = EtcdTestServer.bytes(etcdKey);
         return request.getCompareList().stream().anyMatch(c -> c.getKey().equals(target));

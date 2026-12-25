@@ -382,7 +382,8 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         }
 
         CompletableFuture<Void> start() {
-            List<EtcdSharedWrites.Entry> stopped = new ArrayList<>();
+            List<EtcdSharedWrites.Entry.Delivery> deliveries = new ArrayList<>();
+            List<EtcdSharedWrites.Entry> removed = new ArrayList<>();
             List<EtcdSharedWrites.Entry> current;
             synchronized (this) {
                 for (var iterator = live.iterator(); iterator.hasNext(); ) {
@@ -390,14 +391,16 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     if (entry.isStopped()) {
                         iterator.remove();
                         entry.detach();
-                        stopped.add(entry);
+                        removed.add(entry);
                     }
                 }
                 current = new ArrayList<>(live);
             }
+            if (!removed.isEmpty())
+                deliveries.addAll(sharedWrites.claimAndReleaseStopped(removed, false));
             if (current.isEmpty()) {
                 done.complete(null);
-                sharedWrites.failEntries(stopped, false);
+                EtcdSharedWrites.deliver(deliveries);
                 return done;
             }
             if (current.size() == 1) {
@@ -415,24 +418,33 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 }
                 sharedOp = new EtcdClient.Operation(maxRemaining, null, scheduler);
                 ownsSharedOp = true;
+                List<EtcdSharedWrites.Entry> attachRemoved = new ArrayList<>();
                 synchronized (this) {
                     for (var iterator = live.iterator(); iterator.hasNext(); ) {
                         var entry = iterator.next();
                         if (!entry.attach(scheduler, () -> onEntryStopped(entry), this)) {
                             iterator.remove();
-                            stopped.add(entry);
+                            attachRemoved.add(entry);
                         }
                     }
                     current = new ArrayList<>(live);
                 }
+                if (!attachRemoved.isEmpty())
+                    deliveries.addAll(sharedWrites.claimAndReleaseStopped(attachRemoved, false));
                 if (current.isEmpty()) {
-                    finish(List.of(), null, 0, 0, null);
-                    sharedWrites.failEntries(stopped, false);
+                    try {
+                        finish(List.of(), null, 0, 0, null);
+                    } finally {
+                        EtcdSharedWrites.deliver(deliveries);
+                    }
                     return done;
                 }
             }
-            writeAttempt(this, current, sharedOp);
-            sharedWrites.failEntries(stopped, false);
+            try {
+                writeAttempt(this, current, sharedOp);
+            } finally {
+                EtcdSharedWrites.deliver(deliveries);
+            }
             return done;
         }
 
@@ -447,16 +459,22 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             sharedWrites.failEntriesAsync(List.of(entry), false);
         }
 
-        boolean detachStopped(EtcdSharedWrites.Entry entry) {
+        boolean detachStopped(
+                EtcdSharedWrites.Entry entry, List<EtcdSharedWrites.Entry.Delivery> deliveries) {
+            boolean removed;
             synchronized (this) {
                 if (finished) return false;
-                boolean removed = live.remove(entry);
+                removed = live.remove(entry);
                 if (removed) entry.detach();
-                return removed;
             }
+            if (removed)
+                deliveries.addAll(sharedWrites.claimAndReleaseStopped(List.of(entry), false));
+            return removed;
         }
 
-        List<EtcdSharedWrites.Entry> snapshotLive(List<EtcdSharedWrites.Entry> stopped) {
+        List<EtcdSharedWrites.Entry> snapshotLive(
+                List<EtcdSharedWrites.Entry.Delivery> deliveries) {
+            List<EtcdSharedWrites.Entry> removed = new ArrayList<>();
             List<EtcdSharedWrites.Entry> current;
             synchronized (this) {
                 for (var iterator = live.iterator(); iterator.hasNext(); ) {
@@ -464,11 +482,13 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     if (entry.isStopped()) {
                         iterator.remove();
                         entry.detach();
-                        stopped.add(entry);
+                        removed.add(entry);
                     }
                 }
                 current = new ArrayList<>(live);
             }
+            if (!removed.isEmpty())
+                deliveries.addAll(sharedWrites.claimAndReleaseStopped(removed, false));
             return current;
         }
 
@@ -523,7 +543,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             // Release all operations and active counts before running any caller callback.
             releaseOperations(opsToClose);
             done.complete(null);
-            for (var delivery : deliveries) delivery.deliver();
+            EtcdSharedWrites.deliver(deliveries);
         }
 
         void failRemaining(Throwable error) {
@@ -539,11 +559,12 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             WriteGroup group,
             List<EtcdSharedWrites.Entry> entries,
             EtcdClient.Operation operation) {
-        List<EtcdSharedWrites.Entry> stopped = group.ownsSharedOp ? new ArrayList<>() : List.of();
+        List<EtcdSharedWrites.Entry.Delivery> deliveries =
+                group.ownsSharedOp ? new ArrayList<>() : List.of();
         try {
             operation.check();
             List<EtcdSharedWrites.Entry> current =
-                    group.ownsSharedOp ? group.snapshotLive(stopped) : entries;
+                    group.ownsSharedOp ? group.snapshotLive(deliveries) : entries;
             if (current.isEmpty()) {
                 group.finish(List.of(), null, 0, 0, null);
                 return;
@@ -560,7 +581,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         } catch (RuntimeException error) {
             group.failRemaining(error);
         } finally {
-            if (!stopped.isEmpty()) sharedWrites.failEntries(stopped, false);
+            if (!deliveries.isEmpty()) EtcdSharedWrites.deliver(deliveries);
         }
     }
 
@@ -646,10 +667,11 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             List<EtcdSharedWrites.Entry> entries,
             Decision decision,
             EtcdClient.Operation operation) {
-        List<EtcdSharedWrites.Entry> stopped = group.ownsSharedOp ? new ArrayList<>() : List.of();
+        List<EtcdSharedWrites.Entry.Delivery> deliveries =
+                group.ownsSharedOp ? new ArrayList<>() : List.of();
         try {
             List<EtcdSharedWrites.Entry> current =
-                    group.ownsSharedOp ? group.snapshotLive(stopped) : entries;
+                    group.ownsSharedOp ? group.snapshotLive(deliveries) : entries;
             if (current.isEmpty()) {
                 group.finish(List.of(), null, 0, 0, null);
                 return;
@@ -699,7 +721,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         } catch (RuntimeException error) {
             group.failRemaining(error);
         } finally {
-            if (!stopped.isEmpty()) sharedWrites.failEntries(stopped, false);
+            if (!deliveries.isEmpty()) EtcdSharedWrites.deliver(deliveries);
         }
     }
 
@@ -750,10 +772,25 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             Map<ZLinkStoreKey, byte[]> values,
             Map<ZLinkStoreKey, RuntimeException> payloadErrors,
             EtcdClient.Operation operation) {
-        List<EtcdSharedWrites.Entry> stopped = group.ownsSharedOp ? new ArrayList<>() : List.of();
+        evaluateAndApply(
+                group, entries, decision, perEntryKeys, values, payloadErrors, operation, false);
+    }
+
+    private void evaluateAndApply(
+            WriteGroup group,
+            List<EtcdSharedWrites.Entry> entries,
+            Decision decision,
+            Map<EtcdSharedWrites.Entry, Set<ZLinkStoreKey>> perEntryKeys,
+            Map<ZLinkStoreKey, byte[]> values,
+            Map<ZLinkStoreKey, RuntimeException> payloadErrors,
+            EtcdClient.Operation operation,
+            boolean authRetried) {
+        List<EtcdSharedWrites.Entry.Delivery> deliveries =
+                group.ownsSharedOp ? new ArrayList<>() : List.of();
         try {
+            operation.check();
             List<EtcdSharedWrites.Entry> current =
-                    group.ownsSharedOp ? group.snapshotLive(stopped) : new ArrayList<>(entries);
+                    group.ownsSharedOp ? group.snapshotLive(deliveries) : new ArrayList<>(entries);
             Evaluation evaluation;
             while (true) {
                 if (current.isEmpty()) {
@@ -771,7 +808,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     return;
                 }
                 if (!group.ownsSharedOp) break;
-                List<EtcdSharedWrites.Entry> next = group.snapshotLive(stopped);
+                List<EtcdSharedWrites.Entry> next = group.snapshotLive(deliveries);
                 Set<EtcdSharedWrites.Entry> continuing = new HashSet<>(next);
                 if (hasDroppedAccepted(evaluation, continuing)) {
                     current = next;
@@ -785,7 +822,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                         started.add(entry);
                         continuing.add(entry);
                     } catch (RuntimeException failed) {
-                        if (group.detachStopped(entry)) stopped.add(entry);
+                        group.detachStopped(entry, deliveries);
                     }
                 }
                 current = started;
@@ -802,10 +839,38 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                             decision,
                             appliedEval.minimumExpiry(),
                             retryPlan);
-            client.txn(applyTxn, operation)
+            client.txnWithoutAuthRetry(applyTxn, operation)
                     .whenComplete(
                             (responseApplied, error) -> {
                                 if (error != null) {
+                                    Throwable cause = EtcdClient.unwrap(error);
+                                    if (!authRetried
+                                            && client.hasCredentials()
+                                            && cause instanceof EtcdClient.CallFailure failure
+                                            && failure.kind == EtcdClient.ErrorKind.AUTH) {
+                                        try {
+                                            client.authenticate(operation)
+                                                    .whenComplete(
+                                                            (ignored, authError) -> {
+                                                                if (authError != null) {
+                                                                    group.failRemaining(authError);
+                                                                    return;
+                                                                }
+                                                                evaluateAndApply(
+                                                                        group,
+                                                                        appliedEntries,
+                                                                        decision,
+                                                                        perEntryKeys,
+                                                                        values,
+                                                                        payloadErrors,
+                                                                        operation,
+                                                                        true);
+                                                            });
+                                        } catch (RuntimeException authError) {
+                                            group.failRemaining(authError);
+                                        }
+                                        return;
+                                    }
                                     group.failRemaining(error);
                                     return;
                                 }
@@ -831,7 +896,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         } catch (RuntimeException error) {
             group.failRemaining(error);
         } finally {
-            if (!stopped.isEmpty()) sharedWrites.failEntries(stopped, false);
+            if (!deliveries.isEmpty()) EtcdSharedWrites.deliver(deliveries);
         }
     }
 
@@ -1295,7 +1360,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 closed.completeExceptionally(error);
                 throw error;
             } finally {
-                for (var delivery : drainedDeliveries) delivery.deliver();
+                EtcdSharedWrites.deliver(drainedDeliveries);
                 if (interrupted) Thread.currentThread().interrupt();
             }
         } else closed.join();

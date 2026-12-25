@@ -114,7 +114,7 @@ final class EtcdSharedWrites {
         }
     }
 
-    private record NextBatch(List<Entry> batch, List<Entry> stopped, boolean wasClosed) {}
+    private record NextBatch(List<Entry> batch, List<Entry.Delivery> stopped) {}
 
     private final ArrayDeque<Entry> waiting = new ArrayDeque<>();
     private final ScheduledExecutorService scheduler;
@@ -132,7 +132,7 @@ final class EtcdSharedWrites {
         this.releaseOperations = releaseOperations;
     }
 
-    private List<Entry.Delivery> claimAndReleaseStopped(List<Entry> entries, boolean closed) {
+    List<Entry.Delivery> claimAndReleaseStopped(List<Entry> entries, boolean closed) {
         if (entries.isEmpty()) return List.of();
         List<Entry.Delivery> deliveries = new ArrayList<>(entries.size());
         List<EtcdClient.Operation> ops = new ArrayList<>(entries.size());
@@ -147,17 +147,17 @@ final class EtcdSharedWrites {
         return deliveries;
     }
 
+    static void deliver(List<Entry.Delivery> deliveries) {
+        for (var delivery : deliveries) delivery.deliver();
+    }
+
     void failEntries(List<Entry> entries, boolean closed) {
-        for (var delivery : claimAndReleaseStopped(entries, closed)) delivery.deliver();
+        deliver(claimAndReleaseStopped(entries, closed));
     }
 
     void failEntriesAsync(List<Entry> entries, boolean closed) {
         List<Entry.Delivery> deliveries = claimAndReleaseStopped(entries, closed);
-        if (!deliveries.isEmpty())
-            CompletableFuture.runAsync(
-                    () -> {
-                        for (var delivery : deliveries) delivery.deliver();
-                    });
+        if (!deliveries.isEmpty()) CompletableFuture.runAsync(() -> deliver(deliveries));
     }
 
     static boolean hasAdd(ZLinkStoreWriteRequest request) {
@@ -212,8 +212,7 @@ final class EtcdSharedWrites {
 
     private void dispatchLoop(List<Entry> initial) {
         List<Entry> current = initial;
-        List<Entry> stoppedAfter = List.of();
-        boolean stoppedClosed = false;
+        List<Entry.Delivery> stoppedAfter = List.of();
         while (current != null && !current.isEmpty()) {
             AtomicBoolean returning = new AtomicBoolean();
             CompletableFuture<NextBatch> syncNext = new CompletableFuture<>();
@@ -224,9 +223,8 @@ final class EtcdSharedWrites {
                 batch = CompletableFuture.failedFuture(error);
             }
             if (!stoppedAfter.isEmpty()) {
-                failEntries(stoppedAfter, stoppedClosed);
+                deliver(stoppedAfter);
                 stoppedAfter = List.of();
-                stoppedClosed = false;
             }
             batch.whenComplete(
                     (ignored, error) -> {
@@ -235,16 +233,15 @@ final class EtcdSharedWrites {
                             syncNext.complete(next);
                         } else {
                             if (!next.batch().isEmpty()) dispatchLoop(next.batch());
-                            failEntries(next.stopped(), next.wasClosed());
+                            deliver(next.stopped());
                         }
                     });
             if (returning.compareAndSet(false, true)) return;
             NextBatch next = syncNext.join();
             current = next.batch();
             stoppedAfter = next.stopped();
-            stoppedClosed = next.wasClosed();
         }
-        failEntries(stoppedAfter, stoppedClosed);
+        deliver(stoppedAfter);
     }
 
     private NextBatch pollNextBatch() {
@@ -295,7 +292,7 @@ final class EtcdSharedWrites {
                 if (batch.isEmpty()) active = false;
             }
         }
-        return new NextBatch(batch, stopped, wasClosed);
+        return new NextBatch(batch, claimAndReleaseStopped(stopped, wasClosed));
     }
 
     private static boolean conflicts(
