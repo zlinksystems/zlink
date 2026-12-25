@@ -597,10 +597,9 @@ Both operations return their results in the command 20 reply envelope.
 ### Actor Join Request Envelope
 
 `actorJoin`(28) is sent as `[request]`, and its result returns only on the command 20
-reply — this request's `[reply]` leg. `actorJoin`(28)'s request body — correlation, the actor route fence, the `entry` bool field,
-and the target spot route fence — is the complete cross-language contract for this
-operation. Nothing else travels on the wire for it except the application request
-described below. In particular, per-transfer
+reply — this request's `[reply]` leg. `actorJoin`(28)'s request body has correlation, the actor route fence, the `entry` bool field,
+the target spot route fence, and, when there is an application request, `payload_descriptor`. It has no
+other field, and this is the complete cross-language contract for this operation. In particular, per-transfer
 bookkeeping identifiers a runtime uses internally to track an in-flight move (for
 example, a transfer id) are language-internal only and never appear in this body; a
 runtime that needs such an id generates and keeps it locally, not on the wire.
@@ -617,7 +616,8 @@ When the join has an application request, the source carries its bytes as the pa
 fills [`payload_descriptor`](#2-record-framing-and-decode). The packet name is always
 `ZLinkFrameworkActorJoinRequest`, and the content type is that of the codec that encoded the request. The
 target selects the codec by this content type and decodes the request with it. The source doesn't replace
-the content type with a fixed value, because the target would then read the payload with another codec.
+the content type with a fixed value: if it differs from the real codec, the target selects the wrong codec
+or finds none.
 When there is no application request, no payload is carried.
 
 When the join-accepted reply carries an application reply, the target wraps it in the
