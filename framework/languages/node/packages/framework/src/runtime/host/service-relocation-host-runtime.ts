@@ -3111,13 +3111,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     );
   }
 
+  private isNormalizationStopped(
+    target: { readonly ownerId: string; readonly ownerLeaseGeneration: bigint },
+    signal?: AbortSignal
+  ): boolean {
+    return this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target);
+  }
+
   private canRetryNormalization(
     error: unknown,
     target: { readonly ownerId: string; readonly ownerLeaseGeneration: bigint },
     signal?: AbortSignal
   ): boolean {
-    if (this.disposed || signal?.aborted === true) return false;
-    if (!this.isTargetOwnerStillActive(target)) return false;
+    if (this.isNormalizationStopped(target, signal)) return false;
     if (error instanceof MissingRelocationAuthorityError) return false;
     if (!isIndeterminateLocationStoreFailure(error, signal)) return false;
     if (error instanceof ZLinkFrameworkException) {
@@ -3149,7 +3155,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         } catch (error) {
           if (!this.canRetryNormalization(error, target, signal)) throw error;
           await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
-          if (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target)) {
+          if (this.isNormalizationStopped(target, signal)) {
             throw error;
           }
           continue;
@@ -3179,7 +3185,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         } catch (error) {
           if (!this.canRetryNormalization(error, target, signal)) throw error;
           await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
-          if (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target)) {
+          if (this.isNormalizationStopped(target, signal)) {
             throw error;
           }
           continue;
@@ -3191,12 +3197,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if (result.kind !== 'conflict') {
           throw new Error('Relocation target progress CAS failed.');
         }
-        if (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target)) {
+        if (this.isNormalizationStopped(target, signal)) {
           throw new Error('Relocation target progress CAS failed.');
         }
         // Re-read after conflict to observe whether phase already progressed or moved away.
         await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
-        if (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target)) {
+        if (this.isNormalizationStopped(target, signal)) {
           throw new Error('Relocation target progress CAS failed.');
         }
       }
@@ -5053,10 +5059,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         } catch (error) {
           if (!canRetry(error)) throw error;
           await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
-          if (
-            target !== undefined &&
-            (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target))
-          ) {
+          if (target !== undefined && this.isNormalizationStopped(target, signal)) {
             throw error;
           }
         }
