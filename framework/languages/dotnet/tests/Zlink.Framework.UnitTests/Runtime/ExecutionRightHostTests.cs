@@ -1897,9 +1897,10 @@ public sealed class ExecutionRightHostTests
             new(
                 [],
                 [
-                    new ZLinkStorePut(
-                        new ZLinkStoreKey("zlink:v12:store-id"),
-                        ZLinkStoreId.CreateNew().Bytes
+                    new ZLinkStoreMutation.Put(
+                        ZLinkProviderLocationRepository.StoreIdKey,
+                        ZLinkStoreId.Create().ToBytes(),
+                        null
                     ),
                 ]
             )
