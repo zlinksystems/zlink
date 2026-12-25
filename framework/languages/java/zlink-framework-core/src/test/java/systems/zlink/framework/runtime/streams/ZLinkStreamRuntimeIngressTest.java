@@ -2965,12 +2965,20 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(List.of(Duration.ZERO, Duration.ZERO), stream.lingers);
     }
 
-    @Test
-    void forcedStopDuringSessionClosingSetsZeroLingerBeforeDisconnecting() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void forcedStopDuringSessionClosingSetsZeroLingerBeforeDisconnecting(boolean refused)
+            throws Exception {
         var stream = new FakeStream();
         stream.completeClosingControlSend = false;
         var events = new CopyOnWriteArrayList<String>();
-        stream.onSetLingerHook = linger -> events.add("setLinger:" + linger);
+        stream.onSetLingerHook =
+                linger -> {
+                    events.add("setLinger:" + linger);
+                    if (refused && linger.isZero() && !events.contains("sessionClosed")) {
+                        throw new IllegalStateException("linger refused");
+                    }
+                };
         stream.onSessionClosingSendHook = () -> events.add("sendSessionClosing");
         stream.onCloseHook = () -> events.add("close");
         stream.enqueue(PEER_A, frame("initial-a", "{}"));

@@ -2789,10 +2789,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         ZLinkBackendStreamSocket.DEFAULT_LINGER.toNanos()));
     }
 
-    private Duration applyStreamLinger(ZLinkBackendStreamSocket stream) {
-        Duration linger = streamLinger();
+    private void applyStreamLinger(ZLinkBackendStreamSocket stream) {
         try {
-            stream.setLinger(linger);
+            stream.setLinger(streamLinger());
         } catch (RuntimeException failure) {
             ZLinkTelemetryOwner.log(
                     flow.telemetryHost(),
@@ -2801,7 +2800,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     () -> "STREAM socket linger update failed for " + stream.name(),
                     failure);
         }
-        return linger;
+    }
+
+    private void applyStreamLinger() {
+        receiveLoops.values().forEach(reader -> applyStreamLinger(reader.stream));
     }
 
     private CompletionStage<Void> finishSessions(
@@ -2831,28 +2833,26 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 })
                         .thenCompose(ignored -> awaitSessionTurns(registered));
 
-        var zeroLingerApplied = new ConcurrentHashMap<StreamReceiveLoop, AtomicBoolean>();
-        for (var reader : receiveLoops.values()) {
-            zeroLingerApplied.put(
-                    reader, new AtomicBoolean(applyStreamLinger(reader.stream).isZero()));
-        }
+        if (!forcedStop.isDone()) applyStreamLinger();
+        // A forced stop ends the wait for the client before it closes a session.
+        var forced =
+                forcedStop.handle(
+                        (ignored, failure) -> {
+                            applyStreamLinger();
+                            return null;
+                        });
         for (SessionState state : closing) {
             CompletionStage<Void> notification =
                     notifyServer
                             ? sendSessionClosing(state.stream(), state.routingId())
                             : CompletableFuture.completedFuture(null);
             // The socket settles an in-flight closing control if the host deadline wins.
-            CompletableFuture.anyOf(notification.toCompletableFuture(), forcedStop)
+            CompletableFuture.anyOf(notification.toCompletableFuture(), forced)
+                    .handle((ignored, failure) -> forcedStop.isDone())
+                    .thenCompose(
+                            stopped -> stopped ? forced : CompletableFuture.completedFuture(null))
                     .whenComplete(
                             (ignored, failure) -> {
-                                AtomicBoolean applied = zeroLingerApplied.get(state.reader);
-                                if (!applied.get() && streamLinger().isZero()) {
-                                    synchronized (applied) {
-                                        if (!applied.get()) {
-                                            applied.set(applyStreamLinger(state.stream()).isZero());
-                                        }
-                                    }
-                                }
                                 recordSessionClosed(
                                         state,
                                         notifyServer ? "server_shutdown" : "transport_error");
