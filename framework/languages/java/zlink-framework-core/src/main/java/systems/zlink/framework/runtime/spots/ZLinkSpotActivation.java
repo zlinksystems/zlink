@@ -7,6 +7,7 @@ import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
@@ -198,9 +199,8 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                 admission == null ? new CompletableFuture<>() : admission;
         accepted.whenComplete(
                 (ignored, failure) -> {
-                    if (failure != null
-                            && !systems.zlink.framework.execution.ZLinkSerialExecutionQueue
-                                    .RelocatedOwnerException.matches(failure)) received.close();
+                    if (failure != null && !ZLinkRelocatedOwnerFailure.matches(failure))
+                        received.close();
                 });
         long routeBytes =
                 ZLinkReceiveBatchBudget.bytesOf(

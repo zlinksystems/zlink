@@ -85,6 +85,7 @@
         <Compile Include="Runtime/SessionBindingAdmissionAllocationTests.cs"/>
         <Compile Include="Runtime/CreationReplyEncodingTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.CreationTerminals.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.LocalCreateAdmission.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.JoinReply.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>

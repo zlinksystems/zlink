@@ -701,6 +701,29 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsDoNotPublishWithoutSharedP
     EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
 }
 
+// A ClientServer reply that waits for room counts as memory only, may pass the limit, and lets a
+// waiting receiver go on when it leaves.
+TEST (ZLinkFrameworkApplicationJobQueue, WaitingReplyCountsAsMemoryAndNotAsAJob)
+{
+    queue_t queue (memory_one_configuration ());
+    queue.charge_waiting_reply (100);
+    queue.charge_waiting_reply (0);
+    EXPECT_EQ (2 * base_job_bytes + 200, queue.memory_bytes_in_use ());
+    EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
+    EXPECT_FALSE (queue.try_reserve_supply (kind_t::pausable));
+
+    int granted = 0;
+    auto registration = queue.register_supply ([&] (auto batch) { granted += batch ? 1 : 0; },
+                                               queue_t::origin_t::remote, kind_t::pausable);
+    EXPECT_FALSE (registration.immediate);
+    queue.release_waiting_reply (100);
+    EXPECT_EQ (0, granted) << "the other reply still fills the memory";
+    queue.release_waiting_reply (0);
+    EXPECT_EQ (1, granted);
+    EXPECT_EQ (0u, queue.memory_bytes_in_use ());
+    EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
+}
+
 TEST (ZLinkFrameworkApplicationJobQueue, LocalJobCountsEveryPartBeforePeersPause)
 {
     auto queue = std::make_shared<queue_t> (limit_one_configuration ());
