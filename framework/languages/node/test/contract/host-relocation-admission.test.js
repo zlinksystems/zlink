@@ -1438,6 +1438,59 @@ test('repeated step 3 target unavailability waits one poll interval between atte
   );
 });
 
+test('last object closing during post-rollback poll wait completes at deadline with Relocated', async () => {
+  const harness = createPreflightLoopHost({
+    initialWork: true,
+    initialTargetReady: true,
+    pollingIntervalMs: 500
+  });
+  const release = harness.admission.claimMembershipOperation('Accepted Create');
+
+  let now = 1_000;
+  let armedForPollWait = false;
+  let observedPollWait = false;
+  const originalNow = performance.now;
+  const originalSetTimeout = globalThis.setTimeout;
+  performance.now = () => now;
+  harness.hooks.onRollback = async () => {
+    armedForPollWait = true;
+  };
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (armedForPollWait && delay === 200) {
+      armedForPollWait = false;
+      observedPollWait = true;
+      harness.setCommittedWork(false);
+      now = 1_200;
+      queueMicrotask(() => callback(...args));
+      return 0;
+    }
+    return originalSetTimeout(callback, delay, ...args);
+  };
+  try {
+    const relocating = harness.host.runRelocation(
+      ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      1n,
+      200,
+      new AbortController().signal
+    );
+
+    await until(() => !harness.admission.isMembershipAdmissionOpen, 'Expected step 2 close');
+    harness.setTargetReady(false);
+    release();
+
+    const result = await relocating;
+    assert.equal(observedPollWait, true);
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
+    assert.equal(harness.rollbackCalls, 1);
+    assert.equal(harness.prepareCalls, 2);
+    assert.equal(harness.relocateCalls, 1);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    performance.now = originalNow;
+  }
+});
+
 test('target disappearing after step 2 drain past deadline reopens admission and returns TargetUnavailable', async () => {
   const harness = createPreflightLoopHost({
     initialWork: true,

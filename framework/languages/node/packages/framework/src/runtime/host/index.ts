@@ -1328,6 +1328,9 @@ export class ZLinkFrameworkRuntimeHost
             );
           }
           admission?.openMembershipAdmission();
+          if (!this.hasLocalStatefulRelocationWork()) {
+            continue;
+          }
           if (performance.now() >= deadlineAtMs) {
             return this.resetBlockedRelocation(
               blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
@@ -1349,7 +1352,7 @@ export class ZLinkFrameworkRuntimeHost
               )
             );
           }
-          if (performance.now() >= deadlineAtMs) {
+          if (performance.now() >= deadlineAtMs && this.hasLocalStatefulRelocationWork()) {
             return this.resetBlockedRelocation(
               blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
             );
