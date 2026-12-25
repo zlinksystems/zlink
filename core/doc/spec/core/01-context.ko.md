@@ -58,6 +58,8 @@ Context의 수명은 **만들기 → 사용 → 종료 신호 → 자원 해제*
 - **자원 해제** — `zlink_ctx_term`이 Context를 파괴한다. 이 호출은 Context 안에서 만든 모든
   socket이 닫힐 때까지 blocking될 수 있다. poller에 등록된 socket은 close한 뒤에도 poller에서 remove하거나
   poller를 destroy할 때까지 lifetime pin이 남으므로([Polling §5](05-polling.ko.md#5-source-수명과-직렬화)) term이 그 socket을 기다린다.
+  연결을 닫지 않는 peer가 있으면 term은 [linger](socket/README.ko.md#zlink_close) 안에서 1초까지 더 걸릴 수 있다.
+  Linger가 `-1`이면 1초까지다. 여러 연결의 기다림은 함께 흐르며 더해지지 않는다.
   각 Context는 정확히 한 번만 term한다.
 
 여러 thread가 socket을 사용하는 중이라면 term 전에 shutdown을 먼저 호출해 deadlock을 피한다.

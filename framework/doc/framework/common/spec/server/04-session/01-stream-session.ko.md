@@ -187,6 +187,22 @@ Physical stream 종료를 시작하면 Framework는 새 packet admission을 막�
 [Core socket `zlink_close`](../../../../../../../core/doc/spec/core/socket/README.ko.md#zlink_close)가 소유한다.
 Framework는 Core의 close 결과를 관찰한 뒤 Session callback과 managed resource를 정리한다.
 
+<a id="close-linger"></a>
+**닫기 전에 보낸 message.** 서버가 연결을 닫을 때는 Core가 그 전에 수락한 message를 client가 받을 시간을 준다.
+[`session-closing`](../../stream-connector/32-stream-connector.ko.md)도 이런 message이며, client는 이것을 받아야 종료 사유를 안다.
+Framework는 STREAM socket의 linger를 다음 값으로 두어 이 기다림을 Core에 맡긴다. 따로 기다리거나 다시 보내지 않는다.
+
+| 닫는 경우 | STREAM socket의 linger |
+|---|---|
+| 실행 중에 session 하나의 연결을 닫음 | 1초 |
+| `Shutdown`이 listener를 닫음 | 남은 [deadline](../00-foundation/02-glossary.ko.md#drain-deadline)과 1초 중 짧은 쪽 |
+| Deadline이 지났거나 강제로 종료함 | 0 |
+
+- 이 시간은 전달을 보장하지 않는다. Client가 그 안에 받지 않으면 남은 message는 버려질 수 있고, client는 `TransportError`를
+  볼 수 있다.
+- 값을 1초로 제한하는 까닭은 읽지 않는 client가 연결 하나나 host의 종료를 오래 붙잡지 못하게 하기 위해서다.
+- 모든 언어가 같은 값을 쓰며, 설정으로 바꿀 수 없다.
+
 ## 5. Reply 상관관계
 
 Session이 만드는 `Response`와 `Error`는 원본 request의 request sequence를 그대로 반환한다.
@@ -352,6 +368,8 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
 - Connector가 인증하고 packet을 보내면 session node에서 인증과 packet dispatch가 완료된다.
 - Stream을 종료하면 pending request가 실패하고, 새 session에서 인증·bind한 뒤 messaging이
   재개된다.
+- `Shutdown`이 연결을 닫을 때 1초 안에 받는 client는 종료 사유로 `ServerDrain`을 받는다. TCP, TLS, WS, WSS에서 같다.
+- 읽지도 닫지도 않는 client가 100개 연결되어 있어도 `Shutdown`은 deadline 안에 끝난다.
 
 **등록**
 

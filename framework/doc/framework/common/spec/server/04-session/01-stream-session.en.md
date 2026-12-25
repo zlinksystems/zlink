@@ -212,6 +212,25 @@ pulls. [Core socket `zlink_close`](../../../../../../../core/doc/spec/core/socke
 owns completion of accepted native read/write operations and resource cleanup. The framework
 observes Core's close result before cleaning up Session callbacks and managed resources.
 
+<a id="close-linger"></a>
+**Messages sent before the close.** When the server closes a connection, it gives the client time to
+receive the messages that Core accepted before the close.
+[`session-closing`](../../stream-connector/32-stream-connector.en.md) is one of them, and the client
+needs it to know the close reason. The framework leaves this wait to Core by setting the linger of the
+STREAM socket to the following value. It doesn't wait or resend on its own.
+
+| Close | Linger of the STREAM socket |
+|---|---|
+| The connection of one session closes while the host runs | 1 second |
+| `Shutdown` closes the listener | The shorter of the remaining [deadline](../00-foundation/02-glossary.en.md#drain-deadline) and 1 second |
+| The deadline has passed, or the stop is forced | 0 |
+
+- This time doesn't guarantee delivery. If the client doesn't receive within it, the remaining
+  messages can be discarded and the client can see `TransportError`.
+- The limit is 1 second so that a client that doesn't read can't hold one connection, or the stop of
+  the host, for long.
+- Every language uses the same values, and they can't be configured.
+
 ## 5. Reply Correlation
 
 The `Response` and `Error` a session builds return the original request's
@@ -408,6 +427,9 @@ and the inter-node wire records. Each item leads to one contract test.
   packet dispatch complete on the session node.
 - Terminating the stream fails a pending request, and messaging resumes
   after authenticating and binding on a new session.
+- When `Shutdown` closes a connection, a client that receives within 1 second gets the close reason
+  `ServerDrain`. This holds for TCP, TLS, WS, and WSS.
+- `Shutdown` ends within the deadline even when 100 connected clients neither read nor close.
 
 **Registration**
 
