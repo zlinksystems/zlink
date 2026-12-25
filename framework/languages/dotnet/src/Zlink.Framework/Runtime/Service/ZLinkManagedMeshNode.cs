@@ -5812,7 +5812,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 await entering.ConfigureAwait(false);
                 return true;
             },
-            static () => { },
+            Reject: null,
             ReadyInstanceRoute: readyInstanceRoute
         );
 
@@ -9396,8 +9396,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             if (!scheduled)
             {
-                payloadOwner.Dispose();
                 turn?.Dispose();
+                payloadOwner.Dispose();
             }
         }
     }

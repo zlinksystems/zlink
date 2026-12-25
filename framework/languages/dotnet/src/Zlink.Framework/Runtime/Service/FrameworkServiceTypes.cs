@@ -525,9 +525,12 @@ internal readonly record struct SpotRelocationIngress(
     ulong OwnerLeaseGeneration
 );
 
+/// <param name="Reject">
+/// Refuses the record in its own way. Null when it fails as a record without this admission does.
+/// </param>
 internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
-    Action Reject,
+    Action? Reject,
     ZLinkRequestAdmission? Admission = null,
     Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null
 ) : MeshRecordPayload;

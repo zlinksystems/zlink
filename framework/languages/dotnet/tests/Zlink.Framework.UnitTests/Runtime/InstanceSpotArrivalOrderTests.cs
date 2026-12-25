@@ -91,9 +91,7 @@ public sealed class InstanceSpotArrivalOrderTests
             owner.State.OnInstanceHandler = async _ =>
             {
                 owner.State.OnInstanceHandler = null;
-                await UntilAsync(() =>
-                    reading.Task.IsCompleted || spot!.HasPendingCreationIntent
-                );
+                await UntilAsync(() => reading.Task.IsCompleted || spot!.HasPendingCreationIntent);
             };
             owner.Store.HoldAfterPut = true;
             owner.Store.HoldNextPutFor = SpotId;

@@ -5157,6 +5157,9 @@ public sealed partial class StatefulServiceRuntimeTests
         await WaitUntilAsync(() => recorder.Count == 1);
         Assert.Equal(operation, recorder.LastOperation);
         Assert.Equal(new byte[] { 1, 2, 3 }, recorder.LastPayload.Single().ToArray());
+        // The place that the message took on arrival, not one that it takes when it runs.
+        Assert.NotNull(recorder.LastPlace);
+        Assert.Same(recorder.EnteredPlace, recorder.LastPlace);
     }
 
     [Fact]
@@ -6354,6 +6357,10 @@ public sealed partial class StatefulServiceRuntimeTests
         internal Pb.MetadataFrame? LastMetadata { get; private set; }
         internal IReadOnlyList<ReadOnlyMemory<byte>> LastPayload { get; private set; } =
             Array.Empty<ReadOnlyMemory<byte>>();
+        internal IInstanceSpotTurn? EnteredPlace { get; private set; }
+        internal IInstanceSpotTurn? LastPlace { get; private set; }
+
+        public IInstanceSpotTurn? Enter(string spotId) => EnteredPlace = new Place();
 
         public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
@@ -6367,6 +6374,7 @@ public sealed partial class StatefulServiceRuntimeTests
             LastOperation = operation;
             LastMetadata = metadata;
             LastPayload = payload;
+            LastPlace = turn;
             Interlocked.Increment(ref _count);
             return ValueTask.FromResult<InstanceSpotActivationTerminal?>(
                 new InstanceSpotActivationTerminal(
@@ -6376,6 +6384,11 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             );
         }
+    }
+
+    private sealed class Place : IInstanceSpotTurn
+    {
+        public void Dispose() { }
     }
 
     private sealed class RefusingInstanceSpotActivationTarget : IInstanceSpotActivationTarget

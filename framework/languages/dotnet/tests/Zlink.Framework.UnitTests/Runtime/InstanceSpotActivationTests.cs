@@ -227,7 +227,9 @@ public sealed class InstanceSpotActivationTests
         // Reserve reads this counter last.
         host.Store.OnRead = key =>
         {
-            if (passed || !key.Value.Contains("authority-owner-counter\0", StringComparison.Ordinal))
+            if (
+                passed || !key.Value.Contains("authority-owner-counter\0", StringComparison.Ordinal)
+            )
                 return;
             passed = true;
             host.Time.Advance(Short);
