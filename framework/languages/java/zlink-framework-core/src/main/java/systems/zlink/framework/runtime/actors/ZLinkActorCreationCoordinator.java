@@ -908,10 +908,7 @@ public final class ZLinkActorCreationCoordinator
                             }
                             if (settled.outcome()
                                     == ZLinkTargetReservation.SettleOutcome.LEASE_ENDED) {
-                                return actors.discardReservedActor(
-                                                actor.actorId(), reservation.objectGeneration())
-                                        .handle((ignored, cleanupFailure) -> (Void) null)
-                                        .thenCompose(ignored -> outcomeUnconfirmed(creation));
+                                return outcomeUnconfirmed(creation);
                             }
                             return actors.discardReservedActor(
                                             actor.actorId(), reservation.objectGeneration())

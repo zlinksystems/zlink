@@ -1284,10 +1284,7 @@ final class ZLinkUserSpotOperationHandler
                                 }
                                 if (settled.outcome()
                                         == ZLinkTargetReservation.SettleOutcome.LEASE_ENDED) {
-                                    return lifecycle
-                                            .discardReserved(prepared)
-                                            .handle((ignored, cleanupFailure) -> (Void) null)
-                                            .thenCompose(ignored -> outcomeUnconfirmed(creation));
+                                    return outcomeUnconfirmed(creation);
                                 }
                                 return lifecycle
                                         .discardReserved(prepared)
