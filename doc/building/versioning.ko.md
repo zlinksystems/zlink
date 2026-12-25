@@ -12,6 +12,7 @@
 | Core (`core/`) | `MAJOR.MINOR` | `VERSION` (`LIBZLINK_VERSION`) | `MAJOR.MINOR.0` |
 | 각 Binding | `CORE_MAJOR.CORE_MINOR.N` | `bindings/<language>/VERSION` (`ZLINK_BINDING_VERSION`) | 그대로 |
 | 각 Framework | `MAJOR.MINOR.HOTFIX` | `framework/languages/<language>/VERSION` (`ZLINK_FRAMEWORK_VERSION`) | 그대로 |
+| Location 서버 | `MAJOR.MINOR.HOTFIX` | `framework/location-server/VERSION` (`ZLINK_LOCATION_SERVER_VERSION`) | 그대로 |
 
 - **Core는 두 자리다.** 세 번째 자리를 쓰지 않는다. Core의 어떤 수정이든(버그 수정 포함) `MINOR`를
   올린다. npm·NuGet·Maven은 세 자리 semver를 요구하므로 게시할 때는 `.0`을 붙인다.
@@ -42,7 +43,8 @@
 | --- | --- | --- | --- |
 | 1 | `core/vX.Y.0` | `build.yml` (태그 ref로 dispatch) | `VERSION` 갱신, `core/CHANGELOG.md` 절 |
 | 2 | `<language>/vX.Y.N` | `bindings-release.yml`, .NET은 `release-dotnet.yml` | 선택 언어 VERSION과 태그가 같고 checkout의 Core 소스가 Core 태그와 정확히 같아야 한다 |
-| 3 | `framework-<language>/vA.B.C` | `framework-release.yml`, .NET은 `release-dotnet.yml` | 선택 언어 VERSION과 태그가 같고 해당 binding 패키지가 레지스트리에 실제로 있어야 한다 |
+| 3 | 없음 | `location-server-release.yml` (dispatch) | 샘플과 템플릿의 image 버전이 `framework/location-server/VERSION`과 같아야 한다. 서버가 바뀌었을 때만 낸다 |
+| 4 | `framework-<language>/vA.B.C` | `framework-release.yml`, .NET은 `release-dotnet.yml` | 선택 언어 VERSION과 태그가 같고 해당 binding 패키지가 레지스트리에 실제로 있어야 한다 |
 
 GitHub는 태그가 네 개 이상인 한 push에 워크플로우 이벤트를 만들지 않을 수 있다(2026-09-09
 binding 0.17.6에서 확인). 태그는 언어별로 push하거나 workflow를 선택 언어로 dispatch한다. 절차 전체는

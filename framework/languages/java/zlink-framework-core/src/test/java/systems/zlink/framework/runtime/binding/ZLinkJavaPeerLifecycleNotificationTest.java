@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 final class ZLinkJavaPeerLifecycleNotificationTest {
@@ -51,14 +52,7 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
             try {
                 bObserved.get(3, TimeUnit.SECONDS);
                 aObserved.get(3, TimeUnit.SECONDS);
-                source.observePeerAdmissionExpectation(
-                                a,
-                                "inproc://retiring-a",
-                                8,
-                                "security",
-                                ZLinkMeshNodeObjectRole.NONE)
-                        .toCompletableFuture()
-                        .join();
+                expectPeer(source, a).toCompletableFuture().join();
                 source.forgetPeerAdmissionExpectation(a).toCompletableFuture().join();
                 var failure = assertThrows(CompletionException.class, pendingA::join);
                 assertEquals(
@@ -69,6 +63,90 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
                 source.close();
                 pendingA.handle((value, failure) -> null).join();
                 pendingB.handle((value, failure) -> null).join();
+            }
+        }
+    }
+
+    @Test
+    void requestWaitingAtARemovalEndsEvenWhenThePeerReturns() throws Exception {
+        try (var context = Zlink.createContext();
+                var source = new ZLinkJavaRawMeshNode(context, "returning")) {
+            start(source);
+            var target = RoutingId.from("returning-peer");
+            // Nothing listens here, so the request keeps waiting for the connection.
+            var endpoint = "tcp://127.0.0.1:1";
+            var intent = source.connectPeer(endpoint, target);
+            var observed = new CompletableFuture<Void>();
+            var waiting = request(source, target, observed);
+            var held = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            try {
+                observed.get(3, TimeUnit.SECONDS);
+                // The peer returns before its retirement turn runs on the transport lane.
+                assertTrue(
+                        source.port
+                                .stateLane()
+                                .tryPost(
+                                        () -> {
+                                            held.complete(null);
+                                            return release;
+                                        }));
+                held.get(3, TimeUnit.SECONDS);
+                source.removePeerConnection(intent);
+                source.connectPeer(endpoint, target);
+                release.complete(null);
+                var failure =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () -> waiting.get(3, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            } finally {
+                release.complete(null);
+                source.close();
+                waiting.handle((value, failure) -> null).join();
+            }
+        }
+    }
+
+    @Test
+    void removalKeepsTheConnectionMadeAfterIt() throws Exception {
+        try (var context = Zlink.createContext();
+                var source = new ZLinkJavaRawMeshNode(context, "reconnecting")) {
+            start(source);
+            var target = RoutingId.from("reconnected-peer");
+            var endpoint = "tcp://127.0.0.1:1";
+            var intent = source.connectPeer(endpoint, target);
+            var transport = source.port.stateLane();
+            var held = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            try {
+                assertTrue(
+                        transport.tryPost(
+                                () -> {
+                                    held.complete(null);
+                                    return release;
+                                }));
+                held.get(3, TimeUnit.SECONDS);
+                // The node reads Core's rows after the new connection, then handles the removal.
+                transport.runNowOrQueue(
+                        () -> {
+                            source.observeTransportState(
+                                    ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED);
+                            return null;
+                        });
+                source.removePeerConnection(intent);
+                var rows = transport.runNowOrQueue(source::connectionAttemptsForTest);
+                source.connectPeer(endpoint, target);
+                release.complete(null);
+                assertEquals(
+                        List.of(endpoint),
+                        rows.toCompletableFuture().get(3, TimeUnit.SECONDS).stream()
+                                .map(row -> row.endpoint())
+                                .toList());
+            } finally {
+                release.complete(null);
             }
         }
     }
@@ -117,6 +195,11 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
                 if (late != null) late.close();
             }
         }
+    }
+
+    private static CompletionStage<Void> expectPeer(ZLinkJavaRawMeshNode source, RoutingId peer) {
+        return source.observePeerAdmissionExpectation(
+                peer, "inproc://" + peer, 8, "security", ZLinkMeshNodeObjectRole.NONE);
     }
 
     private static CompletableFuture<List<byte[]>> request(

@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Zlink.Framework.Runtime.Channels;
@@ -464,7 +465,8 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         // Decoding a raw Message from the view copies it, so this turn owns the copy
         // until the reply is written; from parts it is the received part itself.
         using var ownedRequest = payloadView is not null ? message as Message : null;
-        ZLinkRouteHandlerReply reply;
+        ZLinkRouteHandlerReply reply = default;
+        Exception? failure = null;
         try
         {
             reply = await _routeInvoker
@@ -482,20 +484,29 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         }
         catch (Exception ex)
         {
-            await ReplyErrorAsync(received, header, ex, cancellationToken).ConfigureAwait(false);
-            scope.DispatchFailure(_dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
+            failure = ex;
+        }
+
+        // A reply that cannot be encoded is a handler failure.
+        failure ??= EncodeAndSubmit(
+            received,
+            ZLinkChannelReplyWriter.CreateReplyHeader(
+                ZLinkMessageKind.Response,
+                header.ChannelName,
+                header,
+                descriptor.ReplyHeader
+            ),
+            reply.Message,
+            reply.MessageType
+        );
+        if (failure is not null)
+        {
+            await ReplyErrorAsync(received, header, failure, cancellationToken)
+                .ConfigureAwait(false);
+            scope.DispatchFailure(_dispatchErrors, ZLinkDispatchErrorAction.ReplyError, failure);
             return;
         }
 
-        await ReplyResponseAsync(
-                received,
-                header,
-                reply.Message,
-                reply.MessageType,
-                cancellationToken,
-                descriptor.ReplyHeader
-            )
-            .ConfigureAwait(false);
         scope.Trace(_dispatchErrors, ZLinkMessageFlowOutcome.Replied);
     }
 
@@ -600,27 +611,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         }
     }
 
-    private ValueTask ReplyResponseAsync(
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader requestHeader,
-        object? reply,
-        Type? replyType,
-        CancellationToken cancellationToken,
-        ZLinkEnvelopeHeader? prepared = null
-    ) =>
-        SubmitEnvelopeAsync(
-            received,
-            ZLinkChannelReplyWriter.CreateReplyHeader(
-                ZLinkMessageKind.Response,
-                requestHeader.ChannelName,
-                requestHeader,
-                prepared
-            ),
-            reply,
-            replyType,
-            cancellationToken
-        );
-
     private ValueTask ReplyErrorAsync(
         ZLinkBackendRouteReceived received,
         ZLinkEnvelopeHeader requestHeader,
@@ -658,24 +648,54 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         Type? bodyType
     )
     {
+        if (EncodeAndSubmit(received, header, body, bodyType) is { } failure)
+            ExceptionDispatchInfo.Throw(failure);
+    }
+
+    // Returns the failure to encode; a failure to submit is thrown.
+    private Exception? EncodeAndSubmit(
+        ZLinkBackendRouteReceived received,
+        ZLinkEnvelopeHeader header,
+        object? body,
+        Type? bodyType
+    )
+    {
         if (!received.CanReply)
-            return;
+            return null;
         if (received.NativeApplicationReply is { } nativeReply)
         {
-            var result = ZLinkEnvelopeCodec.WriteMultipart(
-                header,
-                body,
-                bodyType,
-                _codecs,
-                nativeReply,
-                static (target, encodedHeader, payload) =>
-                    target.SubmitEncodedPayload(encodedHeader, payload)
-            );
-            ZLinkSpotReplySubmitter.EnsureSubmitted(result);
-            return;
+            Message record;
+            try
+            {
+                record = ZLinkEnvelopeCodec.WriteMultipart(
+                    header,
+                    body,
+                    bodyType,
+                    _codecs,
+                    nativeReply,
+                    static (target, encodedHeader, payload) => target.Encode(encodedHeader, payload)
+                );
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+            using (record)
+                ZLinkSpotReplySubmitter.EnsureSubmitted(nativeReply.Submit(record));
+            return null;
         }
-        var replyParts = ZLinkEnvelopeCodec.EncodeParts(header, body, bodyType, _codecs);
+
+        IReadOnlyList<Message> replyParts;
+        try
+        {
+            replyParts = ZLinkEnvelopeCodec.EncodeParts(header, body, bodyType, _codecs);
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
         ZLinkSpotReplySubmitter.SubmitAndDispose(received, replyParts);
+        return null;
     }
 
     private void HandleProtocolError(
