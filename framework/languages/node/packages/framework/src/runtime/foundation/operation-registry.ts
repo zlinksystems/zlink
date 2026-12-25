@@ -1,6 +1,7 @@
 import type { Type } from '../../contracts/Common/CoreTypes';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createAbortError, NORMAL_COMPLETION } from '../abort';
+import { ZLinkSentRequests } from './sent-requests';
 import type { ZLinkOutboundCall } from '../diagnostics/encode-failure';
 export interface OperationClock {
   now(): number;
@@ -57,6 +58,8 @@ export interface OperationHandle<T> extends NodeRequestProgress, ZLinkOutboundCa
   replyFailure(reason: unknown): boolean;
   setSignal(signal: AbortSignal | undefined): void;
   mapCaller(onValue: (value: unknown) => unknown, onFailure: (error: unknown) => unknown): boolean;
+  /** Counts this request as sent until its result. A request that already ended is not counted. */
+  markSent(): void;
 }
 
 export interface PendingOperation<T> extends OperationHandle<T> {
@@ -93,6 +96,7 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   observer?: OperationObserver<T, Context>;
   failureDispatcher?: (reason: unknown) => void;
   private stop?: AbortController;
+  sent = false;
   private callerValue?: (value: unknown) => unknown;
   private callerFailure?: (error: unknown) => unknown;
   constructor(
@@ -179,6 +183,11 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   isPending(): boolean {
     return this.registry.isPending(this.id);
   }
+  markSent(): void {
+    if (!this.isPending()) return;
+    this.sent = true;
+    this.registry.sentRequests.begin();
+  }
   setFailureDispatcher(dispatcher: (reason: unknown) => void): void {
     if (!this.registry.setFailureDispatcher(this.id, dispatcher) && this.promise !== undefined)
       void this.promise.then(undefined, dispatcher);
@@ -242,6 +251,7 @@ const systemClock: OperationClock = {
 
 /** Owns request completion so reply, timeout, cancellation, and shutdown race safely. */
 export class OperationRegistry<T, Context = unknown> {
+  readonly sentRequests = new ZLinkSentRequests();
   private readonly entries = new Map<bigint, Entry<T, Context>>();
   private nextId = 1n;
   private nextRotationMs: number;
@@ -463,6 +473,7 @@ export class OperationRegistry<T, Context = unknown> {
       this.removeDeadline(entry);
     }
     entry.endAdmission();
+    if (entry.sent) this.sentRequests.end();
     if (this.entries.size === 0) this.onPendingChanged?.();
     return entry;
   }

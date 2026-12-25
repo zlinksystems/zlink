@@ -282,11 +282,14 @@ export class ZLinkChannelOutboundOperations {
         }
         const counter = this.pendingCounter(channelName);
         counter.count += 1;
+        const { sentRequests } = this.requests.registry;
+        sentRequests.begin();
         let callerSettled = false;
         const finishPending = (): boolean => {
           if (callerSettled) return false;
           callerSettled = true;
           counter.count -= 1;
+          sentRequests.end();
           return true;
         };
         const decodedReply = submission.reply.then(
