@@ -199,7 +199,7 @@ for (const scenario of fixture.authorityFollowCases) {
             ownerId: 'owner',
             ownerLeaseGeneration: 5n,
             allocation: { state: 'reserved', objectKind: 'instance_spot', stableType: 'Room' },
-            pendingCreation: { requestContentReference: 'same-attempt' },
+            pendingCreation: { reservationId: 'same-attempt' },
             storeNow: new Date()
           };
         }
@@ -326,7 +326,7 @@ test('Instance Spot send waits through Creating beyond its activation deadline',
           ownerId: 'owner',
           ownerLeaseGeneration: 5n,
           allocation: { state: 'reserved', objectKind: 'instance_spot', stableType: 'Room' },
-          pendingCreation: { requestContentReference: 'same-attempt' },
+          pendingCreation: { reservationId: 'same-attempt' },
           storeNow: new Date()
         };
       }
@@ -443,7 +443,7 @@ test('Instance Spot request waits on the target Object Server initialization gat
     ownerId: 'owner-a',
     ownerLeaseGeneration: 5n,
     allocation: { state: 'reserved', objectKind: 'instance_spot', stableType: 'Room' },
-    pendingCreation: { requestContentReference: 'same-attempt' },
+    pendingCreation: { reservationId: 'same-attempt' },
     storeNow: new Date()
   };
   const ready = {
