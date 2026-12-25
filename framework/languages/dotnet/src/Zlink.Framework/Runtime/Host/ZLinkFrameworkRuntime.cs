@@ -787,6 +787,48 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return ValueTask.FromResult(fence);
     }
 
+    internal ValueTask<ZLinkRelocationAdmissionFence?> TryCommitRelocationAdmissionFenceAsync(
+        ZLinkActorAdmissionSnapshot actorBaseline,
+        ZLinkActorHandoffDrainSnapshot handoffBaseline,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ZLinkRelocationAdmissionFence? fence = null;
+        var committed = _drainAdmission.TryCommitRelocationAdmission(actorSnapshot =>
+        {
+            return AwaitStateLane(
+                _stateLane.RunAsync(() =>
+                {
+                    var currentHandoff = AwaitStateLane(
+                        _actorHandoffAdmissions.SnapshotDrainAsync()
+                    );
+                    if (
+                        actorSnapshot.ActiveCount != 0
+                        || actorSnapshot != actorBaseline
+                        || currentHandoff != handoffBaseline
+                        || !currentHandoff.IsSafe
+                    )
+                        return false;
+
+                    if (!_drainAdmission.TrySealRelocationFence())
+                        return false;
+                    var generation = checked(++_nextRelocationFenceGeneration);
+                    _relocationFenceGeneration = generation;
+                    fence = new ZLinkRelocationAdmissionFence(generation);
+                    return true;
+                })
+            );
+        });
+        if (!committed)
+            return ValueTask.FromResult<ZLinkRelocationAdmissionFence?>(null);
+
+        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"relocation_admission_fence_committed active_actor_admissions={actorBaseline.ActiveCount}"
+        );
+        return ValueTask.FromResult(fence);
+    }
+
     internal async Task WaitForShutdownActorHandoffsAsync(CancellationToken cancellationToken)
     {
         await _drainAdmission

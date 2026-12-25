@@ -343,34 +343,42 @@ internal sealed partial class ZLinkFrameworkRuntime
         var selection = new ZLinkRelocationTargetSelection(mode, targetApplicationVersion);
         _relocationTargetSelection = selection;
         var preflightStage = "initial";
+        var admissionOpened = false;
+        var fenceCommitted = false;
+        ZLinkFrameworkRelocationReason? lastBlocker = null;
         try
         {
+            // Close admission for new creates, Joins, and LeaveActor before waiting
+            // for already-accepted work and snapshotting the inventory (spec §7).
+            preflightStage = "close_relocation_admission";
+            if (!_drainAdmission.TryBeginRelocationAdmission(out var existingOwner))
+                return existingOwner == ZLinkDrainOwner.Shutdown
+                    ? ZLinkFrameworkRelocationReason.ShutdownRequested
+                    : ZLinkFrameworkRelocationReason.OperationInProgress;
+            admissionOpened = true;
+
+            preflightStage = "relocation_target_preflight";
+            if (
+                (
+                    Services.GetService<ZLinkSpotRetireTargetRuntime>() is { } spotTarget
+                    && await spotTarget
+                        .HasFinishingSpotTargetAsync(cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                || await _standaloneActorRelocationRuntime
+                    .HasFinishingActorTargetAsync(cancellationToken)
+                    .ConfigureAwait(false)
+            )
+                return ZLinkFrameworkRelocationReason.OperationInProgress;
+
             while (true)
             {
                 var workChanged = RelocationWorkChanged;
-                //  Spec 28: relocation seals new admission while an already
-                //  accepted application turn may finish at its Spot boundary.
-                //  Waiting for the host-wide operation count here would make an
-                //  accepted turn wait for the relocation marker that can only be
-                //  published after this preflight returns.
-                preflightStage = "relocation_target_preflight";
-                if (
-                    (
-                        Services.GetService<ZLinkSpotRetireTargetRuntime>() is { } spotTarget
-                        && await spotTarget
-                            .HasFinishingSpotTargetAsync(cancellationToken)
-                            .ConfigureAwait(false)
-                    )
-                    || await _standaloneActorRelocationRuntime
-                        .HasFinishingActorTargetAsync(cancellationToken)
-                        .ConfigureAwait(false)
-                )
-                    return ZLinkFrameworkRelocationReason.OperationInProgress;
+                cancellationToken.ThrowIfCancellationRequested();
 
                 preflightStage = "initial_actor_handoff_wait";
                 await WaitForAcceptedActorHandoffsAsync(cancellationToken).ConfigureAwait(false);
 
-                var operationBaseline = SnapshotOperationAdmissions();
                 var actorBaseline = DrainAdmission.SnapshotActorAdmissions();
                 var handoffBaseline = await _actorHandoffAdmissions
                     .SnapshotDrainAsync()
@@ -410,16 +418,21 @@ internal sealed partial class ZLinkFrameworkRuntime
 
                 if (targetBlocker is null)
                 {
+                    lastBlocker = null;
                     preflightStage = "relocation_fence";
-                    var fence = await TryBeginRelocationAdmissionFenceAsync(
-                            operationBaseline,
+                    var fence = await TryCommitRelocationAdmissionFenceAsync(
                             actorBaseline,
                             handoffBaseline,
                             cancellationToken
                         )
                         .ConfigureAwait(false);
                     if (fence is not null)
+                    {
+                        fenceCommitted = true;
                         return null;
+                    }
+                    if (_drainAdmission.DrainOwner == ZLinkDrainOwner.Shutdown)
+                        return ZLinkFrameworkRelocationReason.ShutdownRequested;
                     continue;
                 }
                 ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -427,24 +440,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 );
                 if (targetBlocker != ZLinkFrameworkRelocationReason.TargetUnavailable)
                     return targetBlocker;
+                lastBlocker = targetBlocker;
                 preflightStage = "target_wait";
                 if (workChanged.IsCompleted)
                     continue;
-                if (!HasExactAutomaticRouteMeshPeerReadiness())
-                {
-                    if (
-                        await WaitForTargetAvailabilityAsync(
-                                Registration.Locations.Options.PollingInterval,
-                                cancellationToken,
-                                workChanged
-                            )
-                            .ConfigureAwait(false) is
-                        { } unavailable
-                    )
-                        return unavailable;
-                    continue;
-                }
-
                 if (
                     await WaitForTargetAvailabilityAsync(
                             Registration.Locations.Options.PollingInterval,
@@ -452,9 +451,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                             workChanged
                         )
                         .ConfigureAwait(false) is
-                    { } unavailableAfterReadiness
+                    { } unavailable
                 )
-                    return unavailableAfterReadiness;
+                    return unavailable;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -462,7 +461,14 @@ internal sealed partial class ZLinkFrameworkRuntime
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"relocation_preflight_cancelled mode={mode} target_version={targetApplicationVersion} stage={preflightStage}"
             );
+            if (lastBlocker == ZLinkFrameworkRelocationReason.TargetUnavailable)
+                return ZLinkFrameworkRelocationReason.TargetUnavailable;
             throw;
+        }
+        finally
+        {
+            if (admissionOpened && !fenceCommitted)
+                _drainAdmission.TryReopenRelocationAdmission();
         }
     }
 

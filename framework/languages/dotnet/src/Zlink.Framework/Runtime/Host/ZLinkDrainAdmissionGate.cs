@@ -162,6 +162,15 @@ internal sealed class ZLinkDrainAdmissionGate
 
     public void Seal() => RunState(() => Interlocked.Or(ref _admissionState, SealedBit));
 
+    internal bool TrySealRelocationFence() =>
+        RunState(() =>
+        {
+            if (_draining == 0 || Owner != ZLinkDrainOwner.Relocation)
+                return false;
+            Interlocked.Or(ref _admissionState, SealedBit);
+            return true;
+        });
+
     public void Reset()
     {
         RunState(() =>
@@ -176,6 +185,50 @@ internal sealed class ZLinkDrainAdmissionGate
             _rollbackLease = null;
         });
     }
+
+    internal bool TryBeginRelocationAdmission(out ZLinkDrainOwner existingOwner)
+    {
+        var result = RunState(() =>
+        {
+            if (_draining != 0)
+                return (Started: false, ExistingOwner: Owner);
+            _draining = 1;
+            Owner = ZLinkDrainOwner.Relocation;
+            return (Started: true, ExistingOwner: ZLinkDrainOwner.None);
+        });
+        existingOwner = result.ExistingOwner;
+        return result.Started;
+    }
+
+    internal bool TryCommitRelocationAdmission(Func<ZLinkActorAdmissionSnapshot, bool> commit)
+    {
+        ArgumentNullException.ThrowIfNull(commit);
+        var prepared = RunState(() =>
+        {
+            if (_draining == 0 || Owner != ZLinkDrainOwner.Relocation)
+                return (Ready: false, Snapshot: default(ZLinkActorAdmissionSnapshot));
+            return (
+                Ready: true,
+                Snapshot: new ZLinkActorAdmissionSnapshot(
+                    _actorAdmissionEpoch,
+                    _acceptedActorAdmissions
+                )
+            );
+        });
+        return prepared.Ready && commit(prepared.Snapshot);
+    }
+
+    internal bool TryReopenRelocationAdmission() =>
+        RunState(() =>
+        {
+            if (Owner != ZLinkDrainOwner.Relocation)
+                return false;
+            if (_acceptedActorAdmissions == 0)
+                _actorAdmissionsDrained = null;
+            Interlocked.Exchange(ref _admissionState, 0);
+            _draining = 0;
+            return true;
+        });
 
     internal bool TryBeginRelocationFence(Func<ZLinkActorAdmissionSnapshot, bool> commit)
     {

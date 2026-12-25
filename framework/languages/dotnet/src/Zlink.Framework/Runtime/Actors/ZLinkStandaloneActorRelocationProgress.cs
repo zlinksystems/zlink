@@ -244,12 +244,15 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             ZLinkStandaloneActorRelocationProgress current;
             try
             {
-                current = await ReadCurrentAsync(identity, targetOwner, cancellationToken)
+                var read = await ReadCurrentOrNormalizedAsync(
+                        identity,
+                        targetOwner,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-            }
-            catch (AlreadyNormalizedException already)
-            {
-                return already.Snapshot;
+                if (read.Normalized is { } normalized)
+                    return normalized;
+                current = read.Progress!;
             }
             catch (Exception error)
                 when (retryTransient
@@ -517,11 +520,6 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         }
     }
 
-    private sealed class AlreadyNormalizedException(ZLinkAuthoritySnapshot snapshot) : Exception
-    {
-        internal ZLinkAuthoritySnapshot Snapshot { get; } = snapshot;
-    }
-
     private async ValueTask ReleaseUnreferencedRootAsync(string? reference)
     {
         if (reference is null)
@@ -546,6 +544,34 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         ZLinkRelocationEnvelope identity,
         ZLinkLocationOwnerToken targetOwner,
         CancellationToken cancellationToken
+    ) =>
+        (
+            await ReadCurrentCoreAsync(
+                    identity,
+                    targetOwner,
+                    allowNormalized: false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        ).Progress!;
+
+    private ValueTask<(
+        ZLinkStandaloneActorRelocationProgress? Progress,
+        ZLinkAuthoritySnapshot? Normalized
+    )> ReadCurrentOrNormalizedAsync(
+        ZLinkRelocationEnvelope identity,
+        ZLinkLocationOwnerToken targetOwner,
+        CancellationToken cancellationToken
+    ) => ReadCurrentCoreAsync(identity, targetOwner, allowNormalized: true, cancellationToken);
+
+    private async ValueTask<(
+        ZLinkStandaloneActorRelocationProgress? Progress,
+        ZLinkAuthoritySnapshot? Normalized
+    )> ReadCurrentCoreAsync(
+        ZLinkRelocationEnvelope identity,
+        ZLinkLocationOwnerToken targetOwner,
+        bool allowNormalized,
+        CancellationToken cancellationToken
     )
     {
         var participant = identity.Participants.Single();
@@ -561,14 +587,15 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 "Standalone Actor relocation authority changed during replay."
             );
         if (
-            found.Snapshot.Relocation is null
+            allowNormalized
+            && found.Snapshot.Relocation is null
             && found.Snapshot.ObjectGeneration == participant.ObjectGeneration
             && found.Snapshot.AuthorityOwnerGeneration >= participant.AuthorityOwnerGeneration
             && !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(found.Snapshot, out _)
             && !ZLinkRelocationAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out _)
             && ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out _)
         )
-            throw new AlreadyNormalizedException(found.Snapshot);
+            return (null, found.Snapshot);
         if (
             ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
                 found.Snapshot,
@@ -588,14 +615,17 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     "Standalone Actor direct-transfer authority changed its relocation identity."
                 );
             ValidateCanonicalFence(found.Snapshot, directCanonical);
-            return new ZLinkStandaloneActorRelocationProgress(
-                found.Snapshot,
-                CanonicalPhase(identity, directCanonical),
-                identity
-            )
-            {
-                Canonical = directCanonical,
-            };
+            return (
+                new ZLinkStandaloneActorRelocationProgress(
+                    found.Snapshot,
+                    CanonicalPhase(identity, directCanonical),
+                    identity
+                )
+                {
+                    Canonical = directCanonical,
+                },
+                null
+            );
         }
         if (
             !ZLinkRelocationAuthorityPayloadCodec.TryDecode(
@@ -659,10 +689,13 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             throw new ZLinkRelocationDataLostException(
                 "Standalone Actor legacy relocation phase is invalid."
             );
-        return new ZLinkStandaloneActorRelocationProgress(found.Snapshot, phase, root)
-        {
-            Canonical = canonical,
-        };
+        return (
+            new ZLinkStandaloneActorRelocationProgress(found.Snapshot, phase, root)
+            {
+                Canonical = canonical,
+            },
+            null
+        );
     }
 
     private void ValidateCanonicalFence(

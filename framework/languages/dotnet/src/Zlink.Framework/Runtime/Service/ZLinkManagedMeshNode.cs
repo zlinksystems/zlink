@@ -40,7 +40,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     >? ProbeAcknowledgedCallback { get; set; }
 
     internal void SignalProbeConfirmation() => SignalReceiveOwner();
-
     internal ZLinkMeshCompletionTable Completions { get; } = new();
     private Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>? _boundSessionSendHandler;
     private const int ReceiveBatchSize = 64;
@@ -5706,47 +5705,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         )
         {
             if (
-                readyRoute is not null
-                && !request
-                && spot?.InstanceSpotFollowRoute is { } lookup
-                && hasLocalAuthority
-            )
-            {
-                var instanceRecord = new ZLinkServiceWireCodec.StatefulRecord(
-                    WireCommand.SpotSend,
-                    0,
-                    routedOperationId,
-                    sourceSpotId,
-                    targetSpotId,
-                    targetSpotGeneration,
-                    default,
-                    _routingId,
-                    localAuthority.TargetNodeGeneration,
-                    localAuthority.AuthorityOwnerGeneration,
-                    localAuthority.OwnerLeaseGeneration,
-                    0,
-                    metadata is not null,
-                    _lifecycleGeneration,
-                    readyRoute
-                );
-                if (
-                    lookup(instanceRecord) is { } followRoute
-                    && TryForwardInstanceSpot(
-                        _routingId,
-                        _lifecycleGeneration,
-                        sourceSpotId,
-                        targetSpotId,
-                        0,
-                        metadata,
-                        ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
-                            parts.Select(static p => (ReadOnlyMemory<byte>)p.ToArray()).ToArray()
-                        ),
-                        followRoute
-                    )
-                )
-                    return SubmitResult.Ok;
-            }
-            if (
                 !request
                 || operation is null
                 || !hasLocalAuthority
@@ -6356,24 +6314,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     );
                 return SubmitRoutedApplicationSend(peer!, EncodeMultipartRecord(head, parts));
             }
-            var actorPresent =
-                _actors.TryGetValue(
+            if (
+                !_actors.TryGetValue(
                     ZLinkActorId.FromBoundary(actorRef.ActorId, nameof(actorRef)),
                     out var actor
                 )
-                && actor!.Ref.NodeRid == actorRef.NodeRid
-                && !actor!.Draining;
+                || actor.Ref.NodeRid != actorRef.NodeRid
+                || actor.Draining
+            )
+                return SubmitResult.NotFound;
             var hasLocalAuthority = _observedActorAuthorities.TryGetValue(
                 new ObservedActorAuthorityKey(actorRef.NodeRid, actorRef.ActorId),
                 out var localAuthority
             );
-            if (
-                !actorPresent
-                || (hasLocalAuthority && !MatchesActorAuthority(actor!, localAuthority))
-            )
+            if (hasLocalAuthority && !MatchesActorAuthority(actor, localAuthority))
             {
-                if (!hasLocalAuthority)
-                    return SubmitResult.NotFound;
                 LocalActorReplyRoute? replyRoute =
                     request && operation is not null
                         ? new LocalActorReplyRoute(this, operation, physicalCompletion)
@@ -6409,10 +6364,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (!hasLocalAuthority)
                 localAuthority = new ObservedAuthority(
                     _lifecycleGeneration,
-                    actor!.AuthorityOwnerGeneration,
+                    actor.AuthorityOwnerGeneration,
                     checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
                 );
-            acceptedSequence = actor!.NextSequence();
+            acceptedSequence = actor.NextSequence();
             Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
             if (request && operation is not null)
                 reply = new LocalActorReplyRoute(this, operation, physicalCompletion).Reply;
@@ -11381,9 +11336,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 (expired ??= []).Add(peer);
             else
             {
-                if (
-                    peer.Admitted && liveness.TryGetProbe(now, pendingConfirmation, out var probeId)
-                )
+                if (peer.Admitted && liveness.TryGetProbe(now, pendingConfirmation, out var probeId))
                     (activities ??= []).Add(
                         (null, peer.PhysicalRoutingId, peer.RouteGeneration, probeId)
                     );
