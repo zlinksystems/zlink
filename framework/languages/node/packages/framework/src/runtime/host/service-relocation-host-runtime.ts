@@ -3491,7 +3491,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 actorJoinProfile.sourcePreservedNotified = true;
                 if (failure !== undefined) {
                   this.diagnostic(
-                    'debug',
+                    'info',
                     '[zlink.runtime.relocation.source_join_preserved_after_failure]',
                     {
                       detail: { actorId: actorJoinProfile.state.actorId },
