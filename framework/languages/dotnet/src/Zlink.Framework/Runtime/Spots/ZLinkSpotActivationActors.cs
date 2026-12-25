@@ -23,7 +23,7 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         EnsureContextOperationAllowed();
-        // Decision ① (answers.md #2): LeaveActorFromContextAsync checks spot term like any new work.
+        // LeaveActorFromContextAsync checks spot execution right like any new work.
         if (ExecutionStatus != ZLinkObjectExecutionStatus.Allowed)
             throw _runtime.LocationLifecycle?.RuntimeOwnerAdmissionClosed()
                 ?? new ZLinkFrameworkException(
