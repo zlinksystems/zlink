@@ -232,7 +232,8 @@ void from_json (const nlohmann::json &json, spot_actor_admission_route_request_t
     value.source_spot_id = json.at (packet_field::sourceSpotId).get<std::string> ();
     value.target_spot_id = json.at (packet_field::targetSpotId).get<std::string> ();
     value.payload = decode_base64_field (json, packet_field::payload);
-    value.target_spot_generation = json.value (packet_field::targetSpotGeneration, std::uint64_t{0});
+    value.target_spot_generation =
+      json.value (packet_field::targetSpotGeneration, std::uint64_t{0});
     value.target_spot_authority_owner_generation =
       json.value (packet_field::targetSpotAuthorityOwnerGeneration, std::uint64_t{0});
 }

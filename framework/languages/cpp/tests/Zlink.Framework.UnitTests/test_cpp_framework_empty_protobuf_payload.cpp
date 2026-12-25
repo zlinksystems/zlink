@@ -779,9 +779,8 @@ TEST (EmptyProtobufAdmissionCodec, RelocationRecoveryPreservesEmptyReplyAndLegac
     ASSERT_NE (state, nullptr);
     // mesh.set_routing_id() is copied into snapshot.routing_id only on host start.
     state->lane
-      .run ([&] {
-          state->snapshot.routing_id = zlink::routing_id_t::from (std::string (second_rid));
-      })
+      .run (
+        [&] { state->snapshot.routing_id = zlink::routing_id_t::from (std::string (second_rid)); })
       .get ();
     const auto entry_id = state->spot_ids_by_name.at ("entry");
     const auto source_rid = zlink::routing_id_t::from (std::string (first_rid)).to_bytes ();
