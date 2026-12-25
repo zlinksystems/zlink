@@ -23,8 +23,7 @@ Node.js, C++)의 장르 템플릿마다 `./run-e2e.sh --local --build-only`와 D
 - 수동 실행: `source`(public|local), `framework_version`(local일 때 필수), `languages`,
   `templates`(쉼표 목록, 비우면 전체)를 받는다. local은 체크아웃한 커밋의 Framework package를
   release workflow와 같은 명령으로 `framework_version`에 맞춰 만든다(커밋하지 않음).
-- C++ job은 수동 실행에서만 `vars.ZLINK_CPP_LINUX_RUNNER`의 runner를 쓴다. pull request는 항상
-  GitHub 호스팅 runner에서 돈다.
+- C++ job은 항상 GitHub 호스팅 `ubuntu-24.04` runner에서 돈다.
 
 로컬에서 사본 하나를 연결하는 예:
 

@@ -22,6 +22,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <random>
 #include <stop_token>
@@ -196,17 +197,14 @@ class location_runtime_t
         task_completion_source_t<void> drained;
     };
 
+    // Runs its Store cleanup on every owner lease renewal until the cleanup reports an end.
+    using discarded_cleanup_t = std::function<task_t<bool> (location_owner_token_t)>;
     struct discarded_authority_t : repository_operation_t,
                                    std::enable_shared_from_this<discarded_authority_t>
     {
-        discarded_authority_t (location_repository_t &store,
-                               authority_key_t key,
-                               authority_snapshot_t fence,
-                               task_t<void> settled);
+        discarded_authority_t (discarded_cleanup_t cleanup, task_t<void> settled);
 
-        location_repository_t &store;
-        authority_key_t key;
-        authority_snapshot_t fence;
+        discarded_cleanup_t cleanup;
         task_t<void> settled;
         std::optional<task_t<bool>> pending;
 
@@ -249,6 +247,61 @@ class location_runtime_t
             drained.complete (result_t<void>::success ());
         }
     };
+
+    // The discarded reservations of each object, by authority key.
+    struct discarded_reservations_t
+    {
+        // Returns true when the object had none, so its cleanup has to be submitted.
+        bool add (discarded_reservation_t reservation);
+        // Returns true when no reservation of the object is left.
+        static task_t<bool> cleanup (std::shared_ptr<discarded_reservations_t> watched,
+                                     location_repository_t &store,
+                                     std::string key,
+                                     location_owner_token_t owner);
+
+        std::mutex mutex;
+        std::map<std::string, std::vector<discarded_reservation_t>> by_authority;
+    };
+
+    auto discarded_cleanup_submission () const
+    {
+        require_stop ();
+        // The cleanup continuation may outlive this Runtime. Its existing owner
+        // stop and lane serialize registration before the repository drain.
+        return [lane = _lane, operations = _repository_operations, lease = _owner_lease,
+                now = _lease_now, owner = std::atomic_load (&_heartbeat_state)] (
+                 discarded_cleanup_t cleanup, task_t<void> settled) {
+            return lane->run_task (
+              [lane, operations, lease, now, owner, cleanup = std::move (cleanup),
+               settled = std::make_shared<task_t<void>> (std::move (settled))] () mutable {
+                  if (owner->stop.load (std::memory_order_acquire))
+                      return;
+                  auto operation = std::make_shared<discarded_authority_t> (std::move (cleanup),
+                                                                            std::move (*settled));
+                  register_repository_operation (operations, operation);
+                  // Registration is submitted; Store cleanup still waits for local
+                  // discard and accepted membership additions to settle.
+                  operation->submitted.complete (result_t<void>::success ());
+                  detail::observe_task_terminal (
+                    operation->settled, [lane, lease, now, owner, operation] (const auto &) {
+                        auto progress = [lease, now, owner, operation] {
+                            if (owner->stop.load (std::memory_order_acquire))
+                                return;
+                            const auto current =
+                              std::atomic_load_explicit (lease.get (), std::memory_order_acquire);
+                            // During an outage, heartbeat_accept owns Store recovery
+                            // confirmation and progresses the registered cleanup.
+                            if (!current->outage && owner_lease_usable (*current, (*now) ()))
+                                operation->progress (*current->token);
+                        };
+                        if (lane->is_on_lane ())
+                            progress ();
+                        else
+                            lane->try_post (std::move (progress));
+                    });
+              });
+        };
+    }
 
   public:
     struct observation_status_t
@@ -316,42 +369,32 @@ class location_runtime_t
 
     auto discarded_authority_cleanup () const
     {
-        require_stop ();
-        // The cleanup continuation may outlive this Runtime. Its existing owner
-        // stop and lane serialize registration before the repository drain.
-        return [lane = _lane, operations = _repository_operations, lease = _owner_lease,
-                now = _lease_now, owner = std::atomic_load (&_heartbeat_state), store = _store] (
+        return [submit = discarded_cleanup_submission (), store = _store] (
                  authority_key_t key, authority_snapshot_t fence, task_t<void> settled) {
-            return lane->run_task (
-              [lane, operations, lease, now, owner, store, key = std::move (key),
-               fence = std::move (fence),
-               settled = std::make_shared<task_t<void>> (std::move (settled))] () mutable {
-                  if (owner->stop.load (std::memory_order_acquire))
-                      return;
-                  auto operation = std::make_shared<discarded_authority_t> (
-                    *store, std::move (key), std::move (fence), std::move (*settled));
-                  register_repository_operation (operations, operation);
-                  // Registration is submitted; Store cleanup still waits for local
-                  // discard and accepted membership additions to settle.
-                  operation->submitted.complete (result_t<void>::success ());
-                  detail::observe_task_terminal (
-                    operation->settled, [lane, lease, now, owner, operation] (const auto &) {
-                        auto progress = [lease, now, owner, operation] {
-                            if (owner->stop.load (std::memory_order_acquire))
-                                return;
-                            const auto current =
-                              std::atomic_load_explicit (lease.get (), std::memory_order_acquire);
-                            // During an outage, heartbeat_accept owns Store recovery
-                            // confirmation and progresses the registered cleanup.
-                            if (!current->outage && owner_lease_usable (*current, (*now) ()))
-                                operation->progress (*current->token);
-                        };
-                        if (lane->is_on_lane ())
-                            progress ();
-                        else
-                            lane->try_post (std::move (progress));
-                    });
-              });
+            return submit (
+              [store, key = std::move (key),
+               fence = std::move (fence)] (location_owner_token_t owner) {
+                  return store->cleanup_discarded (key, fence, std::move (owner));
+              },
+              std::move (settled));
+        };
+    }
+
+    // One cleanup watches every discarded reservation of one object.
+    auto discarded_reservation_cleanup () const
+    {
+        return [submit = discarded_cleanup_submission (), store = _store,
+                watched = std::make_shared<discarded_reservations_t> ()] (
+                 discarded_reservation_t reservation) {
+            const auto key = reservation.authority_key.value;
+            if (!watched->add (std::move (reservation)))
+                return task_t<void> (result_t<void>::success ());
+            return submit (
+              [store, watched, key] (location_owner_token_t owner) {
+                  return discarded_reservations_t::cleanup (watched, *store, key,
+                                                            std::move (owner));
+              },
+              task_t<void> (result_t<void>::success ()));
         };
     }
 

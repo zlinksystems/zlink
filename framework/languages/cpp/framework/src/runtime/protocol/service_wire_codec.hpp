@@ -68,8 +68,6 @@ struct service_wire_header_t
 const std::string &framework_multipart_packet_name_text ();
 const std::string &framework_multipart_content_type_text ();
 
-bool same_application_body (const application_payload_t &left, const application_payload_t &right);
-
 // Shared inverse of application_payload_t::from_parts; used by dispatch and diagnostics.
 application_payload_t::multipart_t decode_application_parts (const application_payload_t &payload);
 zlink::message_t decode_application_header (const application_payload_t &payload);
@@ -816,14 +814,14 @@ struct instance_spot_service_record_t
     std::string content_type;
 };
 
-struct instance_activation_recovery_t
+struct instance_activation_message_t
 {
     instance_spot_activation_header_t activation;
     std::optional<std::map<std::string, std::string>> metadata;
     application_payload_t application_payload;
 
-    friend bool operator== (const instance_activation_recovery_t &,
-                            const instance_activation_recovery_t &) = default;
+    friend bool operator== (const instance_activation_message_t &,
+                            const instance_activation_message_t &) = default;
 };
 
 struct user_spot_close_fence_t
@@ -971,10 +969,6 @@ frozen_record_t summarize_frozen_application_record (frozen_application_record_t
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record);
 std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record);
-std::vector<std::uint8_t>
-encode_instance_activation_recovery (const instance_activation_recovery_t &record);
-instance_activation_recovery_t
-decode_instance_activation_recovery (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record);
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload);
 zlink::message_t

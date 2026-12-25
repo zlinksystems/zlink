@@ -78,6 +78,14 @@ final class ZLinkSpotRetireControl {
             return CompletableFuture.completedFuture(null);
         }
 
+        /**
+         * Discards an unpublished target stage and returns its restore permit if publication failed
+         * after the target commit. Already-published stages are left untouched.
+         */
+        default CompletionStage<Void> releaseUnpublishedTarget(Fence fence) {
+            return CompletableFuture.completedFuture(null);
+        }
+
         /** Applies an admitted target-only profile before authority prepare. */
         default CompletionStage<TargetProfile> applyTargetProfile(
                 TargetProfile profile, Supplier<CompletionStage<Void>> awaitShellPublication) {

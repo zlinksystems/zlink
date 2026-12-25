@@ -339,6 +339,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public void beginDrain() {
         draining = true;
+        localCreations.beginShutdown();
+    }
+
+    public void sealAdmissionsForShutdown() {
+        localCreations.beginShutdown();
     }
 
     boolean relocationRecoveryStopped() {
@@ -353,7 +358,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public void cancelRelocation() {
         localCreations.cancelRelocation();
-        relocating = false;
+        if (!localCreations.isShuttingDown()) {
+            relocating = false;
+        }
     }
 
     /** What the relocation check of one local Actor depends on. */
@@ -401,6 +408,26 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         })
                                 .sorted(Comparator.comparing(state -> state.actor().actorId()))
                                 .toList());
+    }
+
+    /**
+     * True while a local creation, Join, move or unconfirmed Actor activation runs. Destroy
+     * teardown and {@code Closing} CAS are excluded so closing the last object does not wait for a
+     * relocation target (Host relocation §5.1, §7).
+     */
+    public boolean hasInFlightPlacement() {
+        if (localCreations.snapshot().active() > 0) {
+            return true;
+        }
+        var closing = dispatches.destroyClosingState();
+        return inStateLane(
+                () ->
+                        actorRegistry.entries().stream()
+                                .filter(
+                                        entry ->
+                                                !closing.accepted()
+                                                        .contains(entry.context().actorId()))
+                                .anyMatch(entry -> !entry.settled()));
     }
 
     /**
@@ -562,13 +589,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         port.admit(admission);
     }
 
-    public void admitCanonicalActorJoin(ZLinkActorJoinRelocationPort.CanonicalAdmission admission) {
+    public void admitCanonicalActorJoin(
+            ZLinkActorJoinRelocationPort.CanonicalAdmission admission,
+            systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission.Permit admissionPermit) {
         ZLinkActorJoinRelocationPort port = actorJoinRelocationPort;
         if (port == null) {
             throw new ZLinkConfigurationException(
                     "canonical Actor Join relocation is not installed");
         }
-        port.admitCanonical(admission);
+        port.admitCanonical(admission, admissionPermit);
     }
 
     CompletionStage<Boolean> isActorRelocationDisabled(String actorId) {
@@ -1721,6 +1750,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             }
                             if (prepared.published) {
                                 actorRegistry.remove(prepared.actorId, prepared.actor);
+                                locations.abandonActor(prepared.actorId);
                             }
                             prepared.terminal = true;
                             return prepared.published;
@@ -4647,11 +4677,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     void requireDeferredJoinRegistration(DefaultActorContext context) {
-        if (draining || relocating) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                    "Actor join admission is sealed while the runtime is draining");
-        }
+        localCreations.requireOpen("Actor join");
         ZLinkActor actor = context.actor();
         if (actor == null || actorRegistry.context(actor) != context) {
             throw new ZLinkFrameworkException(
@@ -4990,7 +5016,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             return closeStage.get();
         }
         try {
-            draining = true;
+            beginDrain();
             ZLinkHandlerStages.completeAll(
                             List.of(
                                     () -> ZLinkHandlerStages.fromRunnable(handoff::close),

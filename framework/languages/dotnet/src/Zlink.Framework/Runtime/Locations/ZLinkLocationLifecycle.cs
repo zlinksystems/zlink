@@ -44,19 +44,6 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                 ),
                 _ => ValueTask.CompletedTask,
             };
-        runtime.ApplyRecoveredAuthorityAsync = (execution, snapshot) =>
-            execution switch
-            {
-                ZLinkActorRuntimeState actor => ActorOwnership.UpdateTrackedSnapshotAsync(
-                    actor.RuntimeActorId,
-                    snapshot
-                ),
-                ZLinkSpotActivation spot => SpotLocations.RecordAuthorityWriteAsync(
-                    spot.RuntimeSpotId,
-                    snapshot
-                ),
-                _ => ValueTask.CompletedTask,
-            };
     }
 
     internal ZLinkActorOwnershipCoordinator ActorOwnership { get; }
@@ -122,9 +109,24 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         return result;
     }
 
-    internal ZLinkLocationOwnerToken OwnerToken => _runtime.AdmissionOwnerToken;
+    // Decision ②: callers publishing descriptors or binding owner state need a live lease,
+    // which exists before descriptor publication opens decision ①.
+    internal ZLinkLocationOwnerToken OwnerToken =>
+        _runtime.TryGetLiveOwnerToken(out var token)
+            ? token
+            : throw _runtime.OwnerAdmissionClosed();
 
     internal bool IsOwnerAdmissionOpen => _runtime.IsOwnerAdmissionOpen;
+
+    internal bool HasOwnerLease => _runtime.HasOwnerLease;
+
+    internal bool IsStoreReachable => _runtime.IsStoreReachable;
+
+    internal ZLinkObjectExecutionStatus CheckExecutionTerm(long term) =>
+        _runtime.CheckExecutionTerm(term);
+
+    internal ZLinkFrameworkException RuntimeOwnerAdmissionClosed() =>
+        _runtime.OwnerAdmissionClosed();
 
     internal void EnsureOwnerAdmissionOpen() => _runtime.EnsureOwnerAdmissionOpen();
 
@@ -138,22 +140,21 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
     /// <summary>
     /// Location runtime §10: a relocation target keeps its staging and
     /// resubmits its authority CAS only while this owner lease is still valid.
+    /// Decision ②: checked against execution right lease state, not the local clock.
     /// </summary>
     internal bool IsOwnerLeaseValid(ZLinkLocationOwnerToken owner) =>
-        IsOwnerAdmissionOpen && _runtime.AdmissionOwnerToken == owner;
+        _runtime.IsOwnerLeaseValid(owner);
 
     internal ValueTask<TimeSpan?> GetOwnerAdmissionDeadlineAsync(
         ZLinkLocationOwnerToken owner,
         TimeProvider clock
-    ) => _runtime.GetOwnerAdmissionDeadlineAsync(owner, clock);
+    ) => ValueTask.FromResult(_runtime.GetOwnerLeaseEndedElapsed(owner, clock));
 
     /// <summary>
-    /// Whether this owner lease is over. A lease whose admission deadline passed can still be
-    /// renewed and is not.
+    /// Whether this owner lease is over.
     /// </summary>
-    internal async ValueTask<bool> HasOwnerLeaseEndedAsync(ZLinkLocationOwnerToken owner) =>
-        await GetOwnerAdmissionDeadlineAsync(owner, TimeProvider.System).ConfigureAwait(false)
-            is null;
+    internal ValueTask<bool> HasOwnerLeaseEndedAsync(ZLinkLocationOwnerToken owner) =>
+        ValueTask.FromResult(!_runtime.IsOwnerLeaseValid(owner));
 
     internal ValueTask<ZLinkLocationWriteResult> WriteMeshNodeDescriptorAsync(
         ZLinkMeshNodeDescriptor descriptor,

@@ -146,7 +146,7 @@ TEST (ProviderLocationRepositoryTest, ActorCreateReservationLookupReportsClosedA
     }
     EXPECT_EQ (
       repository->read_authority (actor_authority_key (request.actor_id)).result ().error_kind (),
-      framework_error_kind_t::unavailable);
+      framework_error_kind_t::shutting_down);
 }
 
 TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolatedInScan)

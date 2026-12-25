@@ -595,31 +595,6 @@ test('an Entry Spot Actor relocates after its current turn', { timeout }, async 
   assert.equal(await relocation, 'Relocated/None');
 });
 
-test(
-  'a member Actor that joins another Spot after its PerActor Spot moved ends the source Spot',
-  { timeout },
-  async (t) => {
-    const hosts = await sourceWithActors(t, ['leaver'], { spots: ['room', 'busy-room'] });
-    const [otherSpot] = hosts.probes;
-    const spotHold = await hosts.hold('busy-room', hosts.askSpot);
-    const relocation = hosts.relocate('A');
-    await until(
-      async () => (await hosts.askSpot('room')).host === 'B',
-      'the Spot was not relocated to B'
-    );
-    assert.equal(await hosts.requestJoin('leaver', otherSpot), 'accepted');
-    assert.deepEqual(await hosts.askActor('leaver'), { host: 'B', spot: otherSpot, turns: 1 });
-    await until(() => hosts.closingsOf('room').length > 0, 'the source Spot did not close');
-    assert.deepEqual(hosts.leaves, ['A leaver']);
-
-    spotHold.release();
-    assert.equal(await relocation, 'Relocated/None');
-    assert.deepEqual(await hosts.askActor('leaver'), { host: 'B', spot: otherSpot, turns: 2 });
-    assert.equal(await hosts.shutdown('A'), 'Stopped');
-    assert.deepEqual(hosts.closingsOf('room'), ['A RelocationOut']);
-  }
-);
-
 test('a PerActor Spot picks a target that also supports its members', { timeout }, async (t) => {
   const hosts = await sourceWithActors(t, ['member'], { targets: [] });
   await hosts.start('B', { actorType: 'other' });

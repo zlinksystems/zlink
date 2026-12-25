@@ -1,1 +1,1 @@
-{"id":"matchmaker","redisEndpoint":"127.0.0.1:6379","keyPrefix":"my-game:local:","meshEndpoint":"tcp://127.0.0.1:0","streamEndpoint":null}
+{"id":"matchmaker","locationEndpoint":"http://127.0.0.1:2379","locationNamespace":"zlink","meshEndpoint":"tcp://127.0.0.1:0","streamEndpoint":null}

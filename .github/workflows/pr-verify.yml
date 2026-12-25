@@ -147,6 +147,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_pr_verify_select.py
 
+      - name: Linux runner selection script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_select_linux_runner.py
+
       # Every package build starts with this check, so a version that moves alone breaks them all on main.
       - name: Core, binding, framework and template versions
         if: ${{ !cancelled() }}
@@ -174,7 +178,12 @@ jobs:
     name: Framework source format
     needs: changes
     if: needs.changes.outputs.framework_format == 'true'
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-format.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: pr-verify-format
 

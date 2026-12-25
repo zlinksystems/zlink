@@ -28,6 +28,7 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettl
 import systems.zlink.framework.runtime.internal.relocation.ZLinkSourcePreservedException;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -53,18 +54,37 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkActorJoinCanonicalAdapter.class.getName());
 
+    private static final class AdmissionEntry<T> {
+        final T admission;
+        final Object token;
+
+        AdmissionEntry(T admission) {
+            this(admission, new Object());
+        }
+
+        AdmissionEntry(T admission, Object token) {
+            this.admission = admission;
+            this.token = token;
+        }
+    }
+
     private final ZLinkActorRuntime actors;
     private final ZLinkSpotRuntime spots;
     private final ConcurrentMap<RoutingId, Lane> lanes = new ConcurrentHashMap<>();
-    private final ConcurrentMap<UUID, Admission> admissions = new ConcurrentHashMap<>();
-    private final ConcurrentMap<UUID, CanonicalAdmission> canonicalAdmissions =
+    private final ConcurrentMap<UUID, AdmissionEntry<Admission>> admissions =
+            new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID, AdmissionEntry<CanonicalAdmission>> canonicalAdmissions =
             new ConcurrentHashMap<>();
     private final ConcurrentMap<String, SourceAttempt> sources = new ConcurrentHashMap<>();
     private final ZLinkActorJoinPrewarmRegistry prewarm =
             new ZLinkActorJoinPrewarmRegistry(
-                    relocationId -> {
-                        canonicalAdmissions.remove(relocationId);
-                        admissions.remove(relocationId);
+                    attempt -> {
+                        canonicalAdmissions.computeIfPresent(
+                                attempt.relocationId(),
+                                (id, entry) -> entry.token == attempt.owner() ? null : entry);
+                        admissions.computeIfPresent(
+                                attempt.relocationId(),
+                                (id, entry) -> entry.token == attempt.owner() ? null : entry);
                     });
 
     ZLinkActorJoinCanonicalAdapter(ZLinkActorRuntime actors, ZLinkSpotRuntime spots) {
@@ -74,6 +94,18 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     int sourceAttemptCountForTest() {
         return sources.size();
+    }
+
+    int canonicalAdmissionCountForTest() {
+        return canonicalAdmissions.size();
+    }
+
+    int admissionCountForTest() {
+        return admissions.size();
+    }
+
+    boolean isPrewarmEmpty() {
+        return prewarm.isEmpty();
     }
 
     void register(
@@ -410,7 +442,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     @Override
     public void admit(Admission admission) {
         Objects.requireNonNull(admission, "admission");
-        Admission previous = admissions.putIfAbsent(admission.relocationId(), admission);
+        var entry = new AdmissionEntry<>(admission);
+        AdmissionEntry<Admission> previousEntry =
+                admissions.putIfAbsent(admission.relocationId(), entry);
+        Admission previous = previousEntry == null ? null : previousEntry.admission;
         if (previous != null
                 && (!previous.operationId().equals(admission.operationId())
                         || !previous.actorId().equals(admission.actorId())
@@ -424,50 +459,81 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             //  attempted the same object is evicted first — newest
             //  attempt wins (spec 15 §4.2 "같은 object의 relocation
             //  temporary queue는 하나만 존재한다").
+            ZLinkActorJoinPrewarmRegistry.Attempt registered;
             try {
                 actors.resolveActorFactoryType(admission.actorType());
-                prewarm.register(
-                        admission.relocationId(),
-                        admission.actorId(),
-                        admission.objectGeneration(),
-                        () -> requireTargetExecution(admission.targetSpot()),
-                        evicted -> {});
+                registered =
+                        prewarm.register(
+                                admission.relocationId(),
+                                admission.actorId(),
+                                admission.objectGeneration(),
+                                () -> requireTargetExecution(admission.targetSpot()),
+                                entry.token,
+                                evicted -> {});
             } catch (RuntimeException | Error failure) {
-                admissions.remove(admission.relocationId(), admission);
+                admissions.remove(admission.relocationId(), entry);
                 throw failure;
             }
-            spots.scheduleActorJoinPreparationExpiry(
-                    admission.preparationDeadline(),
-                    () -> prewarm.expire(admission.relocationId()));
+            if (registered == null) {
+                admissions.remove(admission.relocationId(), entry);
+                return;
+            }
+            try {
+                spots.scheduleActorJoinPreparationExpiry(
+                        admission.preparationDeadline(), () -> prewarm.expire(registered));
+            } catch (RuntimeException | Error failure) {
+                prewarm.expireNow(registered);
+                throw failure;
+            }
         }
     }
 
     @Override
-    public void admitCanonical(CanonicalAdmission admission) {
+    public void admitCanonical(
+            CanonicalAdmission admission, ZLinkActivationAdmission.Permit admissionPermit) {
         Objects.requireNonNull(admission, "admission");
-        CanonicalAdmission previous =
-                canonicalAdmissions.putIfAbsent(admission.relocationId(), admission);
+        Objects.requireNonNull(admissionPermit, "admissionPermit");
+        var entry = new AdmissionEntry<>(admission);
+        AdmissionEntry<CanonicalAdmission> previous =
+                canonicalAdmissions.putIfAbsent(admission.relocationId(), entry);
         if (previous != null) {
-            if (!sameCanonicalAdmission(previous, admission)) {
+            if (!sameCanonicalAdmission(previous.admission, admission)) {
                 throw new IllegalStateException(
                         "canonical Actor Join recovery admission fence conflicts");
             }
             return;
         }
+        ZLinkActorJoinPrewarmRegistry.Attempt registered;
         try {
             actors.resolveActorFactoryType(admission.actorType());
-            prewarm.register(
-                    admission.relocationId(),
-                    admission.actorId(),
-                    admission.objectGeneration(),
-                    () -> requireTargetExecution(admission.targetSpot()),
-                    evicted -> {});
+            registered =
+                    prewarm.register(
+                            admission.relocationId(),
+                            admission.actorId(),
+                            admission.objectGeneration(),
+                            () -> requireTargetExecution(admission.targetSpot()),
+                            admissionPermit,
+                            entry.token,
+                            evicted -> {});
         } catch (RuntimeException | Error failure) {
-            canonicalAdmissions.remove(admission.relocationId(), admission);
+            canonicalAdmissions.remove(admission.relocationId(), entry);
             throw failure;
         }
-        spots.scheduleActorJoinPreparationExpiry(
-                admission.preparationDeadline(), () -> prewarm.expire(admission.relocationId()));
+        if (registered == null) {
+            canonicalAdmissions.remove(admission.relocationId(), entry);
+            return;
+        }
+        try {
+            spots.scheduleActorJoinPreparationExpiry(
+                    admission.preparationDeadline(), () -> prewarm.expire(registered));
+        } catch (RuntimeException | Error failure) {
+            prewarm.expireNow(registered);
+            throw failure;
+        }
+    }
+
+    boolean hasAdmissionPermit(UUID relocationId) {
+        return prewarm.hasAdmissionPermit(relocationId);
     }
 
     private static void requireTargetExecution(Object targetSpot) {
@@ -480,9 +546,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         return CompletableFuture.allOf(
                 java.util.stream.Stream.concat(
                                 canonicalAdmissions.values().stream()
+                                        .map(entry -> entry.admission)
                                         .filter(admission -> admission.targetSpot() == targetSpot)
                                         .map(CanonicalAdmission::relocationId),
                                 admissions.values().stream()
+                                        .map(entry -> entry.admission)
                                         .filter(admission -> admission.targetSpot() == targetSpot)
                                         .map(Admission::relocationId))
                         .distinct()
@@ -512,10 +580,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 relocationId,
                 arrivedAt,
                 () -> {
-                    CanonicalAdmission canonical = canonicalAdmissions.get(relocationId);
-                    if (canonical != null) return canonical.preparationDeadline();
-                    Admission admission = admissions.get(relocationId);
-                    return admission == null ? null : admission.preparationDeadline();
+                    AdmissionEntry<CanonicalAdmission> canonical =
+                            canonicalAdmissions.get(relocationId);
+                    if (canonical != null) return canonical.admission.preparationDeadline();
+                    AdmissionEntry<Admission> admission = admissions.get(relocationId);
+                    return admission == null ? null : admission.admission.preparationDeadline();
                 },
                 terminal,
                 superseded);
@@ -531,8 +600,13 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
      * exists.
      */
     boolean claimRecovery(ZLinkSpotRetireControl.StageRequest request) {
+        return claimRecovery(request, null);
+    }
+
+    boolean claimRecovery(ZLinkSpotRetireControl.StageRequest request, Runnable beforeClaim) {
         UUID relocationId = request.fence().aggregateId();
-        CanonicalAdmission candidate = canonicalAdmissions.get(relocationId);
+        AdmissionEntry<CanonicalAdmission> candidateEntry = canonicalAdmissions.get(relocationId);
+        CanonicalAdmission candidate = candidateEntry == null ? null : candidateEntry.admission;
         Optional<ZLinkActorJoinRecoveryCodec.Recovery> decoded;
         try {
             decoded = ZLinkActorJoinRecoveryCodec.decodeFromEnvelope(request.payload().envelope());
@@ -648,7 +722,31 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         reply,
                         candidate.preparationDeadline(),
                         recovery.completionRequested());
-        Admission previous = admissions.putIfAbsent(relocationId, claimed);
+        var claimedEntry = new AdmissionEntry<>(claimed, candidateEntry.token);
+        if (beforeClaim != null) {
+            beforeClaim.run();
+        }
+        var previousRef = new AtomicReference<AdmissionEntry<Admission>>();
+        AdmissionEntry<CanonicalAdmission> active =
+                canonicalAdmissions.computeIfPresent(
+                        relocationId,
+                        (id, current) -> {
+                            if (current != candidateEntry) {
+                                throw new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "canonical Actor Join preparation admission is no longer"
+                                                + " available");
+                            }
+                            previousRef.set(admissions.putIfAbsent(relocationId, claimedEntry));
+                            return current;
+                        });
+        if (active == null) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "canonical Actor Join preparation admission is no longer available");
+        }
+        AdmissionEntry<Admission> previousEntry = previousRef.get();
+        Admission previous = previousEntry == null ? null : previousEntry.admission;
         if (previous != null
                 && (!previous.operationId().equals(claimed.operationId())
                         || !previous.actorId().equals(claimed.actorId())
@@ -699,7 +797,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     Optional<Admission> findAdmission(ZLinkSpotRetireControl.StageRequest request) {
-        Admission admission = admissions.get(request.fence().aggregateId());
+        AdmissionEntry<Admission> entry = admissions.get(request.fence().aggregateId());
+        Admission admission = entry == null ? null : entry.admission;
         if (admission == null) {
             return Optional.empty();
         }
@@ -715,7 +814,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     Optional<ZLinkSpotRetireControl.TargetProfile> admittedTargetProfile(
             ZLinkSpotRetireControl.StageRequest request) {
-        Admission admission = admissions.get(request.fence().aggregateId());
+        AdmissionEntry<Admission> entry = admissions.get(request.fence().aggregateId());
+        Admission admission = entry == null ? null : entry.admission;
         if (admission == null) return Optional.empty();
         if (!admission.actorId().equals(request.participants().getFirst().objectId())) {
             throw new IllegalStateException(

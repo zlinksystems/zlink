@@ -3632,4 +3632,53 @@ final class ZLinkCanonicalRelocationStateMachineTest {
             throw new IllegalStateException("target stage is unavailable");
         }
     }
+
+    @Test
+    void publishCommittedTargetReleasesTargetOnAdvancePublishedFailure() {
+        var released = new CopyOnWriteArrayList<ZLinkSpotRetireControl.Fence>();
+        var endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Void> releaseUnpublishedTarget(
+                            ZLinkSpotRetireControl.Fence fence) {
+                        released.add(fence);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var accesses = new CopyOnWriteArrayList<String>();
+        ZLinkLocationRepository base = markerlessLocations(accesses);
+        ZLinkLocationRepository failingAdvance =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if ("compareExchange".equals(method.getName())
+                                            && args[2] instanceof ZLinkAuthorityPut put
+                                            && put.relocation() != null
+                                            && "activating".equals(put.relocation().phase())) {
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException(
+                                                        "injected advancePublished failure"));
+                                    }
+                                    return method.invoke(base, args);
+                                });
+        var fixture = markerlessFixture(endpoint, failingAdvance);
+        var request = fixture.request(new byte[] {1});
+        fixture.source()
+                .stage(fixture.targetRid(), request, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () ->
+                        fixture.source()
+                                .publish(
+                                        fixture.targetRid(), request.fence(), Duration.ofSeconds(2))
+                                .toCompletableFuture()
+                                .join());
+        assertEquals(List.of(request.fence()), released);
+        assertEquals(0, ((CountingEndpoint) endpoint).published.get());
+    }
 }

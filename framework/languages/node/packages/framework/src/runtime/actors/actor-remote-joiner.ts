@@ -8,6 +8,7 @@ import {
 } from '../framework-errors-internal';
 import type { ZLinkLocationLifecycle } from '../locations';
 import { throwIfAborted } from '../abort';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 import type {
   ZLinkActorJoinCoordinator,
@@ -24,6 +25,7 @@ export interface ZLinkActorNativeJoinCoordinatorOptions extends Pick<
   import('./actor-local-native-join').ZLinkLocalNativeActorJoinOptions,
   'localSpotJoin' | 'localEntryJoin' | 'localSourceLeave' | 'reportSourceLeaveError'
 > {
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly messageFlow?: () =>
     import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
   readonly dispatchErrors?: ZLinkActorJoinCoordinator['dispatchErrors'];
@@ -107,29 +109,56 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     deadlineAtMs?: number
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
-    const node = this.node();
-    const actorRef =
-      state.nativeActorRef ??
-      lookupNativeActorRef(node, actor.context.actorId) ??
-      node.createActor(actor.context.actorId);
-    state.setNativeActorRef(actorRef as never);
-    let target: Awaited<ReturnType<ZLinkSpotRouteResolver['resolve']>> | undefined;
-    target = await this.options.spotRouteResolver?.resolve(spotId, signal);
-    installResolvedSpotRoute(node, target);
-    const result = await this.localJoin.joinSpot(
-      node,
-      actor,
-      state,
-      actorRef,
-      spotId,
-      target,
-      request,
-      timeoutMs ?? this.options.actorTransferTimeoutMs,
-      signal,
-      completionOperationId,
-      deadlineAtMs
-    );
-    return this.withDeferredJoinFinalizer(actor, state, target, result, completionOperationId);
+    const release = this.options.admission?.claimMembershipOperation('Actor JoinSpot');
+    let retained = false;
+    try {
+      const node = this.node();
+      const actorRef =
+        state.nativeActorRef ??
+        lookupNativeActorRef(node, actor.context.actorId) ??
+        node.createActor(actor.context.actorId);
+      state.setNativeActorRef(actorRef as never);
+      let target: Awaited<ReturnType<ZLinkSpotRouteResolver['resolve']>> | undefined;
+      target = await this.options.spotRouteResolver?.resolve(spotId, signal);
+      installResolvedSpotRoute(node, target);
+      const result = await this.localJoin.joinSpot(
+        node,
+        actor,
+        state,
+        actorRef,
+        spotId,
+        target,
+        request,
+        timeoutMs ?? this.options.actorTransferTimeoutMs,
+        signal,
+        completionOperationId,
+        deadlineAtMs
+      );
+      const wrapped = this.withDeferredJoinFinalizer(
+        actor,
+        state,
+        target,
+        result,
+        completionOperationId
+      );
+      if (release !== undefined && wrapped.sourceCleanup !== undefined) {
+        retained = true;
+        const originalCleanup = wrapped.sourceCleanup;
+        return {
+          ...wrapped,
+          sourceCleanup: async () => {
+            try {
+              await originalCleanup();
+            } finally {
+              release();
+            }
+          }
+        };
+      }
+      return wrapped;
+    } finally {
+      if (!retained) release?.();
+    }
   }
 
   async joinEntrySpot(
@@ -143,56 +172,83 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     deadlineAtMs?: number
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
-    const node = this.node();
-    const actorRef =
-      state.nativeActorRef ??
-      lookupNativeActorRef(node, actor.context.actorId) ??
-      node.createActor(actor.context.actorId);
-    state.setNativeActorRef(actorRef as never);
-    const meshName = state.meshName ?? actor.context.meshName;
-    let entrySpotId: string | undefined;
-    if (
-      nodeRid === undefined &&
-      state.spotId !== undefined &&
-      this.options.selectEntrySpot !== undefined
-    ) {
-      const selected =
-        state.actorType === undefined
-          ? undefined
-          : await this.options.selectEntrySpot(meshName, state.actorType, signal);
-      entrySpotId = selected?.entrySpotId;
-      if (entrySpotId === undefined) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-          'No compatible Entry Spot target is available.'
-        );
+    const release = this.options.admission?.claimMembershipOperation('Actor JoinEntrySpot');
+    let retained = false;
+    try {
+      const node = this.node();
+      const actorRef =
+        state.nativeActorRef ??
+        lookupNativeActorRef(node, actor.context.actorId) ??
+        node.createActor(actor.context.actorId);
+      state.setNativeActorRef(actorRef as never);
+      const meshName = state.meshName ?? actor.context.meshName;
+      let entrySpotId: string | undefined;
+      if (
+        nodeRid === undefined &&
+        state.spotId !== undefined &&
+        this.options.selectEntrySpot !== undefined
+      ) {
+        const selected =
+          state.actorType === undefined
+            ? undefined
+            : await this.options.selectEntrySpot(meshName, state.actorType, signal);
+        entrySpotId = selected?.entrySpotId;
+        if (entrySpotId === undefined) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+            'No compatible Entry Spot target is available.'
+          );
+        }
+      } else {
+        entrySpotId = this.options.entrySpotIdProvider?.(meshName);
       }
-    } else {
-      entrySpotId = this.options.entrySpotIdProvider?.(meshName);
+      const target =
+        entrySpotId === undefined
+          ? undefined
+          : await this.options.spotRouteResolver?.resolve(entrySpotId, signal);
+      const selectedNodeRid =
+        target?.targetNodeRid ??
+        nodeRid ??
+        state.entryNodeRid ??
+        toFrameworkRoutingId(node.status().routingId);
+      const result = await this.localJoin.joinEntrySpot(
+        node,
+        actor,
+        state,
+        actorRef,
+        selectedNodeRid,
+        target,
+        request,
+        timeoutMs ?? this.options.actorTransferTimeoutMs,
+        signal,
+        completionOperationId,
+        deadlineAtMs
+      );
+      const wrapped = this.withDeferredJoinFinalizer(
+        actor,
+        state,
+        target,
+        result,
+        completionOperationId
+      );
+      if (release !== undefined && wrapped.sourceCleanup !== undefined) {
+        retained = true;
+        const originalCleanup = wrapped.sourceCleanup;
+        return {
+          ...wrapped,
+          sourceCleanup: async () => {
+            try {
+              await originalCleanup();
+            } finally {
+              release();
+            }
+          }
+        };
+      }
+      return wrapped;
+    } finally {
+      if (!retained) release?.();
     }
-    const target =
-      entrySpotId === undefined
-        ? undefined
-        : await this.options.spotRouteResolver?.resolve(entrySpotId, signal);
-    const selectedNodeRid =
-      target?.targetNodeRid ??
-      nodeRid ??
-      state.entryNodeRid ??
-      toFrameworkRoutingId(node.status().routingId);
-    const result = await this.localJoin.joinEntrySpot(
-      node,
-      actor,
-      state,
-      actorRef,
-      selectedNodeRid,
-      target,
-      request,
-      timeoutMs ?? this.options.actorTransferTimeoutMs,
-      signal,
-      completionOperationId,
-      deadlineAtMs
-    );
-    return this.withDeferredJoinFinalizer(actor, state, target, result, completionOperationId);
   }
 
   private withDeferredJoinFinalizer(

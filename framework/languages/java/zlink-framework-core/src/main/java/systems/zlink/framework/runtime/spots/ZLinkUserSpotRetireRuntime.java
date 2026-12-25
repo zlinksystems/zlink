@@ -532,6 +532,10 @@ public final class ZLinkUserSpotRetireRuntime {
         }
     }
 
+    boolean isPrewarmEmpty() {
+        return actorJoin == null || actorJoin.isPrewarmEmpty();
+    }
+
     /** The units that the Spot and Actor runtimes of this host own. */
     private static final class HostWorkload
             implements ZLinkRelocationPreflight.Workload<RelocationUnit> {
@@ -576,7 +580,16 @@ public final class ZLinkUserSpotRetireRuntime {
         }
 
         @Override
+        public boolean hasInFlightPlacement() {
+            return actors != null && actors.hasInFlightPlacement()
+                    || spots != null && spots.hasInFlightPlacement();
+        }
+
+        @Override
         public List<RelocationUnit> read(boolean settledOnly) {
+            if (!settledOnly && spots != null) {
+                spots.notifyFinalInventoryReadForTest();
+            }
             // Actors first: the Spot that an Actor names is then in the Spots read after it.
             List<RelocationActorState> members =
                     actors == null ? List.of() : actors.relocationActors();

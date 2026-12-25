@@ -89,7 +89,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await using var fixture = new PacketOrderFixture();
         var peer = RoutingId.From("packet-order-rejected");
 
-        fixture.Runtime.DrainAdmission.BeginDrain();
+        fixture.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown);
         if (rejectionThrows)
             fixture.Socket.DisconnectFailure = new InvalidOperationException("disconnect failed");
         await fixture.AdmitAsync(peer, "rejected-1");

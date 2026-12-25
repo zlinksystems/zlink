@@ -608,7 +608,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
         var content = new byte[] { 1 };
         var reservation = Assert
             .IsType<ZLinkObjectReserveResult.Reserved>(
-                await external.ReserveAsync(
+                await repository.ReserveAsync(
                     new ZLinkObjectReservationRequest(
                         previous.Allocation.ObjectKind,
                         key,

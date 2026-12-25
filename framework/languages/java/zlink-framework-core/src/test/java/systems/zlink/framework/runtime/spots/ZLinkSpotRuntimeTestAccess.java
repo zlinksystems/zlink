@@ -324,4 +324,27 @@ public final class ZLinkSpotRuntimeTestAccess {
                 .mapToInt(close -> close.attempt.getNumberOfDependents())
                 .sum();
     }
+
+    public static systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission
+            membershipAdmissions(ZLinkSpotRuntime runtime) {
+        return runtime.membershipAdmissions();
+    }
+
+    public static systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission
+            instanceReincarnations(ZLinkSpotRuntime runtime) {
+        return runtime.instanceReincarnations();
+    }
+
+    public static void onFinalInventoryRead(ZLinkSpotRuntime runtime, Runnable callback) {
+        runtime.setFinalInventoryReadObserverForTest(callback);
+    }
+
+    public static boolean isPrewarmEmpty(Object spotRetire) {
+        return spotRetire == null || ((ZLinkUserSpotRetireRuntime) spotRetire).isPrewarmEmpty();
+    }
+
+    public static java.util.concurrent.CompletionStage<Void> leaveActor(
+            ZLinkSpotRuntime runtime, systems.zlink.framework.actors.ZLinkActor actor) {
+        return runtime.leaveActor(actor);
+    }
 }

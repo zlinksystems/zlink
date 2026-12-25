@@ -977,7 +977,11 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             "application/json",
                             new byte[0],
                             preparationDeadline);
-            targetJoin.admitCanonical(admission);
+            var permit =
+                    new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(1)
+                            .acquire("test");
+            targetJoin.admitCanonical(admission, permit);
+            permit.closeIfUntransferred();
             var expiry = scheduler == null ? null : scheduler.due.remove();
             var expiryRace = raceExpiry ? new FutureTask<Void>(expiry, null) : null;
             ZLinkStateLane prepareLane = targetJoin.preparationLane();

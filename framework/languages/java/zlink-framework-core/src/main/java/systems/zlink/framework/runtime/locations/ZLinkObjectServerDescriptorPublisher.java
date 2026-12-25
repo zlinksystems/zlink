@@ -50,6 +50,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
     // Guarded by itself. Records removal and in-flight updateMeshNode calls so remove() waits for
     // already started writes and blocks later writes from recreating a removed descriptor.
     private final List<CompletableFuture<Void>> inFlightWrites = new ArrayList<>();
+    private boolean draining;
     private boolean removing;
     // Option changes recorded and option changes a publication has confirmed. A publication reads
     // the node values after it samples the change count, so a confirmed count never covers a value
@@ -99,6 +100,27 @@ public final class ZLinkObjectServerDescriptorPublisher {
 
     private CompletionStage<Void> publishDescriptors(
             ZLinkFrameworkRuntimeState state, Supplier<ZLinkLocationOwnerToken> publicationOwner) {
+        boolean drainingWrite = state == ZLinkFrameworkRuntimeState.DRAINING;
+        List<CompletableFuture<Void>> priorWrites = List.of();
+        synchronized (inFlightWrites) {
+            if (drainingWrite) {
+                draining = true;
+                priorWrites = List.copyOf(inFlightWrites);
+            } else if (draining || removing) {
+                return CompletableFuture.completedFuture(null);
+            }
+        }
+        if (drainingWrite && !priorWrites.isEmpty()) {
+            return runtime.withinRenewTimeout(all(priorWrites))
+                    .handle((ignored, failure) -> null)
+                    .thenCompose(ignored -> publishDescriptorsAfterOrder(state, publicationOwner));
+        }
+        return publishDescriptorsAfterOrder(state, publicationOwner);
+    }
+
+    private CompletionStage<Void> publishDescriptorsAfterOrder(
+            ZLinkFrameworkRuntimeState state, Supplier<ZLinkLocationOwnerToken> publicationOwner) {
+        boolean drainingWrite = state == ZLinkFrameworkRuntimeState.DRAINING;
         ZLinkLocationOwnerToken owner;
         try {
             owner = publicationOwner.get();
@@ -115,7 +137,9 @@ public final class ZLinkObjectServerDescriptorPublisher {
             writes.add(
                     CompletableFuture.completedFuture(null)
                             .thenCompose(
-                                    ignored -> runtime.writeDescriptor(() -> writeClaim(attempt))));
+                                    ignored ->
+                                            runtime.writeDescriptor(
+                                                    () -> writeClaim(attempt, drainingWrite))));
         }
         // §5: only the complete batch confirms the lease that every descriptor names.
         return requirePublicationResults(writes).thenRun(() -> runtime.descriptorPublished(owner));
@@ -137,7 +161,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
                         !confirmed && (current.rejoins() || current.everConfirmed()));
     }
 
-    private CompletionStage<Void> writeClaim(Claim attempt) {
+    private CompletionStage<Void> writeClaim(Claim attempt, boolean drainingWrite) {
         ZLinkMeshNodeDescriptor descriptor = attempt.descriptor();
         CompletableFuture<Void> pending = new CompletableFuture<>();
         synchronized (inFlightWrites) {
@@ -145,6 +169,9 @@ public final class ZLinkObjectServerDescriptorPublisher {
                 return CompletableFuture.failedFuture(
                         new UnconfirmedPublicationException(
                                 new IllegalStateException("Descriptor publisher is removing")));
+            }
+            if (draining && !drainingWrite) {
+                return CompletableFuture.completedFuture(null);
             }
             inFlightWrites.add(pending);
         }

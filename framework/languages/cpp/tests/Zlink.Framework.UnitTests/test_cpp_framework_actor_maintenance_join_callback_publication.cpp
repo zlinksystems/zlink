@@ -11,12 +11,16 @@
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <sstream>
+#include <stop_token>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 namespace zlink::framework::test::actor_maintenance_join
@@ -32,6 +36,49 @@ struct publication_observation_t
     fw::task_completion_source_t<void> normalization_started;
     fw::task_completion_source_t<void> release_normalization;
 };
+
+std::shared_ptr<fw::runtime::host::public_host_runtime_t> native_node (host_t &host)
+{
+    return fw::detail::spot_node_runtime_t (
+             fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+               .front ()
+               ->spot_state)
+      .native_node ();
+}
+
+// Where the Actor's application work stands on one node: turns accepted so far, the object
+// state, and turns still queued on the object.
+std::string application_position (std::string_view name, host_t &host)
+{
+    namespace st = fw::runtime::stateful;
+    const auto node = native_node (host);
+    std::ostringstream out;
+    const auto accepted = kernel_accepted (*node).result ();
+    const auto inventory = node->objects ().inventory_async ().result ();
+    out << "\n  " << name << ": ";
+    if (!accepted || !inventory) {
+        out << "not available";
+        return out.str ();
+    }
+    out << "accepted=" << accepted.value ();
+    for (const auto &object : inventory.value ())
+        if (object.owner.kind == st::object_kind_t::actor && object.owner.key == actor_id)
+            out << " generation=" << object.owner.object_generation
+                << " state=" << static_cast<int> (object.state) << " queued="
+                << node->objects ().pending (object.owner, st::turn_domain_t::application);
+    return out.str ();
+}
+
+std::string request_outcome (fw::task_t<probe_t> &request)
+{
+    if (!request.await_ready ())
+        return "\n  request: pending";
+    const auto result = request.result ();
+    return std::string ("\n  request: ")
+           + (result            ? "completed"
+              : result.error () ? result.error ()->what ()
+                                : "failed");
+}
 
 class ActorJoinCallbackPublication
     : public testing::TestWithParam<std::tuple<bool, bool, bool, bool>>
@@ -119,12 +166,7 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     if (capture_request) {
         const auto admission = evidence->join_admission_entered.task ().result_for (wait_budget);
         ASSERT_TRUE (admission && *admission);
-        const auto node =
-          fw::detail::spot_node_runtime_t (
-            fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
-              .front ()
-              ->spot_state)
-            .native_node ();
+        const auto node = native_node (source);
         const auto accepted_before_request = kernel_accepted (*node).result ().value ();
         request.emplace (client.request (fw::actor_id_t (actor_id), probe_t{71})
                            .timeout (wait_budget)
@@ -148,15 +190,14 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     };
     if (fail_joined) {
         ASSERT_TRUE (evidence->joined_callback_failed.task ().result_for (wait_budget));
-        const auto pending_row = repository->read_authority (key).result ();
-        ASSERT_TRUE (pending_row);
-        const auto &pending = std::get<fw::authority_snapshot_t> (pending_row.value ());
+        // Read the snapshot captured synchronously at on_join_completed before dispatch_open
+        // triggers background normalization, avoiding a race with the test thread wakeup.
+        const auto callback = publication->at_callback.task ().result_for (wait_budget);
+        ASSERT_TRUE (callback && *callback);
+        const auto &pending = callback->value ();
         const auto finishing = fw::runtime::finishing_relocation (pending);
         ASSERT_TRUE (finishing);
-        const auto registration =
-          fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ()).front ();
-        const auto native =
-          fw::detail::spot_node_runtime_t (registration->spot_state).native_node ();
+        const auto native = native_node (target);
         const auto publication_wait = native
                                         ->await_relocation_publication (
                                           pending, std::chrono::steady_clock::now () + wait_budget)
@@ -202,7 +243,11 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
 
     if (request) {
         const auto entered = publication->handler_entered.task ().result_for (wait_budget);
-        ASSERT_TRUE (entered && *entered);
+        ASSERT_TRUE (entered && *entered)
+          << "The captured request did not reach its handler" << request_outcome (*request)
+          << application_position ("source", source)
+          << (remote ? application_position ("target", target) : std::string{})
+          << "\n  authority steady=" << authority_is_steady ();
         EXPECT_FALSE (request->await_ready ());
         if (remote) {
             ASSERT_TRUE (finishing);
@@ -232,6 +277,121 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
         EXPECT_EQ (evidence->completion_owners[0], target_rid);
     }
     EXPECT_TRUE (host_lifecycle::wait_until (authority_is_steady, wait_budget));
+}
+
+// Membership §4.2 step 7: the target starts a restored request once the Join completed and the
+// Actor is open. It does not wait for the authority normalization.
+TEST (ActorMaintenanceJoin, RestoredRequestStartsWhenItsActorOpens)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    evidence->hold_join_admission = true;
+    auto store = std::make_shared<observed_location_store_t> ();
+    auto repository = std::make_shared<fw::runtime::provider_location_repository_t> (*store);
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto publication = std::make_shared<publication_observation_t> ();
+    auto completed_first = std::make_shared<std::atomic<bool>> (false);
+    host_t source, target;
+    release_callbacks_t release_callbacks{*evidence};
+    const auto release_publication = std::shared_ptr<void> (nullptr, [publication] (void *) {
+        publication->release_normalization.complete (fw::result_t<void>::success ());
+    });
+    configure (source, evidence, first_rid, store, relocations);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    ASSERT_TRUE (set_published_placement_weight (services, 0));
+    configure (target, evidence, second_rid, store, relocations);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (target_services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (local_spot), room_type)
+                   .async ()
+                   .result ());
+
+    evidence->before_room_probe_reply = [publication,
+                                         observed = evidence.get ()] () -> fw::task_t<void> {
+        EXPECT_TRUE (observed->join_completed.task ().await_ready ());
+        ++publication->handler_calls;
+        publication->handler_entered.complete (fw::result_t<void>::success ());
+        co_return;
+    };
+    const auto key = fw::runtime::actor_authority_key (actor_id);
+    store->before_next_write_when (
+      [repository, key] (const fw::store_write_request_t &request) -> fw::task_t<bool> {
+          auto row = co_await repository->read_authority (key);
+          const auto *snapshot = std::get_if<fw::authority_snapshot_t> (&row);
+          if (!snapshot || !fw::runtime::finishing_relocation (*snapshot)
+              || snapshot->allocation.target.node_rid.value () != second_rid)
+              co_return false;
+          co_return std::ranges::any_of (request.conditions, [&] (const auto &condition) {
+              const auto *version = std::get_if<fw::store_version_condition_t> (&condition);
+              return version && version->expected.value == snapshot->store_version;
+          });
+      },
+      [publication] () -> fw::task_t<void> {
+          publication->normalization_started.complete (fw::result_t<void>::success ());
+          co_await publication->release_normalization.task ();
+      });
+    const auto state =
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    native_node (target)->objects ().configure_relocation_materialization (
+      [state] (const auto &frozen, const auto &object, const auto &spot,
+               std::stop_token cancellation) {
+          return fw::detail::spot_node_runtime_t (state).materialize_relocation_state (
+            frozen, object, spot, cancellation);
+      },
+      [state, evidence, completed_first] (const auto &objects, const auto &before_join_completion,
+                                          const auto &dispatch_open) {
+          const auto committed =
+            fw::detail::spot_node_runtime_t (state).commit_relocation_materialization (
+              objects, before_join_completion, dispatch_open);
+          if (!committed || !evidence->join_completed.task ().result_for (wait_budget))
+              return committed;
+          const auto deliveries =
+            state->lane.run ([&] { return state->pending_join_delivery_work; }).get ();
+          completed_first->store (std::ranges::all_of (deliveries, [] (const auto &delivery) {
+              return delivery->terminal.task ().result_for (wait_budget).has_value ();
+          }));
+          return committed;
+      },
+      [state] (const auto &objects) {
+          return fw::detail::spot_node_runtime_t (state).abort_relocation_materialization_async (
+            objects);
+      });
+
+    auto &client = services.get_required<fw::actor_client_t> ();
+    ASSERT_TRUE (client.send (fw::actor_id_t (actor_id), move_t{local_spot}).async ().result ());
+    const auto admission = evidence->join_admission_entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (admission && *admission);
+    const auto node = native_node (source);
+    const auto accepted_before_request = kernel_accepted (*node).result ().value ();
+    auto request = client.request (fw::actor_id_t (actor_id), probe_t{71})
+                     .timeout (wait_budget)
+                     .async<probe_t> ();
+    ASSERT_TRUE (wait_kernel_accepted (*node, accepted_before_request + 1));
+    evidence->release_join_admission.complete (fw::result_t<void>::success ());
+
+    const auto entered = publication->handler_entered.task ().result_for (wait_budget);
+    const auto held = publication->normalization_started.task ().result_for (wait_budget);
+    EXPECT_TRUE (completed_first->load ()) << "The Join did not complete before activation";
+    ASSERT_TRUE (held && *held)
+      << "The authority normalization write was not intercepted before handler start";
+    ASSERT_TRUE (entered && *entered)
+      << "The restored request did not reach its handler" << request_outcome (request)
+      << application_position ("source", source) << application_position ("target", target);
+    publication->release_normalization.complete (fw::result_t<void>::success ());
+    const auto reply = request.result_for (wait_budget);
+    ASSERT_TRUE (reply && *reply);
+    EXPECT_EQ (reply->value ().value, 71);
+    EXPECT_EQ (publication->handler_calls, 1);
 }
 
 INSTANTIATE_TEST_SUITE_P (LocalAndRemote,
