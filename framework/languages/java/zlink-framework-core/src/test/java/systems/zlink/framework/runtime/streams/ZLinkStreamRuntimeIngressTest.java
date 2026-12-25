@@ -71,6 +71,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
@@ -2948,6 +2949,40 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
+    void forcedStreamCloseIgnoresRemainingTime() {
+        var stream = new FakeStream();
+        var forced = new CompletableFuture<Throwable>();
+        var runtime =
+                start(
+                        new FakeProvider(stream),
+                        streamRegistration(new DefaultZLinkFrameworkOptions(), 65536),
+                        null,
+                        forced);
+        runtime.beginDrain(ZLinkDrainDeadline.after(Duration.ofSeconds(10)));
+        forced.complete(new IllegalStateException("forced"));
+        runtime.closeAsync().toCompletableFuture().join();
+        assertEquals(List.of(Duration.ZERO, Duration.ZERO), stream.lingers);
+    }
+
+    @Test
+    void streamCloseUsesHostDeadline() throws Exception {
+        for (long millis : new long[] {2000, 250, 0, -1}) {
+            FakeStream stream = new FakeStream();
+            var runtime = start(stream, 0);
+            if (millis >= 0) {
+                runtime.beginDrain(
+                        new ZLinkDrainDeadline(
+                                java.time.Instant.EPOCH,
+                                TimeUnit.MILLISECONDS.toNanos(millis),
+                                () -> 0L));
+            }
+            runtime.closeAsync().toCompletableFuture().join();
+            var expected = Duration.ofMillis(Math.clamp(millis, 0L, 1000L));
+            assertEquals(List.of(expected, expected), stream.lingers);
+        }
+    }
+
+    @Test
     void drainedCloseUsesServerShutdownMetricReason() throws Exception {
         FakeStream stream = new FakeStream();
         stream.enqueue(PEER_A, frame("initial", "{}"));
@@ -4875,6 +4910,14 @@ final class ZLinkStreamRuntimeIngressTest {
             FakeProvider provider,
             ZLinkFrameworkRegistration registration,
             ZLinkActorRuntime actors) {
+        return start(provider, registration, actors, new CompletableFuture<>());
+    }
+
+    private ZLinkStreamRuntime start(
+            FakeProvider provider,
+            ZLinkFrameworkRegistration registration,
+            ZLinkActorRuntime actors,
+            CompletableFuture<Throwable> forced) {
         lastRegistration = registration;
         return new ZLinkStreamRuntime(
                         provider,
@@ -4892,7 +4935,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         (ignoredBackend, ignoredKey) ->
                                 (ignoredReady, ignoredShutdown) ->
                                         CompletableFuture.completedFuture(null))
-                .start();
+                .start(forced);
     }
 
     private ZLinkStreamRuntime startWithCustomReceiveCodec(FakeStream stream) {
@@ -5298,6 +5341,7 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     static class FakeStream implements ZLinkBackendStreamSocket {
+        private final List<Duration> lingers = new CopyOnWriteArrayList<>();
         final java.util.Map<RoutingId, ZLinkStreamRoute> routes =
                 new java.util.concurrent.ConcurrentHashMap<>();
         // Injected delay: a connection's route is known only once its gate completes.
@@ -5450,6 +5494,11 @@ final class ZLinkStreamRuntimeIngressTest {
         @Override
         public void setTlsServer(
                 String certificatePath, String keyPath, boolean requireClientCertificate) {}
+
+        @Override
+        public void setLinger(java.time.Duration linger) {
+            lingers.add(linger);
+        }
 
         @Override
         public void setMaxMessageSize(long value) {}

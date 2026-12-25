@@ -2668,7 +2668,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     if (channels() != null) channels().markClientServerDraining();
                 },
                 () -> {
-                    if (streams != null) streams.beginDrain();
+                    if (streams != null) streams.beginDrain(hostStop.deadline());
                     if (spots() != null) spots().beginDrain().exceptionally(error -> null);
                     if (actors() != null) actors().beginDrain();
                     if (channels() != null) {

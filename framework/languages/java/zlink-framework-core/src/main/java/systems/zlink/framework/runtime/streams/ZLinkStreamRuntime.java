@@ -34,6 +34,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutc
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
@@ -2779,6 +2780,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         return completion;
     }
 
+    private Duration streamLinger() {
+        var deadline = streamDeadline;
+        if (deadline == null || forcedStop.isDone()) return Duration.ZERO;
+        return ZLinkDrainDeadline.lingerMillis(
+                Math.min(
+                        deadline.remainingNanos(),
+                        ZLinkBackendStreamSocket.DEFAULT_LINGER.toNanos()));
+    }
+
     private CompletionStage<Void> finishSessions(
             List<SessionState> registered, boolean notifyServer) {
         List<SessionState> closing =
@@ -2806,6 +2816,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 })
                         .thenCompose(ignored -> awaitSessionTurns(registered));
 
+        for (var reader : receiveLoops.values()) {
+            reader.stream.setLinger(streamLinger());
+        }
         for (SessionState state : closing) {
             CompletionStage<Void> notification =
                     notifyServer
@@ -2857,6 +2870,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             return;
         }
         for (StreamReceiveLoop reader : receiveLoops.values()) {
+            reader.stream.setLinger(streamLinger());
             reader.stream.close();
         }
         if (ownsContext) {
@@ -2892,6 +2906,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     null);
         }
         return executor.isTerminated();
+    }
+
+    private volatile ZLinkDrainDeadline streamDeadline;
+
+    public void beginDrain(ZLinkDrainDeadline deadline) {
+        streamDeadline = deadline;
+        beginDrain();
     }
 
     public void beginDrain() {

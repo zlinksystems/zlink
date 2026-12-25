@@ -12,6 +12,15 @@ import java.time.Duration;
 class ZLinkClientServerSocketOptionsTest {
 
     @Test
+    void streamStartsWithOneSecondLinger() {
+        var adapter = new ZLinkJavaStreamBackendAdapter(null);
+        try (var context = new ZLinkJavaChannelBackendAdapter().createContext();
+                var stream = (ZLinkJavaStreamSocket) adapter.createStreamSocket(context, null)) {
+            assertEquals(Duration.ofSeconds(1), stream.nativeSocket().options().linger());
+        }
+    }
+
+    @Test
     void routerAppliesClientServerTcpLivenessOptionsAndWeight() {
         ZLinkJavaChannelBackendAdapter adapter = new ZLinkJavaChannelBackendAdapter();
         try (ZLinkBackendContext ctx = adapter.createContext();
