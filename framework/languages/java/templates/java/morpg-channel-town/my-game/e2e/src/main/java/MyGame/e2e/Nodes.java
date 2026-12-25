@@ -126,7 +126,13 @@ public final class Nodes implements AutoCloseable {
     private String startLocation() throws Exception {
         if (!DOCKER) {
             composeStarted = true;
-            compose("up", "-d", "--wait", "location");
+            compose(
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    Long.toString(Control.HOST_DEADLINE.toSeconds()),
+                    "location");
             return "http://" + compose("port", "location", "2379");
         }
         String host = "location-" + runId;
@@ -145,8 +151,20 @@ public final class Nodes implements AutoCloseable {
                 System.getenv("MY_GAME_LOCATION_IMAGE"));
         locationContainer = container;
         long expires = System.nanoTime() + Control.HOST_DEADLINE.toNanos();
-        while (!docker("inspect", "-f", "{{.State.Health.Status}}", container).equals("healthy")) {
-            Structure.require(System.nanoTime() < expires, "Location server did not become ready");
+        while (true) {
+            String state =
+                    docker(
+                            "inspect",
+                            "-f",
+                            "{{.State.Status}} {{.State.Health.Status}}",
+                            container);
+            if (state.equals("running healthy")) break;
+            if (!state.startsWith("running ") || System.nanoTime() >= expires)
+                throw new IllegalStateException(
+                        "Location server is not ready ("
+                                + state
+                                + "): "
+                                + docker("logs", container));
             Thread.sleep(100);
         }
         return "http://" + host + ":2379";

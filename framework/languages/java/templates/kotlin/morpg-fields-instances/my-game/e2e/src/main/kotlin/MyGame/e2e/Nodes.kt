@@ -156,14 +156,23 @@ class Nodes(
         }
         if (foreground) println("[Location server] Starting")
         composeStarted = true
-        compose("up", "-d", "--wait")
+        compose(
+            "up",
+            "-d",
+            "--wait",
+            "--wait-timeout",
+            Control.HOST_DEADLINE.toSeconds().toString(),
+        )
         if (foreground) println("[Location server] Ready")
         return "http://" + compose("port", "location", "2379")
     }
 
     private fun stopLocation() {
-        location?.stop(logs.resolve("location.log"))
+        val server = location
+        location = null
+        server?.stop(logs.resolve("location.log"))
         if (composeStarted) {
+            composeStarted = false
             compose("down", "--volumes", "--remove-orphans")
             if (foreground) println("[Location server] Stopped")
         }
@@ -225,9 +234,12 @@ class Nodes(
         startNode(id)
     }
 
+    @Synchronized
     override fun close() {
         var failure: Throwable? = null
-        for (node in nodes.values.toList().asReversed()) {
+        val startedNodes = nodes.values.toList().asReversed()
+        nodes.clear()
+        for (node in startedNodes) {
             try {
                 node.cleanup()
             } catch (error: Exception) {

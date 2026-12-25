@@ -26,8 +26,11 @@ internal object DockerRuntime {
 
     class LocationServer(private val container: String, val endpoint: String) {
         fun stop(log: Path) {
-            Files.writeString(log, execute("logs", container))
-            execute("rm", "-f", container)
+            try {
+                Files.writeString(log, execute("logs", container))
+            } finally {
+                execute("rm", "-f", container)
+            }
         }
     }
 

@@ -49,28 +49,47 @@ public final class Program {
         }
         var logs = RunLogs.create(root);
         int passed = 0;
-        try (var nodes = new Nodes(root, logs)) {
-            if (!scenarios.isEmpty()) {
-                if (attach) nodes.attach(state);
-                else nodes.start();
-                try (var fixture = new Scenarios(nodes, scenarios)) {
-                    Exception dependencyFailure = null;
-                    for (int i = 0; i < scenarios.size(); i++) {
-                        var scenario = scenarios.get(i);
-                        RunLogs.heading(scenario.id(), i + 1, scenarios.size());
-                        try {
-                            if (scenario != Scenario.FIELD && dependencyFailure != null)
-                                throw new IllegalStateException(
-                                        "Blocked by party fixture", dependencyFailure);
-                            fixture.run(scenario);
-                            passed++;
-                            System.out.println("✓ " + scenario.id());
-                        } catch (Exception error) {
-                            if (scenario != Scenario.FIELD && dependencyFailure == null)
-                                dependencyFailure = error;
-                            RunLogs.failure(logs, scenario.id(), error);
+        try {
+            var nodes = new Nodes(root, logs);
+            var shutdown =
+                    new Thread(
+                            () -> {
+                                try {
+                                    nodes.close();
+                                } catch (Exception failure) {
+                                    failure.printStackTrace(System.err);
+                                }
+                            },
+                            "e2e-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdown);
+            try (nodes) {
+                if (!scenarios.isEmpty()) {
+                    if (attach) nodes.attach(state);
+                    else nodes.start();
+                    try (var fixture = new Scenarios(nodes, scenarios)) {
+                        Exception dependencyFailure = null;
+                        for (int i = 0; i < scenarios.size(); i++) {
+                            var scenario = scenarios.get(i);
+                            RunLogs.heading(scenario.id(), i + 1, scenarios.size());
+                            try {
+                                if (scenario != Scenario.FIELD && dependencyFailure != null)
+                                    throw new IllegalStateException(
+                                            "Blocked by party fixture", dependencyFailure);
+                                fixture.run(scenario);
+                                passed++;
+                                System.out.println("✓ " + scenario.id());
+                            } catch (Exception error) {
+                                if (scenario != Scenario.FIELD && dependencyFailure == null)
+                                    dependencyFailure = error;
+                                RunLogs.failure(logs, scenario.id(), error);
+                            }
                         }
                     }
+                }
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdown);
+                } catch (IllegalStateException ignored) {
                 }
             }
         } catch (Exception error) {

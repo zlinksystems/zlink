@@ -168,8 +168,11 @@ class Nodes(
     }
 
     private fun stopInfrastructure() {
-        location?.stop(logs.resolve("location.log"))
+        val server = location
+        location = null
+        server?.stop(logs.resolve("location.log"))
         if (composeStarted) {
+            composeStarted = false
             compose("down", "--volumes", "--remove-orphans")
         }
     }
@@ -177,7 +180,13 @@ class Nodes(
     fun start() {
         if (!DockerRuntime.enabled) {
             composeStarted = true
-            compose("up", "-d", "--wait")
+            compose(
+                "up",
+                "-d",
+                "--wait",
+                "--wait-timeout",
+                Control.HOST_DEADLINE.toSeconds().toString(),
+            )
         }
         val locationEndpoint = startLocation()
         val redis = if (DockerRuntime.enabled) "redis:6379" else compose("port", "redis", "6379")
@@ -240,9 +249,12 @@ class Nodes(
         requireNotNull(nodes.remove(id)).cleanup()
     }
 
+    @Synchronized
     override fun close() {
         var failure: Throwable? = null
-        for (node in nodes.values.toList().asReversed()) {
+        val startedNodes = nodes.values.toList().asReversed()
+        nodes.clear()
+        for (node in startedNodes) {
             try {
                 node.cleanup()
             } catch (error: Exception) {

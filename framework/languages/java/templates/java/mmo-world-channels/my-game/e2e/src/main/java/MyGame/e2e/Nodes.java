@@ -174,7 +174,13 @@ public final class Nodes implements AutoCloseable {
     // One server holds one namespace, so every world of a run has its own server.
     private String startLocation(String service) throws Exception {
         if (!DOCKER) {
-            compose("up", "-d", "--wait", service);
+            compose(
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    Long.toString(Control.HOST_DEADLINE.toSeconds()),
+                    service);
             return "http://" + compose("port", service, "2379");
         }
         String host = service.toLowerCase(Locale.ROOT) + "-" + runId;
@@ -193,8 +199,20 @@ public final class Nodes implements AutoCloseable {
                 System.getenv("MY_GAME_LOCATION_IMAGE"));
         locationContainers.put(service, container);
         long expires = System.nanoTime() + Control.HOST_DEADLINE.toNanos();
-        while (!docker("inspect", "-f", "{{.State.Health.Status}}", container).equals("healthy")) {
-            Structure.require(System.nanoTime() < expires, "Location server did not become ready");
+        while (true) {
+            String state =
+                    docker(
+                            "inspect",
+                            "-f",
+                            "{{.State.Status}} {{.State.Health.Status}}",
+                            container);
+            if (state.equals("running healthy")) break;
+            if (!state.startsWith("running ") || System.nanoTime() >= expires)
+                throw new IllegalStateException(
+                        "Location server is not ready ("
+                                + state
+                                + "): "
+                                + docker("logs", container));
             Thread.sleep(100);
         }
         return "http://" + host + ":2379";

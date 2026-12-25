@@ -8,7 +8,7 @@ flowchart LR
   players[Players] -->|STREAM| session[Session node]
   session -->|relay| tables[Play node ×N]
   tables -->|loadPlayer / commitRound| api[API node · Actor DB]
-  api -->|player records / round results| location
+  api -->|player records / round results| redis[(Redis)]
   tables -->|match requests| matchmaker[Matchmaker node · Pool Instance Spot]
   matchmaker -->|PrepareRoom| tables
   tables -->|RoomPrepared| matchmaker

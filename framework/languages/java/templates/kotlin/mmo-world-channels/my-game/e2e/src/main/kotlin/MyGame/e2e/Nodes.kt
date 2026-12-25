@@ -63,8 +63,11 @@ class Nodes(
     }
 
     private fun stopInfrastructure() {
-        for ((world, server) in locations) server.stop(logs.resolve("location-$world.log"))
+        val startedLocations = locations.entries.toList()
+        locations.clear()
+        for ((world, server) in startedLocations) server.stop(logs.resolve("location-$world.log"))
         if (composeStarted) {
+            composeStarted = false
             compose("down", "--volumes", "--remove-orphans")
             if (foreground) println("[Infrastructure] Stopped")
         }
@@ -74,7 +77,13 @@ class Nodes(
         if (!DockerRuntime.enabled) {
             if (foreground) println("[Infrastructure] Starting")
             composeStarted = true
-            compose("up", "-d", "--wait")
+            compose(
+                "up",
+                "-d",
+                "--wait",
+                "--wait-timeout",
+                Control.HOST_DEADLINE.toSeconds().toString(),
+            )
             if (foreground) println("[Infrastructure] Ready")
         }
         val locationEndpoints = startLocations()
@@ -160,6 +169,7 @@ class Nodes(
         startNode(id)
     }
 
+    @Synchronized
     override fun close() {
         var failure: Exception? = null
         fun cleanup(action: () -> Unit) {
@@ -169,7 +179,9 @@ class Nodes(
                 if (failure == null) failure = error else failure!!.addSuppressed(error)
             }
         }
-        nodes.values.toList().asReversed().forEach { node -> cleanup { node.cleanup() } }
+        val startedNodes = nodes.values.toList().asReversed()
+        nodes.clear()
+        startedNodes.forEach { node -> cleanup { node.cleanup() } }
         cleanup { stopInfrastructure() }
         failure?.let { throw it }
     }
