@@ -170,7 +170,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         observation.reincarnationRelease = new CompletableFuture<>();
         current = observation;
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ObservedStore(spotId, observation));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh(MESH)
