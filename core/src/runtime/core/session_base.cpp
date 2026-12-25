@@ -474,8 +474,22 @@ void zlink::session_base_t::finish_termination (bool force_, bool pipe_drained_)
     // Pipe completion releases queue ownership, not the encoder or the
     // transport's write buffer. Keep their session alive through completion.
     if (_engine) {
-        if (!_pending && !is_terminating ())
+        if (_pending || is_terminating ())
+            return;
+        if (!is_active_transport_pair () || !options.transport_pair_state->can_reconnect ()) {
             terminate ();
+            return;
+        }
+        // The connect intent outlives this connection, so this session has to
+        // dial again. The output left in the engine gets the linger period, as
+        // it does when a session terminates.
+        const int linger = _socket->linger ();
+        if (linger == 0)
+            finish_termination (true);
+        else if (linger > 0 && !_has_linger_timer) {
+            add_timer (linger, linger_timer_id);
+            _has_linger_timer = true;
+        }
         return;
     }
     release_socket_pipe ();
@@ -815,8 +829,11 @@ void zlink::session_base_t::process_term (int linger_)
     _pending = true;
 
     // The same linger deadline bounds both pipe and transport draining.
+    if (_has_linger_timer) {
+        cancel_timer (linger_timer_id);
+        _has_linger_timer = false;
+    }
     if (linger_ > 0) {
-        zlink_assert (!_has_linger_timer);
         add_timer (linger_, linger_timer_id);
         _has_linger_timer = true;
     }
@@ -912,6 +929,11 @@ void zlink::session_base_t::start_transport_pair_reconnect (bool force_)
         return;
 
     _transport_pair_reconnect_in_progress = true;
+    if (_has_linger_timer) {
+        // It bounded the output of the connection that has just ended.
+        cancel_timer (linger_timer_id);
+        _has_linger_timer = false;
+    }
     // A new generation starts only after the whole lane set was ready, or for
     // the first retry. The backoff restarts with it.
     const uint64_t generation = options.transport_pair_state->begin_reset ();

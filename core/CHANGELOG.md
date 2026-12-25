@@ -12,6 +12,10 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Fixed
+
+- Reconnecting after a connection has ended is fixed for DEALER and ROUTER (#56).
+
 ## [1.34.2]
 
 ### Fixed

@@ -216,9 +216,10 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/${ROUTER_ROUTER_ZLINK_CONNECT_TEST}.cpp")
   list(APPEND tests ${ROUTER_ROUTER_ZLINK_CONNECT_TEST})
 endif()
 
-# Its frame proxy drives POSIX sockets directly.
+# Their frame proxy drives POSIX sockets directly.
 if(NOT WIN32)
   list(APPEND tests ${INTEGRATION_TEST_ROOT}/test_reply_pair_bound_contract)
+  list(APPEND tests ${INTEGRATION_TEST_ROOT}/test_router_lane_reconnect)
 endif()
 
 set(STREAM_SCENARIO_ZMQ_DIST_ROOT_DEFAULT
@@ -448,6 +449,12 @@ foreach(test_source ${tests})
         ${test}
         PROPERTIES
           TIMEOUT 120)
+    endif()
+    if(${test} STREQUAL "test_router_lane_reconnect")
+      set_tests_properties(
+        ${test}
+        PROPERTIES
+          TIMEOUT 60)
     endif()
     if(${test} STREQUAL "test_router_reciprocal_handover_lanes")
       set_tests_properties(

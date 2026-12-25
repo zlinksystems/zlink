@@ -87,6 +87,13 @@ class zmp_proxy_t
     {
         at (link_)->stream[direction_].stalled = stalled_;
     }
+    // Stops both directions of the link at the start of the first frame that is
+    // larger than size_. stalled () tells when that has happened.
+    void stall_at_frame_over (size_t link_, size_t size_) { at (link_)->stall_over = size_; }
+    bool stalled (size_t link_, direction_t direction_)
+    {
+        return at (link_)->stream[direction_].stalled;
+    }
     void cut (size_t link_) { at (link_)->cut = true; }
     void cut_all ()
     {
@@ -108,11 +115,12 @@ class zmp_proxy_t
 
     struct link_t
     {
-        link_t () : lane (-1), cut (false), closed (false) { fd[0] = fd[1] = -1; }
+        link_t () : lane (-1), stall_over (0), cut (false), closed (false) { fd[0] = fd[1] = -1; }
         // stream[to_server] reads fd[0] (client) and writes fd[1] (server).
         int fd[2];
         stream_t stream[2];
         std::atomic<int> lane;
+        std::atomic<size_t> stall_over;
         std::atomic<bool> cut;
         std::atomic<bool> closed;
     };
@@ -188,6 +196,11 @@ class zmp_proxy_t
             const bool request_reply = zmp_is_request_reply_kind (frame[3]);
             const size_t header = request_reply ? zmp_request_reply_header_size : zmp_header_size;
             const size_t size = header + get_uint32 (frame + 4);
+            if (link_.stall_over != 0 && size > link_.stall_over) {
+                link_.stall_over = 0;
+                link_.stream[to_server].stalled = true;
+                link_.stream[to_client].stalled = true;
+            }
             if (stream.in.size () - used < size)
                 break;
             if ((frame[2] & zmp_flag_control) != 0 && size > header
@@ -207,7 +220,9 @@ class zmp_proxy_t
     bool pump (link_t &link_, int direction_, short readable_)
     {
         stream_t &stream = link_.stream[direction_];
-        if (readable_ && !stream.stalled && stream.in.size () + stream.out.size () < 262144) {
+        // Unless the direction is held, in has only the start of one frame.
+        const size_t waiting = stream.out.size () + (stream.held ? stream.in.size () : 0);
+        if (readable_ && !stream.stalled && waiting < 262144) {
             unsigned char buffer[16384];
             const ssize_t size = recv (link_.fd[direction_], buffer, sizeof buffer, 0);
             if (size == 0 || (size < 0 && errno != EAGAIN && errno != EINTR))
