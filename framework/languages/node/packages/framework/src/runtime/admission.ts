@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -5,6 +6,8 @@ import {
 import { isPromiseLike } from './abort';
 import { ReceiveKind, type ReceiveRecord } from './foundation/service-runtime-contracts';
 export type ZLinkExecutionDecision = 'allowed' | 'paused' | 'lost';
+
+const membershipTrackingContext = new AsyncLocalStorage<WeakSet<ZLinkRuntimeAdmissionGate>>();
 
 export interface ZLinkExecutionPolicy {
   executionDecision(
@@ -50,6 +53,96 @@ export class ZLinkRuntimeAdmissionGate {
   }
 
   private readonly meshes = new Map<string, ZLinkMeshAdmissionState>();
+  private membershipOpen = true;
+  private membershipRefusalKind: ZLinkFrameworkInternalErrorKind =
+    ZLinkFrameworkInternalErrorKind.SpotMoving;
+  private inFlightMembership = 0;
+  private membershipWaiters: Array<{
+    readonly resolve: () => void;
+    readonly reject: (error: unknown) => void;
+  }> = [];
+
+  /** Closes admission for new create, Join, and LeaveActor operations (host relocation §7). */
+  closeMembershipAdmission(
+    reason: ZLinkFrameworkInternalErrorKind = ZLinkFrameworkInternalErrorKind.SpotMoving
+  ): void {
+    this.membershipOpen = false;
+    this.membershipRefusalKind = reason;
+  }
+
+  /** Reopens membership admission if relocation stays in Serving (host relocation §7). */
+  openMembershipAdmission(): void {
+    this.membershipOpen = true;
+  }
+
+  get isMembershipAdmissionOpen(): boolean {
+    return this.membershipOpen;
+  }
+
+  requireMembershipAdmission(operation: string): void {
+    if (this.membershipOpen) return;
+    throw createInternalFrameworkException(
+      this.membershipRefusalKind,
+      `${operation} was rejected because membership admission is closed.`
+    );
+  }
+
+  /** Claims an accepted create, Join, or LeaveActor slot; nested calls share the outer claim. */
+  claimMembershipOperation(operation: string): () => void {
+    const active = membershipTrackingContext.getStore();
+    if (active?.has(this) === true) return () => {};
+    this.requireMembershipAdmission(operation);
+    this.inFlightMembership += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.inFlightMembership -= 1;
+      if (this.inFlightMembership === 0 && this.membershipWaiters.length > 0) {
+        const waiters = this.membershipWaiters;
+        this.membershipWaiters = [];
+        for (const waiter of waiters) waiter.resolve();
+      }
+    };
+  }
+
+  async runMembershipOperation<T>(operation: string, work: () => Promise<T> | T): Promise<T> {
+    const active = membershipTrackingContext.getStore();
+    if (active?.has(this) === true) return await work();
+    const release = this.claimMembershipOperation(operation);
+    const next = new WeakSet<ZLinkRuntimeAdmissionGate>();
+    next.add(this);
+    try {
+      return await membershipTrackingContext.run(next, work);
+    } finally {
+      release();
+    }
+  }
+
+  /** Waits for already-accepted create, Join, and LeaveActor operations to finish. */
+  awaitMembershipDrain(signal?: AbortSignal): Promise<void> {
+    if (this.inFlightMembership === 0) return Promise.resolve();
+    if (signal?.aborted === true) return Promise.reject(signal.reason);
+    return new Promise<void>((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        reject: (error: unknown) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      };
+      const onAbort = () => {
+        const index = this.membershipWaiters.indexOf(waiter);
+        if (index >= 0) this.membershipWaiters.splice(index, 1);
+        waiter.reject(signal!.reason);
+      };
+      this.membershipWaiters.push(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
 
   /**
    * Location runtime §5: the host's single new-work decision (local admission deadline and host
@@ -140,6 +233,7 @@ export class ZLinkRuntimeAdmissionGate {
   }
 
   close(): void {
+    this.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.RuntimeShutdown);
     for (const state of this.meshes.values()) {
       state.sealed = true;
       state.sealedReason = ZLinkFrameworkInternalErrorKind.RuntimeShutdown;

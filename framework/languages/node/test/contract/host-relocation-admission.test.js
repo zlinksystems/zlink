@@ -1,0 +1,536 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { randomUUID } = require('node:crypto');
+const { Injectable, Module } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
+const {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  ZLinkFrameworkRelocationMode,
+  ZLinkFrameworkRelocationOutcome,
+  ZLinkFrameworkRuntimeState,
+  ZLinkMessage,
+  ZLinkUserSpotExecutionMode
+} = require('../../packages/framework/dist/contracts');
+const framework = require('../../packages/framework/dist');
+const nest = require('../../packages/nestjs/dist');
+const {
+  ZLinkInMemoryProviderLocationStore
+} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
+
+class Join {
+  constructor(spotId) {
+    this.spotId = spotId;
+  }
+}
+class LeaveActor {
+  constructor(actorId) {
+    this.actorId = actorId;
+  }
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function until(predicate, label = 'Expected runtime transition did not occur.', timeoutMs = 15_000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const found = await predicate();
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(label);
+}
+
+async function waitForPeer(app, mesh, peerRid) {
+  const routeMesh = app.get(nest.ZLINK_ROUTE_MESH_RUNTIME);
+  for await (const event of routeMesh.observe(mesh, 64, AbortSignal.timeout(10_000))) {
+    if (
+      event.status.isReady &&
+      event.status.peers.some(
+        (peer) =>
+          String(peer.nodeRid) === peerRid && peer.state === framework.ZLinkPeerState.Ready
+      )
+    ) {
+      return;
+    }
+  }
+  assert.fail(`Peer route to '${peerRid}' did not become ready.`);
+}
+
+for (const executionMode of [
+  ZLinkUserSpotExecutionMode.SpotWide,
+  ZLinkUserSpotExecutionMode.PerActor
+]) {
+  const modeName = executionMode === ZLinkUserSpotExecutionMode.SpotWide ? 'SpotWide' : 'PerActor';
+
+  test(
+    `relocating host rejects leaveActor and both join directions while ${modeName} spot is unsealed`,
+    { timeout: 60_000 },
+    async (t) => {
+      const nonce = randomUUID().slice(0, 8);
+      const mesh = `reloc-admit-${modeName.toLowerCase()}-${nonce}`;
+      const provider = new ZLinkInMemoryProviderLocationStore();
+      const relocationStore = new MemoryRelocationStore();
+      const apps = [];
+      const leaveCalls = [];
+      const joinCompletions = [];
+      const actorRefs = new Map();
+      const captureStarted = deferred();
+      const releaseCapture = deferred();
+      let holdCaptureSpotId;
+
+      t.after(async () => {
+        releaseCapture.resolve();
+        for (const app of apps.reverse()) await app.close();
+      });
+
+      async function start(label) {
+        class Player {
+          constructor(context) {
+            this.context = context;
+            actorRefs.set(context.actorId, this);
+          }
+          onJoinCompleted(c) {
+            joinCompletions.push({
+              host: label,
+              actorId: this.context.actorId,
+              status: c.status,
+              kind: c.kind
+            });
+          }
+        }
+        class PlayerFactory {
+          create(context) {
+            return new Player(context);
+          }
+        }
+        class Entry {
+          onCreateActor() {
+            return { accepted: true };
+          }
+          onJoinedActor() {}
+          onLeaveActor(actor) {
+            leaveCalls.push({ host: label, spot: 'entry', actorId: actor.context.actorId });
+          }
+        }
+        class Room {
+          onCreate() {
+            return { accepted: true };
+          }
+          onActorJoin() {
+            return { accepted: true };
+          }
+          onJoinedActor() {}
+          onLeaveActor(actor) {
+            leaveCalls.push({ host: label, spot: 'room', actorId: actor.context.actorId });
+          }
+        }
+        class GuardState {
+          async capture(spot) {
+            if (holdCaptureSpotId !== undefined && String(spot.context.spotId) === holdCaptureSpotId) {
+              holdCaptureSpotId = undefined;
+              captureStarted.resolve();
+              await releaseCapture.promise;
+            }
+            return new Uint8Array();
+          }
+          async restore() {}
+        }
+        class JoinHandler {
+          handle(_spot, actor, _ctx, req) {
+            actor.context
+              .joinSpot(req.spotId, ZLinkMessage.from({ from: label }))
+              .timeout(5_000)
+              .defer();
+            return { started: true };
+          }
+        }
+        class LeaveHandler {
+          async handle(spot, req) {
+            const actor = actorRefs.get(req.actorId);
+            assert.ok(actor, `actor ${req.actorId} must exist`);
+            await spot.context.leaveActor(actor);
+            return { left: true };
+          }
+        }
+        class WhoHandler {
+          handle(spot) {
+            return { host: label, spotId: String(spot.context.spotId) };
+          }
+        }
+        const providers = [PlayerFactory, Entry, Room, GuardState, JoinHandler, LeaveHandler, WhoHandler];
+        for (const type of providers) Injectable()(type);
+        nest.zlinkEntrySpotActorRequestHandler({
+          entrySpot: () => Entry,
+          actor: () => Player,
+          packetName: 'Join'
+        })(JoinHandler);
+        nest.zlinkSpotActorRequestHandler({
+          spot: () => Room,
+          actor: () => Player,
+          packetName: 'Join'
+        })(JoinHandler);
+        nest.zlinkEntrySpotActorRequestHandler({
+          entrySpot: () => Entry,
+          actor: () => Player,
+          packetName: 'Who'
+        })(WhoHandler);
+        nest.zlinkSpotActorRequestHandler({
+          spot: () => Room,
+          actor: () => Player,
+          packetName: 'Who'
+        })(WhoHandler);
+        nest.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'LeaveActor' })(LeaveHandler);
+
+        const builder = nest
+          .zlinkFramework()
+          .addLocationStore(provider)
+          .addRelocationStore(relocationStore);
+        builder
+          .configureLocations()
+          .pollingIntervalMs(20)
+          .ownerLeaseRenewIntervalMs(100)
+          .ownerLeaseTtlMs(5000)
+          .ownerLeaseFencingMarginMs(1_100)
+          .ownerLeaseRenewTimeoutMs(500);
+        const route = builder
+          .addRouteMesh(mesh)
+          .listen('tcp://127.0.0.1:0')
+          .setRoutingIdPrefix(label.toLowerCase());
+        route.channel(mesh).server();
+        route
+          .objects()
+          .server()
+          .addEntrySpot(Entry, 'player')
+          .addActorFactory('player', PlayerFactory, (factory) => factory.recreateOnRelocation())
+          .addSpotFactory('room', Room, (factory) => {
+            if (executionMode === ZLinkUserSpotExecutionMode.PerActor) {
+              factory.executionMode(executionMode).recreateOnRelocation();
+            } else {
+              factory.executionMode(executionMode).preserveStateWith(GuardState);
+            }
+          });
+        if (executionMode === ZLinkUserSpotExecutionMode.PerActor) {
+          class HoldSpot {
+            onCreate() {
+              return { accepted: true };
+            }
+          }
+          Injectable()(HoldSpot);
+          providers.push(HoldSpot);
+          route
+            .objects()
+            .server()
+            .addSpotFactory('hold', HoldSpot, (factory) => factory.preserveStateWith(GuardState));
+        }
+
+        class App {}
+        Module({
+          imports: [nest.ZLinkModule.forRoot(builder.build())],
+          providers
+        })(App);
+        const app = await NestFactory.createApplicationContext(App, {
+          logger: false,
+          abortOnError: false
+        });
+        apps.push(app);
+        const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+        const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
+        const descriptor = await until(async () =>
+          (await query.listMeshNodeDescriptors(mesh)).items.find(
+            (item) => item.state === 1 && String(item.rid).toLowerCase().includes(label.toLowerCase())
+          )
+        );
+        return { app, host, descriptor, rid: String(descriptor.rid), label };
+      }
+
+      const source = await start('source');
+      const sourceSpots = source.app.get(nest.ZLINK_SPOT_MANAGER);
+      const sourceActors = source.app.get(nest.ZLINK_ACTOR_MANAGER);
+      const holdSpotId = `hold-${nonce}`;
+      const userSpotId = `room-${nonce}`;
+      const joinedActorId = `joined-${nonce}`;
+      const localJoinActorId = `local-join-${nonce}`;
+      const remoteJoinActorId = `remote-join-${nonce}`;
+
+      await sourceSpots
+        .getOrCreate(holdSpotId, executionMode === ZLinkUserSpotExecutionMode.PerActor ? 'hold' : 'room')
+        .inMesh(mesh)
+        .submit();
+      await sourceSpots.getOrCreate(userSpotId, 'room').inMesh(mesh).submit();
+      await sourceActors.getOrCreate(joinedActorId, 'player').inMesh(mesh).submit();
+      await sourceActors.getOrCreate(localJoinActorId, 'player').inMesh(mesh).submit();
+
+      await source.app
+        .get(nest.ZLINK_ACTOR_CLIENT)
+        .requestToActor(joinedActorId, new Join(userSpotId))
+        .timeout(5_000)
+        .submit();
+      await until(() => joinCompletions.some((c) => c.actorId === joinedActorId && c.status === 'accepted'));
+
+      const target = await start('target');
+      await Promise.all([
+        waitForPeer(source.app, mesh, target.rid),
+        waitForPeer(target.app, mesh, source.rid)
+      ]);
+      const targetSpotId = `target-room-${nonce}`;
+      await target.app.get(nest.ZLINK_SPOT_MANAGER).getOrCreate(targetSpotId, 'room').inMesh(mesh).submit();
+      await target.app.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(remoteJoinActorId, 'player').inMesh(mesh).submit();
+
+      leaveCalls.length = 0;
+      // Hold the first relocation unit before it seals userSpotId or localJoinActorId so
+      // all three requests hit source while host state is Relocating and unsealed.
+      const originalRelocateStandalone = source.host.serviceRelocation.relocateStandaloneActor.bind(
+        source.host.serviceRelocation
+      );
+      const originalRelocatePerActorShell =
+        source.host.serviceRelocation.relocatePerActorSpotShell.bind(source.host.serviceRelocation);
+      let heldOnce = false;
+      const holdGate = async () => {
+        if (!heldOnce) {
+          heldOnce = true;
+          captureStarted.resolve();
+          await releaseCapture.promise;
+        }
+      };
+      if (executionMode === ZLinkUserSpotExecutionMode.PerActor) {
+        source.host.serviceRelocation.relocatePerActorSpotShell = async (...args) => {
+          await holdGate();
+          return originalRelocatePerActorShell(...args);
+        };
+      } else {
+        source.host.serviceRelocation.relocateStandaloneActor = async (...args) => {
+          await holdGate();
+          return originalRelocateStandalone(...args);
+        };
+      }
+      const relocating = source.host.relocate({
+        mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+        deadlineMs: 20_000
+      });
+      await captureStarted.promise;
+      assert.equal(source.host.status.state, ZLinkFrameworkRuntimeState.Relocating);
+
+      // 1. LeaveActor on the unsealed User Spot must return Unavailable without invoking OnLeaveActor.
+      let leaveResult;
+      try {
+        await source.app
+          .get(nest.ZLINK_SPOT_OUTBOUND)
+          .requestToSpot(userSpotId, new LeaveActor(joinedActorId))
+          .timeout(3_000)
+          .submit();
+        leaveResult = 'ACCEPTED';
+      } catch (err) {
+        leaveResult = err instanceof ZLinkFrameworkException ? err.kind : String(err);
+      }
+
+      // 2. Local Actor Join to another node's Spot must finish with Failed(Unavailable).
+      const beforeLocal = joinCompletions.length;
+      await source.app
+        .get(nest.ZLINK_ACTOR_CLIENT)
+        .requestToActor(localJoinActorId, new Join(targetSpotId))
+        .timeout(3_000)
+        .submit();
+      await until(() => joinCompletions.length > beforeLocal, 'Expected local join failure completion');
+      const localOutcome = joinCompletions.slice(beforeLocal).find((c) => c.actorId === localJoinActorId);
+
+      // 3. Remote Actor Join to this host's unsealed User Spot must finish with Failed(Unavailable).
+      const beforeRemote = joinCompletions.length;
+      await target.app
+        .get(nest.ZLINK_ACTOR_CLIENT)
+        .requestToActor(remoteJoinActorId, new Join(userSpotId))
+        .timeout(3_000)
+        .submit();
+      await until(() => joinCompletions.length > beforeRemote, 'Expected remote join failure completion');
+      const remoteOutcome = joinCompletions.slice(beforeRemote).find((c) => c.actorId === remoteJoinActorId);
+
+      assert.equal(leaveResult, ZLinkFrameworkErrorKind.Unavailable);
+      assert.equal(localOutcome?.status, 'failed');
+      assert.equal(localOutcome?.kind, ZLinkFrameworkErrorKind.Unavailable);
+      assert.equal(remoteOutcome?.status, 'failed');
+      assert.equal(remoteOutcome?.kind, ZLinkFrameworkErrorKind.Unavailable);
+      assert.equal(leaveCalls.filter((c) => c.spot === 'room').length, 0);
+
+      releaseCapture.resolve();
+      const moved = await relocating;
+      assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+
+      const whoJoined = await target.app
+        .get(nest.ZLINK_ACTOR_CLIENT)
+        .requestToActor(joinedActorId, { kind: 'Who' })
+        .timeout(5_000)
+        .submit()
+        .catch(() => undefined);
+      assert.ok(whoJoined === undefined || whoJoined.host === 'target');
+    }
+  );
+}
+
+test(
+  'relocate waits for previously accepted join before entering Relocating',
+  { timeout: 60_000 },
+  async (t) => {
+    const nonce = randomUUID().slice(0, 8);
+    const mesh = `reloc-wait-${nonce}`;
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const relocationStore = new MemoryRelocationStore();
+    const apps = [];
+    const joinEntered = deferred();
+    const releaseJoin = deferred();
+    const joinCompletions = [];
+    const stateHistory = [];
+    let holdJoin = true;
+
+    t.after(async () => {
+      releaseJoin.resolve();
+      for (const app of apps.reverse()) await app.close();
+    });
+
+    async function start(label, withRoom) {
+      class Player {
+        constructor(context) {
+          this.context = context;
+        }
+        onJoinCompleted(c) {
+          joinCompletions.push({ host: label, actorId: this.context.actorId, status: c.status });
+        }
+      }
+      class PlayerFactory {
+        create(context) {
+          return new Player(context);
+        }
+      }
+      class Entry {
+        onCreateActor() {
+          return { accepted: true };
+        }
+        onJoinedActor() {}
+        onLeaveActor() {}
+      }
+      class Room {
+        onCreate() {
+          return { accepted: true };
+        }
+        async onActorJoin() {
+          if (holdJoin) {
+            holdJoin = false;
+            joinEntered.resolve();
+            await releaseJoin.promise;
+          }
+          return { accepted: true };
+        }
+        onJoinedActor() {}
+        onLeaveActor() {}
+      }
+      class JoinHandler {
+        handle(_spot, actor, _ctx, req) {
+          actor.context.joinSpot(req.spotId, ZLinkMessage.from({ from: label })).timeout(10_000).defer();
+          return { started: true };
+        }
+      }
+      const providers = withRoom
+        ? [PlayerFactory, Entry, Room, JoinHandler]
+        : [PlayerFactory, Entry, JoinHandler];
+      for (const type of providers) Injectable()(type);
+      nest.zlinkEntrySpotActorRequestHandler({
+        entrySpot: () => Entry,
+        actor: () => Player,
+        packetName: 'Join'
+      })(JoinHandler);
+
+      const builder = nest
+        .zlinkFramework()
+        .addLocationStore(provider)
+        .addRelocationStore(relocationStore);
+      builder
+        .configureLocations()
+        .pollingIntervalMs(20)
+        .ownerLeaseRenewIntervalMs(100)
+        .ownerLeaseTtlMs(5000)
+        .ownerLeaseFencingMarginMs(1_100)
+        .ownerLeaseRenewTimeoutMs(500);
+      const route = builder
+        .addRouteMesh(mesh)
+        .listen('tcp://127.0.0.1:0')
+        .setRoutingIdPrefix(label.toLowerCase());
+      route.channel(mesh).server();
+      const objects = route
+        .objects()
+        .server()
+        .addEntrySpot(Entry, 'player')
+        .addActorFactory('player', PlayerFactory, (factory) => factory.recreateOnRelocation());
+      if (withRoom) {
+        objects.addSpotFactory('room', Room, (factory) => factory.recreateOnRelocation());
+      }
+
+      class App {}
+      Module({
+        imports: [nest.ZLinkModule.forRoot(builder.build())],
+        providers
+      })(App);
+      const app = await NestFactory.createApplicationContext(App, {
+        logger: false,
+        abortOnError: false
+      });
+      apps.push(app);
+      const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+      const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
+      const descriptor = await until(async () =>
+        (await query.listMeshNodeDescriptors(mesh)).items.find(
+          (item) => item.state === 1 && String(item.rid).toLowerCase().includes(label.toLowerCase())
+        )
+      );
+      return { app, host, descriptor, rid: String(descriptor.rid) };
+    }
+
+    const source = await start('source', false);
+    const actorId = `moving-actor-${nonce}`;
+    const stayingActorId = `staying-actor-${nonce}`;
+    await source.app.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(actorId, 'player').inMesh(mesh).submit();
+    await source.app.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(stayingActorId, 'player').inMesh(mesh).submit();
+
+    const target = await start('target', true);
+    await Promise.all([
+      waitForPeer(source.app, mesh, target.rid),
+      waitForPeer(target.app, mesh, source.rid)
+    ]);
+    const targetSpotId = `target-room-${nonce}`;
+    await target.app.get(nest.ZLINK_SPOT_MANAGER).getOrCreate(targetSpotId, 'room').inMesh(mesh).submit();
+
+    const joinCall = source.app
+      .get(nest.ZLINK_ACTOR_CLIENT)
+      .requestToActor(actorId, new Join(targetSpotId))
+      .timeout(10_000)
+      .submit();
+    await joinEntered.promise;
+
+    const relocating = source.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 20_000
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    stateHistory.push(source.host.status.state);
+    assert.notEqual(
+      source.host.status.state,
+      ZLinkFrameworkRuntimeState.Relocating,
+      'Host must stay out of Relocating until the accepted Join finishes'
+    );
+
+    releaseJoin.resolve();
+    const joinReply = await joinCall;
+    assert.deepEqual(joinReply, { started: true });
+    await until(() => joinCompletions.some((c) => c.actorId === actorId && c.status === 'accepted'));
+    const moved = await relocating;
+    assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+    assert.ok(joinCompletions.some((c) => c.host === 'target' && c.actorId === actorId && c.status === 'accepted'));
+  }
+);
