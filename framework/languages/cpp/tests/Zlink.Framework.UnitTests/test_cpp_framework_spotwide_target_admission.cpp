@@ -953,7 +953,7 @@ TEST_P (PendingTargetFenceDelivery, DefersNativeDispatchUntilTargetFenceMatches)
                                   .value ();
         EXPECT_EQ (dispatched, 1u);
     } else {
-        wire::instance_activation_recovery_t command;
+        wire::instance_activation_message_t command;
         command.activation.target = {
           .target_node_routing_id = descriptor.node_routing_id,
           .target_node_generation = descriptor.lifecycle_generation,

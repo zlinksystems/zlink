@@ -226,9 +226,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.SealApplicationAdmissionsForDrain(CancellationToken.None);
             else
             {
+                Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
                 Assert.NotNull(
-                    await runtime.TryBeginRelocationAdmissionFenceAsync(
-                        runtime.SnapshotOperationAdmissions(),
+                    await runtime.TryCommitRelocationAdmissionFenceAsync(
                         runtime.DrainAdmission.SnapshotActorAdmissions(),
                         new ZLinkActorHandoffDrainSnapshot(0, true),
                         CancellationToken.None
@@ -396,14 +396,16 @@ public sealed partial class EntrySpotActorDispatchTests
             if (shutdown)
                 runtime.SealApplicationAdmissionsForDrain(CancellationToken.None);
             else
+            {
+                Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
                 Assert.NotNull(
-                    await runtime.TryBeginRelocationAdmissionFenceAsync(
-                        runtime.SnapshotOperationAdmissions(),
+                    await runtime.TryCommitRelocationAdmissionFenceAsync(
                         runtime.DrainAdmission.SnapshotActorAdmissions(),
                         new ZLinkActorHandoffDrainSnapshot(0, true),
                         CancellationToken.None
                     )
                 );
+            }
             Assert.True(runtime.DrainAdmission.IsSealed);
             var metadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
                 new ZLinkActorBoundSessionHandoffFence(
@@ -551,8 +553,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.SealApplicationAdmissionsForDrain(CancellationToken.None);
             else
             {
-                fence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                    runtime.SnapshotOperationAdmissions(),
+                Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
+                fence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                     runtime.DrainAdmission.SnapshotActorAdmissions(),
                     new ZLinkActorHandoffDrainSnapshot(0, true),
                     CancellationToken.None
@@ -644,19 +646,27 @@ public sealed partial class EntrySpotActorDispatchTests
                 }
             });
             await admitted.Task.WaitAsync(AcceptedSendWait);
-            var fence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                runtime.SnapshotOperationAdmissions(),
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
+            Assert.False(runtime.DrainAdmission.TryEnterActorAdmission(out _));
+            Assert.Null(
+                await runtime.TryCommitRelocationAdmissionFenceAsync(
+                    runtime.DrainAdmission.SnapshotActorAdmissions(),
+                    new ZLinkActorHandoffDrainSnapshot(0, true),
+                    CancellationToken.None
+                )
+            );
+            Assert.False(
+                runtime.DrainAdmission.TryAcquireRelocationRollbackLease(static () => true).Acquired
+            );
+
+            release.TrySetResult();
+            await staging.WaitAsync(AcceptedSendWait);
+            var fence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                 runtime.DrainAdmission.SnapshotActorAdmissions(),
                 new ZLinkActorHandoffDrainSnapshot(0, true),
                 CancellationToken.None
             );
             Assert.NotNull(fence);
-            Assert.False(runtime.DrainAdmission.TryEnterActorAdmission(out _));
-
-            Assert.Null(runtime.TryAcquireRelocationRollbackLease(fence.Value));
-
-            release.TrySetResult();
-            await staging.WaitAsync(AcceptedSendWait);
             using var rollback = runtime.TryAcquireRelocationRollbackLease(fence.Value);
             Assert.NotNull(rollback);
             Assert.True(runtime.TryReopenRetireAdmissionsAfterRollback(fence.Value, rollback));

@@ -492,10 +492,12 @@ static void verify_actor_candidate_owner_leases (
             EXPECT_FALSE (created);
             EXPECT_EQ (0, factory->calls.load ());
             if (warm) {
-                EXPECT_EQ (1, store->authority_reads.load ());
+                // Location runtime §6.1: an ended record is released before a target is chosen,
+                // so the authority is read once for that and once more by the reservation.
+                EXPECT_EQ (2, store->authority_reads.load ());
                 EXPECT_EQ (1, store->owner_reads.load ());
             } else {
-                EXPECT_EQ (0, store->authority_reads.load ());
+                EXPECT_EQ (1, store->authority_reads.load ());
             }
             EXPECT_EQ (0, store->authority_writes.load ());
             EXPECT_EQ (std::optional<fw::framework_error_kind_t> (
@@ -527,10 +529,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ActorCandidatesRequireLiveDescriptor
 class ended_user_reclaim_client_t final : public zlink::framework::hosted_service_t
 {
   public:
-    ended_user_reclaim_client_t (zlink::framework::app_t &app,
-                                 bool allowed,
-                                 std::atomic_int &factories) :
-        app (&app), allowed (allowed), factories (&factories)
+    ended_user_reclaim_client_t (zlink::framework::app_t &app, std::atomic_int &factories) :
+        app (&app), factories (&factories)
     {
     }
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
@@ -586,28 +586,16 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
                                .timeout (std::chrono::seconds (3))
                                .async ()
                                .result ();
-        if (allowed) {
-            EXPECT_TRUE (created) << (created.error () ? created.error ()->what () : "");
-            if (created) {
-                EXPECT_EQ (created.value ().spot.node_rid ().value (), "factory-node");
-                EXPECT_GT (created.value ().spot.object_generation (), before.object_generation);
-                const auto after = std::get<fw::authority_snapshot_t> (
-                  repository.read_authority (rt::spot_authority_key ("ended-user"))
-                    .result ()
-                    .value ());
-                EXPECT_GT (after.object_generation, before.object_generation);
-                EXPECT_NE (after.payload, before.payload);
-            }
-            EXPECT_EQ (factories->load (), 1);
-        } else {
-            EXPECT_FALSE (created);
-            EXPECT_EQ (created.error_kind (), fw::framework_error_kind_t::unavailable);
+        EXPECT_TRUE (created) << (created.error () ? created.error ()->what () : "");
+        if (created) {
+            EXPECT_EQ (created.value ().spot.node_rid ().value (), "factory-node");
+            EXPECT_GT (created.value ().spot.object_generation (), before.object_generation);
             const auto after = std::get<fw::authority_snapshot_t> (
               repository.read_authority (rt::spot_authority_key ("ended-user")).result ().value ());
-            EXPECT_EQ (after.store_version, before.store_version);
-            EXPECT_EQ (after.payload, before.payload);
-            EXPECT_EQ (factories->load (), 0);
+            EXPECT_GT (after.object_generation, before.object_generation);
+            EXPECT_NE (after.payload, before.payload);
         }
+        EXPECT_EQ (factories->load (), 1);
         observed = true;
         app->stop ();
         co_return;
@@ -617,14 +605,15 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
 
   private:
     zlink::framework::app_t *app;
-    bool allowed;
     std::atomic_int *factories;
 
   private:
     std::jthread _worker;
 };
 
-static void verify_ended_user_policy_source (bool provider, unsigned policy)
+// Policies: 0 and 1 give the requester and the target opposite ones, 2 leaves the requester
+// without the type, and 3 runs the target Spot in PerActor mode.
+static void verify_ended_user_recreation (bool provider, unsigned policy)
 {
     namespace fw = zlink::framework;
     namespace rt = fw::runtime;
@@ -731,13 +720,15 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
                 return std::make_shared<context_owned_user_spot_t> (std::move (context));
             },
             [policy] (auto &factory) {
-                if (policy == 0)
+                if (policy == 3)
+                    factory.set_execution_mode (fw::user_spot_execution_mode_t::per_actor);
+                if (policy == 0 || policy == 3)
                     factory.recreate_on_relocation ();
                 else
                     factory.disable_relocation ();
             });
     });
-    auto client = std::make_unique<ended_user_reclaim_client_t> (app, policy != 0, factories);
+    auto client = std::make_unique<ended_user_reclaim_client_t> (app, factories);
     auto *observed = client.get ();
     app.add_hosted_service (std::move (client));
     EXPECT_EQ (app.run (0, nullptr), 0);
@@ -746,19 +737,20 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
 TEST (ZLinkFrameworkStoreLocationResolvers,
       EndedUserGetOrCreateUsesFactoryTargetWithoutRequesterFactory)
 {
-    verify_ended_user_policy_source (true, 2);
-    verify_ended_user_policy_source (false, 2);
+    verify_ended_user_recreation (true, 2);
+    verify_ended_user_recreation (false, 2);
 }
 
-TEST (ZLinkFrameworkStoreLocationResolvers, EndedEmptyUserProviderUsesFactoryTargetPolicy)
+// Location runtime §6.1: the relocation policy of the type does not decide the release.
+TEST (ZLinkFrameworkStoreLocationResolvers, EndedEmptyUserProviderIsRecreatedUnderEveryPolicy)
 {
-    for (unsigned policy = 0; policy != 2; ++policy)
-        verify_ended_user_policy_source (true, policy);
+    for (const unsigned policy : {0u, 1u, 3u})
+        verify_ended_user_recreation (true, policy);
 }
-TEST (ZLinkFrameworkStoreLocationResolvers, EndedEmptyUserInMemoryUsesFactoryTargetPolicy)
+TEST (ZLinkFrameworkStoreLocationResolvers, EndedEmptyUserInMemoryIsRecreatedUnderEveryPolicy)
 {
-    for (unsigned policy = 0; policy != 2; ++policy)
-        verify_ended_user_policy_source (false, policy);
+    for (const unsigned policy : {0u, 1u, 3u})
+        verify_ended_user_recreation (false, policy);
 }
 
 TEST (ZLinkFrameworkStoreLocationResolvers,
