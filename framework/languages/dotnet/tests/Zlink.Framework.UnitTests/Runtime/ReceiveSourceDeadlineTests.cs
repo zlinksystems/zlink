@@ -69,6 +69,28 @@ public sealed class ReceiveSourceDeadlineTests
         Assert.Equal(0, await source.WaitAsync([], TimeSpan.Zero).AsTask().WaitAsync(Guard));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task Resume_keeps_a_wake_for_the_next_wait(int resumes)
+    {
+        await using var source = ZLinkProcessExecutionPool.CreateReceiveSource();
+        await using var other = ZLinkProcessExecutionPool.CreateReceiveSource();
+        source.Wake();
+        for (var resume = 0; resume < resumes; resume++)
+            await source.ResumeAsync().AsTask().WaitAsync(Guard);
+
+        await source.WaitAsync([], Timeout.InfiniteTimeSpan).AsTask().WaitAsync(Guard);
+
+        var next = source.WaitAsync([], Timeout.InfiniteTimeSpan).AsTask();
+        // Each of these waits is one more turn of the receive thread.
+        for (var turn = 0; turn < 3; turn++)
+            await other.WaitAsync([], TimeSpan.Zero).AsTask().WaitAsync(Guard);
+        Assert.False(next.IsCompleted);
+        source.Wake();
+        await next.WaitAsync(Guard);
+    }
+
     [Fact]
     public async Task NormalPoolStop_BeforeRegistrationCompletes_FailsWaitRegisteredAsyncWithObjectDisposedException()
     {

@@ -128,6 +128,14 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
         handler(coordinator).prepare = Objects.requireNonNull(prepare, "prepare");
     }
 
+    /** Holds the target's prepare: its Spot is restored and the cutover has not arrived. */
+    public static void holdPrepare(
+            ZLinkAggregateRelocationCoordinator coordinator,
+            Runnable entered,
+            CompletionStage<Void> release) {
+        handler(coordinator).prepareHold = new PrepareHold(entered, release);
+    }
+
     public static void interceptCommit(
             ZLinkAggregateRelocationCoordinator coordinator,
             AggregateCommitInterceptor interceptor) {
@@ -167,6 +175,8 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
                 ZLinkStoreCancellation cancellation);
     }
 
+    private record PrepareHold(Runnable entered, CompletionStage<Void> release) {}
+
     private static final class InterceptingHandler implements InvocationHandler {
         private final ZLinkLocationRepository delegate;
         private volatile CommitInterceptor standaloneCommit;
@@ -174,6 +184,7 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
         private volatile java.util.function.Supplier<CompletionStage<ZLinkAggregatePrepareResult>>
                 prepare;
 
+        private volatile PrepareHold prepareHold;
         private volatile ReadInterceptor read;
 
         private InterceptingHandler(ZLinkLocationRepository delegate) {
@@ -195,6 +206,20 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
             var prepareInterceptor = prepare;
             if (prepareInterceptor != null && method.getName().equals("prepareAggregate")) {
                 return prepareInterceptor.get();
+            }
+            var hold = prepareHold;
+            if (hold != null && method.getName().equals("prepareAggregate")) {
+                hold.entered().run();
+                return hold.release()
+                        .thenCompose(
+                                ignored -> {
+                                    try {
+                                        return (CompletionStage<Object>)
+                                                method.invoke(delegate, arguments);
+                                    } catch (ReflectiveOperationException failure) {
+                                        return CompletableFuture.failedFuture(failure);
+                                    }
+                                });
             }
             var current = commit;
             if (current != null && method.getName().equals("commitAggregate")) {

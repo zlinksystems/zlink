@@ -29,7 +29,8 @@ bash "${NORMALIZE_TIMESTAMPS_SH}" "${BUILD_DIR}"
 cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}"
 
 echo "=== Run Tests ==="
-bash "${SCRIPT_DIR}/tests/run_test_lanes.sh" \
-  --build-dir "${BUILD_DIR}"
+python3 "${ROOT_DIR}/scripts/ci/core-ctest.py" \
+  --test-dir "${BUILD_DIR}" --parallel "$(nproc)" \
+  --output-on-failure --no-tests=error
 
 echo "=== Done ==="
