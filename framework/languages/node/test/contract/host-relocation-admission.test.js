@@ -809,15 +809,16 @@ test(
     const nonce = randomUUID().slice(0, 8);
     const { mesh, source, joinCall, releaseJoin } = await startHeldJoinPair(t, nonce);
     const before = await queryHostStoreState(source, mesh);
+    assert.equal(before, ZLinkFrameworkRuntimeState.Serving);
     const relocating = source.host.relocate({
       mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
       deadlineMs: 1_500
     });
     const observedRetiring = await until(async () => {
       const state = await queryHostStoreState(source, mesh);
-      return state !== before ? state : undefined;
-    }, 'Store descriptor did not transition out of Serving during relocation preparation');
-    assert.notEqual(observedRetiring, before);
+      return state === ZLinkFrameworkRuntimeState.Relocating ? state : undefined;
+    }, 'Store descriptor did not transition to Relocating during relocation preparation');
+    assert.equal(observedRetiring, ZLinkFrameworkRuntimeState.Relocating);
     const moved = await relocating;
     assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
     assert.equal(moved.reason, ZLinkFrameworkRelocationReason.DeadlineExceeded);
@@ -826,9 +827,9 @@ test(
     await joinCall.catch(() => {});
     const after = await until(async () => {
       const state = await queryHostStoreState(source, mesh);
-      return state === before ? state : undefined;
+      return state === ZLinkFrameworkRuntimeState.Serving ? state : undefined;
     }, 'Serving host descriptor was not restored in the store');
-    assert.equal(after, before);
+    assert.equal(after, ZLinkFrameworkRuntimeState.Serving);
   }
 );
 
@@ -839,6 +840,7 @@ test(
     const nonce = randomUUID().slice(0, 8);
     const { mesh, source, releaseJoin } = await startHeldJoinPair(t, nonce);
     const before = await queryHostStoreState(source, mesh);
+    assert.equal(before, ZLinkFrameworkRuntimeState.Serving);
     const relocating = source.host.relocate({
       mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
       deadlineMs: 20_000
@@ -846,8 +848,8 @@ test(
     await until(
       async () =>
         !source.host.admission.isMembershipAdmissionOpen &&
-        (await queryHostStoreState(source, mesh)) !== before,
-      'Relocation did not reach accepted membership drain wait'
+        (await queryHostStoreState(source, mesh)) === ZLinkFrameworkRuntimeState.Relocating,
+      'Relocation did not reach accepted membership drain wait with Relocating descriptor'
     );
     const states = [];
     let reopenedAfterShutdown = false;
