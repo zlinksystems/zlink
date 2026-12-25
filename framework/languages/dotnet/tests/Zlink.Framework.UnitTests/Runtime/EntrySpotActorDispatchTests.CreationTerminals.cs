@@ -23,6 +23,8 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("fence")]
     [InlineData("invalid-envelope")]
     [InlineData("callback-exception")]
+    [InlineData("unencodable-accept")]
+    [InlineData("unencodable-reject")]
     public async Task UserSpotCreationUsesFencedTerminalOrAbort(string exit)
     {
         var node = new CapturingSpotNode();
@@ -32,10 +34,16 @@ public sealed partial class EntrySpotActorDispatchTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var callbackException = new InvalidOperationException("User Spot callback failed.");
+        var callbacks = 0;
         var probe = new BlockingSpotCreateProbe
         {
             Create = async token =>
             {
+                callbacks++;
+                if (exit == "unencodable-accept")
+                    return ZLinkSpotCreateResponse.Accept(UnencodableReply());
+                if (exit == "unencodable-reject")
+                    return ZLinkSpotCreateResponse.Reject(UnencodableReply());
                 if (exit == "callback-exception")
                     throw callbackException;
                 if (exit == "cancel")
@@ -356,6 +364,32 @@ public sealed partial class EntrySpotActorDispatchTests
                     Assert.Null(failedReplay.Completion);
                     Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
                     break;
+                case "unencodable-accept":
+                case "unencodable-reject":
+                    UserSpotOperationTerminal? refused = null;
+                    var refusal = await Record.ExceptionAsync(async () =>
+                        refused = await target.CreateAsync(operation, cancellation.Token)
+                    );
+                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                        await store.ReadAuthorityAsync(key)
+                    );
+                    Assert.Null(refusal);
+                    Assert.Equal(RequestResult.InternalError, refused!.Result);
+                    Assert.Equal(Pb.FrameworkErrorCode.SpotCreateFailed, refused.FailureCode);
+                    var refusedReplay = await target.CreateAsync(
+                        operation with
+                        {
+                            Correlation = 2,
+                        },
+                        cancellation.Token
+                    );
+                    Assert.Equal(refused, refusedReplay);
+                    Assert.Equal(1, callbacks);
+                    Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
+                    Assert.Null(
+                        await runtime.GetSpotNodeRuntime("entry").Catalog.GetAsync(spotId, default)
+                    );
+                    break;
             }
 
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
@@ -375,6 +409,8 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("late-accept")]
     [InlineData("entry-unaccepted")]
     [InlineData("callback-exception")]
+    [InlineData("unencodable-accept")]
+    [InlineData("unencodable-reject")]
     [InlineData("reject-send")]
     [InlineData("reject-unreliable")]
     [InlineData("reject-disconnect")]
@@ -382,6 +418,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         const string actorId = "creation-terminal-actor";
         var rejects = exit.StartsWith("reject-", StringComparison.Ordinal);
+        var unencodable = exit.StartsWith("unencodable-", StringComparison.Ordinal);
         ZLinkFrameworkRuntime runtime = null!;
         IZLinkBoundSession? retainedBoundSession = null;
         var node = new CapturingSpotNode();
@@ -394,6 +431,10 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             Create = async token =>
             {
+                if (exit == "unencodable-accept")
+                    return ZLinkSpotCreateResponse.Accept(UnencodableReply());
+                if (exit == "unencodable-reject")
+                    return ZLinkSpotCreateResponse.Reject(UnencodableReply());
                 if (rejects)
                 {
                     Assert.True(runtime.TryGetActorState(actorId, out var staged));
@@ -553,6 +594,23 @@ public sealed partial class EntrySpotActorDispatchTests
                         Assert.IsType<ActorCreateCompletion>(rejected.Completion).Result
                     );
                     break;
+                case "unencodable-accept":
+                case "unencodable-reject":
+                    ActorCreateOperationTerminal? refused = null;
+                    var refusal = await Record.ExceptionAsync(async () =>
+                        refused = await target.CreateAsync(operation, cancellation.Token)
+                    );
+                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                        await store.ReadAuthorityAsync(key)
+                    );
+                    Assert.Null(refusal);
+                    Assert.Equal(RequestResult.InternalError, refused!.Result);
+                    Assert.Equal(Pb.FrameworkErrorCode.ActorCreateFailed, refused.FailureCode);
+                    Assert.False(
+                        runtime.TryGetActorState(actorId, out var discarded)
+                            && discarded.Actor is not null
+                    );
+                    break;
                 case "callback-exception":
                     var failed = await target.CreateAsync(operation, cancellation.Token);
                     Assert.Equal(Pb.FrameworkErrorCode.ActorCreateFailed, failed.FailureCode);
@@ -560,7 +618,7 @@ public sealed partial class EntrySpotActorDispatchTests
             }
 
             var retained = await store.ReadCreationTerminalAsync(operationId);
-            if (rejects || exit == "callback-exception")
+            if (rejects || unencodable || exit == "callback-exception")
                 Assert.IsType<ZLinkCreationTerminalReadResult.Found>(retained);
             else
                 Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(retained);
