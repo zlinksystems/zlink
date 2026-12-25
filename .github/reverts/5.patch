@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp
+@@ -448,7 +448,7 @@
+                             throw framework_exception_t (
+                               framework_error_kind_t::protocol_error,
+                               "Actor Join completion serializer registry is unavailable");
+-                        if (completion.reply)
++                        if (completion.reply && !completion.reply->empty ())
+                             reply = message_t::from_raw (zlink::message_t::from (*completion.reply),
+                                                          serializers);
+                     }

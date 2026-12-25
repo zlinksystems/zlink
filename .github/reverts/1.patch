@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
+@@ -262,7 +262,7 @@
+         runtime::invalidate_stale_spot_route (*resolver, target_spot, joined.error ());
+         const auto delivered = co_await deliver_actor_join (
+           actor, operation.id.high, operation.id.low, joined,
+-          completed.parts.empty () ? std::nullopt : std::make_optional (completed.parts.front ()));
++          completed.parts.empty () || completed.parts.front ().is_empty () ? std::nullopt : std::make_optional (completed.parts.front ()));
+         if (!delivered)
+             co_return detail::propagate_failure<actor_join_reply_t> (
+               delivered, "local Actor Join completion callback failed");

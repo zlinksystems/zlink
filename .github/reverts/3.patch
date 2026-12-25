@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp
+@@ -1148,7 +1148,7 @@
+                 {});
+           } else {
+               const std::vector<zlink::message_t> reply_parts =
+-                join_result->has_reply ? std::vector<zlink::message_t>{joined.value ().reply}
++                join_result->has_reply && !joined.value ().reply.is_empty () ? std::vector<zlink::message_t>{joined.value ().reply}
+                                        : std::vector<zlink::message_t>{};
+               (void) runtime::host::actor_join_reply (
+                 reply_token,

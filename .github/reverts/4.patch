@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
+@@ -340,7 +340,7 @@
+         // carries no content type, so there only the bytes can show a reply.
+         std::optional<std::vector<std::uint8_t>> admission_reply;
+         if (const auto &reply = recovery->payload.reply ();
+-            recovery->payload.has_reply_content_type () || !reply.empty ())
++            !reply.empty ())
+             admission_reply.emplace (reply.begin (), reply.end ());
+         spot_node_builder_state_t::actor_join_relocation_recovery_t prepared{
+           handoff,

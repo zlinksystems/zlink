@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp
+@@ -501,7 +501,7 @@
+             co_return rejected;
+         const auto delivered = co_await deliver_actor_join (
+           s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
+-          outcome.application_reply ? std::make_optional (rejected.value ().reply) : std::nullopt);
++          outcome.application_reply && !application_reply_payload.empty () ? std::make_optional (rejected.value ().reply) : std::nullopt);
+         co_return delivered ? rejected
+                             : detail::propagate_failure<actor_join_reply_t> (
+                                 delivered, "remote Actor Join completion callback failed");

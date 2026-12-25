@@ -1,0 +1,12 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp
+@@ -405,7 +405,7 @@
+         : admission_callbacks.join (join_snapshot.spot_instance.get (),
+                                     actor_ref.actor_id ().value (), request, serializers);
+     if (has_reply)
+-        *has_reply = response.reply.has_value ();
++        *has_reply = false;
+     if (!response.accepted) {
+         co_return result_t<actor_join_reply_t>::success (
+           actor_join_reply_t{1, actor_ref, framework_reply_or_empty (response.reply, serializers)});

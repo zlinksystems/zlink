@@ -1,0 +1,342 @@
+diff --git b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime.hpp a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime.hpp
+index db208f3c993..4af286bafdb 100644
+--- b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime.hpp
++++ a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime.hpp
+@@ -588,13 +588,10 @@ class mesh_node_runtime_t
+     task_t<void>
+     finalize_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state,
+                                             actor_ref_t target_actor);
+-    // `reply` is the application reply the target carried, or nullopt when it carried none. A
+-    // reply may have 0 bytes, so `joined.reply` alone cannot tell the two apart.
+     task_t<result_t<void>> deliver_actor_join (actor_ref_t actor,
+                                                std::uint64_t operation_high,
+                                                std::uint64_t operation_low,
+-                                               const result_t<actor_join_reply_t> &joined,
+-                                               std::optional<zlink::message_t> reply);
++                                               const result_t<actor_join_reply_t> &joined);
+     void assign_remote_actor_join_operation_id (remote_actor_join_state_t &state);
+     task_t<actor_join_reply_t> fail_remote_actor_join (const remote_actor_join_state_t &state,
+                                                        const result_t<actor_join_reply_t> &failed,
+diff --git b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
+index 8e518f0f39d..bf6a6869058 100644
+--- b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
++++ a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
+@@ -84,9 +84,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
+                                                                  "Actor entry Spot join failed");
+     auto reply = co_await joined->task ();
+     if (completion_requested) {
+-        // An Entry Spot has no Join admission callback, so it never replies.
+-        const auto delivered = co_await deliver_actor_join (actor, operation.id.high,
+-                                                            operation.id.low, reply, std::nullopt);
++        const auto delivered =
++          co_await deliver_actor_join (actor, operation.id.high, operation.id.low, reply);
+         if (!delivered)
+             co_return detail::propagate_failure<actor_join_reply_t> (
+               delivered, "Entry Actor Join completion callback failed");
+@@ -219,8 +218,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
+           reserved ? *reserved : spot_runtime.next_actor_transfer_id ());
+         const auto failure = detail::result_access_t::failure<actor_join_reply_t> (
+           spot_context_state_t::target_not_found ("target Spot location was not found"));
+-        const auto delivered = co_await deliver_actor_join (
+-          actor, operation.first, operation.second, failure, std::nullopt);
++        const auto delivered =
++          co_await deliver_actor_join (actor, operation.first, operation.second, failure);
+         if (!delivered)
+             co_return detail::propagate_failure<actor_join_reply_t> (
+               delivered, "Actor Join resolution failure callback failed");
+@@ -260,9 +259,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
+         auto joined =
+           actor_join_reply_from_completion (completed.record, completed.parts, actor, _state);
+         runtime::invalidate_stale_spot_route (*resolver, target_spot, joined.error ());
+-        const auto delivered = co_await deliver_actor_join (
+-          actor, operation.id.high, operation.id.low, joined,
+-          completed.parts.empty () ? std::nullopt : std::make_optional (completed.parts.front ()));
++        const auto delivered =
++          co_await deliver_actor_join (actor, operation.id.high, operation.id.low, joined);
+         if (!delivered)
+             co_return detail::propagate_failure<actor_join_reply_t> (
+               delivered, "local Actor Join completion callback failed");
+@@ -308,8 +306,7 @@ task_t<result_t<void>>
+ mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
+                                          std::uint64_t operation_high,
+                                          std::uint64_t operation_low,
+-                                         const result_t<actor_join_reply_t> &r,
+-                                         std::optional<zlink::message_t> reply)
++                                         const result_t<actor_join_reply_t> &r)
+ {
+     spot_node_runtime_t spot (_state->spot_state);
+     if (!r)
+@@ -317,14 +314,14 @@ mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
+           actor, actor_join_failed_t{operation_high, operation_low,
+                                      r.error () ? r.error ()->kind ()
+                                                 : framework_error_kind_t::internal_failure});
+-    const auto application_reply =
+-      reply ? std::make_optional (message_t::from_raw (std::move (*reply), _serializers))
+-            : std::nullopt;
++    const auto reply =
++      r.value ().reply.is_empty ()
++        ? std::optional<message_t>{}
++        : std::make_optional (message_t::from_raw (r.value ().reply, _serializers));
+     if (r.value ().result_code == 0)
+         co_return co_await spot.deliver_actor_join_completion (
+-          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor,
+-                                       application_reply});
++          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor, reply});
+     co_return co_await spot.deliver_actor_join_completion (
+-      actor, actor_join_rejected_t{operation_high, operation_low, application_reply});
++      actor, actor_join_rejected_t{operation_high, operation_low, reply});
+ }
+ } // namespace zlink::framework::detail
+diff --git b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp
+index b681b67b596..d8485dd12cc 100644
+--- b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp
++++ a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp
+@@ -94,8 +94,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::fail_remote_actor_join (
+         runtime::invalidate_stale_spot_route (*s.route_resolver, s.target.spot_id, failed.error ());
+     if (!s.completion_requested)
+         co_return failed;
+-    const auto delivered = co_await deliver_actor_join (
+-      s.actor, s.completion_operation_id_high, s.completion_operation_id_low, failed, std::nullopt);
++    const auto delivered = co_await deliver_actor_join (s.actor, s.completion_operation_id_high,
++                                                        s.completion_operation_id_low, failed);
+     co_return delivered ? failed
+                         : detail::propagate_failure<actor_join_reply_t> (
+                             delivered, "remote Actor Join failure completion callback failed");
+@@ -213,11 +213,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
+           actor_join_reply_t{1, s->actor, zlink::message_t::from (reply.value ().payload)});
+         if (!s->completion_requested)
+             co_return rejected;
+-        // This packet has no field for the presence of a reply, so 0 bytes mean none.
+         const auto delivered = co_await deliver_actor_join (
+-          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
+-          reply.value ().payload.empty () ? std::nullopt
+-                                          : std::make_optional (rejected.value ().reply));
++          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
+         co_return delivered ? rejected
+                             : detail::propagate_failure<actor_join_reply_t> (
+                                 delivered, "remote Actor Join rejected completion callback failed");
+@@ -494,14 +491,16 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
+         // direct-transfer chunks for the admission this reply approved.
+         record_negotiated_receive_chunk_limit (s->actor, tail.receive_chunk_limit_bytes);
+     }
++    auto application_reply = outcome.application_reply
++                               ? zlink::message_t::from (application_reply_payload)
++                               : zlink::message_t{};
+     if (tail.join_result == runtime::protocol::actor_join_result_t::rejected) {
+         const auto rejected = result_t<actor_join_reply_t>::success (
+-          actor_join_reply_t{1, s->actor, zlink::message_t::from (application_reply_payload)});
++          actor_join_reply_t{1, s->actor, application_reply});
+         if (!s->completion_requested)
+             co_return rejected;
+         const auto delivered = co_await deliver_actor_join (
+-          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
+-          outcome.application_reply ? std::make_optional (rejected.value ().reply) : std::nullopt);
++          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
+         co_return delivered ? rejected
+                             : detail::propagate_failure<actor_join_reply_t> (
+                                 delivered, "remote Actor Join completion callback failed");
+diff --git b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp
+index 9aefb99dda8..be46ad564d3 100644
+--- b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp
++++ a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime.hpp
+@@ -421,8 +421,7 @@ class spot_node_builder_state_t
+         std::uint64_t completion_operation_id_high = 0;
+         std::uint64_t completion_operation_id_low = 0;
+         bool completion_requested = false;
+-        // nullopt when the target Spot gave no reply; a reply may have 0 bytes.
+-        std::optional<std::vector<std::uint8_t>> admission_reply;
++        std::vector<std::uint8_t> admission_reply;
+         std::uint64_t source_spot_generation = 0;
+         std::chrono::steady_clock::time_point deadline;
+     };
+@@ -1480,8 +1479,7 @@ class spot_node_runtime_t
+       std::uint64_t completion_operation_id_high = 0,
+       std::uint64_t completion_operation_id_low = 0,
+       std::function<void (std::function<void (result_t<void>)>)> *source_leave = nullptr,
+-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+-      bool *has_reply = nullptr);
++      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+     task_t<actor_join_reply_t> join_remote_actor_to_spot_erased (
+       const actor_ref_t &actor_ref,
+       spot_id_t spot_id,
+@@ -1927,7 +1925,6 @@ class spot_node_runtime_t
+                                    service_provider_t *services,
+                                    serializer_registry_t *serializers,
+                                    std::optional<std::chrono::steady_clock::time_point> deadline);
+-    // `has_reply` tells a reply of 0 bytes from no reply.
+     task_t<actor_join_reply_t> run_actor_join_control (
+       const actor_ref_t &actor,
+       const service::actor_control_t &control,
+@@ -1940,8 +1937,7 @@ class spot_node_runtime_t
+       service_provider_t &services,
+       serializer_registry_t &serializers,
+       std::function<void (std::function<void (result_t<void>)>)> *source_leave,
+-      std::optional<std::chrono::steady_clock::time_point> deadline,
+-      bool *has_reply);
++      std::optional<std::chrono::steady_clock::time_point> deadline);
+     // The runtime value lives in the coroutine frame; the call copies its inputs.
+     static task_t<bool>
+     materialize_relocation_state_in (spot_node_runtime_t self,
+diff --git b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp
+index f1a4bc0172b..14a871246ac 100644
+--- b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp
++++ a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_actor_join.cpp
+@@ -307,8 +307,7 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
+   std::uint64_t operation_id_high,
+   std::uint64_t operation_id_low,
+   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
+-  std::optional<std::chrono::steady_clock::time_point> deadline,
+-  bool *has_reply)
++  std::optional<std::chrono::steady_clock::time_point> deadline)
+ {
+     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
+         co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
+@@ -404,8 +403,6 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
+         ? spot_actor_join_result_t::accept ()
+         : admission_callbacks.join (join_snapshot.spot_instance.get (),
+                                     actor_ref.actor_id ().value (), request, serializers);
+-    if (has_reply)
+-        *has_reply = response.reply.has_value ();
+     if (!response.accepted) {
+         co_return result_t<actor_join_reply_t>::success (
+           actor_join_reply_t{1, actor_ref, framework_reply_or_empty (response.reply, serializers)});
+@@ -833,8 +830,7 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
+   service_provider_t &services,
+   serializer_registry_t &serializers,
+   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
+-  std::optional<std::chrono::steady_clock::time_point> deadline,
+-  bool *has_reply)
++  std::optional<std::chrono::steady_clock::time_point> deadline)
+ {
+     spot_node_runtime_t owner (_state);
+     if (remote_transfer) {
+@@ -846,7 +842,6 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
+             co_return detail::propagate_failure<actor_join_reply_t> (
+               admitted, "remote actor admission failed");
+         }
+-        *has_reply = admitted.value ().reply.has_value ();
+         const auto admission_reply =
+           framework_reply_or_empty (admitted.value ().reply, serializers);
+         if (!admitted.value ().accepted) {
+@@ -921,9 +916,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
+           actor, node_rid_t::from_string (local_node_rid), request, std::nullopt,
+           std::move (actor_context), source_leave, deadline);
+     }
+-    co_return co_await owner.join_actor_to_spot_erased (actor, spot_id_t (join_spot_id), request,
+-                                                        std::nullopt, {}, 0, 0, source_leave,
+-                                                        deadline, has_reply);
++    co_return co_await owner.join_actor_to_spot_erased (
++      actor, spot_id_t (join_spot_id), request, std::nullopt, {}, 0, 0, source_leave, deadline);
+ }
+ 
+ } // namespace detail
+diff --git b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp
+index 375bb3c9a33..d41a9bff542 100644
+--- b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp
++++ a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp
+@@ -26,8 +26,7 @@ task_t<void> spot_node_runtime_t::run_actor_join_admission_task (
+ {
+     join_result->joined.emplace (co_await runtime::await_result (runtime.run_actor_join_control (
+       actor, control, join_spot_id, parts, request, remote_transfer, targets_entry_spot,
+-      local_node_rid, *services, *serializers, &join_result->source_leave, deadline,
+-      &join_result->has_reply)));
++      local_node_rid, *services, *serializers, &join_result->source_leave, deadline)));
+ }
+ 
+ bool spot_node_runtime_t::dispatch_mesh_record (
+@@ -1126,19 +1125,11 @@ bool spot_node_runtime_t::dispatch_mesh_record (
+       node_rid_t::from_string (std::string (control.current_actor.node_rid ().value ())),
+       actor_type, std::string (control.current_actor.actor_id ().value ()),
+       control.current_actor.object_generation ());
+-    struct join_result_t
+-    {
+-        std::optional<result_t<actor_join_reply_t>> joined;
+-        std::function<void (std::function<void (result_t<void>)>)> source_leave;
+-        // A reply may have 0 bytes, so its size cannot tell that the Spot gave one.
+-        bool has_reply = false;
+-    };
+-    auto join_result = std::make_shared<join_result_t> ();
+     /* The Join runs as the target Spot's lifecycle item and owns the reply and
+      * the record terminal from here (Spot-Actor membership: Join on the
+      * lifecycle lane). The Spot lifecycle drain waits for it at shutdown. */
+     auto reply = std::make_shared<std::function<void (result_t<actor_join_reply_t>)>> (
+-      [reply_token = record.reply_token, join_result,
++      [reply_token = record.reply_token,
+        deferred_terminal = defer_terminal ()] (result_t<actor_join_reply_t> joined) {
+           if (!joined) {
+               (void) runtime::host::actor_join_reply (
+@@ -1148,8 +1139,9 @@ bool spot_node_runtime_t::dispatch_mesh_record (
+                 {});
+           } else {
+               const std::vector<zlink::message_t> reply_parts =
+-                join_result->has_reply ? std::vector<zlink::message_t>{joined.value ().reply}
+-                                       : std::vector<zlink::message_t>{};
++                joined.value ().reply.to_string ().empty ()
++                  ? std::vector<zlink::message_t>{}
++                  : std::vector<zlink::message_t>{joined.value ().reply};
+               (void) runtime::host::actor_join_reply (
+                 reply_token,
+                 result_t<runtime::host::actor_join_result_t>::success (
+@@ -1164,6 +1156,12 @@ bool spot_node_runtime_t::dispatch_mesh_record (
+         if (auto owned = std::exchange (*reply, {}))
+             owned (std::move (joined));
+     };
++    struct join_result_t
++    {
++        std::optional<result_t<actor_join_reply_t>> joined;
++        std::function<void (std::function<void (result_t<void>)>)> source_leave;
++    };
++    auto join_result = std::make_shared<join_result_t> ();
+     const bool remote_transfer =
+       parts.size () >= 10 && owner.spot_id != join_dispatch_snapshot.local_node_rid;
+     dispatch_wire_actor_join_admission (
+diff --git b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp
+index 6453cfa526a..8c66fe52ed0 100644
+--- b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp
++++ a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_commit.cpp
+@@ -107,7 +107,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
+         std::uint64_t operation_high = 0;
+         std::uint64_t operation_low = 0;
+         bool completion_requested = false;
+-        std::optional<std::vector<std::uint8_t>> reply;
++        std::vector<std::uint8_t> reply;
+         std::chrono::steady_clock::time_point deadline;
+         std::shared_ptr<spot_context_state_t> target_context;
+         std::shared_ptr<void> actor_instance;
+@@ -448,8 +448,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
+                             throw framework_exception_t (
+                               framework_error_kind_t::protocol_error,
+                               "Actor Join completion serializer registry is unavailable");
+-                        if (completion.reply)
+-                            reply = message_t::from_raw (zlink::message_t::from (*completion.reply),
++                        if (!completion.reply.empty ())
++                            reply = message_t::from_raw (zlink::message_t::from (completion.reply),
+                                                          serializers);
+                     }
+                     catch (...) {
+diff --git b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
+index 805eb651105..95cb3c4d348 100644
+--- b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
++++ a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
+@@ -336,12 +336,6 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
+         catch (...) {
+             source_leave_resolution_failure = std::current_exception ();
+         }
+-        // The content type tells a reply of 0 bytes from no reply. The Spot route admission
+-        // carries no content type, so there only the bytes can show a reply.
+-        std::optional<std::vector<std::uint8_t>> admission_reply;
+-        if (const auto &reply = recovery->payload.reply ();
+-            recovery->payload.has_reply_content_type () || !reply.empty ())
+-            admission_reply.emplace (reply.begin (), reply.end ());
+         spot_node_builder_state_t::actor_join_relocation_recovery_t prepared{
+           handoff,
+           spot_id_t (metadata.source_spot_id ()),
+@@ -352,7 +346,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
+           body.operation ().high (),
+           body.operation ().low (),
+           body.has_completion (),
+-          std::move (admission_reply),
++          {recovery->payload.reply ().begin (), recovery->payload.reply ().end ()},
+           prior_spot_generation,
+           deadline};
+         frozen.pending_application.erase (recovery_record);

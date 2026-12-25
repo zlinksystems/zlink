@@ -336,6 +336,12 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         catch (...) {
             source_leave_resolution_failure = std::current_exception ();
         }
+        // The content type tells a reply of 0 bytes from no reply. The Spot route admission
+        // carries no content type, so there only the bytes can show a reply.
+        std::optional<std::vector<std::uint8_t>> admission_reply;
+        if (const auto &reply = recovery->payload.reply ();
+            recovery->payload.has_reply_content_type () || !reply.empty ())
+            admission_reply.emplace (reply.begin (), reply.end ());
         spot_node_builder_state_t::actor_join_relocation_recovery_t prepared{
           handoff,
           spot_id_t (metadata.source_spot_id ()),
@@ -346,7 +352,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
           body.operation ().high (),
           body.operation ().low (),
           body.has_completion (),
-          {recovery->payload.reply ().begin (), recovery->payload.reply ().end ()},
+          std::move (admission_reply),
           prior_spot_generation,
           deadline};
         frozen.pending_application.erase (recovery_record);
