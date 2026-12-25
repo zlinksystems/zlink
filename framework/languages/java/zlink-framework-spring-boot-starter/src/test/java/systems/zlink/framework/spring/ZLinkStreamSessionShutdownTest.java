@@ -101,6 +101,26 @@ final class ZLinkStreamSessionShutdownTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"tcp", "tls", "ws", "wss"})
+    void finalPacketPrecedesServerDrain(String scheme) throws Exception {
+        try (var fixture = new Fixture(false, scheme)) {
+            fixture.client.on(
+                    ProbePacket.class,
+                    packet -> {
+                        fixture.probe.clientEvents.add("packet");
+                        return CompletableFuture.completedFuture(null);
+                    });
+            fixture.probe.release.complete(null);
+            await(fixture.session.client().send(new ProbePacket("last")).submit());
+            assertEquals(
+                    ZLinkFrameworkTerminationOutcome.STOPPED,
+                    await(fixture.host.shutdown(DEADLINE)).outcome());
+            assertEquals(ZLinkStreamCloseReason.SERVER_DRAIN, await(fixture.probe.disconnected));
+            assertEquals(List.of("packet", "client_close"), fixture.probe.clientEvents);
+        }
+    }
+
     private static <T> T await(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
@@ -113,6 +133,7 @@ final class ZLinkStreamSessionShutdownTest {
         final CompletableFuture<Void> finished = new CompletableFuture<>();
         final CompletableFuture<ZLinkStreamCloseReason> disconnected = new CompletableFuture<>();
         final CompletableFuture<ZLinkSpotCloseReason> spotCloseReason = new CompletableFuture<>();
+        final List<String> clientEvents = new CopyOnWriteArrayList<>();
         final List<String> callbacks = new CopyOnWriteArrayList<>();
     }
 
@@ -192,15 +213,27 @@ final class ZLinkStreamSessionShutdownTest {
         private ZLinkStreamConnector client;
 
         Fixture(boolean registerSpot) throws Exception {
+            this(registerSpot, "ws");
+        }
+
+        Fixture(boolean registerSpot, String scheme) throws Exception {
             try {
                 app.registerBean(Probe.class, () -> probe);
                 app.registerBean(
                         ZLinkFrameworkConfigurer.class,
                         () ->
                                 options -> {
-                                    options.addStreamNode("probe")
-                                            .bind("ws://127.0.0.1:0")
-                                            .registerSession(Session.class);
+                                    var node = options.addStreamNode("probe");
+                                    node.bind(scheme + "://127.0.0.1:0");
+                                    if (scheme.equals("tls") || scheme.equals("wss")) {
+                                        var certs =
+                                                java.nio.file.Path.of(
+                                                        "../../../../bindings/java/tests/certs");
+                                        node.setTlsServer(
+                                                certs.resolve("server.crt").toString(),
+                                                certs.resolve("server.key").toString());
+                                    }
+                                    node.registerSession(Session.class);
                                     if (registerSpot) {
                                         options.addLocationStore(new ZLinkInMemoryLocationStore());
                                         var mesh = options.addRouteMesh("probe-mesh");
@@ -229,9 +262,11 @@ final class ZLinkStreamSessionShutdownTest {
                                         false,
                                         Duration.ofMillis(250),
                                         DEADLINE,
-                                        2.0));
+                                        2.0,
+                                        scheme.equals("tls") || scheme.equals("wss")));
                 client.onDisconnected(
                         event -> {
+                            probe.clientEvents.add("client_close");
                             probe.disconnected.complete(event.closeReason());
                             return CompletableFuture.completedFuture(null);
                         });

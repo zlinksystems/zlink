@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.core.Context;
+import systems.zlink.contracts.sockets.StreamSocket;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
@@ -18,10 +19,14 @@ final class ZLinkJavaStreamBackendAdapter implements ZLinkStreamBackendAdapter {
     public ZLinkBackendStreamSocket createStreamSocket(
             ZLinkBackendContext context, ZLinkInternalMeshNode meshNode) {
         return new ZLinkJavaStreamSocket(
-                ZLinkJavaSocketOptions.configureFrameworkSocket(
-                        nativeContext(context).createStreamSocket()),
+                configureStream(nativeContext(context).createStreamSocket()),
                 meshNode == null ? null : (ZLinkJavaRawMeshNode) meshNode,
                 telemetryHost);
+    }
+
+    private static StreamSocket configureStream(StreamSocket socket) {
+        socket.options().linger(ZLinkBackendStreamSocket.DEFAULT_LINGER);
+        return socket;
     }
 
     private static Context nativeContext(ZLinkBackendContext context) {

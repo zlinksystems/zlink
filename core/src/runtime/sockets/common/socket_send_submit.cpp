@@ -504,6 +504,13 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             if (!physical_scope.acquired ())
                 return -1;
             if (process_submit_commands () == 0) {
+                explicit_failure =
+                  normalize_wait_failure (logical_wait.failure_errno ());
+                if (explicit_failure != 0) {
+                    physical_scope.unlock_sync ();
+                    errno = explicit_failure;
+                    return -1;
+                }
                 // The registered wait already owns this submission's first
                 // admission; a wake must not add another metric attempt.
                 admission_rc = try_admit_send_parts_scoped (
@@ -604,18 +611,11 @@ int zlink::socket_base_t::send_completion_submit_blocking (
 
     if (type == ZLINK_CORE_SOCKET_DEALER) {
         const completion_submit_fast_result_t fast_result =
-          try_completion_submit_selected_pipe_fast (
-            parts_, part_count_, &target);
+          try_completion_submit_selected_pipe_fast (parts_, part_count_, NULL);
         if (fast_result == completion_submit_fast_failed)
             return -1;
         if (fast_result == completion_submit_fast_admitted)
             return 0;
-        if (fast_result == completion_submit_fast_select_required
-            && wait_for_dealer_completion_submit_target (wait, &target) != 0)
-            return -1;
-        zlink_assert (target);
-        return wait_for_completion_submit_admission (
-          parts_, part_count_, &*target, NULL, wait);
     }
 
     const zlink_routing_id_t *const transient_routed_target =
@@ -719,61 +719,25 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             return request_admission_fast_failed;
         }
 
-        if (!selection_out_) {
-            pipe_message_admission_t admission = pipe_message_admission_invalid;
-            if (xsend_request_record (parts_, part_count_, &admission, admission_observer_,
-                                      admission_observer_userdata_)
-                == 0) {
-                clear_public_send_recovery_state ();
-                finish_request_admission_fast (parts_, part_count_, admission_observer_,
-                                               admission_observer_userdata_, send_scope_);
-                return request_admission_fast_admitted;
-            }
-            const int failure_errno = errno;
-            if (failure_errno == EAGAIN || failure_errno == ENOTCONN
-                || failure_errno == ECONNREFUSED || failure_errno == EHOSTUNREACH)
-                return request_admission_fast_select_required;
-            errno = failure_errno;
-            return request_admission_fast_failed;
-        }
-
-        pipe_t *selected = NULL;
-        if (xselect_routed_submit_pipe (&selected, true) != 0 || !selected)
-            return request_admission_fast_select_required;
-        const int rc = try_admit_send_parts_scoped (
-          parts_, part_count_, empty_routed_send_target, false, fast_scope,
-          true, true, admission_observer_, admission_observer_userdata_,
-          true, true, NULL, selected);
-        if (rc == 0) {
-            finish_request_admission_fast (
-              parts_, part_count_, admission_observer_,
-              admission_observer_userdata_, send_scope_);
+        pipe_message_admission_t admission = pipe_message_admission_invalid;
+        if (xsend_request_record (parts_, part_count_, &admission,
+                                  admission_observer_,
+                                  admission_observer_userdata_)
+            == 0) {
+            clear_public_send_recovery_state ();
+            finish_request_admission_fast (parts_, part_count_,
+                                           admission_observer_,
+                                           admission_observer_userdata_,
+                                           send_scope_);
             return request_admission_fast_admitted;
         }
-
-        const int fast_errno = errno;
-        if (fast_errno != EAGAIN) {
-            errno = fast_errno;
-            return request_admission_fast_failed;
-        }
-        if (xcommit_request_submit_pipe (selected) != 0)
-            return request_admission_fast_failed;
-        try {
-            selection_out_->logical_endpoint.emplace (
-              selected->get_endpoint_pair ().identifier ());
-            const blob_t &rid = selected->get_routing_id ();
-            copy_routing_id_from_bytes (
-              rid.data (), rid.size (), &selection_out_->resolved.peer_rid);
-        } catch (...) {
-            errno = ENOMEM;
-            return request_admission_fast_failed;
-        }
-
-        const bool target_selected =
-          selection_out_->logical_endpoint
-          && !selection_out_->logical_endpoint->empty ();
-        return target_selected ? request_admission_fast_target_selected
-                               : request_admission_fast_select_required;
+        const int failure_errno = errno;
+        if (failure_errno == EAGAIN || failure_errno == ENOTCONN
+            || failure_errno == EHOSTUNREACH
+            || (!selection_out_ && failure_errno == ECONNREFUSED))
+            return request_admission_fast_select_required;
+        errno = failure_errno;
+        return request_admission_fast_failed;
     }
 
     if (options.type == ZLINK_CORE_SOCKET_ROUTER
@@ -952,6 +916,124 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
     }
 }
 
+int zlink::socket_base_t::wait_for_dealer_request_submit_admission (
+  zlink_msg_t *parts_, size_t part_count_,
+  pipe_write_observer_fn admission_observer_,
+  void *admission_observer_userdata_,
+  submit_timeout_budget_t &timeout_,
+  bool *owner_progress_held_)
+{
+    socket_blocking_send_runtime_t &wait_runtime = blocking_send_runtime ();
+    blocking_send_wait_guard_t logical_wait (&wait_runtime);
+    logical_wait.bind_target (&empty_routed_send_target);
+    bool logical_wait_registered = false;
+
+    const auto normalize_wait_failure = [&] (int err_) -> int {
+        return err_ == ECANCELED
+                   && lifecycle_coordinator ().public_close_requested ()
+                 ? ESHUTDOWN
+                 : err_;
+    };
+
+    while (true) {
+        const uint64_t observed_progress = observe_submit_progress ();
+        int explicit_failure =
+          normalize_wait_failure (logical_wait.failure_errno ());
+        if (explicit_failure != 0) {
+            errno = explicit_failure;
+            return -1;
+        }
+
+        int rc = -1;
+        int saved_errno = 0;
+        std::optional<socket_public_send_scope_t> physical_scope;
+        if (!begin_complete_send_scope (&physical_scope))
+            return -1;
+        if (process_submit_commands () == 0) {
+            explicit_failure =
+              normalize_wait_failure (logical_wait.failure_errno ());
+            if (explicit_failure != 0) {
+                physical_scope->unlock_sync ();
+                errno = explicit_failure;
+                return -1;
+            }
+            pipe_message_admission_t admission = pipe_message_admission_invalid;
+            rc = xsend_request_record (parts_, part_count_, &admission,
+                                       admission_observer_,
+                                       admission_observer_userdata_);
+        }
+        saved_errno = errno;
+
+        if (rc == 0) {
+            clear_public_send_recovery_state ();
+            physical_scope->unlock_sync ();
+            dispatch_request_deferred_command (
+              admission_observer_, admission_observer_userdata_);
+            physical_scope.reset ();
+            if (part_count_ > 1)
+                consume_caller_parts (parts_, part_count_);
+            errno = 0;
+            return 0;
+        }
+
+        // Register before releasing lifecycle sync so removing the last
+        // candidate cannot race between refusal and waiter installation.
+        if (retryable_logical_send_errno (saved_errno)
+            && !logical_wait_registered) {
+            if (logical_wait.acquire ())
+                logical_wait_registered = true;
+            else
+                saved_errno = errno;
+        }
+        physical_scope->unlock_sync ();
+
+        explicit_failure =
+          normalize_wait_failure (logical_wait.failure_errno ());
+        if (explicit_failure != 0) {
+            errno = explicit_failure;
+            return -1;
+        }
+        if (!retryable_logical_send_errno (saved_errno)
+            || timeout_.timeout_ms == 0) {
+            errno = saved_errno;
+            return -1;
+        }
+
+        // A registered completion poller is the sole drain owner. Borrow it
+        // after backpressure so a full reply lane cannot block request credit.
+        if (_completion_poller_refs.load (std::memory_order_acquire) != 0) {
+            socket_reqrep_internal::completion_discard_t discard;
+            {
+                const socket_receive_entry_scope_t turn (receive_runtime ());
+                if (_completion_poller_refs.load (std::memory_order_acquire)
+                    != 0) {
+                    const completion_drain_scope_t drain_scope (this,
+                                                                 &discard);
+                    acknowledge_request_completion_notification ();
+                    const bool yielded_for_discard =
+                      process_ready_completion_pipes ();
+                    if (!yielded_for_discard)
+                        (void) drain_request_completions ();
+                }
+            }
+            socket_reqrep_internal::release_completion_discard (&discard);
+        }
+
+        const int wait_ms = timeout_.refresh_timeout ();
+        if (wait_ms == 0) {
+            errno = saved_errno;
+            return -1;
+        }
+        // Every attempt is admitted on its own, so close stays admissible
+        // while this request waits.
+        physical_scope.reset ();
+        const int wait_rc = wait_submit_progress (
+          observed_progress, wait_ms, owner_progress_held_);
+        if (wait_rc != 0 && errno != EAGAIN)
+            return -1;
+    }
+}
+
 int zlink::socket_base_t::request_admission_submit_blocking (
   zlink_msg_t *parts_, size_t part_count_,
   const zlink_routing_id_t *target_rid_or_null_,
@@ -975,6 +1057,7 @@ int zlink::socket_base_t::request_admission_submit_blocking (
         return -1;
     if (fast_result == request_admission_fast_admitted)
         return 0;
+    const int fast_errno = errno;
     const bool target_selected =
       fast_result == request_admission_fast_target_selected;
     if (target_selected && commit_request_submit_target (&selection) != 0)
@@ -984,6 +1067,17 @@ int zlink::socket_base_t::request_admission_submit_blocking (
     send_scope_.reset ();
 
     transport_pair_owner_progress_scope_t progress_owner (this);
+    if (options.type == ZLINK_CORE_SOCKET_DEALER && !target_rid_or_null_) {
+        if (timeout.timeout_ms == 0) {
+            errno = fast_errno;
+            return -1;
+        }
+        return wait_for_dealer_request_submit_admission (
+          parts_, part_count_, admission_observer_,
+          admission_observer_userdata_, timeout,
+          progress_owner.held_state ());
+    }
+
     if (!target_selected
         && prepare_request_submit_target (target_rid_or_null_, timeout,
                                           &selection,
