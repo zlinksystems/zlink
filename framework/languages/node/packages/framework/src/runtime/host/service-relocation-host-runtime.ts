@@ -6863,7 +6863,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         ownerId: authority.ownerId,
         ownerLeaseGeneration: authority.ownerLeaseGeneration
       },
-      this.options.registration?.locations.options.messageFollowDurationMs ??
+      this.options.registration.locations.options.messageFollowDurationMs ??
         zlinkRuntimeDefaultLocationOptions.messageFollowDurationMs
     );
   }

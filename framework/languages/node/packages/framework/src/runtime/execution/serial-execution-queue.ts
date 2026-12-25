@@ -77,6 +77,7 @@ type SerialWorkRecord<T> = Omit<ZLinkSerialWorkRecord<T>, 'acceptedSequence'> & 
   preparationState: 'idle' | 'pending' | 'canceling' | 'ready' | 'failed';
   preparationController?: AbortController;
   preparationError?: unknown;
+  readonly restoredIndex: number | undefined;
 };
 
 interface ZLinkSerialAdmissionLane {
@@ -394,6 +395,7 @@ export class ZLinkSerialExecutionQueue {
       preparation,
       applicationAdmission,
       preparationState: preparation === undefined ? 'ready' : 'idle',
+      restoredIndex: options?.restoredIndex,
       resolve: resolveResult,
       reject: rejectResult,
       release,
@@ -403,7 +405,20 @@ export class ZLinkSerialExecutionQueue {
       }
     };
     const previousLength = target.records.length;
-    const preceding = target.records.at(-1);
+    const restoredIndex = options?.restoredIndex;
+    let insertAt = previousLength;
+    let preceding = target.records.at(-1);
+    if (restoredIndex !== undefined) {
+      for (let index = 0; index < previousLength; index += 1) {
+        const current = target.records[index]!.restoredIndex;
+        if (current === undefined || current > restoredIndex) {
+          insertAt = index;
+          break;
+        }
+      }
+      // Permit release follows execution order, which is the record right before insertAt.
+      preceding = insertAt === 0 ? undefined : target.records[insertAt - 1];
+    }
     if (applicationAdmission !== undefined)
       record.operation = bindApplicationJobPermit(
         boundOperation,
@@ -411,9 +426,8 @@ export class ZLinkSerialExecutionQueue {
       );
     try {
       record.acceptedSequence = this.nextAcceptedSequence;
-      if (options?.restoredIndex === undefined)
-        target.records.push(record as SerialWorkRecord<unknown>);
-      else target.records.splice(options.restoredIndex, 0, record as SerialWorkRecord<unknown>);
+      if (restoredIndex === undefined) target.records.push(record as SerialWorkRecord<unknown>);
+      else target.records.splice(insertAt, 0, record as SerialWorkRecord<unknown>);
       this.nextAcceptedSequence += 1n;
     } catch (error) {
       target.records.length = previousLength;
@@ -480,6 +494,7 @@ export class ZLinkSerialExecutionQueue {
       operation,
       operationEnvelope: false,
       preparationState: 'ready',
+      restoredIndex: undefined,
       resolve: unexpectedMailboxSettlement,
       reject: unexpectedMailboxSettlement,
       release: unexpectedMailboxSettlement,

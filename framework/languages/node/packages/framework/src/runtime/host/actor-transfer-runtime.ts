@@ -256,7 +256,6 @@ export class ZLinkActorTransferRuntime {
         cause
       );
     const parts = buffers.map((part) => RuntimeMessage.fromOwned(part));
-    let confirmed = false;
     const captured = this.options.actorHandoff.capture(
       origin,
       actorId,
@@ -274,7 +273,6 @@ export class ZLinkActorTransferRuntime {
           if (typeof (await confirm(signal)) === 'bigint') {
             await prepareSource(signal);
             signal.throwIfAborted();
-            confirmed = true;
             return;
           }
         } catch (error) {
@@ -298,10 +296,7 @@ export class ZLinkActorTransferRuntime {
           );
         }
       })
-      .catch((error) => {
-        // The handler of a confirmed send already reported its own failure.
-        if (reply !== undefined || !confirmed) reject(error);
-      });
+      .catch(reject);
     return true;
   }
 

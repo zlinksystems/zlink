@@ -5625,6 +5625,19 @@ export class ServiceStatefulRuntime {
     });
   }
 
+  private activeRelocatedOwner(
+    kind: ServiceRelocatedOwner['kind'],
+    id: string,
+    objectGeneration: bigint
+  ): ServiceRelocatedOwner | undefined {
+    const current = this.relocatedOwners.get(relocatedOwnerKey(kind, id));
+    return current !== undefined &&
+      current.owner.objectGeneration === objectGeneration &&
+      current.expiresAtMs > performance.now()
+      ? current.owner
+      : undefined;
+  }
+
   private relocatedOwner(
     kind: ServiceRelocatedOwner['kind'],
     id: string,
@@ -5632,27 +5645,25 @@ export class ServiceStatefulRuntime {
     authorityOwnerGeneration: bigint,
     sender: ServiceIngressSender
   ): ServiceRelocatedOwner | undefined {
-    const current = this.relocatedOwners.get(relocatedOwnerKey(kind, id));
-    return current !== undefined &&
-      current.owner.objectGeneration === objectGeneration &&
-      namesRelocationSource(current.owner.source, authorityOwnerGeneration, sender) &&
-      current.expiresAtMs > performance.now()
-      ? current.owner
+    const owner = this.activeRelocatedOwner(kind, id, objectGeneration);
+    return owner !== undefined &&
+      namesRelocationSource(owner.source, authorityOwnerGeneration, sender)
+      ? owner
       : undefined;
   }
 
   /** A Ready Instance send keeps its requester while its relocation source relays it. */
   private relayedByRelocationSource(
     ingress: RawServiceIngressRecord,
-    { route }: ServiceReadyInstanceRecord
+    record: ServiceReadyInstanceRecord
   ): boolean {
-    if (this.relocatedOwners.size === 0) return false;
-    const current = this.relocatedOwners.get(relocatedOwnerKey('spot', route.targetSpotId))?.owner;
+    if (this.relocatedOwners.size === 0 || record.operationKind !== 'send') return false;
+    const { route } = record;
+    const owner = this.activeRelocatedOwner('spot', route.targetSpotId, route.objectGeneration);
     return (
-      current !== undefined &&
-      current.objectGeneration === route.objectGeneration &&
-      current.authorityOwnerGeneration === route.authorityOwnerGeneration &&
-      namesRelocationSource(current.source, current.source.authorityOwnerGeneration, ingress)
+      owner !== undefined &&
+      owner.authorityOwnerGeneration === route.authorityOwnerGeneration &&
+      namesRelocationSource(owner.source, owner.source.authorityOwnerGeneration, ingress)
     );
   }
 

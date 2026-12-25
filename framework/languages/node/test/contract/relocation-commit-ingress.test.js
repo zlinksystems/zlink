@@ -120,6 +120,7 @@ async function startMove(
 
   function serverTypes(host) {
     const record = (value) => {
+      if (value === 'throw') throw new Error('handler failed');
       if (value !== '') steps.push(`${host}:${value}`);
       return { host };
     };
@@ -374,6 +375,7 @@ async function startMove(
   const move = {
     mesh,
     spotId,
+    actorId,
     steps,
     source,
     target,
@@ -1031,3 +1033,228 @@ for (const name of ['SpotWide', 'PerActor', 'Instance', 'EntryActor', 'SpotWideM
       assert.ok(total.lost === 0 && total.repeated === 0, summary);
     }
   );
+
+test(
+  'a Ready Instance send relayed by the source after Message Follow expiry is refused',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'Instance', { gated: false, followMs: 400 });
+    await move.relocate();
+    await move.complete();
+    const owner = await move.authority();
+    await wait(500);
+    const received = await move.sendTo(move.source, move.target, owner);
+    await move.complete();
+    await describe(t, 'Instance', move, received);
+    assert.deepEqual(move.steps, []);
+    assert.equal(received.result, 'protocolError');
+  }
+);
+
+test(
+  'a Ready Instance request relayed by the source with another requester is refused',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'Instance', { gated: false });
+    await move.relocate();
+    await move.complete();
+    const owner = await move.authority();
+    const pending = move.source.node.stateful.operations.register(8_000);
+    const outcome = pending.promise.then(
+      () => 'resolved',
+      (error) => error
+    );
+    const message = new StepRequest('relayed-request');
+    const payload = {
+      packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+      contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+      payload: encodeMultipartPayload(
+        encodeChannelEnvelopeParts(1, move.mesh, message.constructor.name, message)
+      )
+    };
+    const targetNodeGeneration = BigInt(move.target.node.status().lifecycleGeneration);
+    const header = encodeInstanceSpotHeader(
+      {
+        ...instanceRouteFromAuthority(move.spotId, owner),
+        targetNodeRid: move.target.rid,
+        targetNodeGeneration
+      },
+      move.caller.node.stateful.nodeGeneration,
+      move.caller.rid,
+      'caller',
+      'request',
+      { high: 7n, low: 999n },
+      pending.id,
+      undefined,
+      false,
+      payload
+    );
+    const after = move.target.log.length;
+    move.source.node.stateful.submitRequest(
+      pending,
+      move.target.rid,
+      targetNodeGeneration,
+      [header, payload.payload],
+      8_000,
+      'instanceSpot'
+    );
+    const received = await move.received(move.target, move.source, after);
+    const answer = await outcome;
+    await move.complete();
+    await describe(t, 'Instance', move, received, Promise.reject(answer));
+    assert.deepEqual(move.steps, []);
+    assert.ok(answer instanceof Error);
+  }
+);
+
+test(
+  'a confirmed relocation Spot send reports one diagnostic when host admission refuses dispatch',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'SpotWide');
+    move.relocate();
+    move.allowCommit();
+    await move.committed;
+    const admission = move.target.host.admission;
+    const run = admission.run.bind(admission);
+    let sealedOnce = false;
+    admission.run = (meshName, operation, work, kind, onRejected, receiver, context) => {
+      if (!sealedOnce && meshName === move.mesh && operation === 'RouteMesh Spot dispatch') {
+        sealedOnce = true;
+        admission.seal(move.mesh);
+      }
+      return run(meshName, operation, work, kind, onRejected, receiver, context);
+    };
+    const atTarget = move.target.log.length;
+    await move.send('sealed');
+    await move.received(move.target, move.caller, atTarget);
+    move.publish();
+    move.open();
+    await move.relocated();
+    await until(
+      () => move.target.host.serviceRelocation.targetStages.size === 0,
+      'the target stage did not end'
+    );
+    const drops = await until(async () => {
+      await telemetry.observed();
+      const found = telemetry.records
+        .filter(
+          (entry) =>
+            entry.eventId === 'zlink.dispatch_error' &&
+            entry.reason !== 'invalid_frame' &&
+            (entry.meshName === move.mesh || entry.channelName === move.mesh)
+        )
+        .map((entry) => `${entry.surface}/${entry.reason}/${entry.action}`);
+      return found.length > 0 ? found : undefined;
+    }, 'the Spot send admission failure was not reported');
+    await describe(t, 'SpotWide', move);
+    assert.equal(sealedOnce, true);
+    assert.deepEqual(move.steps, []);
+    assert.deepEqual(drops, ['spot/handler_exception/drop']);
+  }
+);
+
+test(
+  'a confirmed relocation Actor send reports one diagnostic when preparation fails before dispatch',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'EntryActor');
+    move.relocate();
+    move.allowCommit();
+    await move.committed;
+    const atTarget = move.target.log.length;
+    await move.send('no-permit');
+    await move.received(move.target, move.caller, atTarget);
+    const queue = move.target.host.applicationJobQueue;
+    const takeResident = queue.takeResident.bind(queue);
+    const failed = deferred();
+    queue.takeResident = () => {
+      queue.takeResident = takeResident;
+      failed.resolve();
+      throw new Error('permit unavailable');
+    };
+    try {
+      move.publish();
+      move.open();
+      await failed.promise;
+      await move.complete();
+    } finally {
+      queue.takeResident = takeResident;
+    }
+    const drops = await until(async () => {
+      await telemetry.observed();
+      const found = telemetry.records
+        .filter(
+          (entry) =>
+            entry.eventId === 'zlink.dispatch_error' &&
+            entry.reason !== 'invalid_frame' &&
+            (entry.meshName === move.mesh || entry.actorId === move.actorId)
+        )
+        .map((entry) => `${entry.surface}/${entry.reason}/${entry.action}`);
+      return found.length > 0 ? found : undefined;
+    }, 'the Actor send preparation failure was not reported');
+    await describe(t, 'EntryActor', move);
+    assert.deepEqual(move.steps, []);
+    assert.deepEqual(drops, ['actor/stale_target/drop']);
+  }
+);
+
+test(
+  'a confirmed relocation Actor send reports one diagnostic when the handler throws',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'EntryActor');
+    move.relocate();
+    move.allowCommit();
+    await move.committed;
+    const atTarget = move.target.log.length;
+    await move.send('throw');
+    await move.received(move.target, move.caller, atTarget);
+    move.publish();
+    move.open();
+    await move.complete();
+    const drops = await until(async () => {
+      await telemetry.observed();
+      const found = telemetry.records
+        .filter(
+          (entry) =>
+            entry.eventId === 'zlink.dispatch_error' &&
+            entry.reason !== 'invalid_frame' &&
+            (entry.meshName === move.mesh || entry.actorId === move.actorId)
+        )
+        .map((entry) => `${entry.surface}/${entry.reason}/${entry.action}`);
+      return found.length > 0 ? found : undefined;
+    }, 'the Actor send handler failure was not reported');
+    await describe(t, 'EntryActor', move);
+    assert.deepEqual(move.steps, []);
+    assert.equal(drops.length, 1);
+  }
+);
+
+test(
+  'a relocated record does not match a recreated object with the same ID',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'SpotWide', { gated: false });
+    const previous = await move.authority();
+    await move.relocate();
+    await move.complete();
+    const manager = move.target.app.get(nest.ZLINK_SPOT_MANAGER);
+    const current = await move.authority();
+    const spot = await manager.find(move.spotId);
+    assert.ok(spot);
+    assert.equal(await manager.close(spot), true);
+    await manager.getOrCreate(move.spotId, 'room').inMesh(move.mesh).submit();
+    const recreated = await move.authority();
+    assert.notEqual(recreated.objectGeneration, previous.objectGeneration);
+    assert.notEqual(recreated.objectGeneration, current.objectGeneration);
+    const received = await move.sendTo(move.source, move.target, {
+      ...previous,
+      objectGeneration: recreated.objectGeneration
+    });
+    await move.complete();
+    await describe(t, 'SpotWide', move, received);
+    assert.deepEqual(move.steps, []);
+    assert.equal(received.result, 'protocolError');
+  }
+);
