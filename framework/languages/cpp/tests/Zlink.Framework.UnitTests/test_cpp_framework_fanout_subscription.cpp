@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/json.hpp>
+#include "../support/host_lifecycle_wait.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/scope_exit.hpp"
 #include "../support/telemetry_observation.hpp"
 
 #include <zlink/framework.hpp>
@@ -1244,4 +1246,251 @@ TEST (CppFrameworkFanoutSubscription, ExpiredPublisherDoesNotPause)
                subscriber.tick (expired_at));
     EXPECT_FALSE (subscriber.ready (pair.busy_id));
     EXPECT_FALSE (subscriber.ready (pair.quiet_id));
+}
+
+namespace
+{
+struct sized_event_t
+{
+    static constexpr const char *packet_name = "fanout.sized.event";
+    int sequence{};
+    std::string body;
+};
+}
+
+template <> struct zlink::json::dto_traits<sized_event_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("sequence", &sized_event_t::sequence),
+                 zlink::json::field ("body", &sized_event_t::body)};
+};
+
+namespace
+{
+std::string sized_body (std::size_t size)
+{
+    std::string body (size, 'm');
+    body.front () = 'a';
+    body.back () = 'z';
+    return body;
+}
+
+// The sequence, the length and both ends of the body, in a form that a failed
+// comparison prints as it is.
+std::string describe (const sized_event_t &event)
+{
+    auto text =
+      std::to_string (event.sequence) + ": " + std::to_string (event.body.size ()) + " bytes";
+    if (!event.body.empty ())
+        text += std::string (" ") + event.body.front () + ".." + event.body.back ();
+    return text;
+}
+
+struct sized_event_log_t
+{
+    std::promise<void> first_entered;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future ().share ();
+
+    void add (const sized_event_t &event)
+    {
+        std::lock_guard lock (_mutex);
+        _handled.push_back (describe (event));
+    }
+
+    std::vector<std::string> handled () const
+    {
+        std::lock_guard lock (_mutex);
+        return _handled;
+    }
+
+  private:
+    mutable std::mutex _mutex;
+    std::vector<std::string> _handled;
+};
+
+// Holds its worker, not a suspended task: a suspended handler lets the next
+// event of the channel enter its handler and return the job permit.
+class sized_event_handler_t
+{
+  public:
+    using event_type = sized_event_t;
+    explicit sized_event_handler_t (sized_event_log_t &log) : _log (log) {}
+
+    void handle (const event_type &event)
+    {
+        if (event.sequence == 0)
+            return; // readiness probe
+        _log.add (event);
+        if (event.sequence == 1) {
+            _log.first_entered.set_value ();
+            _log.released.wait ();
+        }
+    }
+
+  private:
+    sized_event_log_t &_log;
+};
+
+class sized_event_host_t final
+{
+  public:
+    explicit sized_event_host_t (
+      std::function<void (zlink::framework::zlink_framework_options_t &)> configure)
+    {
+        app.add_zlink_framework (std::move (configure));
+        services = app.advanced ().services ().build_provider ();
+        _run = std::async (std::launch::async, [this] { return app.run (0, nullptr); });
+    }
+    ~sized_event_host_t () { (void) stop (); }
+    sized_event_host_t (const sized_event_host_t &) = delete;
+    sized_event_host_t &operator= (const sized_event_host_t &) = delete;
+
+    bool wait_ready ()
+    {
+        return zlink::framework::test::host_lifecycle::wait_until ([&] { return app.is_ready (); },
+                                                                   5s);
+    }
+
+    int stop ()
+    {
+        app.request_stop ();
+        if (_run.valid ())
+            _exit_code = _run.get ();
+        return _exit_code;
+    }
+
+    zlink::framework::app_t app = zlink::framework::app_t::create ();
+    zlink::framework::service_provider_t services;
+
+  private:
+    std::future<int> _run;
+    int _exit_code = -1;
+};
+}
+
+// Core 1.34.0 never delivered an event above the receive HWM, nor anything
+// after it, when an earlier event was still unread as it arrived.
+TEST (CppFrameworkFanoutSubscription, EventAboveReceiveHwmArrivesAfterUnreadEvent)
+{
+    namespace fw = zlink::framework;
+    using fw::test::host_lifecycle::wait_until;
+    constexpr const char *channel = "sized-events";
+    // Longer than a whole beacon topic frame, so the provisional bytes below
+    // can only belong to an event of this test.
+    const std::string topic (128, 't');
+    const auto small_body = sized_body (1024);
+    // The smallest receive HWM the public options give is 32 KiB: the Compact
+    // minimum, which a budget too small for every queue leaves in force.
+    const auto large_body = sized_body (256 * 1024);
+
+    const auto log = std::make_shared<sized_event_log_t> ();
+    const auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    // A host of its own gives the publisher a send HWM that holds every event.
+    sized_event_host_t publisher ([&] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.configure_core_hwm ()
+          .set_core_hwm_profile (zlink::auto_hwm_profile::throughput)
+          .set_core_hwm_budget_bytes (64 * 1024 * 1024);
+        options.add_fanout_channel (channel)
+          .set_routing_id (zlink::routing_id_t::from ("sized-events-publisher"))
+          .enable_publisher ("tcp://127.0.0.1:0")
+          .set_no_drop ();
+    });
+    ASSERT_TRUE (publisher.wait_ready ());
+    sized_event_host_t subscriber ([&] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.configure_core_hwm ()
+          .set_core_hwm_profile (zlink::auto_hwm_profile::compact)
+          .set_core_hwm_budget_bytes (1);
+        options.configure_inbound_dispatch ().set_max_queued_application_jobs (1);
+        options.services ().add_factory<sized_event_log_t> (
+          [log] (fw::service_provider_t &) { return log; }, fw::service_lifetime_t::singleton);
+        options.handlers ().group ("sized").add_publish<sized_event_handler_t> ();
+        options.add_fanout_channel (channel).enable_subscriber ().use_handler_group ("sized");
+    });
+    // Runs before the hosts stop, so a failed check cannot leave the handler held.
+    fw::test::scope_exit_t release ([log] { log->release.set_value (); });
+    ASSERT_TRUE (subscriber.wait_ready ());
+
+    const auto publish = [&] (int sequence, const std::string &body) {
+        publisher.app.advanced ()
+          .zlink ()
+          .publisher ()
+          .publish (channel, topic, sized_event_t{sequence, body})
+          .async ()
+          .result ()
+          .value ();
+    };
+    {
+        auto ready = std::make_shared<fw::task_completion_source_t<void>> ();
+        auto observation = subscriber.services.get_required<fw::fanout_runtime_t> ().observe (
+          channel, 1, [ready] (const auto &event) {
+              if (event.status.is_ready)
+                  ready->complete (fw::result_t<void>::success ());
+          });
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!ready->task ().result_for (10ms) && std::chrono::steady_clock::now () < deadline)
+            publish (0, {});
+        const bool subscribed = ready->task ().result_for (0ms).has_value ();
+        observation->close ();
+        ASSERT_TRUE (subscribed);
+    }
+
+    auto &runtime = subscriber.services.get_required<fw::framework_runtime_t> ();
+    const auto capacity = [&] { return runtime.status ().capacity; };
+    const auto progress = [&] {
+        const auto current = capacity ();
+        std::string text = "handled events:";
+        for (const auto &event : log->handled ())
+            text += " [" + event + "]";
+        return text + "; queued jobs "
+               + std::to_string (current.application_job_queue.queued_application_jobs)
+               + ", Core queue bytes "
+               + std::to_string (current.core_hwm.core_queue_accounted_bytes) + " (provisional "
+               + std::to_string (current.core_hwm.provisional_accounted_bytes) + "), applied HWM "
+               + std::to_string (current.core_hwm.total_applied_hwm_bytes);
+    };
+    // The total covers both directions of the only socket of this host, so it
+    // bounds its receive HWM from above.
+    ASSERT_GT (capacity ().core_hwm.total_applied_hwm_bytes, 0u);
+    ASSERT_LT (capacity ().core_hwm.total_applied_hwm_bytes, large_body.size ());
+
+    auto first_entered = log->first_entered.get_future ();
+    publish (1, small_body);
+    // Readiness events still in flight take the only job permit first.
+    ASSERT_EQ (first_entered.wait_for (20s), std::future_status::ready) << progress ();
+    // The second event waits for the held handler with the only job permit. The
+    // Framework takes a permit before it receives, so it reads no further event.
+    publish (2, small_body);
+    ASSERT_TRUE (wait_until (
+      [&] { return capacity ().application_job_queue.queued_application_jobs == 1; }, 5s))
+      << progress ();
+    publish (3, small_body);
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto core = capacity ().core_hwm;
+          return core.core_queue_accounted_bytes - core.provisional_accounted_bytes
+                 >= small_body.size ();
+      },
+      5s))
+      << "the third event is not unread in the socket; " << progress ();
+    // The head of the large event is in the queue and its body is refused. Only
+    // from here on has Core judged it against the unread third event.
+    publish (4, large_body);
+    ASSERT_TRUE (wait_until (
+      [&] { return capacity ().core_hwm.provisional_accounted_bytes >= topic.size (); }, 5s))
+      << "the large event did not reach the socket; " << progress ();
+    publish (5, small_body);
+    ASSERT_EQ (log->handled ().size (), 1u) << progress ();
+    ASSERT_EQ (capacity ().application_job_queue.queued_application_jobs, 1u) << progress ();
+
+    release.run ();
+    const std::vector<std::string> expected{describe ({1, small_body}), describe ({2, small_body}),
+                                            describe ({3, small_body}), describe ({4, large_body}),
+                                            describe ({5, small_body})};
+    EXPECT_TRUE (wait_until ([&] { return log->handled ().size () >= expected.size (); }, 8s))
+      << progress ();
+    EXPECT_EQ (subscriber.stop (), 0);
+    EXPECT_EQ (log->handled (), expected);
 }
