@@ -47,6 +47,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -86,6 +87,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
+import systems.zlink.framework.runtime.internal.messaging.ZLinkLocalActorJoiner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
@@ -2586,7 +2588,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         : new systems.zlink.framework.runtime.actors
                                 .ZLinkSessionRelocationPeerClient(relocationMesh);
         actorAdmissions.attach(actorRuntime, this::isDraining, sessionRelocationPeer);
-        actorRuntime.setLocalActorJoiner(this::joinLocalActor);
+        actorRuntime.setLocalActorJoiner((ZLinkLocalActorJoiner) this::joinLocalActor);
     }
 
     /** The activation admission record of the named MeshNode (MeshNode §5.1). */
@@ -5074,7 +5076,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     private CompletionStage<ZLinkSpotActorJoinResult> joinLocalActor(
-            ZLinkActor actor, String targetSpotId, Message requestPart, long deadlineNanos) {
+            ZLinkActor actor,
+            String targetSpotId,
+            Message requestPart,
+            String contentType,
+            long deadlineNanos) {
         var resolvedTarget = spotLifecycle.actorJoinTarget(targetSpotId);
         SpotActivation targetActivation =
                 resolvedTarget instanceof SpotActivation user ? user : null;
@@ -5086,9 +5092,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
         }
         ZLinkMessage request =
-                ZLinkMessage.fromEncoded(
-                        systems.zlink.framework.ZLinkEncodedPayload.from(requestPart.toByteArray()),
-                        serializerForSpot());
+                ZLinkReceivedPayload.fromEncoded(
+                        ZLinkEncodedPayload.from(requestPart.toByteArray()),
+                        serializerForSpot(),
+                        contentType);
         ZLinkActorRuntime runtime = actorSessions.runtime();
         // An Actor has one move at a time; only the call that began it may fail it.
         AtomicBoolean moveBegun = new AtomicBoolean();
@@ -6093,6 +6100,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         actor,
                                         entry.context.spotId(),
                                         request,
+                                        null,
                                         System.nanoTime() + defaultRequestTimeout.toNanos())
                                 .thenApply(result -> (Void) null));
             }
