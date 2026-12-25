@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteInte
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.ActorRouteFence;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
@@ -426,9 +427,56 @@ final class ZLinkActorLocationCoordinator {
 
     CompletionStage<Void> publishActorClosing(
             String actorType, ActorRef actor, long nodeGeneration) {
-        return lifecycle == null
-                ? CompletableFuture.completedFuture(null)
-                : lifecycle.publishActorClosing(actorType, actor, nodeGeneration);
+        if (lifecycle == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return lifecycle
+                .publishActorClosing(actorType, actor, nodeGeneration)
+                .exceptionallyCompose(
+                        failure ->
+                                lifecycle
+                                        .readActorDestroyAuthority(actor.actorId(), () -> false)
+                                        .exceptionallyCompose(
+                                                readFailure ->
+                                                        CompletableFuture.failedFuture(
+                                                                new ZLinkRelocationClosingRace
+                                                                        .UncertainCommitFailure(
+                                                                        failure, readFailure)))
+                                        .thenCompose(
+                                                read -> {
+                                                    if (ZLinkRelocationClosingRace
+                                                            .isClosingOrMissing(
+                                                                    systems.zlink.framework
+                                                                            .locations
+                                                                            .ZLinkPlacementObjectKind
+                                                                            .ACTOR,
+                                                                    actor.actorId(),
+                                                                    actor.objectGeneration(),
+                                                                    actor.meshName(),
+                                                                    actor.nodeRid(),
+                                                                    nodeGeneration,
+                                                                    false,
+                                                                    snapshot -> {
+                                                                        var authority =
+                                                                                snapshot
+                                                                                        .requireActor(
+                                                                                                actor
+                                                                                                        .actorId());
+                                                                        return authority
+                                                                                        .currentSpotKind()
+                                                                                == 1;
+                                                                    },
+                                                                    read)) {
+                                                        if (read
+                                                                instanceof ZLinkAuthoritySnapshot) {
+                                                            // Lost CAS response whose authority is
+                                                            // already Closing for this incarnation.
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        }
+                                                    }
+                                                    return CompletableFuture.failedFuture(failure);
+                                                }));
     }
 
     CompletionStage<Void> releaseActorExact(String actorType, ActorRef actor) {

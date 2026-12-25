@@ -490,7 +490,12 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                         failure -> {
                             Throwable cause = unwrapCompletion(failure);
                             return cause instanceof RelocatedOwnerException
-                                    ? CompletableFuture.completedFuture(false)
+                                    ? CompletableFuture.failedFuture(
+                                            systems.zlink.framework.runtime.messaging
+                                                    .ZLinkFrameworkErrorOrigin.framework(
+                                                    systems.zlink.framework.errors
+                                                            .ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                    "Spot is sealed for relocation"))
                                     : CompletableFuture.failedFuture(cause);
                         })
                 .whenComplete(
@@ -612,7 +617,8 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                                                     }
                                                                     return null;
                                                                 }))),
-                        failure -> host.reportSpotLifecycleFailure(context.spotId(), failure));
+                        failure -> host.reportSpotLifecycleFailure(context.spotId(), failure),
+                        this::markClosingCommitted);
         coordinatorOwner.set(coordinator);
         return coordinator;
     }

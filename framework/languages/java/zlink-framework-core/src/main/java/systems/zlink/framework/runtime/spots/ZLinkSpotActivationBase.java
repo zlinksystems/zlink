@@ -121,6 +121,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     private ZLinkBackendActorReceived pendingActorHeader;
     private CompletableFuture<Void> closingCallback;
     private volatile ZLinkSpotCloseCoordinator closeCoordinator;
+    private final CompletableFuture<Void> closingCommitted = new CompletableFuture<>();
 
     final synchronized ZLinkSpotCloseCoordinator closeCoordinator(
             Supplier<ZLinkSpotCloseCoordinator> create) {
@@ -138,6 +139,21 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     final boolean hasCommittedClose() {
         ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
         return coordinator != null && coordinator.committed();
+    }
+
+    /** Completes once the {@code Closing} CAS of this activation commits. */
+    final CompletableFuture<Void> closingCommitted() {
+        return closingCommitted;
+    }
+
+    final void markClosingCommitted() {
+        closingCommitted.complete(null);
+    }
+
+    /** Returns the in-flight or committed {@code Closing} CAS decision, or {@code null}. */
+    final CompletionStage<Boolean> closingDecision() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.closingDecision();
     }
 
     final synchronized boolean closeStarted() {

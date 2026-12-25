@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 
 import java.util.List;
 import java.util.Objects;
@@ -13,21 +14,15 @@ import java.util.function.Supplier;
 
 /** Runs one target owner's Close against one object generation. */
 final class ZLinkSpotCloseCoordinator {
-    static final class UncertainCommitFailure extends RuntimeException {
+    static final class UncertainCommitFailure
+            extends ZLinkRelocationClosingRace.UncertainCommitFailure {
         UncertainCommitFailure(Throwable writeFailure, Throwable readFailure) {
-            super("Spot Close authority commit could not be confirmed", writeFailure);
-            addSuppressed(readFailure);
+            super(writeFailure, readFailure);
         }
     }
 
     static boolean isUncertainCommit(Throwable failure) {
-        while (failure != null) {
-            if (failure instanceof UncertainCommitFailure) {
-                return true;
-            }
-            failure = failure.getCause();
-        }
-        return false;
+        return ZLinkRelocationClosingRace.isUncertainCommit(failure);
     }
 
     record Step(Supplier<CompletionStage<Void>> operation, boolean onClosing) {
@@ -47,8 +42,12 @@ final class ZLinkSpotCloseCoordinator {
     private final Supplier<CompletionStage<Boolean>> commit;
     private final List<Step> steps;
     private final Consumer<Throwable> closingFailure;
+    private final Runnable onCommitted;
     // -1 until the Closing transition is committed; then the index of the next step to run.
     private int next = -1;
+    // Created when the Closing CAS starts; completed true on commit, false on definite failure,
+    // or exceptionally when the commit outcome is genuinely unknown.
+    private CompletableFuture<Boolean> closingDecision;
     CompletableFuture<Boolean> attempt;
     private AsyncDrainProbe debugProbe;
 
@@ -56,19 +55,47 @@ final class ZLinkSpotCloseCoordinator {
             Supplier<CompletionStage<Boolean>> commit,
             List<Step> steps,
             Consumer<Throwable> closingFailure) {
+        this(commit, steps, closingFailure, () -> {});
+    }
+
+    ZLinkSpotCloseCoordinator(
+            Supplier<CompletionStage<Boolean>> commit,
+            List<Step> steps,
+            Consumer<Throwable> closingFailure,
+            Runnable onCommitted) {
         this.commit = Objects.requireNonNull(commit, "commit");
         this.steps = List.copyOf(steps);
         this.closingFailure = Objects.requireNonNull(closingFailure, "closingFailure");
+        this.onCommitted = Objects.requireNonNull(onCommitted, "onCommitted");
     }
 
     synchronized boolean committed() {
         return next >= 0;
     }
 
-    synchronized void markCommitted() {
-        if (next < 0) {
-            next = 0;
+    void markCommitted() {
+        synchronized (this) {
+            if (next < 0) {
+                next = 0;
+            }
+            if (closingDecision == null) {
+                closingDecision = CompletableFuture.completedFuture(true);
+            } else {
+                closingDecision.complete(true);
+            }
         }
+        onCommitted.run();
+    }
+
+    /**
+     * Returns the {@code Closing} CAS decision stage when the CAS has started or already committed
+     * ({@code true}), or {@code null} when no {@code Closing} CAS is active yet.
+     */
+    synchronized CompletionStage<Boolean> closingDecision() {
+        if (next >= 0) {
+            return CompletableFuture.completedFuture(true);
+        }
+        return closingDecision == null ? null : closingDecision.copy();
     }
 
     synchronized boolean finished() {
@@ -149,10 +176,18 @@ final class ZLinkSpotCloseCoordinator {
             position = next;
         }
         if (position < 0) {
+            CompletableFuture<Boolean> decision;
+            synchronized (this) {
+                if (closingDecision == null) {
+                    closingDecision = new CompletableFuture<>();
+                }
+                decision = closingDecision;
+            }
             CompletionStage<Boolean> committed;
             try {
                 committed = commit.get();
             } catch (Throwable failure) {
+                finishClosingDecision(decision, false, failure);
                 end(result, null, failure);
                 return;
             }
@@ -161,8 +196,10 @@ final class ZLinkSpotCloseCoordinator {
                             (value, failure) -> {
                                 assert debugProbe.complete("spot-close-commit");
                                 if (failure != null) {
+                                    finishClosingDecision(decision, false, failure);
                                     end(result, null, failure);
                                 } else if (!Boolean.TRUE.equals(value)) {
+                                    finishClosingDecision(decision, false, null);
                                     end(result, false, null);
                                 } else {
                                     markCommitted();
@@ -205,6 +242,25 @@ final class ZLinkSpotCloseCoordinator {
                             }
                             advance(result);
                         });
+    }
+
+    private void finishClosingDecision(
+            CompletableFuture<Boolean> decision, boolean value, Throwable failure) {
+        boolean committed;
+        boolean uncertain = failure != null && isUncertainCommit(failure);
+        synchronized (this) {
+            committed = next >= 0;
+            if (!committed && !uncertain && closingDecision == decision) {
+                closingDecision = null;
+            }
+        }
+        if (committed) {
+            decision.complete(true);
+        } else if (uncertain) {
+            decision.completeExceptionally(failure);
+        } else {
+            decision.complete(value);
+        }
     }
 
     void end(CompletableFuture<Boolean> result, Boolean value, Throwable failure) {

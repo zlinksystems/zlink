@@ -2279,15 +2279,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     /**
-     * Ends when every User Spot Close that runs now has ended, whatever its result. The authority
-     * commit orders the Close of an Instance Spot with its relocation (Host relocation §12).
+     * Ends when every in-flight Spot {@code Closing} CAS (User Spot and Instance Spot) has settled,
+     * without waiting for post-CAS cleanup (Host relocation §12).
      */
     CompletionStage<Void> awaitUserSpotClosesSettled() {
         return CompletableFuture.allOf(
-                spotLifecycle.userSpotActivations().stream()
-                        .map(SpotActivationBase::runningClose)
+                Stream.concat(
+                                spotLifecycle.userSpotActivations().stream(),
+                                instanceSpotActivations.values().stream())
+                        .map(SpotActivationBase::closingDecision)
                         .filter(Objects::nonNull)
-                        .map(close -> close.handle((ignored, failure) -> null))
+                        .map(
+                                decision ->
+                                        decision.toCompletableFuture()
+                                                .handle((ignored, failure) -> null))
                         .toArray(CompletableFuture[]::new));
     }
 

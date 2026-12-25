@@ -555,6 +555,65 @@ final class ZLinkActorDispatchSerials {
                 });
     }
 
+    /**
+     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
+     * teardown is registered. A teardown without a {@code Closing} CAS is accepted at registration.
+     */
+    CompletionStage<Boolean> closingDecision(String actorId) {
+        return stateLane.awaitResult(
+                () -> {
+                    TeardownSetup setup = teardowns.get(actorId);
+                    if (setup == null) {
+                        return null;
+                    }
+                    return closingDecisionOf(setup);
+                });
+    }
+
+    /** Snapshot of pending and accepted destroys for host relocation inventory (§12). */
+    record DestroyClosingState(
+            java.util.Set<String> accepted, List<CompletableFuture<Void>> pendingDecisions) {}
+
+    DestroyClosingState destroyClosingState() {
+        return stateLane.awaitResult(
+                () -> {
+                    var accepted = new HashSet<String>();
+                    var pending = new java.util.ArrayList<CompletableFuture<Void>>();
+                    teardowns.forEach(
+                            (actorId, setup) -> {
+                                var accept = setup.accepted();
+                                if (accept == null) {
+                                    accepted.add(actorId);
+                                } else if (!accept.isDone()) {
+                                    pending.add(accept);
+                                } else if (!accept.isCompletedExceptionally()) {
+                                    accepted.add(actorId);
+                                }
+                            });
+                    return new DestroyClosingState(
+                            java.util.Set.copyOf(accepted), List.copyOf(pending));
+                });
+    }
+
+    private static CompletionStage<Boolean> closingDecisionOf(TeardownSetup setup) {
+        var accept = setup.accepted();
+        if (accept == null) {
+            return CompletableFuture.completedFuture(true);
+        }
+        return accept.handle(
+                        (ignored, failure) -> {
+                            if (failure == null) {
+                                return CompletableFuture.completedFuture(true);
+                            }
+                            if (systems.zlink.framework.runtime.internal.relocation
+                                    .ZLinkRelocationClosingRace.isUncertainCommit(failure)) {
+                                return CompletableFuture.<Boolean>failedFuture(failure);
+                            }
+                            return CompletableFuture.completedFuture(false);
+                        })
+                .thenCompose(stage -> stage);
+    }
+
     CompletionStage<Void> beginTeardown(String actorId, Supplier<CompletionStage<Void>> cleanup) {
         return beginTeardown(actorId, null, cleanup);
     }
@@ -932,6 +991,14 @@ final class ZLinkActorDispatchSerials {
                 .handle(
                         (ignored, failure) -> {
                             if (failure != null) {
+                                if (systems.zlink.framework.runtime.internal.relocation
+                                        .ZLinkRelocationClosingRace.isUncertainCommit(failure)) {
+                                    // Commit state is unknown: keep admission sealed and do not
+                                    // reopen or let relocation seal this Actor.
+                                    registered.accepted().completeExceptionally(failure);
+                                    registered.terminal().completeExceptionally(failure);
+                                    return null;
+                                }
                                 rejectDestroy(
                                         actorId,
                                         registered,

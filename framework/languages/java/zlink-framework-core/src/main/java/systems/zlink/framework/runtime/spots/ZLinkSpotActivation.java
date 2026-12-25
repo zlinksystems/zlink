@@ -53,6 +53,14 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     }
 
     @Override
+    public boolean matchesAuthorityFence(
+            systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot snapshot) {
+        return snapshot.objectGeneration() == context.objectGeneration()
+                && snapshot.allocation().objectKind()
+                        == systems.zlink.framework.locations.ZLinkPlacementObjectKind.USER_SPOT;
+    }
+
+    @Override
     public CompletionStage<Void> cleanupRelocationSource(
             ZLinkSpotLifecycle spots,
             ZLinkUserSpotRelocationBarrier barrier,

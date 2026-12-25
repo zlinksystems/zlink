@@ -348,8 +348,23 @@ final class ZLinkUserSpotOperationHandler
                 activation == null
                                 || activation.context.objectGeneration() != fence.objectGeneration()
                         ? closeOnLifecycle(null, fence, deadline)
-                        : activation.context.enqueueClose(
-                                () -> closeOnLifecycle(activation, fence, deadline));
+                        : activation
+                                .context
+                                .enqueueClose(() -> closeOnLifecycle(activation, fence, deadline))
+                                .exceptionallyCompose(
+                                        failure -> {
+                                            Throwable cause = unwrap(failure);
+                                            if (cause instanceof ZLinkFrameworkException typed
+                                                    && typed.kind()
+                                                            == ZLinkFrameworkErrorKind
+                                                                    .UNAVAILABLE) {
+                                                return CompletableFuture.failedFuture(
+                                                        closeConflict(
+                                                                FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
+                                                                typed.getMessage()));
+                                            }
+                                            return CompletableFuture.failedFuture(failure);
+                                        });
         return close.thenApply(ZLinkInternalMeshNode.UserSpotCloseResponse::new);
     }
 
@@ -708,7 +723,8 @@ final class ZLinkUserSpotOperationHandler
                                                                     activation.host
                                                                             .reportSpotLifecycleFailure(
                                                                                     fence.spotId(),
-                                                                                    failure)));
+                                                                                    failure),
+                                                            activation::markClosingCommitted));
                             coordinatorOwner.set(coordinator);
                             return runClose(
                                     activation,
