@@ -91,7 +91,7 @@ final class ZLinkStoreLocationResolversOrderTest {
                                     ZLinkPlacementObjectKind.ACTOR,
                                     "player",
                                     source,
-                                    Set.of(new ZLinkMeshNodeDescriptorKey(MESH, NODE_A)),
+                                    Set.of(ZLinkPlacementTarget.of(nodeA)),
                                     null)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS)

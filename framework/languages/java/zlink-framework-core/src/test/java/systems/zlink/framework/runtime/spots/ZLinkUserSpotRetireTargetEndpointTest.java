@@ -1601,7 +1601,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         var backend =
                 new FakeStagingBackend() {
                     @Override
-                    public void publishActor(
+                    public CompletionStage<Void> publishActor(
                             ZLinkUserSpotAggregateStagingOwner.PreparedSpot preparedSpot,
                             Object value,
                             String targetSpotId,
@@ -1612,7 +1612,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             throw new IllegalStateException("injected second actor publish error");
                         }
                         publishedActors.add(actorId);
-                        super.publishActor(
+                        return super.publishActor(
                                 preparedSpot, value, targetSpotId, targetOwnerGeneration);
                     }
 
@@ -1838,14 +1838,14 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         var actorBackend =
                 new RestartActorBackend(new CopyOnWriteArrayList<>()) {
                     @Override
-                    public void publish(
+                    public CompletionStage<Void> publish(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request req,
                             long targetOwnerGeneration) {
                         if (failPublish.get()) {
                             throw new IllegalStateException("injected actor publish failure");
                         }
-                        super.publish(actor, req, targetOwnerGeneration);
+                        return super.publish(actor, req, targetOwnerGeneration);
                     }
 
                     @Override

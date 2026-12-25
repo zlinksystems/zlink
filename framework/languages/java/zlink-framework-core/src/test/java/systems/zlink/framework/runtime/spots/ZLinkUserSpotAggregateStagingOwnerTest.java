@@ -360,7 +360,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                     }
 
                     @Override
-                    public void publishActor(
+                    public CompletionStage<Void> publishActor(
                             PreparedSpot spot,
                             Object value,
                             String targetSpotId,
@@ -410,8 +410,9 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                                         .ZLinkPlacementCapacityBundle.actor(1)),
                                         java.time.Instant.now());
                         prepared.setCommittedAuthority(snapshot);
-                        actors.publishPreparedTransferredActor(
-                                prepared, targetSpotId, targetOwnerGeneration, null);
+                        return actors.publishPreparedTransferredActor(
+                                        prepared, targetSpotId, targetOwnerGeneration, null)
+                                .thenApply(ignored -> null);
                     }
 
                     @Override
