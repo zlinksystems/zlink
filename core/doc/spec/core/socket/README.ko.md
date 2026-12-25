@@ -643,7 +643,15 @@ ZLINK_EXPORT zlink_close_result_t zlink_close (void *s_);
 ```
 
 socket을 닫고 관련된 모든 자원을 해제한다. 송신 대기열에 남아 있는 message는
-`ZLINK_OPT_LINGER` 설정에 따라 폐기되거나 송신된다. 공개 핸들은 계층적 계약을
+`ZLINK_OPT_LINGER` 설정에 따라 폐기되거나 송신된다.
+
+보낼 것을 다 보낸 연결은 보내기를 먼저 끝내고, peer가 닫을 때까지 받은 자료를 버린 뒤
+닫는다. 기다리는 시간은 남은 `ZLINK_OPT_LINGER`와 1초 가운데 짧은 쪽이고, `-1`이면 1초,
+`0`이면 기다리지 않는다. Peer가 그 시간 안에 받지 않은 message는 전달되지 않을 수 있다.
+그 연결에 필요한 transport나 protocol handshake가 아직 끝나지
+않았으면 바로 닫는다. 여러 연결의 기다림은 함께 흐르며 더해지지 않는다. `zlink_close` 호출은 이 시간을 기다리지 않는다.
+
+공개 핸들은 계층적 계약을
 따른다: hot-path send 작업은 여러 thread에서 동시 호출이 가능하고, 저빈도
 제어 경로는 정확성을 위해 직렬화되며, close/destroy는 엄격한 lifecycle gate를
 사용한다. 다른 thread에서 동일 핸들에 대해 API 호출이 진행 중이면 `errno=EBUSY`로

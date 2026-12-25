@@ -41,11 +41,16 @@ export interface ZLinkPlacementAllocation {
   readonly capacity: ZLinkCapacityVector;
 }
 
-export interface ZLinkPendingObjectCreation {
-  readonly reservationId: string;
+/** Where the Location Store keeps the request of an Actor or User Spot creation. */
+export interface ZLinkCreationRequestContent {
   readonly requestContentReference: string;
   readonly requestSha256: Uint8Array;
   readonly requestEncodedSize: bigint;
+}
+
+/** An Instance Spot reservation has no request content: its first message stays in memory. */
+export interface ZLinkPendingObjectCreation extends Partial<ZLinkCreationRequestContent> {
+  readonly reservationId: string;
 }
 
 /** Immutable creation reservation projected by an authority snapshot. */
@@ -143,14 +148,11 @@ export interface ZLinkObjectCreationTarget {
   readonly owner: ZLinkLocationOwnerToken;
 }
 
-export type ZLinkObjectCreationIntent = { readonly stableType: string } & (
-  | { readonly requestBytes: Uint8Array }
-  | {
-      readonly requestContentReference: string;
-      readonly requestSha256: Uint8Array;
-      readonly requestEncodedSize: bigint;
-    }
-);
+export interface ZLinkObjectCreationIntent {
+  readonly stableType: string;
+  /** Required for an Actor and a User Spot. An Instance Spot has none. */
+  readonly requestBytes?: Uint8Array;
+}
 
 export interface ZLinkCreationOperationId {
   readonly high: bigint;
@@ -190,6 +192,8 @@ export interface ZLinkObjectReserveRequest {
   readonly target: ZLinkObjectCreationTarget;
   readonly creatingPayload: Uint8Array;
   readonly capacity: ZLinkCapacityVector;
+  /** The caller's own identity for a reservation whose reply it may lose. */
+  readonly reservationId?: string;
   /** Called just before a reservation write; a failure before it leaves no reservation. */
   readonly onReserving?: () => void;
 }
