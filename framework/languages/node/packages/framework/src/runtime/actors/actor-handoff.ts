@@ -975,7 +975,7 @@ export class ZLinkActorHandoffCoordinator {
       if (returnResponse) {
         this.reportRequestFrame(actorId, packet);
       }
-      if (!returnResponse) {
+      if (!returnResponse && confirmTarget === undefined) {
         handoff.pending.push({ packet, origin });
         // The durable handoff now owns this record. Return the ingress permit
         // before waiting for a later replay, which must acquire its own fresh
@@ -1001,7 +1001,7 @@ export class ZLinkActorHandoffCoordinator {
             .then(confirmTarget)
             .then(() => {
               const source = originalHandoffRequestSource(messageFollowOrigin);
-              if (source !== undefined) Object.assign(pending.packet, { source });
+              if (returnResponse && source !== undefined) Object.assign(pending.packet, { source });
               onAdmitted?.();
               pending.confirmation = undefined;
             });

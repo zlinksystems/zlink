@@ -187,9 +187,16 @@ export class ZLinkSpotSerialTurnExecutor {
   executeRelocationRequest<T>(
     operation: () => Promise<T> | T,
     workOptions: ZLinkSerialWorkOptions | undefined,
-    admission: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>
+    admission: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit' | 'restoredIndex'>
   ): Promise<T> {
-    return this.enqueueApplicationTurn(operation, workOptions, undefined, true, admission);
+    const { restoredIndex } = admission;
+    return this.enqueueApplicationTurn(
+      operation,
+      restoredIndex === undefined ? workOptions : { ...workOptions, restoredIndex },
+      undefined,
+      true,
+      admission
+    );
   }
 
   /**

@@ -2107,7 +2107,8 @@ export class DefaultZLinkSpotManager {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
           if (record.kind === ReceiveKind.SpotSend) {
-            await this.ensureInstanceApplicationActivation(meshName, spotId);
+            if (relocationAdmission === undefined)
+              await this.ensureInstanceApplicationActivation(meshName, spotId);
             await this.routedSpotPackets.sendEncoded(spotId, packetName, decodePayload, context);
             return;
           }
@@ -2130,7 +2131,11 @@ export class DefaultZLinkSpotManager {
         });
       await (admit === undefined ? dispatch() : admit(dispatch));
     } catch (error) {
-      if (record.kind !== ReceiveKind.SpotRequest) throw error;
+      if (record.kind !== ReceiveKind.SpotRequest) {
+        // The confirmation or the serial turn already reported this send.
+        if (relocationAdmission !== undefined) return;
+        throw error;
+      }
       if (relocationAdmission !== undefined && !(await relocationAdmission.confirmed)) return;
       requireMeshSpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
     }
