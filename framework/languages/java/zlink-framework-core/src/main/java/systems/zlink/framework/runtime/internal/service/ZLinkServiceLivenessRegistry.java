@@ -234,6 +234,15 @@ public final class ZLinkServiceLivenessRegistry {
                 });
     }
 
+    /** Makes the next management turn due at once: a newly selected route waits for its HELLO. */
+    public void routesChanged() {
+        inStateLane(
+                () -> {
+                    nextDueKnown = false;
+                    return null;
+                });
+    }
+
     public boolean tickAdmission(long nowNanos) {
         Long activity = admissionActivityNanos;
         if (activity == null || nowNanos - activity < probeIntervalNanos) return false;
