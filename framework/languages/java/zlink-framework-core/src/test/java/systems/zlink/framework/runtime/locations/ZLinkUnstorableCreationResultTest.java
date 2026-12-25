@@ -121,8 +121,8 @@ final class ZLinkUnstorableCreationResultTest {
                     store,
                     ZLinkAuthorityKeyCodec.spot("room-1"),
                     runtime.spotManager().getOrCreate("room-1", "room").inMesh(MESH).submit());
-            // A rejected Spot was already discarded, without onClosing, when its callback answered.
-            assertEquals(unstorable.accepted ? 1 : 0, Room.CLOSED.get());
+            // Spot model §3.4: a Spot that never became Ready has no reason to close.
+            assertEquals(0, Room.CLOSED.get());
 
             result = null;
             runtime.spotManager()
