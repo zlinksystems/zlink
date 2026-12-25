@@ -652,6 +652,13 @@ activation, or a `Reincarnate` is rejected or fails before Ready, there is no in
 `false`. Relocation target initialization runs after the authority CAS, so it is outside this rule; its failure follows
 the [relocation rules](../05-location-relocation/04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work).
 
+<a id="self-close-wait"></a>
+**A handler or timer callback can request the Close of its own Spot but doesn't wait for it to complete.** The Close
+proceeds only after the handlers and timer callbacks that have already started end. Waiting inside one of them makes the
+handler and the Close wait for each other, and neither ends. The same happens when another asynchronous operation that the
+handler started waits for the Close and the handler waits for that operation. The application requests the Close and lets
+the handler end. The runtime can't know at call time whether the caller will wait, so it doesn't reject the call.
+
 A message placed after the Close work item that has no Instance intent ends with the result of
 [§9](#9-failure-and-observability). If that incarnation no longer exists, idempotent `false`; if a
 different generation of the same Spot ID exists, `InvalidOperation`; if sealing for a move,
