@@ -1752,11 +1752,9 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
 
-            try {
-                assertEquals(next.ownerId(), rememberedTargetOwner(peerOwners));
-            } finally {
-                prepared.resumePreserved().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            }
+            String remembered = rememberedTargetOwner(peerOwners);
+            prepared.resumePreserved().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(next.ownerId(), remembered);
         }
     }
 

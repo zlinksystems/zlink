@@ -3,9 +3,12 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
@@ -867,8 +870,10 @@ final class ZLinkPeerOwnerStoreObservationTest {
                 "retried page must observe the new owner descriptor");
     }
 
-    @Test
-    void readableRecordsOfAPageAreObservedWhenAnotherRecordIsUnreadable() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void readableRecordsOfAPageAreObservedWhenAnotherRecordIsUnreadable(boolean unreadableFirst)
+            throws Exception {
         RoutingId peer = RoutingId.from("peer-page");
         var fixture = new Fixture();
         var before = fixture.claimAndPublish(peer, 1, "owner-page-a", 1);
@@ -878,7 +883,7 @@ final class ZLinkPeerOwnerStoreObservationTest {
                                 peer, 1, before.ownerId(), before.leaseGeneration())),
                 fixture.resolve(peer, 1));
         fixture.releaseOwnerLease("owner-page-a");
-        fixture.claimAndPublish(peer, 1, "owner-page-b", 2);
+        var after = fixture.claimAndPublish(peer, 1, "owner-page-b", 2);
 
         String prefix = "mesh-node\0" + MESH + "\0";
         var readable =
@@ -900,27 +905,34 @@ final class ZLinkPeerOwnerStoreObservationTest {
                                 new ZLinkStoreVersion("99"),
                                 T0.plusSeconds(30),
                                 T0));
+        var records =
+                unreadableFirst ? List.of(unreadable, readable) : List.of(readable, unreadable);
         fixture.provider.scanOverride =
                 request ->
                         prefix.equals(request.prefix())
                                 ? CompletableFuture.completedFuture(
                                         new ZLinkStoreScanPageResult(
-                                                new ZLinkStoreScanPage(
-                                                        List.of(unreadable, readable), null, T0)))
+                                                new ZLinkStoreScanPage(records, null, T0)))
                                 : null;
-        assertThrows(
-                ExecutionException.class,
-                () ->
-                        fixture.repo
-                                .listMeshNodes(
-                                        MESH,
-                                        new systems.zlink.framework.locations.ZLinkPageRequest(
-                                                100, null))
-                                .toCompletableFuture()
-                                .get(5, TimeUnit.SECONDS));
+        var failure =
+                assertThrows(
+                        ExecutionException.class,
+                        () ->
+                                fixture.repo
+                                        .listMeshNodes(
+                                                MESH,
+                                                new systems.zlink.framework.locations
+                                                        .ZLinkPageRequest(100, null))
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS));
 
-        fixture.provider.failReads.set(true);
-        assertThrows(ExecutionException.class, () -> fixture.resolve(peer, 1));
+        assertInstanceOf(IllegalStateException.class, failure.getCause());
+
+        // The page is still unreadable, so the new owner can only come from the record just read.
+        assertEquals(
+                Optional.of(
+                        new PeerAuthorityFence(peer, 1, after.ownerId(), after.leaseGeneration())),
+                fixture.resolve(peer, 1));
     }
 
     @Test
