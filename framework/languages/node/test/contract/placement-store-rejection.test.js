@@ -149,6 +149,19 @@ test('a discovery read that started before the host cleared discovery is not pub
   await assert.rejects(selected, { name: 'AbortError' });
 });
 
+test('a sender lookup that started before the host cleared discovery is not published', async () => {
+  const { sources, reads } = heldDiscovery();
+  const sender = sources.accept('play', 'node', 1n, encodeRoutingIdStorageHex('node'));
+  sources.clear();
+  reads[0].resolve([descriptor()]);
+  assert.equal((await sender).nodeRid, 'node');
+  const controller = new AbortController();
+  const selected = select(sources, controller.signal);
+  assert.equal(await isPending(selected), true);
+  controller.abort();
+  await assert.rejects(selected, { name: 'AbortError' });
+});
+
 /** Creates over a scripted Store, with the target the host builds from discovery. */
 function creation(kind, sources, reserve, authorities = []) {
   const reserved = [];

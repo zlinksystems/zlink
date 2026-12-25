@@ -284,7 +284,7 @@ export class ZLinkRequestSourceResolver {
   }
 
   clear(): void {
-    this.lastClearedRead = this.lastRead;
+    this.lastClearedRead = ++this.lastRead;
     this.polled.clear();
     for (const meshName of this.placementChanges.keys()) this.notifyPlacementChange(meshName);
   }
@@ -348,6 +348,7 @@ export class ZLinkRequestSourceResolver {
     // The Store boundary already classifies provider failures as Unavailable. Preserve their
     // cause for the ingress error reporter, and let programming errors propagate unchanged.
     const observed = this.polled.get(meshName);
+    const cleared = this.lastClearedRead;
     const descriptors = await awaitWithAbort(
       this.options.listLiveMeshNodes(meshName, signal),
       signal
@@ -359,8 +360,10 @@ export class ZLinkRequestSourceResolver {
       descriptor === undefined ? undefined : await this.polledSource(descriptor, signal);
     throwIfAborted(signal);
     if (source === undefined) return undefined;
-    // A point read must not restore a descriptor removed by a later discovery publication.
-    if (this.polled.get(meshName) !== observed) return source.fence;
+    // A point read must not restore a descriptor that a later discovery publication or clear()
+    // removed.
+    if (this.polled.get(meshName) !== observed || this.lastClearedRead !== cleared)
+      return source.fence;
     if (observed === undefined) {
       this.polled.set(meshName, { read: 0, sources: new Map([[nodeRidStorageHex, source]]) });
     } else {
