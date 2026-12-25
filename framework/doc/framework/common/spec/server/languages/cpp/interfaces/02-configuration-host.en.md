@@ -240,6 +240,19 @@ public:
 exit code. Handler exception, runtime error, and signal shutdown are
 collected by the host, which closes the shutdown path.
 
+| How the host ended | Return value of `run` |
+|---|---|
+| By `shutdown()`, a stop request, or a termination signal. The value is the same for `stopped` and `force_stopped`, whatever the reason of `force_stopped` | `0` |
+| Startup failed, or while the host stopped its runtime operations and closed its resources, one of them ended with an error. This value wins when both rows apply | `1` |
+
+A runtime error that the host collects while it is running goes to the
+diagnostic log and doesn't change the return value. A forced stop after
+the deadline isn't an error of `run`. An app that needs to detect a forced stop reads the `termination_result_t` that
+`shutdown()` returns. An app that stops on a termination signal doesn't
+receive this result. It detects a forced stop through
+`zlink.host.shutdown.forced` and its `reason` in
+[Runtime Metrics](../../../06-observability/02-runtime-metrics.en.md).
+
 ## 3. Service Registration
 
 Since the C++ binding has no DI concept, the Framework manages service
