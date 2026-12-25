@@ -401,13 +401,30 @@ The Entry Spot itself doesn't move. A source Entry Spot's Actor moves as an Acto
 the target node's Entry Spot. A `PerActor` User Spot also moves its Actors as the same
 unit without moving Spot application state.
 
-The source runtime reads active state once, immediately before the host enters
-`Relocating`, and fixes the inventory. An Actor in a User Spot membership appears exactly
+The source runtime first stops accepting new creates, Joins, and `LeaveActor` calls. For a Join, this moment is the
+`Relocate` seal, and a Join that obtained its claim before it counts as accepted. When everything accepted before that has reached a terminal state, it reads active state once, fixes the inventory, and moves the host to
+`Relocating`. It waits no longer than the deadline of `Relocate`. If the host does not become `Relocating` and stays
+`Serving`, acceptance opens again.
+
+An Actor in a User Spot membership appears exactly
 once, either as a `PerActor` Actor unit or inside a `SpotWide` aggregate, according to
 the Spot's execution mode. An Entry Spot Actor and a standalone Actor not included in a
 User Spot membership each become an Actor unit. The same Actor never appears in both a
 Spot unit and a standalone unit. No new stateful placement is admitted after the
 inventory is fixed.
+
+**After acceptance is closed, Actor membership does not change either,** because a changed membership is not in the
+inventory and would belong to no unit. All three of the following are rejected with `Unavailable`.
+
+- A Join started by an Actor of this host
+- A Join that arrives from another node at a Spot this host owns
+- A `LeaveActor` that sends an Actor of this host to the Entry Spot
+
+A rejected request changes no membership and does not call `OnLeaveActor`. When the move succeeds, an Actor of this host is on
+the target with its original membership, and an Actor that requested the Join from another node stays on its original node.
+Closing acceptance does not by itself reject an Actor destroy or a Spot `Close`; their result follows whichever
+of the `Closing` CAS and the source seal is settled first. After the authority of a `PerActor` User Spot has moved to the
+target, the target handles a Join to that Spot.
 
 Host relocation runs the following batch order. A batch means units with the same
 dependency; it isn't a fixed-size chunk based on a numeric unit count.
@@ -965,7 +982,7 @@ The path from the source runtime to the current owner is called an
 | Node direct application request | An existing owner's requests are accepted until unit seal. | No local stateful owner, so new requests aren't accepted. | New requests end with a shutdown result. |
 | Node direct infrastructure control | Keeps accepting relocation, completion, binding, and recovery control. | Keeps accepting monitoring and shutdown control. | Only accepts the control needed for the termination barrier, up to the deadline. |
 | Spot/Actor direct | Keeps processing payload and timers until unit seal. | No local stateful owner, so new payload isn't accepted. | Rejects new payload; only already-accepted turns are processed. |
-| Spot/Actor create and join | Rejects new owner and membership admission. | Keeps the same rejection. | Keeps the same rejection. |
+| Spot/Actor create, Join, and `LeaveActor` | Rejects new owner and membership admission (§7). | Keeps the same rejection. | Rejects new admission. The error is `ShuttingDown`. |
 | Instance Spot placement | Excluded from new target claims; existing direct routes are kept until seal. | Excluded from new target claims. | Only activations accepted before seal are processed to a terminal state. |
 | STREAM | Excluded from new binding; existing sessions are handled via unit barrier. | Excluded from new binding; infrastructure connection is kept. | Doesn't accept new sessions; only pending reply and binding barrier are processed. |
 | ClientServer server | Excluded from new selection; accepted handlers and reply routes are kept. | Service connection is kept but excluded from new selection. | Closes handler admission; only accepted requests' reply routes are kept. |
@@ -1010,8 +1027,8 @@ failure doesn't block operation progress. The full observability contract is own
 ## 17. Implementation and Contract-Test Verification Requirements
 
 The following is confirmed using only the public surface (`Relocate`/`Shutdown`'s
-options and return values, the return values of destroy and `Close`, host status/observe stream, Location Store record lookup,
-metrics/events). Verification of one unit's handoff mechanics is owned by
+options and return values, the return values of destroy and `Close`, the completion of a Join, the result of
+`LeaveActor` and the number of `OnLeaveActor` calls, host status/observe stream, Location Store record lookup, metrics/events). Verification of one unit's handoff mechanics is owned by
 [Complete Actor And Spot Relocation Flow
 §13](04-relocation-flow.en.md#13-implementation-and-contract-test-verification-requirements);
 this section covers only items observable at the host level. Each item maps to one test.
@@ -1053,6 +1070,19 @@ this section covers only items observable at the host level. Each item maps to o
   deadline.
 - While `Capture` runs for an Actor or a Spot that preserves its state, a destroy or `Close` called on the owner node ends
   with `Unavailable`. When the move then succeeds, the object is on the target.
+- While the host is `Relocating` and the source is the owner of a User Spot and its member Actors A and B, make the following
+  three requests: before the aggregate is sealed for `SpotWide`, and before A and B are each sealed for `PerActor`. All three end
+  with `Unavailable` and `OnLeaveActor` is not called.
+  - `LeaveActor` on A
+  - A Join by B to a Spot on another node
+  - A Join to this User Spot by Actor C, which another node owns
+
+  When the call then ends with `Relocated/None`, A and B are on the target with their original membership and C stays on its
+  original node.
+- When `Relocate` is called while a create, Join, or `LeaveActor` accepted before acceptance was closed is in progress, the host
+  does not become `Relocating` until it reaches a terminal state. When the call then ends with `Relocated/None`, each Actor
+  the source owned when the inventory was fixed is relocated once with its final membership, and an Actor that joined a Spot on
+  another node before that stays on that node.
 
 **SpotWide/PerActor handoff**
 

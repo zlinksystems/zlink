@@ -7,6 +7,10 @@ on:
         description: 'libzlink version to build (default: from VERSION file)'
         required: false
         type: string
+  # Once a day (03:00 KST) main builds and tests Core on all platforms without releasing.
+  # Owner decision 2026-12-25.
+  schedule:
+    - cron: '0 18 * * *'
 
 env:
   ARTIFACT_RETENTION_DAYS: 30
@@ -362,6 +366,27 @@ jobs:
         run: |
           chmod +x ./core/builds/linux/build.sh
           ./core/builds/linux/build.sh x64 "ON"
+
+      # Run the single-lane suite twice and check raw header mirrors here so the daily
+      # scheduled run does not duplicate the full Linux Core ctest in pr-verify.yml.
+      - name: Single-lane suite twice
+        run: |
+          ctest --test-dir core/build/linux-x64 -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
+          ctest --test-dir core/build/linux-x64 -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
+
+      - name: Verify raw header mirrors
+        run: |
+          set -euo pipefail
+          status=0
+          for l in c cpp go rust; do
+            for h in zlink_enum.h zlink/socket/api.h zlink/eventing/api.h; do
+              if ! cmp -s "core/include/$h" "bindings/$l/include/$h"; then
+                echo "MIRROR DIFF $l/$h"
+                status=1
+              fi
+            done
+          done
+          exit "${status}"
 
       # Functional smoke of the multi-socket C perf runners under the 0.16.0
       # pull-completion contract (8 clients, 2 s, tcp, 4 KiB and 64 KiB). It
