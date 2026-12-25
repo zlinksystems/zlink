@@ -86,7 +86,7 @@ def test_pair_send_message_accepts_empty_vectorcall_kwnames(
     assert received.to_bytes_list() == [b"payload"]
 
 
-def test_native_send_projects_core_backpressure(unconnected_sender):
+def test_native_send_projects_core_result(unconnected_sender):
     with (
         unconnected_sender() as (sender, args, tail),
         patch.object(sender, "_submit_send", wraps=sender._submit_send) as bridge,
@@ -97,8 +97,12 @@ def test_native_send_projects_core_backpressure(unconnected_sender):
         with pytest.raises(zlink.SubmitError) as raised:
             op.submit_sync()
 
-        assert raised.value.result is zlink.SubmitResult.BACKPRESSURED
-        assert raised.value.internal_errno == errno.EAGAIN
+        # A STREAM RID without a connection can never become writable.
+        if isinstance(sender, zlink.StreamSocket):
+            expected = (zlink.SubmitResult.NOT_CONNECTED, errno.EHOSTUNREACH)
+        else:
+            expected = (zlink.SubmitResult.BACKPRESSURED, errno.EAGAIN)
+        assert (raised.value.result, raised.value.internal_errno) == expected
         bridge.assert_not_called()
 
 
