@@ -1503,6 +1503,11 @@ void zlink::socket_base_t::process_bind (pipe_t *pipe_)
     if (pipe_->has_completed_termination ())
         return;
     attach_pipe (pipe_);
+    if (!pipe_->is_session_pipe ()
+        && (pipe_->get_transport_pair_id () == 0
+            || pipe_->get_transport_lane () == transport_lane_completion)
+        && !is_terminating () && pipe_->is_lifecycle_active ())
+        emit_inproc_connection_ready (pipe_);
 }
 
 void zlink::socket_base_t::process_term (int linger_)

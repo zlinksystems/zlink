@@ -7,6 +7,7 @@
 #include "contract_socket_pair_fixture.hpp"
 #include "testutil_unity.hpp"
 
+#include "../../src/runtime/core/command.hpp"
 #include "../../src/runtime/core/flow_state_frame.hpp"
 #include "../../src/runtime/core/msg.hpp"
 #include "../../src/runtime/core/pipe.hpp"
@@ -684,7 +685,14 @@ void test_pause_applied_by_pair_admission_is_booked ()
       zlink::flow_state::receive_flow_paused, 11, false));
 
     //  Admission applies it.
-    as_socket (fixture.dealer)->validate_inproc_connection (application);
+    zlink::socket_base_t *const dealer_socket = as_socket (fixture.dealer);
+    TEST_ASSERT_TRUE (application->retain_lifetime_ref ());
+    zlink::command_t bind_cmd;
+    memset (&bind_cmd, 0, sizeof (bind_cmd));
+    bind_cmd.type = zlink::command_t::bind;
+    bind_cmd.args.bind.pipe = application;
+    dealer_socket->inc_seqnum ();
+    dealer_socket->process_command (bind_cmd);
     TEST_ASSERT_TRUE (as_socket (fixture.dealer)
                         ->application_pipe_remote_flow_paused (
                           fixture.pair_id, fixture.pair_generation));

@@ -53,14 +53,14 @@ RANGES = (
                 r"^\s*\$applicationMinimumPort\s*=\s*(\d+)$",
                 r"^\s*\$applicationMaximumPort\s*=\s*(\d+)$"),
     RangeSource("java", "sample", "redis", "framework/languages/java/samples/runner-common.sh",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MIN=(24000)$",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MAX=(24099)$"),
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MIN=(24000)$",
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MAX=(24099)$"),
     RangeSource("java", "sample", "application", "framework/languages/java/samples/runner-common.sh",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MIN=(24100)$",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MAX=(25999)$"),
     RangeSource("kotlin", "sample", "redis", "framework/languages/java/samples/runner-common.sh",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MIN=(26000)$",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MAX=(26099)$"),
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MIN=(26000)$",
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MAX=(26099)$"),
     RangeSource("kotlin", "sample", "application", "framework/languages/java/samples/runner-common.sh",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MIN=(26100)$",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MAX=(27999)$"),
@@ -159,8 +159,12 @@ README_PATHS = {
 
 TEMPLATE_PAIRS = (
     (
-        "framework/doc/framework/common/sample/runner-templates/redis-common.template.sh",
+        "framework/doc/framework/common/sample/runner-templates/location-common.template.sh",
         "framework/doc/framework/common/sample/runner-templates/run_sample.template.sh",
+    ),
+    (
+        "framework/doc/framework/common/e2e/runner-templates/location-common.template.sh",
+        "framework/doc/framework/common/e2e/runner-templates/run_e2e.template.sh",
     ),
 )
 
@@ -277,8 +281,8 @@ def verify_mirrored_ranges(
     jvm_powershell = ROOT / "framework/languages/java/samples/redis-common.ps1"
     jvm_fields = {
         "redis": (
-            integer_matches(jvm_powershell, r"^\s*RedisMinimum\s*=\s*(\d+)$"),
-            integer_matches(jvm_powershell, r"^\s*RedisMaximum\s*=\s*(\d+)$"),
+            integer_matches(jvm_powershell, r"^\s*LocationMinimum\s*=\s*(\d+)$"),
+            integer_matches(jvm_powershell, r"^\s*LocationMaximum\s*=\s*(\d+)$"),
         ),
         "application": (
             integer_matches(jvm_powershell, r"^\s*ApplicationMinimum\s*=\s*(\d+)$"),
@@ -378,8 +382,8 @@ def verify_sample_runner_helper(
         required = {
             "cpp": ("redis-common.sh", "zlink_redis_start_scoped_assign"),
             "dotnet": ("redis-common.sh", "zlink_redis_start_scoped_assign"),
-            "java": ("runner-common.sh", "zlink_redis_start_scoped_assign"),
-            "kotlin": ("runner-common.sh", "zlink_redis_start_scoped_assign"),
+            "java": ("runner-common.sh", "zlink_sample_start_location"),
+            "kotlin": ("runner-common.sh", "zlink_sample_start_location"),
             "node": ("run-sample.mjs", "Runner/sample-runner.mjs"),
         }[inventory.language]
     elif inventory.language == "node":
@@ -389,7 +393,12 @@ def verify_sample_runner_helper(
     elif inventory.language == "dotnet":
         required = ("sample_runner.ps1", "Start-SampleRedisContainer")
     else:
-        required = ("redis-common.ps1", "Start-ZlinkSampleRedis")
+        required = (
+            "redis-common.ps1",
+            "Start-ZlinkSampleLocation"
+            if inventory.language in ("java", "kotlin")
+            else "Start-ZlinkSampleRedis",
+        )
     for marker in required:
         if marker not in source:
             raise ValueError(
@@ -774,14 +783,14 @@ def main() -> int:
     for helper_path, runner_path in TEMPLATE_PAIRS:
         helper = ROOT / helper_path
         runner = ROOT / runner_path
-        require_once(helper, "zlink_redis_remove_by_id() {")
+        require_once(helper, "zlink_location_remove_by_id() {")
         require_once(
             helper,
             '[[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1',
         )
         require_once(
             runner,
-            'zlink_redis_remove_by_id "${REDIS_CONTAINER_ID}" || true',
+            'zlink_location_remove_by_id "${LOCATION_CONTAINER_ID}" || true',
         )
         if "docker rm" in runner.read_text(encoding="utf-8"):
             raise ValueError(

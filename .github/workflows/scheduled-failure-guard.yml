@@ -3,6 +3,12 @@ name: Scheduled failure guard
 on:
   workflow_run:
     workflows:
+      - Release Framework
+      - Release .NET Binding
+      - Build libzlink Core Libraries
+      - Bindings PR Check
+      - Framework templates
+      - PR Verify
       - Framework Format
       - Framework Node
       - Framework .NET
@@ -10,6 +16,7 @@ on:
       # rejects the trigger and every run ends in startup_failure.
       - 'Framework C\+\+ Verify'
       - 'Framework C\+\+ main verify'
+      - 'Framework C\+\+ Terminator Inventory'
       - Framework Java
       - Nightly stress
       - Examples smoke

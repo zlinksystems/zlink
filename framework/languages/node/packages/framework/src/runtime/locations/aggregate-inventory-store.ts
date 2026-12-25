@@ -4,6 +4,7 @@ import {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException,
   type ZLinkLocationStore,
+  type ZLinkStoreCondition,
   type ZLinkStoreKey,
   type ZLinkStoreScanCursor,
   type ZLinkStoreValue
@@ -18,6 +19,7 @@ import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provide
 import { aggregateKey } from './legacy-aggregate-record';
 import { storeWriteRequestSize } from './provider-store-input';
 import { deleteVersionedStoreItems } from './provider-write-request';
+import { writerLeaseEnded, type ZLinkWriterLease } from './writer-lease';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,
@@ -184,7 +186,9 @@ export class ZLinkAggregateInventoryStore {
       committedRecord: Uint8Array | undefined,
       entries: readonly InventoryEntry[] | undefined,
       signal?: AbortSignal
-    ) => Promise<boolean>
+    ) => Promise<boolean>,
+    /** Absent when no owner lease guards the records, as in the in-memory domain store. */
+    private readonly writer?: ZLinkWriterLease
   ) {}
 
   async deleteIfAggregateMissing(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<void> {
@@ -382,16 +386,15 @@ export class ZLinkAggregateInventoryStore {
       write: async (writeSignal?: AbortSignal) => {
         const root = { key: rootKey(request), bytes: encodeAggregateStorageJson(tree.root) };
         if (await this.matchesSealedRoot(request, root, writeSignal)) return;
-        const rootCondition = { kind: 'missing' as const, key: root.key };
-        const rootConditionBytes = storeWriteRequestSize({
-          conditions: [rootCondition],
-          mutations: []
-        });
-        const maxParticipantsPerWrite = Math.floor((ZLINK_PROVIDER_MAX_WRITE_KEYS - 1) / 2);
+        const guards = this.guards(root.key);
+        const guardBytes = storeWriteRequestSize({ conditions: guards, mutations: [] });
+        const maxParticipantsPerWrite = Math.floor(
+          (ZLINK_PROVIDER_MAX_WRITE_KEYS - guards.length) / 2
+        );
 
         for (let offset = 0; offset < participants.length;) {
           const records: InventoryRecord[] = [];
-          let batchBytes = rootConditionBytes;
+          let batchBytes = guardBytes;
           while (offset < participants.length && records.length / 2 < maxParticipantsPerWrite) {
             const participant = participants[offset]!;
             const pair = [
@@ -404,7 +407,7 @@ export class ZLinkAggregateInventoryStore {
                 bytes: participant.membershipMutation
               }
             ];
-            const pairBytes = storeWriteRequestSize(immutableWrite(pair));
+            const pairBytes = storeWriteRequestSize(immutableWrite(pair, []));
             if (batchBytes + pairBytes > ZLINK_PROVIDER_MAX_WRITE_BYTES) {
               if (records.length === 0)
                 throw new RangeError('Inventory participant exceeds Store batch size.');
@@ -614,6 +617,17 @@ export class ZLinkAggregateInventoryStore {
     return true;
   }
 
+  /** Every batch creates records from the missing root and the lease of the writing host (§6.1). */
+  private guards(root: ZLinkStoreKey): ZLinkStoreCondition[] {
+    const guards: ZLinkStoreCondition[] = [{ kind: 'missing', key: root }];
+    if (this.writer !== undefined) {
+      const lease = this.writer.condition();
+      if (lease === undefined) throw writerLeaseEnded();
+      guards.push(lease);
+    }
+    return guards;
+  }
+
   /** Returns true when another write has already sealed this inventory. */
   private async writeImmutableBatch(
     fence: ZLinkAggregateFence,
@@ -621,13 +635,17 @@ export class ZLinkAggregateInventoryStore {
     records: readonly InventoryRecord[],
     signal?: AbortSignal
   ): Promise<boolean> {
-    const rootGuard = records[0] === root ? undefined : root.key;
     let pending = records;
     while (pending.length > 0) {
-      const result = await this.provider.write(immutableWrite(pending, rootGuard), signal);
+      const result = await this.provider.write(
+        immutableWrite(pending, this.guards(root.key), root),
+        signal
+      );
       if (result.kind === 'applied') return false;
       if (result.kind !== 'conflict') throw dataLost(fence, 'immutable batch write is corrupt');
       if (await this.matchesSealedRoot(fence, root, signal)) return true;
+      if (this.writer !== undefined && !(await this.writer.isHeld(signal)))
+        throw writerLeaseEnded();
       pending = await this.missingBatchRecords(fence, pending, signal);
     }
     return false;
@@ -887,11 +905,19 @@ function missingInventoryValue(fence: ZLinkAggregateFence, key: ZLinkStoreKey) {
   );
 }
 
-function immutableWrite(records: readonly InventoryRecord[], rootGuard?: ZLinkStoreKey) {
-  const conditions = records.map(({ key }) => ({ kind: 'missing' as const, key }));
-  if (rootGuard !== undefined) conditions.push({ kind: 'missing', key: rootGuard });
+/** `guards` already hold the missing root. */
+function immutableWrite(
+  records: readonly InventoryRecord[],
+  guards: readonly ZLinkStoreCondition[],
+  root?: InventoryRecord
+) {
   return {
-    conditions,
+    conditions: [
+      ...guards,
+      ...records
+        .filter((record) => record !== root)
+        .map(({ key }) => ({ kind: 'missing' as const, key }))
+    ],
     mutations: records.map(({ key, bytes }) => ({ kind: 'put' as const, key, bytes }))
   };
 }

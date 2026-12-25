@@ -80,6 +80,8 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         _runtime = runtime;
+        _executionTerm = runtime.CurrentLocationExecutionTerm;
+        _createdAttempt = runtime.CurrentLocationAttemptNumber;
         _timers = new ZLinkSpotTimerRegistry(
             () => runtime.Flow.CaptureEnabled,
             restoreLogicalTimers,
@@ -160,6 +162,19 @@ internal abstract partial class ZLinkSpotActivation
 
     internal bool ContainsActor(string actorId) =>
         _actors.TryGetActor(ZLinkActorId.FromBoundary(actorId, nameof(actorId)), out _);
+
+    private long _executionTerm;
+    private long _createdAttempt;
+
+    internal long ExecutionTerm => Volatile.Read(ref _executionTerm);
+
+    internal long CreatedAttempt => Volatile.Read(ref _createdAttempt);
+
+    internal void SetExecutionIncarnation(long term, long createdAttempt)
+    {
+        Volatile.Write(ref _executionTerm, term);
+        Volatile.Write(ref _createdAttempt, createdAttempt);
+    }
 
     internal void FenceLocationExecution() =>
         Volatile.Write(ref _disposed, (int)ZLinkObjectExecutionStatus.OwnershipLost);
@@ -276,6 +291,14 @@ internal abstract partial class ZLinkSpotActivation
     public string SpotId => _spotId.Value;
 
     internal ZLinkSpotId RuntimeSpotId => _spotId;
+
+    private long _isolationCreationRenewal;
+
+    internal long IsolationCreationRenewal
+    {
+        get => Volatile.Read(ref _isolationCreationRenewal);
+        set => Volatile.Write(ref _isolationCreationRenewal, value);
+    }
 
     public ulong ObjectGeneration => NativeSpot.LifecycleGeneration;
 

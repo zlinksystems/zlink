@@ -437,7 +437,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     void schedule_after_settle_owned ();
     bool resume_suspended_owned (const std::shared_ptr<serial_turn_handle_impl_t> &turn,
                                  std::function<void ()> work);
-    bool prepare_application_head_owned ();
+    // Counts a saved record again when the head can run. Returns the job queue that counted it;
+    // the caller publishes that queue's pressure after it releases the FIFO lock.
+    std::shared_ptr<application_job_queue_t> prepare_application_head_owned ();
     std::pair<runtime::handler_entry_t, std::function<void ()>>
     accept_application_locked (work_item_t &item, bool tail_blocks) noexcept;
     bool application_tail_blocks () const noexcept;

@@ -12,6 +12,7 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/one_job_capacity.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
@@ -248,9 +249,11 @@ TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
     detail::dispatch_options_access_t::set_logger (node->dispatch,
                                                    logging.create_logger ("spot-subscribe"));
     auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
-      fw::runtime::application_job_queue_configuration_t{});
-    auto held_supply = jobs->try_reserve_supply ();
+      zlink::framework::test::one_job_capacity ());
+    auto held_supply =
+      jobs->try_reserve_supply (fw::runtime::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held_supply);
+    held_supply->mark_queued (0);
     mesh::service_node_descriptor_t descriptor;
     descriptor.mesh_name = "mesh";
     descriptor.node_routing_id = zlink::routing_id_t::from ("publisher").to_bytes ();
@@ -336,8 +339,8 @@ TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
           owner, record, parts, header.value (), provider, serializers, {}, nullptr,
           fw::runtime::handler_entry_t (record.before_application_handler, std::move (permit))));
     };
-    // Submit/completion §6: source commit precedes target submission. Hold its
-    // existing supply permit to expose that ordering without a timing wait.
+    // Submit/completion §6: source commit precedes target submission. Keep one
+    // job waiting at the memory limit to expose that ordering without a timing wait.
     auto before_release = native->next_dispatch_activity_async ().result ();
     ASSERT_TRUE (before_release);
     EXPECT_FALSE (before_release.value ().first);

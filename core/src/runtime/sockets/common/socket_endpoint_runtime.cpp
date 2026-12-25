@@ -138,6 +138,17 @@ bool zlink::socket_inprocs_t::has_endpoint (const std::string &endpoint_) const
     return _inprocs.find (endpoint_) != _inprocs.end ();
 }
 
+bool zlink::socket_inprocs_t::has_other_endpoint (
+  const std::string &endpoint_) const
+{
+    for (map_t::const_iterator it = _inprocs.begin (), end = _inprocs.end ();
+         it != end; ++it) {
+        if (it->first != endpoint_)
+            return true;
+    }
+    return false;
+}
+
 std::shared_ptr<zlink::connection_attempt_result_t>
 zlink::socket_inprocs_t::attempt_for_pipe (const pipe_t *pipe_) const
 {

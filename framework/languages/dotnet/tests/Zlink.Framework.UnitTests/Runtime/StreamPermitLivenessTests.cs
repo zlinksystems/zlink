@@ -12,6 +12,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Tests.Common;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -144,7 +145,10 @@ public sealed class StreamPermitLivenessTests
             var releaseAt =
                 time.GetElapsedTime(start) + TimeSpan.FromMilliseconds(holdMilliseconds);
             var jobs = state.ApplicationJobQueue;
-            var lease = await jobs.AcquireAsync(token, ZLinkApplicationJobOrigin.Remote);
+            var lease = await jobs.AcquireAsync(
+                token,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
+            );
             ITimer? timerBeforeRelease;
             try
             {

@@ -285,7 +285,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 3 | `reject` | infrastructure | 없음 | — | `send` | admission 거부 |
 | 4 | `update` | infrastructure | 없음 | — | `send` | admitted descriptor revision 갱신 |
 | 5 | `livenessProbe` | infrastructure | 없음 | — | `send` | 현재 connection의 round-trip 확인 |
-| 6 | `livenessAck` | infrastructure | 없음 | — | `send` | 같은 probe ID 응답 |
+| 6 | `livenessAck` | infrastructure | 없음 | — | `send` | 같은 probe ID 응답. 보낸 host가 Store에서 직접 받은 Store 시각과 Store ID([Transport liveness §3](05-transport-liveness.ko.md)) |
 | 16 | `nodeSend` | application | 필수 | 허용 | `send` | node one-way |
 | 17 | `nodeRequest` | application | 필수 | 허용 | `request` | node request |
 | 18 | `channelSend` | application | 필수 | — | `send` | channel one-way (RouteMesh connection 전용) |
@@ -317,9 +317,9 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 44 | `sessionRelocationRoute` | infrastructure | 없음 | — | `send` | target route switch 또는 source의 relay-ready accepted 전 abort를 적용하는 one-way Session route update control |
 | 45 | reserved (`sessionRelocationRouted`) | — | — | — | — | 제거된 Session route 적용 응답 command |
 | 46 | `replyRelayAck` | infrastructure | 없음 | — | `send` | relayed terminal result ACK |
-| 47 | `userSpotCreate` | infrastructure | 없음 | — | `request` | 미리 확보한 자리에 remote User Spot을 만든다 |
+| 47 | `userSpotCreate` | infrastructure | 필수 | — | `request` | Target에 User Spot을 만들어 달라고 요청한다 |
 | 48 | `userSpotClose` | infrastructure | 없음 | — | `request` | 지정한 세대의 remote User Spot만 닫는다 |
-| 49 | `actorCreate` | infrastructure | 없음 | — | `request` | 미리 확보한 자리에 remote Actor를 만든다 |
+| 49 | `actorCreate` | infrastructure | 필수 | — | `request` | Target에 Actor를 만들어 달라고 요청한다 |
 | 50 | `messageFollow` | infrastructure | 없음 | — | `send` | relay 성공 뒤 source runtime에 보내는 위치 cache 무효화 통지 |
 | 51 | `boundSessionReplaced` | infrastructure | 없음 | — | `send` | 새 binding 확정 뒤 이전 session에 보내는 교체 통지 |
 | 52 | `relocationState` | infrastructure | 없음 | — | `send` | source memory에서 target으로 직접 전달하는 payload chunk 전송(base·final stage) |
@@ -469,8 +469,8 @@ state를 opaque bytes로 저장하며 JSON parsing, state contract ID와 applica
 Actor와 User Spot manager create와 target-owned Instance activation은 generic reservation으로 final object·owner generation과
 `Creating` row를 만든다.
 
-- Creation record는 object kind, global key, stable type, target descriptor, capacity delta와 provider-issued fence를 보존한다. Actor와 User Spot create는 최대 1 MiB complete request envelope의 content reference·hash도 보존한다. Instance activation은 최초 message를 저장하지 않으므로 이 둘이 없다.
-- <a id="creation-request-envelope"></a>**Actor와 User Spot create의 request envelope:** packet name은 언제나 `ZLinkFrameworkCreationRequest`이고, content type은 그 request를 encode한 codec의 것이다. Target은 이 content type으로 codec을 골라 request를 decode한다. Source는 content type을 고정값으로 바꾸지 않는다. 실제 codec과 다르면 target이 맞지 않는 codec을 고르거나 codec을 찾지 못한다.
+- Creation record는 object kind, global key, stable type, target descriptor, capacity delta와 provider-issued fence를 보존한다. 세 종류의 object가 같다. 생성 요청과 Instance activation의 최초 message는 저장하지 않는다.
+- <a id="creation-request-envelope"></a>**Actor와 User Spot create의 request envelope:** command 47과 49의 application payload이며 최대 1 MiB다. packet name은 언제나 `ZLinkFrameworkCreationRequest`이고, content type은 그 request를 encode한 codec의 것이다. Target은 이 content type으로 codec을 골라 request를 decode한다. Source는 content type을 고정값으로 바꾸지 않는다. 실제 codec과 다르면 target이 맞지 않는 codec을 고르거나 codec을 찾지 못한다.
 - 객체를 실제로 만드는 application 코드를 [Factory](../00-foundation/02-glossary.ko.md#factory)라고 한다. Factory, initialize와 initial membership이 끝나면 같은 fence로 reservation commit과 `Ready` CAS를 수행한다.
 - Manager `Find`와 ID-only messaging은 `Ready`만 사용한다.
 - Entry Spot은 startup initialization 뒤 host가 `Serving`이 되기 전에 publish하며 caller가 생성하지 않는다.
@@ -527,19 +527,19 @@ Operation identity가 다른 Instance intent는
 
 ### 8.1 User Spot terminal service operation
 
-#### Command 47 — remote create
+#### Command 47·49 — remote create
 
-- User Spot remote create는 command 47을 사용한다.
-- Source는 generic Reserve 이후 correlation·operation ID와 source node lifecycle, global Spot RID·stable type, provider가 발급한 reservation fence와 deadline을 지정한 대상 하나로 보낸다.
-- Reservation fence가 expected StoreVersion, object·owner generation, target node lifecycle·owner lease와 pending capacity를 함께 보존한다.
-- Target은 Pending creation projection의 immutable content를 Location Store에서 읽으므로 command 47에는 application payload나 metadata가 없다.
+- User Spot remote create는 command 47, Actor remote create는 command 49를 사용한다. 두 command의 규칙은 같다.
+- Source는 correlation·operation ID, source와 target의 node RID·lifecycle generation, global object ID·stable type과 deadline을 지정한 대상 하나로 보낸다. 생성 요청은 [request envelope](#creation-request-envelope) 하나로 application payload에 싣는다. Payload descriptor가 없거나 payload가 1 MiB보다 큰 command는 protocol error다. Payload의 길이는 0일 수 있다. Metadata는 허용하지 않는다.
+- Source는 이 command를 보내기 전에 자리를 예약하지 않으며, command는 reservation fence를 싣지 않는다. Target이 자신을 owner로 예약한다.
+- Target은 command의 target node RID와 lifecycle generation이 자신과 같을 때만 생성을 시작한다. 만들지 못했을 때의 답은 [Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다)이 정한다.
 
 #### Command 48 — remote close
 
 - User Spot remote close는 command 48을 사용한다.
 - Source node lifecycle과 operation identity 외에 닫을 대상을 정확히 가리키는 Spot ID와 object generation(`spot_id`, `spot_object_generation`), target node lifecycle, AuthorityOwnerGeneration과 StoreVersion을 보낸다.
 - Target은 current authority와 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership)과 relocation state를 수용 판단 전에 검사한다.
-- 두 command는 RouteMesh infrastructure command이며 metadata와 payload를 허용하지 않는다.
+- RouteMesh infrastructure command이며 metadata와 payload를 허용하지 않는다.
 
 #### Reply envelope
 

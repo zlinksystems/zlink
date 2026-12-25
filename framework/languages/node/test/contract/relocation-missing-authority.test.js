@@ -135,7 +135,7 @@ async function destroyedAfterJoin(t) {
       .zlinkFramework()
       .addLocationStore(provider)
       .addRelocationStore(relocations);
-    builder.configureLocations().ownerLeaseFencingMarginMs(1).pollingIntervalMs(20);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(role);
     route.channel(mesh).server();
     const objects = route.objects().server();

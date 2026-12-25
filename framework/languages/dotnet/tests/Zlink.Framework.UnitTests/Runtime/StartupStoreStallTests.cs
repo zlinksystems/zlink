@@ -200,7 +200,8 @@ public sealed class StartupStoreStallTests
         try
         {
             await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
-            Assert.True(locations.IsOwnerAdmissionOpen);
+            Assert.True(locations.HasOwnerLease);
+            Assert.False(locations.IsOwnerAdmissionOpen);
             Assert.True(store.FaultedDescriptorWrites > 0);
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
             var repository = new ZLinkProviderLocationRepository(store.Inner);
@@ -212,6 +213,7 @@ public sealed class StartupStoreStallTests
             await foreach (var observed in host.ObserveAsync(hang.Token))
                 if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
                     break;
+            Assert.True(locations.IsOwnerAdmissionOpen);
             var descriptor = Assert.Single(
                 (await repository.ListMeshNodesAsync(MeshName, default)).Items
             );
@@ -230,12 +232,10 @@ public sealed class StartupStoreStallTests
     [Fact]
     public async Task MeshNodeHost_FixedRidInsideReleaseWait_StaysPreparingWithoutFailureReport()
     {
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore());
-        await using var provider = BuildProvider(
-            store,
-            fixedRid: "stall-release-wait",
-            fencingMargin: TimeSpan.FromSeconds(10)
-        );
+        var inner = new ZLinkInMemoryProviderLocationStore();
+        await PublishDescriptorOfEndedOwnerAsync(inner, "stall-release-wait");
+        var store = new GatedLocationStore(inner);
+        await using var provider = BuildProvider(store, fixedRid: "stall-release-wait");
         var failures = ObserveFailureReports(provider);
         var hosted = HostedService(provider);
         var host = provider.GetRequiredService<IZLinkFrameworkRuntime>();
@@ -243,7 +243,7 @@ public sealed class StartupStoreStallTests
         try
         {
             await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
-            // Several 20 ms renewals retry the claim inside the 30 s wait.
+            // Several 20 ms renewals retry the claim inside the 35 s wait.
             await Task.Delay(TimeSpan.FromMilliseconds(200));
 
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
@@ -255,10 +255,10 @@ public sealed class StartupStoreStallTests
         }
     }
 
-    // Issue #401: once the release wait has ended, a claim the Store does not
-    // confirm is a real unconfirmed publication and is reported.
+    // Issue #401: without an ended owner to wait for, a claim the Store does
+    // not confirm is a real unconfirmed publication and is reported.
     [Fact]
-    public async Task MeshNodeHost_FixedRidUnconfirmedAfterReleaseWait_ReportsFailure()
+    public async Task MeshNodeHost_FixedRidUnconfirmedOutsideReleaseWait_ReportsFailure()
     {
         var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
         {
@@ -331,11 +331,41 @@ public sealed class StartupStoreStallTests
         }
     }
 
+    private static async Task PublishDescriptorOfEndedOwnerAsync(
+        IZLinkLocationStore store,
+        string fixedRid
+    )
+    {
+        var repository = new ZLinkProviderLocationRepository(store);
+        var ended = await repository.ClaimLiveOwnerAsync("ended-owner", TimeSpan.FromMinutes(5));
+        var descriptor = new ZLinkMeshNodeDescriptor(
+            MeshName,
+            RoutingId.From(fixedRid),
+            1,
+            1,
+            "tcp://127.0.0.1:7102",
+            new Dictionary<string, int>(StringComparer.Ordinal),
+            string.Empty,
+            ended.OwnerId,
+            ended.LeaseGeneration,
+            DateTimeOffset.UtcNow
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim)
+            ).Status
+        );
+        Assert.Equal(
+            ZLinkOwnerLeaseReleaseResult.Released,
+            await repository.ReleaseOwnerLeaseAsync(ended)
+        );
+    }
+
     private static ServiceProvider BuildProvider(
         GatedLocationStore store,
         bool instanceSpots = false,
-        string? fixedRid = null,
-        TimeSpan? fencingMargin = null
+        string? fixedRid = null
     )
     {
         var services = new ServiceCollection();
@@ -349,9 +379,6 @@ public sealed class StartupStoreStallTests
             // answer into a timeout; a held Store still outlasts it.
             locations.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
             locations.OwnerLeaseTtl = TimeSpan.FromSeconds(30);
-            locations.OwnerLeaseFencingMargin =
-                fencingMargin
-                ?? (fixedRid is null ? TimeSpan.FromSeconds(5) : TimeSpan.FromTicks(1));
             var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
             mesh = fixedRid is null
                 ? mesh.SetRoutingIdPrefix("stall")

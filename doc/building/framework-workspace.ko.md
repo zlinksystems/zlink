@@ -115,6 +115,31 @@ cmake --build framework/languages/cpp/build/linux-ninja --target zlink_framework
 - 고른 시험이 통과해도 나머지는 확인하지 않은 것입니다. CI는 늘 전부 빌드하고 돌립니다.
 - `build-windows.ps1`은 `-OnlyTests` 없이 다시 돌리면 전부 빌드합니다. CMake를 직접 쓰면 `-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=`로 비울 때까지 값이 남습니다.
 
+소스를 묶어 한 번에 컴파일하면 더 빠릅니다. 공용 header를 읽고 template을 펼치는 일을 묶음마다 한 번만 합니다.
+
+```powershell
+framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -BatchKB 256 -OnlyTests '^test_cpp_framework_fanout_subscription$'
+```
+
+CMake를 직접 쓰면 `-DZLINK_FRAMEWORK_CPP_BATCH_KB=256`입니다. 값은 한 묶음에 넣을 소스의 크기(KB)이고, 기본값 `0`은 하나씩 컴파일합니다.
+
+- 소스 하나만 고쳐도 그 묶음을 통째로 다시 컴파일합니다. `.cpp` 하나를 되풀이해 고칠 때는 묶지 않은 빌드 폴더가 빠릅니다.
+- 컴파일러 하나가 메모리를 6GB 가까이까지 씁니다. 메모리가 모자라면 값을 줄이거나 `-Parallel`을 줄입니다.
+- 한 묶음에 든 소스끼리 파일 안에서만 쓰는 이름이 겹치면 컴파일 오류가 날 수 있습니다. 한쪽 이름을 바꾸거나, 그 소스를 `cmake/zlink-cpp-batches.cmake`의 `ZLINK_FRAMEWORK_CPP_UNBATCHED_SOURCES`에 더해 따로 컴파일합니다.
+- 묶음은 CMake가 configure할 때 나눕니다. 소스가 커진 뒤 다시 나누려면 configure를 다시 합니다. 값보다 큰 소스는 혼자 한 묶음이 됩니다.
+- 시험 소스는 따로 컴파일하는 것까지 모두 같은 include 경로, 정의, 옵션을 씁니다. 어떤 시험에 제 설정이 빠졌는지는 묶지 않은 빌드에서만 드러납니다.
+- 설치하는 빌드(`ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON`)는 묶을 수 없습니다.
+
+### PR 전 소스 스캔 확인
+
+C++ PR을 올리기 전에 독립 소스 스캔 게이트를 실행합니다.
+
+```bash
+bash scripts/ci/framework-cpp-source-scan-gate.sh
+```
+
+Conan·vcpkg·CMake·Framework 빌드 없이 순수 C++20 STL 단독으로 `test_cpp_framework_source_scan_gate.cpp`를 `${CXX:-c++}`로 임시 디렉터리에 컴파일하고 실행합니다. PR Verify에서는 돌지 않으며, `framework-release.yml`의 일일 실행(`target`이 `cpp` 또는 `all`)에서 `framework-cpp.yml` 전체 CTest와 별도로 빠르게 실행됩니다.
+
 ## 5. WSL과 Windows
 
 명령은 WSL과 Windows에서 같습니다. 차이는 script 확장자(`.sh`/`.ps1`)와 preset 이름

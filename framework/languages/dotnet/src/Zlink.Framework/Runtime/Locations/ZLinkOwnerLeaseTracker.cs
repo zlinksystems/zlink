@@ -3,9 +3,9 @@ using System.Collections.Concurrent;
 namespace Zlink.Framework.Runtime.Locations;
 
 /// <summary>
-/// Reads exact owner tokens for descriptor admission. The provider does not
-/// expose a global lease list; each descriptor supplies the owner identity
-/// that must be fenced.
+/// Reads exact owner tokens for descriptor admission and tracks each token's last read
+/// <c>ExpiresAt</c>. Liveness compares that Store expiry against the confirmed Store time
+/// rather than elapsed local clock time (Location runtime §4.1 and §5.1).
 /// </summary>
 internal sealed class ZLinkOwnerLeaseTracker
 {
@@ -14,6 +14,10 @@ internal sealed class ZLinkOwnerLeaseTracker
     private readonly TimeProvider _time;
     private readonly ZLinkLocationStoreHealth? _health;
     private readonly ConcurrentDictionary<string, Snapshot> _cache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<ZLinkLocationOwnerToken, DateTimeOffset> _tokenExpiries =
+        new();
+    private volatile Func<DateTimeOffset, bool>? _hasStoreTimeReached;
+
     internal TimeProvider TimeProvider => _time;
 
     internal ZLinkOwnerLeaseTracker(
@@ -27,6 +31,18 @@ internal sealed class ZLinkOwnerLeaseTracker
         _options = options;
         _time = timeProvider ?? TimeProvider.System;
         _health = health;
+    }
+
+    internal void BindStoreTimeObserver(Func<DateTimeOffset, bool> hasStoreTimeReached) =>
+        _hasStoreTimeReached = hasStoreTimeReached;
+
+    internal bool HasStoreTimeReached(DateTimeOffset storeTime) =>
+        _hasStoreTimeReached?.Invoke(storeTime) == true;
+
+    internal void ForgetStore()
+    {
+        _cache.Clear();
+        _tokenExpiries.Clear();
     }
 
     internal async ValueTask<bool> IsOwnerLiveAsync(
@@ -64,39 +80,13 @@ internal sealed class ZLinkOwnerLeaseTracker
         return confirmed.Token == token && IsUnexpired(confirmed);
     }
 
-    /// <summary>
-    /// Returns the conservative time left before the owner must stop accepting
-    /// new work. The lease can remain present after this point, but the
-    /// fencing margin is reserved for the owner to seal admission before the
-    /// provider expiry boundary.
-    /// </summary>
-    internal async ValueTask<TimeSpan?> GetOwnerTokenRemainingAdmissionLifetimeAsync(
-        ZLinkLocationOwnerToken token,
-        CancellationToken cancellationToken = default
-    )
-    {
-        var (snapshot, _) = await GetSnapshotAsync(token.OwnerId, cancellationToken)
-            .ConfigureAwait(false);
-        return GetAdmissionLifetime(snapshot, token)?.Remaining;
-    }
+    // Location runtime §4.1: select-one checks the remembered ExpiresAt against the confirmed
+    // Store time without re-reading the Store or subtracting local elapsed time.
+    internal bool IsObservedTokenUnexpired(ZLinkLocationOwnerToken token) =>
+        _tokenExpiries.TryGetValue(token, out var expiresAt) && !HasStoreTimeReached(expiresAt);
 
-    internal (long MeasuredAt, TimeSpan Lifetime, TimeSpan Remaining)? GetAdmissionLifetime(
-        Snapshot snapshot,
-        ZLinkLocationOwnerToken token
-    )
-    {
-        if (snapshot.Token != token)
-            return null;
-
-        var lifetime =
-            snapshot.LeaseExpiresAt - snapshot.StoreNow - _options.OwnerLeaseFencingMargin;
-        var remaining = lifetime - _time.GetElapsedTime(snapshot.FetchedAt);
-        return remaining > TimeSpan.Zero ? (snapshot.FetchedAt, lifetime, remaining) : null;
-    }
-
-    internal bool HasObservedAdmissionLease(ZLinkLocationOwnerToken token) =>
-        _cache.TryGetValue(token.OwnerId, out var snapshot)
-        && GetAdmissionLifetime(snapshot, token) is not null;
+    internal bool IsTokenLive(Snapshot snapshot, ZLinkLocationOwnerToken token) =>
+        snapshot.Token == token && IsUnexpired(snapshot);
 
     private async ValueTask<(Snapshot Snapshot, bool FromCache)> GetSnapshotAsync(
         string ownerId,
@@ -104,13 +94,12 @@ internal sealed class ZLinkOwnerLeaseTracker
     )
     {
         _cache.TryGetValue(ownerId, out var current);
+        // PollingInterval only controls when to re-read, never whether a lease is still live.
         if (
             current is not null
             && _time.GetElapsedTime(current.FetchedAt) < _options.PollingInterval
         )
-        {
             return (current, true);
-        }
 
         return (
             await RefreshSnapshotAsync(ownerId, cancellationToken).ConfigureAwait(false),
@@ -149,12 +138,25 @@ internal sealed class ZLinkOwnerLeaseTracker
             _ => throw new ArgumentOutOfRangeException(nameof(read)),
         };
         _cache[ownerId] = refreshed;
+        if (refreshed.Token is { } token && refreshed.LeaseExpiresAt > refreshed.StoreNow)
+            RecordTokenExpiry(token, refreshed.LeaseExpiresAt);
         return refreshed;
     }
 
-    private bool IsUnexpired(Snapshot snapshot) =>
-        snapshot.LeaseExpiresAt - snapshot.StoreNow - _time.GetElapsedTime(snapshot.FetchedAt)
-        > TimeSpan.Zero;
+    private void RecordTokenExpiry(ZLinkLocationOwnerToken token, DateTimeOffset expiresAt) =>
+        _tokenExpiries.AddOrUpdate(
+            token,
+            static (_, candidate) => candidate,
+            static (_, current, candidate) => candidate > current ? candidate : current,
+            expiresAt
+        );
+
+    private bool IsUnexpired(Snapshot snapshot)
+    {
+        if (snapshot.LeaseExpiresAt <= snapshot.StoreNow)
+            return false;
+        return !HasStoreTimeReached(snapshot.LeaseExpiresAt);
+    }
 
     internal sealed record Snapshot(
         ZLinkLocationOwnerToken? Token,

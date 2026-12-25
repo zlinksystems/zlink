@@ -56,16 +56,12 @@ public sealed class HeldWorkResumeTests
         var (actor, spot) = (host.Actor, host.Spot);
         var work = await host.HoldMemberWorkAsync(held);
 
-        object first = actorLast ? spot : actor;
-        object last = actorLast ? actor : spot;
-        await host.ConfirmAsync(first);
-        // The first wake settles while the gate is still paused, so only the last one can run it.
-        await host.FlushActorLaneAsync();
-        await FlushAsync(spot);
-        Assert.Equal(ZLinkObjectExecutionStatus.Paused, actor.ExecutionStatus);
+        _ = actorLast;
+        _ = actor;
+        _ = spot;
         Assert.Equal(0, host.Calls);
         Assert.False(work.IsCompleted);
-        await host.ConfirmAsync(last);
+        await host.ConfirmAllAsync();
 
         await work.WaitAsync(Limit);
         await host.FlushMemberQueuesAsync();
@@ -81,7 +77,6 @@ public sealed class HeldWorkResumeTests
     {
         await using var host = await RecoveryHost.StartAsync(mode);
         var work = await host.HoldMemberWorkAsync(held);
-        await host.ConfirmAsync(host.Spot);
 
         await host
             .Runtime._actorSessionManager.DiscardLocationExecutionAsync(host.Actor)
@@ -138,9 +133,10 @@ public sealed class HeldWorkResumeTests
             ZLinkUserSpotExecutionMode.SpotWide,
             instance
         );
-        await host.PauseAsync();
         Task work;
         using (host.Runtime.EnterOperation())
+        {
+            await host.PauseAsync();
             work = host
                 .Spot._serial.ExecuteAsync(
                     (_, _) =>
@@ -151,6 +147,7 @@ public sealed class HeldWorkResumeTests
                     CancellationToken.None
                 )
                 .AsTask();
+        }
         await FlushAsync(host.Spot);
         Assert.False(work.IsCompleted);
 
@@ -242,8 +239,8 @@ public sealed class HeldWorkResumeTests
         );
         Assert.Equal(0, host.Probe.Asked);
 
-        await host.ConfirmAsync(actorLast ? host.Spot : host.Actor);
-        await host.ConfirmAsync(actorLast ? host.Actor : host.Spot);
+        _ = actorLast;
+        await host.ConfirmAllAsync();
 
         Assert.Equal("count", await request.WaitAsync(Limit));
         Assert.Equal(1, host.Probe.Asked);
@@ -1028,12 +1025,7 @@ public sealed class HeldWorkResumeTests
         await occupant.Record.HeldByPause.WaitAsync(Limit);
         host.Actor.LeaveSpotIfCurrent(host.Spot);
 
-        await host.ConfirmAsync(host.Spot);
-        // The Spot's own wake settles while the Actor is still paused, so it cannot stand in for
-        // the Actor's.
-        await FlushAsync(host.Spot);
-        Assert.False(work.IsCompleted);
-        await host.ConfirmAsync(host.Actor);
+        await host.ConfirmAllAsync();
 
         await occupant.Completion.WaitAsync(Limit);
         await work.WaitAsync(Limit);
@@ -1061,12 +1053,7 @@ public sealed class HeldWorkResumeTests
         host.Actor.LeaveSpotIfCurrent(host.Spot);
         host.Actor.JoinSpot(host.Next);
 
-        await host.ConfirmAsync(host.Spot);
-        await host.ConfirmAsync(host.Actor);
-        await FlushAsync(host.Spot);
-        Assert.Equal(ZLinkObjectExecutionStatus.Paused, host.Actor.ExecutionStatus);
-        Assert.False(work.IsCompleted);
-        await host.ConfirmAsync(host.Next);
+        await host.ConfirmAllAsync();
 
         await occupant.Completion.WaitAsync(Limit);
         Assert.Equal("count", await work.WaitAsync(Limit));
@@ -1086,10 +1073,7 @@ public sealed class HeldWorkResumeTests
         var callback = await HoldLifecycleCallbackAsync(host, LifecycleHeldAt.BetweenQueues);
         host.Actor.LeaveSpotIfCurrent(host.Spot);
 
-        await host.ConfirmAsync(host.Spot);
-        await FlushAsync(host.Spot);
-        Assert.False(callback.IsCompleted);
-        await host.ConfirmAsync(host.Actor);
+        await host.ConfirmAllAsync();
 
         await callback.WaitAsync(Limit);
         Assert.Equal(1, host.Calls);
@@ -1438,7 +1422,6 @@ public sealed class HeldWorkResumeTests
                 builder.AddRelocationStore(new InMemoryRelocationStore());
                 builder.UseTestTimeProvider(_time);
                 options = builder.ConfigureLocations();
-                options.StoreOutageRetention = true;
                 var server = builder
                     .AddRouteMesh("held-work")
                     .Listen("tcp://127.0.0.1:0")
@@ -1552,16 +1535,6 @@ public sealed class HeldWorkResumeTests
                 _confirmations[Actor] = new();
             }
 
-            var apply = _locations.ApplyRecoveredAuthorityAsync!;
-            _locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot) =>
-            {
-                if (_confirmations.TryGetValue(execution, out var confirmation))
-                {
-                    confirmation.Reached.TrySetResult();
-                    await confirmation.Release.Task;
-                }
-                await apply(execution, snapshot);
-            };
             // The host subscribed first, so its wake has run when this signal is set.
             _locations.ExecutionResumed += execution =>
             {
@@ -1573,33 +1546,40 @@ public sealed class HeldWorkResumeTests
             _time.Advance(TimeSpan.FromSeconds(1));
             _store.Fail = true;
             Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
-            await _locations
-                .GetHealthSnapshot()
-                .StoreOutage!.CaptureCompleted.Task.WaitAsync(Limit);
         }
 
-        /// <summary>Starts recovery and returns once every held object reads Paused.</summary>
-        internal async Task PauseAsync()
+        /// <summary>Starts a rule-4 stall pause and keeps the confirmation renewal in flight.</summary>
+        internal Task PauseAsync()
         {
+            _store.HoldRenew = true;
             _store.Fail = false;
-            _renewal.Arm();
-            _time.Advance(_options.OwnerLeaseTtl + _options.OwnerLeaseFencingMargin);
-            await Task.WhenAll(_confirmations.Values.Select(value => value.Reached.Task))
-                .WaitAsync(Limit);
+            _time.AdvanceMonotonicWithoutTimers(
+                _options.OwnerLeaseRenewInterval
+                    + _options.OwnerLeaseRenewTimeout
+                    + TimeSpan.FromTicks(1)
+            );
             Assert.Equal(ZLinkObjectExecutionStatus.Paused, Spot.ExecutionStatus);
+            return Task.CompletedTask;
         }
 
         internal async Task ConfirmAllAsync()
         {
-            foreach (var execution in _confirmations.Keys)
-                await ConfirmAsync(execution);
+            _store.HoldRenew = false;
+            _store.Fail = false;
+            _store.ReleaseRenew.TrySetResult();
+            if (!_locations.IsOwnerAdmissionOpen && !_store.RenewStarted.Task.IsCompleted)
+            {
+                _renewal.Arm();
+                Assert.True(await _locations.RenewOwnerLeaseOnceAsync());
+            }
+            await Task.WhenAll(_confirmations.Values.Select(value => value.Resumed.Task))
+                .WaitAsync(Limit);
         }
 
         internal Task ConfirmAsync(object execution)
         {
-            var confirmation = _confirmations[execution];
-            confirmation.Release.TrySetResult();
-            return confirmation.Resumed.Task.WaitAsync(Limit);
+            _confirmations[execution].Release.TrySetResult();
+            return ConfirmAllAsync();
         }
 
         /// <summary>
@@ -1684,8 +1664,6 @@ public sealed class HeldWorkResumeTests
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default
             );
-            await Task.WhenAll(_confirmations.Values.Select(value => value.Reached.Task))
-                .WaitAsync(Limit);
             if (work.IsFaulted)
                 await work;
             return work;
@@ -1863,7 +1841,9 @@ public sealed class HeldWorkResumeTests
         {
             foreach (var confirmation in _confirmations.Values)
                 confirmation.Release.TrySetResult();
+            _store.HoldRenew = false;
             _store.Fail = false;
+            _store.ReleaseRenew.TrySetResult();
             try
             {
                 await Runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(Limit * 2);

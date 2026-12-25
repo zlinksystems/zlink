@@ -203,6 +203,8 @@ await stream.close();         // transport handle에서 직접 닫는다
 **선택 기준.** Application이 자발적으로 이 STREAM 연결을 끊어야 할 때 사용한다. Actor 쪽에서 bound
 client 연결을 끊으려면 `ZLinkBoundSession.disconnect(signal?)`을 사용한다.
 
+STREAM 서버가 종료할 때 보낼 메시지가 남아 있으면 Node.js가 context를 닫는 동안 이벤트 루프가 최대 1초 멈출 수 있다.
+
 ---
 
 ## `disconnect` (Actor 코드 안, bound session)

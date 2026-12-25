@@ -3,90 +3,41 @@ using System.Collections.Concurrent;
 namespace Zlink.Framework.Runtime.Locations;
 
 /// <summary>
-/// Remembers the first local monotonic observation of an invalid authority owner token.
-/// Fixed RID claims keep a separate descriptor-scoped observation.
+/// Measures the release wait (Location runtime §6.1). The local monotonic clock and the Store time
+/// of the response must both advance by the wait.
 /// </summary>
-internal sealed class ZLinkOwnerLeaseReleaseWait(TimeProvider timeProvider)
+internal sealed class ZLinkOwnerLeaseReleaseWait(TimeProvider timeProvider, TimeSpan duration)
 {
-    private readonly ConcurrentDictionary<string, Observation> _observations = new(
-        StringComparer.Ordinal
-    );
-
-    private readonly ConcurrentDictionary<ZLinkLocationOwnerToken, long> _authorityObservations =
+    // An invalid token never becomes valid again, so its first observation is never replaced.
+    private readonly ConcurrentDictionary<ZLinkLocationOwnerToken, Observation> _invalidSince =
         new();
 
-    internal int Count => _observations.Count + _authorityObservations.Count;
+    internal int Count => _invalidSince.Count;
 
-    internal bool HasElapsed(ZLinkLocationOwnerToken owner, TimeSpan fencingMargin) =>
-        fencingMargin <= TimeSpan.Zero || HasElapsedSince(ObserveAuthority(owner), fencingMargin);
+    /// <summary>The caller read at <paramref name="storeNow"/> that the token is invalid.</summary>
+    internal bool HasElapsed(ZLinkLocationOwnerToken owner, DateTimeOffset storeNow) =>
+        HasElapsed(Observe(owner, storeNow), TimeSpan.Zero, storeNow);
 
-    internal void Observe(ZLinkLocationOwnerToken owner) => _ = ObserveAuthority(owner);
-
-    private long ObserveAuthority(ZLinkLocationOwnerToken owner) =>
-        _authorityObservations.GetOrAdd(
+    internal Observation Observe(ZLinkLocationOwnerToken owner, DateTimeOffset storeNow) =>
+        _invalidSince.GetOrAdd(
             owner,
-            static (_, time) => time.GetTimestamp(),
-            timeProvider
+            static (_, arg) => arg.Wait.Start(arg.StoreNow),
+            (Wait: this, StoreNow: storeNow)
         );
 
-    internal bool HasElapsed(
-        string recordKey,
-        ZLinkLocationOwnerToken? owner,
-        TimeSpan fencingMargin
-    )
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(recordKey);
-        if (fencingMargin <= TimeSpan.Zero)
-            return true;
+    internal Observation Start(DateTimeOffset storeNow) =>
+        new(timeProvider.GetTimestamp(), storeNow);
 
-        return HasElapsedSince(ObserveCore(recordKey, owner).Timestamp, fencingMargin);
+    /// <summary>Whether both clocks advanced by <paramref name="before"/> and then the wait.</summary>
+    internal bool HasElapsed(Observation since, TimeSpan before, DateTimeOffset storeNow)
+    {
+        var wait = before + duration;
+        return storeNow - since.StoreNow >= wait
+            && timeProvider.GetElapsedTime(since.Timestamp) >= wait;
     }
 
-    private bool HasElapsedSince(long firstObserved, TimeSpan fencingMargin)
-    {
-        var elapsed = timeProvider.GetElapsedTime(firstObserved, timeProvider.GetTimestamp());
-        return elapsed >= fencingMargin
-            && elapsed - fencingMargin >= fencingMargin
-            && elapsed - fencingMargin - fencingMargin >= fencingMargin;
-    }
+    /// <summary>Observations of one Store say nothing about the leases of another.</summary>
+    internal void ForgetStore() => _invalidSince.Clear();
 
-    internal void ForgetIfTokenMatches(string recordKey, ZLinkLocationOwnerToken? owner)
-    {
-        if (_observations.TryGetValue(recordKey, out var observed) && observed.Owner == owner)
-            _observations.TryRemove(new KeyValuePair<string, Observation>(recordKey, observed));
-    }
-
-    internal void ForgetIfTokenChanged(string recordKey, ZLinkLocationOwnerToken? owner)
-    {
-        if (_observations.TryGetValue(recordKey, out var observed) && observed.Owner != owner)
-            _observations.TryRemove(new KeyValuePair<string, Observation>(recordKey, observed));
-    }
-
-    private Observation ObserveCore(string recordKey, ZLinkLocationOwnerToken? owner)
-    {
-        while (true)
-        {
-            if (!_observations.TryGetValue(recordKey, out var observed))
-            {
-                var created = new Observation(owner, timeProvider.GetTimestamp());
-                if (_observations.TryAdd(recordKey, created))
-                    return created;
-                continue;
-            }
-
-            if (observed.Owner == owner)
-                return observed;
-
-            var updated = new Observation(owner, timeProvider.GetTimestamp());
-            if (_observations.TryUpdate(recordKey, updated, observed))
-                return updated;
-        }
-    }
-
-    private sealed class Observation(ZLinkLocationOwnerToken? owner, long timestamp)
-    {
-        internal ZLinkLocationOwnerToken? Owner { get; } = owner;
-
-        internal long Timestamp { get; } = timestamp;
-    }
+    internal readonly record struct Observation(long Timestamp, DateTimeOffset StoreNow);
 }

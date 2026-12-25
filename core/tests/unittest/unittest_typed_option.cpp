@@ -370,9 +370,6 @@ void test_option_owner_map_matches_domains ()
     TEST_ASSERT_EQUAL_INT (zlink::options_owner_socket_specific,
                            zlink::sub_option_owner_of (ZLINK_SUB_OPT_TOPICS_COUNT));
 
-    TEST_ASSERT_EQUAL_INT (
-      zlink::options_owner_core_socket,
-      zlink::option_owner_of_bag_field (zlink::options_bag_field_monitor_event_version));
     TEST_ASSERT_EQUAL_INT (zlink::options_owner_protocol_metadata,
                            zlink::option_owner_of_bag_field (zlink::options_bag_field_hello_msg));
     TEST_ASSERT_EQUAL_INT (

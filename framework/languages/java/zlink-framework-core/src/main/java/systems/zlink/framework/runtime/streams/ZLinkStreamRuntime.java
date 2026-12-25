@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
@@ -2109,10 +2110,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         try (Message decoded =
                 Message.from(
                         ZLinkStreamPayloadCodec.decode(header, wirePayload, compressionCodec))) {
-            return ZLinkMessage.fromEncoded(
+            return ZLinkReceivedPayload.fromEncoded(
                     ZLinkMessagePayloads.encoded(decoded),
                     ZLinkCodecRegistration.serializerForReceivedStreamCodec(
-                            serializer, header.codec()));
+                            serializer, header.codec()),
+                    header.codec() == ZLinkStreamCodec.RAW
+                            ? null
+                            : registration
+                                    .codecs()
+                                    .contentTypeForReceivedStreamCodec(header.codec()));
         }
     }
 

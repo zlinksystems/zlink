@@ -339,7 +339,7 @@ for (const record of ['the same record', 'a new record']) {
     class Room {}
     Injectable({ scope: Scope.TRANSIENT })(Room);
     const builder = nestjs.zlinkFramework().options({
-      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
     });
     builder
       .addRouteMesh('refused-record')

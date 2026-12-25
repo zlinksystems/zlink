@@ -27,10 +27,14 @@ on:
         description: 'Comma list of template names (empty: all)'
         required: false
         type: string
+  # Once a day (03:00 KST) main builds and tests all genre templates with local packages.
+  # Owner decision 2026-12-25.
+  schedule:
+    - cron: '0 18 * * *'
 
 # A new commit on the same PR cancels the older run.
 concurrency:
-  group: framework-templates-${{ github.ref }}
+  group: framework-templates-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -98,7 +102,7 @@ jobs:
             FRAMEWORK_VERSION="$(python3 -c 'import json; print(json.load(open("framework/languages/node/packages/framework/package.json"))["version"])')"
           fi
           if [ "${GITHUB_EVENT_NAME}" = schedule ]; then
-            LANGUAGES=node
+            LANGUAGES=''
             TEMPLATES=''
           fi
           case "${SOURCE}" in

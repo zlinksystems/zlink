@@ -49,24 +49,22 @@ internal sealed partial class ZLinkProviderLocationRepository
         string LeaseGeneration
     );
 
+    // Closes local admission for the scanned keys and returns the keys whose
+    // cleanup has not ended. Their acknowledgments wait for a later heartbeat.
     internal Func<
         IsolationScan,
         CancellationToken,
-        ValueTask
+        ValueTask<IReadOnlySet<ZLinkAuthorityKey>>
     >? CloseIsolatedExecutionsAsync { get; set; }
 
-    internal sealed record IsolationScan(
-        IReadOnlySet<ZLinkAuthorityKey> Keys,
-        DateTimeOffset StartedAt
-    );
+    internal sealed record IsolationScan(IReadOnlySet<ZLinkAuthorityKey> Keys);
 
     private async ValueTask<(
         ZLinkStoreCondition Revision,
-        List<IsolationMarker> Markers,
-        DateTimeOffset StartedAt
+        List<IsolationMarker> Markers
     )> ReadIsolationSetAsync(CancellationToken cancellationToken)
     {
-        var (revision, _, startedAt) = await ReadIsolationRevisionAsync(cancellationToken)
+        var (revision, _) = await ReadIsolationRevisionAsync(cancellationToken)
             .ConfigureAwait(false);
         var markers = new List<IsolationMarker>();
         await foreach (
@@ -74,7 +72,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false)
         )
             markers.Add(DecodeIsolation(key, value));
-        return (revision, markers, startedAt);
+        return (revision, markers);
     }
 
     private async IAsyncEnumerable<
@@ -120,7 +118,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken
     )
     {
-        var (revision, markers, _) = await ReadIsolationSetAsync(cancellationToken)
+        var (revision, markers) = await ReadIsolationSetAsync(cancellationToken)
             .ConfigureAwait(false);
         if (markers.Count != 0)
         {
@@ -138,21 +136,25 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken
     )
     {
-        var (revision, markers, _) = await ReadIsolationSetAsync(cancellationToken)
+        var (revision, markers) = await ReadIsolationSetAsync(cancellationToken)
             .ConfigureAwait(false);
         foreach (var marker in markers)
         {
             var read = await _provider
                 .ReadAsync(marker.AckKey(owner), cancellationToken)
                 .ConfigureAwait(false);
+            // A claim leaves out an acknowledgment whose cleanup had not ended.
             if (
-                read is not ZLinkStoreReadResult.Found found
-                || Decode<IsolationAck>(found.Value.Bytes) != Acknowledgment(marker, owner)
+                read is ZLinkStoreReadResult.Found found
+                && Decode<IsolationAck>(found.Value.Bytes) != Acknowledgment(marker, owner)
             )
                 return false;
         }
         var current = await ReadIsolationRevisionAsync(cancellationToken).ConfigureAwait(false);
-        return current.Condition == revision;
+        if (current.Condition != revision)
+            return false;
+        HoldWriterLease(owner);
+        return true;
     }
 
     private async ValueTask<ZLinkStoreWriteResult> WriteOwnerLeaseAsync(
@@ -163,14 +165,12 @@ internal sealed partial class ZLinkProviderLocationRepository
     {
         while (true)
         {
-            var (revision, markers, startedAt) = await ReadIsolationSetAsync(cancellationToken)
+            var (revision, markers) = await ReadIsolationSetAsync(cancellationToken)
                 .ConfigureAwait(false);
+            IReadOnlySet<ZLinkAuthorityKey>? unfinished = null;
             if (CloseIsolatedExecutionsAsync is { } close)
-                await close(
-                        new IsolationScan(
-                            markers.Select(marker => marker.Authority).ToHashSet(),
-                            startedAt
-                        ),
+                unfinished = await close(
+                        new IsolationScan(markers.Select(marker => marker.Authority).ToHashSet()),
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -184,6 +184,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             var acknowledgments = new List<ZLinkStoreMutation.Put>();
             foreach (var marker in markers)
             {
+                // Without its acknowledgment this live lease keeps the record from removal.
+                if (unfinished?.Contains(marker.Authority) == true)
+                    continue;
                 var key = marker.AckKey(owner);
                 var read = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
                 var expected = Acknowledgment(marker, owner);
@@ -236,7 +239,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
             }
             if (result is ZLinkStoreWriteResult.Applied)
-                ForgetReleasedHolders(markers);
+                ForgetEndedIsolations(markers);
             if (result is not ZLinkStoreWriteResult.Conflict)
                 return result;
             var current = await ReadIsolationRevisionAsync(cancellationToken).ConfigureAwait(false);
@@ -379,15 +382,14 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private async ValueTask<(
         ZLinkStoreCondition Condition,
-        ulong Revision,
-        DateTimeOffset StoreNow
+        ulong Revision
     )> ReadIsolationRevisionAsync(CancellationToken cancellationToken)
     {
         var read = await _provider
             .ReadAsync(IsolationRevisionKey, cancellationToken)
             .ConfigureAwait(false);
-        if (read is ZLinkStoreReadResult.Missing missing)
-            return (new ZLinkStoreCondition.Missing(IsolationRevisionKey), 0, missing.StoreNow);
+        if (read is ZLinkStoreReadResult.Missing)
+            return (new ZLinkStoreCondition.Missing(IsolationRevisionKey), 0);
         var found = (ZLinkStoreReadResult.Found)read;
         var record = Decode<IsolationRevision>(found.Value.Bytes);
         if (
@@ -403,8 +405,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             throw new InvalidDataException("Invalid authority isolation revision.");
         return (
             new ZLinkStoreCondition.Version(IsolationRevisionKey, found.Value.Version),
-            revision,
-            found.Value.StoreNow
+            revision
         );
     }
 
@@ -517,7 +518,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     || row.Value.Version != value.Version
                 )
                     return null;
-                var (condition, revision, _) = await ReadIsolationRevisionAsync(cancellationToken)
+                var (condition, revision) = await ReadIsolationRevisionAsync(cancellationToken)
                     .ConfigureAwait(false);
                 var segments = key.Value.Split('\0', 3);
                 var marker = new IsolationMarker(

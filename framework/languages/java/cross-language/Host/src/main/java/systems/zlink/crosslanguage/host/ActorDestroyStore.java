@@ -8,7 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.runtime.internal.locations.ZLinkCapacityCounters;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRecordCodec;
@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Observes canonical Store records and gates only the selected provider submission. */
 final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     private static final ZLinkStoreCancellation ACTIVE = () -> false;
-    private final ZLinkRedisLocationStore redis;
+    private final ZLinkEtcdLocationStore store;
     private final ZLinkStoreKey actorKey;
     private final boolean owner;
     private final String scenario;
@@ -42,10 +42,11 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     private volatile boolean ownerClosingCommitted;
     private ZLinkStoreKey blockedLease;
 
-    ActorDestroyStore(ZLinkRedisLocationStore redis, HostArgs args, EventSink sink) {
-        this.redis = redis;
-        actorKey = ZLinkAuthorityKeyCodec.storeKey(
-                ZLinkAuthorityKeyCodec.actor(args.require("actor-id")));
+    ActorDestroyStore(ZLinkEtcdLocationStore store, HostArgs args, EventSink sink) {
+        this.store = store;
+        actorKey =
+                ZLinkAuthorityKeyCodec.storeKey(
+                        ZLinkAuthorityKeyCodec.actor(args.require("actor-id")));
         owner = args.mode().equals("actor-destroy-owner");
         scenario = args.require("actor-destroy-scenario");
         events = new ActorDestroyEvents(sink, args.require("actor-destroy-run-id"));
@@ -85,7 +86,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     }
 
     Authority authority() {
-        return await(redis.read(actorKey, ACTIVE)) instanceof ZLinkStoreReadFound found
+        return await(store.read(actorKey, ACTIVE)) instanceof ZLinkStoreReadFound found
                 ? decode(found.value())
                 : null;
     }
@@ -99,14 +100,14 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
 
     boolean placementPublished(String mesh, RoutingId rid, int weight) {
         var descriptorKey = ZLinkProviderDescriptorRepository.meshKey(mesh, rid);
-        return await(redis.read(descriptorKey, ACTIVE)) instanceof ZLinkStoreReadFound found
+        return await(store.read(descriptorKey, ACTIVE)) instanceof ZLinkStoreReadFound found
                 && json(found.value().bytes()).path("descriptor").path("placementWeight").asInt(-1)
                         == weight;
     }
 
     String lease() {
         Authority authority = requireOriginal();
-        return leaseState(authority, await(redis.read(authority.leaseKey(), ACTIVE)));
+        return leaseState(authority, await(store.read(authority.leaseKey(), ACTIVE)));
     }
 
     private String leaseState(Authority authority, ZLinkStoreReadResult read) {
@@ -136,7 +137,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                             .toArray(CompletableFuture[]::new);
         }
         CompletableFuture.allOf(pending).join();
-        var current = await(redis.read(leaseKey, ACTIVE));
+        var current = await(store.read(leaseKey, ACTIVE));
         if (!(current instanceof ZLinkStoreReadFound found)
                 || !authority.matchesLease(found.value())
                 || !found.value().expiresAt().isAfter(found.value().storeNow())) {
@@ -146,7 +147,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                 new ZLinkStoreWriteRequest(
                         List.of(new ZLinkStoreVersionCondition(leaseKey, found.value().version())),
                         List.of(new ZLinkStoreDelete(leaseKey)));
-        if (!(await(redis.write(request, ACTIVE)) instanceof ZLinkStoreWriteApplied applied)) {
+        if (!(await(store.write(request, ACTIVE)) instanceof ZLinkStoreWriteApplied applied)) {
             throw new IllegalStateException("conditional owner lease termination failed");
         }
         events.emitAt(applied.storeNow(), "ownerLeaseEnded");
@@ -159,7 +160,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     @Override
     public CompletionStage<ZLinkStoreReadResult> read(
             ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
-        return redis.read(key, cancellation)
+        return store.read(key, cancellation)
                 .thenCompose(
                         result -> {
                             Authority previous = original;
@@ -180,7 +181,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                             if (!scenario.equals("f") || validClosingObserved.get()) {
                                 return CompletableFuture.completedFuture(result);
                             }
-                            return redis.read(previous.leaseKey(), cancellation)
+                            return store.read(previous.leaseKey(), cancellation)
                                     .thenApply(
                                             read -> {
                                                 if (leaseState(previous, read).equals("valid")
@@ -197,7 +198,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     @Override
     public CompletionStage<ZLinkStoreScanResult> scan(
             ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
-        return redis.scan(request, cancellation);
+        return store.scan(request, cancellation);
     }
 
     @Override
@@ -239,11 +240,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
         String ownerLeaseKey = original == null ? "" : original.leaseKey().value();
         if (owner
                 && request.mutations().stream()
-                        .anyMatch(
-                                mutation ->
-                                        mutation.key()
-                                                .value()
-                                                .equals(ownerLeaseKey))) {
+                        .anyMatch(mutation -> mutation.key().value().equals(ownerLeaseKey))) {
             return writeLease(request, cancellation);
         }
         return writeBackend(request, cancellation);
@@ -251,7 +248,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
 
     private CompletionStage<ZLinkStoreWriteResult> writeBackend(
             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
-        var result = redis.write(request, cancellation);
+        var result = store.write(request, cancellation);
         if (request.mutations().stream().noneMatch(mutation -> mutation.key().equals(actorKey))) {
             return result;
         }
@@ -271,7 +268,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
             return CompletableFuture.failedFuture(
                     new IllegalStateException("injected owner lease termination"));
         }
-        var stage = redis.write(request, cancellation);
+        var stage = store.write(request, cancellation);
         leaseWrites.add(stage);
         stage.whenComplete(
                 (unused, failure) -> {
@@ -291,7 +288,8 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                 if (event.equals("closingCommitted")) ownerClosingCommitted = true;
                                 if (event.equals("ownerDeleteCommitted")) {
                                     ownerClosingCommitted = false;
-                                    // Another process can observe Missing before Redis's reply
+                                    // Another process can observe Missing before the Location
+                                    // Store's reply
                                     // reaches us.
                                     events.emitAt(applied.storeNow(), event);
                                 } else {
@@ -307,12 +305,14 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
             ZLinkStoreCancellation cancellation,
             Authority authority) {
         String mesh = text(authority.row().path("allocation").path("descriptor"), "meshName");
-        var descriptor = ZLinkProviderDescriptorRepository.meshKey(
-                mesh, RoutingId.fromHex(authority.ridHex()));
-        var capacity = ZLinkCapacityCounters.key(
-                new ZLinkMeshNodeDescriptorKey(mesh, RoutingId.fromHex(authority.ridHex())),
-                "actors",
-                "active");
+        var descriptor =
+                ZLinkProviderDescriptorRepository.meshKey(
+                        mesh, RoutingId.fromHex(authority.ridHex()));
+        var capacity =
+                ZLinkCapacityCounters.key(
+                        new ZLinkMeshNodeDescriptorKey(mesh, RoutingId.fromHex(authority.ridHex())),
+                        "actors",
+                        "active");
         var version =
                 request.conditions().stream()
                         .filter(
@@ -341,8 +341,8 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                                 && !key.equals(descriptor)
                                                 && !key.equals(capacity)
                                                 && !key.equals(authority.leaseKey()));
-        return redis.read(actorKey, cancellation)
-                .thenCombine(redis.read(authority.leaseKey(), cancellation), ReleaseReads::new)
+        return store.read(actorKey, cancellation)
+                .thenCombine(store.read(authority.leaseKey(), cancellation), ReleaseReads::new)
                 .thenCompose(
                         reads -> {
                             boolean invalidLease =
@@ -362,7 +362,8 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                             result -> {
                                                 if (result
                                                         instanceof ZLinkStoreWriteApplied applied) {
-                                                    // Redis applies negative Add only if the active
+                                                    // The Location Store applies negative Add only
+                                                    // if the active
                                                     // count can cover it.
                                                     boolean capacityChecked =
                                                             conditioned(request, capacity)
@@ -466,7 +467,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     @Override
     public void close() {
         cancelHolds();
-        redis.close();
+        store.close();
     }
 
     static final class InjectedClosingCasFailure extends IllegalStateException {

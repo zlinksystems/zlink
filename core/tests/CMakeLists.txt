@@ -191,6 +191,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_stream_concurrent_pull_send
   ${INTEGRATION_TEST_ROOT}/test_stream_send_blocking_wakeup
   ${INTEGRATION_TEST_ROOT}/test_stream_rx_backpressure
+  ${INTEGRATION_TEST_ROOT}/test_graceful_close
   ${INTEGRATION_TEST_ROOT}/test_stream_fastpath
   ${INTEGRATION_TEST_ROOT}/test_stream_unreliable_queue
   ${INTEGRATION_TEST_ROOT}/test_transport_matrix
@@ -678,6 +679,9 @@ if(TARGET test_stream_unreliable_queue)
 endif()
 if(TARGET test_stream_rx_backpressure)
   set_tests_properties(test_stream_rx_backpressure PROPERTIES TIMEOUT 180)
+endif()
+if(TARGET test_graceful_close)
+  set_tests_properties(test_graceful_close PROPERTIES TIMEOUT 60)
 endif()
 if(TARGET test_stream_concurrent_pull_send)
   set_tests_properties(test_stream_concurrent_pull_send PROPERTIES TIMEOUT 180)
@@ -1264,6 +1268,24 @@ if(TARGET test_pubsub_churn_dist)
       LABELS "regression"
       TIMEOUT 180)
 endif()
+
+add_executable(
+  test_dealer_disconnect_rid_registration
+  ${INTEGRATION_TEST_ROOT}/test_dealer_disconnect_rid_registration.cpp)
+if(TARGET test-core)
+  target_compile_definitions(test_dealer_disconnect_rid_registration PRIVATE ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  if(MSVC)
+    target_compile_options(test_dealer_disconnect_rid_registration PRIVATE "/FI${CMAKE_BINARY_DIR}/platform.hpp")
+  else()
+    target_compile_options(test_dealer_disconnect_rid_registration PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  endif()
+  target_include_directories(test_dealer_disconnect_rid_registration PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_dealer_disconnect_rid_registration PRIVATE testutil-common test-core)
+else()
+  target_link_libraries(test_dealer_disconnect_rid_registration PRIVATE ${TESTUTIL_LIB})
+endif()
+add_test(NAME test_dealer_disconnect_rid_registration COMMAND test_dealer_disconnect_rid_registration)
+set_tests_properties(test_dealer_disconnect_rid_registration PROPERTIES LABELS "integration;parallel-safe" TIMEOUT 30)
 
 add_test(NAME test_wake_invariants COMMAND test_wake_invariants)
 add_test(NAME test_two_poller_wake COMMAND test_two_poller_wake)

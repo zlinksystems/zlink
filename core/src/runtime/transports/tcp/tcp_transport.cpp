@@ -7,6 +7,7 @@
 
 #include "engine/asio/asio_debug.hpp"
 #include "core/address.hpp"
+#include "transports/asio/asio_closing_connections.hpp"
 #include "utils/env.hpp"
 #include <atomic>
 #include <algorithm>
@@ -322,7 +323,7 @@ tcp_transport_t::tcp_transport_t ()
 
 tcp_transport_t::~tcp_transport_t ()
 {
-    close ();
+    close (connection_close_t ());
 }
 
 bool tcp_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
@@ -370,19 +371,12 @@ bool tcp_transport_t::is_open () const
     return _socket && _socket->is_open ();
 }
 
-void tcp_transport_t::close ()
+void tcp_transport_t::close (const connection_close_t &how_)
 {
     std::shared_ptr<boost::asio::ip::tcp::socket> socket = _socket;
     _socket.reset ();
-    if (!socket)
-        return;
-
-    boost::system::error_code ec;
-    socket->cancel (ec);
-    ec.clear ();
-    socket->shutdown (boost::asio::ip::tcp::socket::shutdown_both, ec);
-    ec.clear ();
-    socket->close (ec);
+    if (socket)
+        asio_closing_connections_t::close (std::move (*socket), how_);
 }
 
 void tcp_transport_t::async_read_some (unsigned char *buffer,

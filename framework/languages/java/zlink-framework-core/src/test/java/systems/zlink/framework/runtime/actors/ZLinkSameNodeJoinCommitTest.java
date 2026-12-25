@@ -50,7 +50,6 @@ final class ZLinkSameNodeJoinCommitTest {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         RecordingStore store = new RecordingStore();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.ERRORS);
         var node = options.addRouteMesh("game");

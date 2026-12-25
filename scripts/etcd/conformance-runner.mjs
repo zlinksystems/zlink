@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   checkCoverage,
   checkExecutors,
+  isNotApplicable,
   selectEtcdFixture,
 } from "./check-conformance-coverage.mjs";
 import { args, main } from "./common.mjs";
@@ -177,6 +178,16 @@ export async function runConformance({
           });
       } else {
         for (const language of languages) {
+          if (isNotApplicable(item, language)) {
+            const reason = item.notApplicableByLanguage[language];
+            reports.find((r) => r.language === language).cases.push({
+              id: item.id,
+              status: "not-applicable",
+              reason,
+            });
+            console.log(`${item.id} ${language}: not-applicable: ${reason}`);
+            continue;
+          }
           const { error, ...r } = await execute(item.id, language);
           reports.find((r) => r.language === language).cases.push(r);
           console.log(
@@ -291,21 +302,30 @@ export async function runConformance({
         .filter((c) => c.status === "unverified")
         .map((c) => `${r.language}:${c.id}`),
     );
+    const notApplicable = reports.flatMap((r) =>
+      r.cases
+        .filter((c) => c.status === "not-applicable")
+        .map((c) => `${r.language}:${c.id}`),
+    );
     fs.writeFileSync(
       path.join(logRoot, "unverified.json"),
       JSON.stringify(unverified, null, 2),
+    );
+    fs.writeFileSync(
+      path.join(logRoot, "not-applicable.json"),
+      JSON.stringify(notApplicable, null, 2),
     );
     const failedMutations = mutationResults.filter(
       (r) => r.status !== "detected",
     );
     console.log(
-      `coverage: ${coverage.length ? "FAIL" : "PASS"}; unverified=${unverified.length}`,
+      `coverage: ${coverage.length ? "FAIL" : "PASS"}; unverified=${unverified.length}; not-applicable=${notApplicable.length}`,
     );
     console.log(
       `mutation control summary: ${controlResults.filter((r) => r.status === "passed").length}/${mutations ? mutationLanguages.length * mutationCaseIds.length : 0} passed`,
     );
     console.log(
-      `conformance summary: ${reports.reduce((n, r) => n + r.cases.filter((c) => c.status === "passed").length, 0)}/${inventory.cases.length * languages.length} passed; mutations ${mutationResults.filter((r) => r.status === "detected").length}/${mutations ? mutationLanguages.length * mutationCaseIds.length : 0} detected`,
+      `conformance summary: ${reports.reduce((n, r) => n + r.cases.filter((c) => c.status === "passed").length, 0)}/${inventory.cases.length * languages.length} passed; not-applicable=${notApplicable.length}; mutations ${mutationResults.filter((r) => r.status === "detected").length}/${mutations ? mutationLanguages.length * mutationCaseIds.length : 0} detected`,
     );
     if (coverage.length || failedMutations.length || firstFailure)
       throw new Error(
@@ -317,7 +337,13 @@ export async function runConformance({
           .filter(Boolean)
           .join("\n"),
       );
-    return { reports, mutationResults, controlResults, unverified };
+    return {
+      reports,
+      mutationResults,
+      controlResults,
+      unverified,
+      notApplicable,
+    };
   } finally {
     try {
       if (h) await h.close();

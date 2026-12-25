@@ -160,6 +160,7 @@ class socket_inprocs_t
                   pipe_t *pipe_,
                   const std::shared_ptr<connection_attempt_result_t> &attempt_);
     bool has_endpoint (const std::string &) const;
+    bool has_other_endpoint (const std::string &) const;
     std::shared_ptr<connection_attempt_result_t> attempt_for_pipe (const pipe_t *) const;
     void collect_attempts (std::set<connection_attempt_result_t *> *) const;
     int erase_pipes (const std::string &endpoint_uri_str_,
@@ -275,13 +276,19 @@ class socket_command_runtime_t
     std::atomic<int> recv_ticks;
 };
 
+#ifdef ZLINK_BUILD_TESTS
+//  Runs on the producer thread right before its record enters the queue.
+typedef void (*monitor_enqueue_test_hook_fn) (void *userdata_);
+void test_set_monitor_enqueue_hook (monitor_enqueue_test_hook_fn hook_,
+                                    void *userdata_);
+#endif
+
 struct socket_monitor_runtime_t
 {
     socket_monitor_runtime_t () :
         socket (NULL),
         events (0),
         events_atomic (0),
-        lossy (true),
         queue_hwm_bytes (0),
         queue_accounted_bytes (0),
         event_accounted_bytes (0),
@@ -326,15 +333,11 @@ struct socket_monitor_runtime_t
     void *socket;
     int64_t events;
     std::atomic<int64_t> events_atomic;
-    // Published by monitor configuration; the worker and queue owner read it
-    // without holding monitor.sync.
-    std::atomic<bool> lossy;
     // Serializes public monitor replacement without extending the event-state
     // lock across context/socket creation or async mailbox ownership changes.
     recursive_mutex_t operation_sync;
     mutable recursive_mutex_t sync;
     mutex_t queue_sync;
-    condition_variable_t queue_cv;
     std::deque<socket_monitor_event_record_t> queue;
     uint64_t queue_hwm_bytes;
     uint64_t queue_accounted_bytes;

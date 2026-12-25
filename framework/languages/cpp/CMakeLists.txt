@@ -9,6 +9,17 @@ if(ZLINK_FRAMEWORK_CPP_TEST_PROBES AND ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   message(FATAL_ERROR
     "ZLINK_FRAMEWORK_CPP_TEST_PROBES requires ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF")
 endif()
+set(ZLINK_FRAMEWORK_CPP_BATCH_KB 0 CACHE STRING
+  "Compile sources of up to this many KB together (cmake/zlink-cpp-batches.cmake); 0 compiles each alone")
+if(NOT ZLINK_FRAMEWORK_CPP_BATCH_KB MATCHES "^[0-9]+$")
+  message(FATAL_ERROR
+    "ZLINK_FRAMEWORK_CPP_BATCH_KB is a number of KB, 0 for no batches, not '${ZLINK_FRAMEWORK_CPP_BATCH_KB}'")
+endif()
+# Packages keep one object per source.
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0 AND ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
+  message(FATAL_ERROR
+    "ZLINK_FRAMEWORK_CPP_BATCH_KB requires ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF")
+endif()
 include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-project-defaults.cmake")
 
 # IDE project trees (Visual Studio, Xcode): group targets into solution
@@ -105,9 +116,9 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.34.2" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.34.3" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.2" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.3" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -326,6 +337,9 @@ if(APPLE)
 endif()
 
 include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-shared-library.cmake")
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0)
+  include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-batches.cmake")
+endif()
 
 add_library(zlink_framework_provider_abstractions ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/dispatch/provider_task_context.cpp)
@@ -552,7 +566,8 @@ if(APPLE)
   target_link_options(zlink_framework INTERFACE -fexperimental-library)
 endif()
 zlink_framework_cpp_configure_msvc_target(zlink_framework)
-if(MSVC)
+# CMake never compiles a source with options of its own together with others.
+if(MSVC AND NOT ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0)
   set_property(SOURCE ${ZLINK_FRAMEWORK_CPP_SPOT_RUNTIME_SOURCES} APPEND PROPERTY
     COMPILE_OPTIONS
       "$<$<CONFIG:Release>:/O1>"
@@ -3995,8 +4010,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_link_libraries(test_cpp_framework_manual_ingress_wait PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_manual_ingress_wait PRIVATE
-      "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_wait"
-      "LINKER:--wrap=zlink_set_router_option" "LINKER:--wrap=zlink_socket_monitor_recv")
+      "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_modify"
+      "LINKER:--wrap=zlink_poller_wait" "LINKER:--wrap=zlink_set_router_option"
+      "LINKER:--wrap=zlink_socket_monitor_recv")
   endif()
   add_zlink_framework_test(
     test_cpp_framework_manual_dispatch_owner
@@ -4070,10 +4086,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_channel_shutdown_reply_timeout PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_channel_shutdown_reply_timeout)
+  # tests/support/accepted_request_hook.cpp wraps zlink_request, so a test that uses it is a
+  # program of its own. Elsewhere the cases that need the hook are left out.
+  set(ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
+    set(ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM STANDALONE)
+  endif()
+  function(target_use_accepted_request_hook target_name)
+    if(ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM)
+      target_sources(${target_name} PRIVATE tests/support/accepted_request_hook.cpp)
+      target_compile_definitions(${target_name} PRIVATE ZLINK_TEST_ACCEPTED_REQUEST_HOOK)
+      target_link_options(${target_name} PRIVATE "LINKER:--wrap=zlink_request")
+    endif()
+  endfunction()
   add_zlink_framework_test(
     test_cpp_framework_channel_core_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_core_admission.cpp
-    "framework-unit;framework-regression;channel;admission")
+    "framework-unit;framework-regression;channel;admission"
+    ${ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM})
+  target_use_accepted_request_hook(test_cpp_framework_channel_core_admission)
   target_include_directories(test_cpp_framework_channel_core_admission PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_channel_core_admission)
@@ -4119,6 +4150,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       "LINKER:--wrap=zlink_socket_set_receive_flow_state")
   endif()
   target_include_directories(test_cpp_framework_application_job_queue PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_application_job_queue_limits
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_application_job_queue_limits.cpp
+    "framework-unit;framework-regression;execution;admission")
+  target_use_zlink_gtest_main(test_cpp_framework_application_job_queue_limits)
+  target_include_directories(test_cpp_framework_application_job_queue_limits PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_spot_subscribe
@@ -4740,6 +4778,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_link_libraries(test_cpp_framework_ended_route_claim PRIVATE protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_ended_route_claim zlink_framework_service_wire_proto)
+  add_zlink_framework_test(
+    test_cpp_framework_request_withdrawal
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_request_withdrawal.cpp
+    "framework-unit;framework-regression;messaging"
+    ${ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM})
+  target_use_accepted_request_hook(test_cpp_framework_request_withdrawal)
+  target_use_zlink_gtest_main(test_cpp_framework_request_withdrawal)
+  target_include_directories(test_cpp_framework_request_withdrawal PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_request_withdrawal PRIVATE protobuf::libprotobuf)
+  add_dependencies(test_cpp_framework_request_withdrawal zlink_framework_service_wire_proto)
   add_zlink_framework_test(
     test_cpp_framework_mailbox_fifo_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mailbox_fifo_cost.cpp
@@ -5609,4 +5659,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
       LABELS "framework-unit;framework-foundation;execution"
       TIMEOUT 60)
   endforeach()
+endif()
+
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0)
+  zlink_framework_cpp_batch_targets()
 endif()

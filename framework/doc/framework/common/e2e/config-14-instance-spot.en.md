@@ -36,7 +36,6 @@ GetOrCreate features.
 | Instance owner | 2 | Provides the Instance factory and packet/timer handler of the same stable type. |
 | User Spot owner | 1 | Verifies the contention and existing-only regression of creating a different kind of Spot with the same ID. |
 | Location Store | 1 | Provides global Spot location and node status. |
-| Relocation Store | 1 | Preserves the Framework state needed for Instance relocation and activation recovery. |
 | External state store | 1 | Preserves application domain state. |
 | E2E runner | 1 | Controls only process, network, and Store failure; starts Framework operations through the role servers' public endpoints. |
 
@@ -282,16 +281,19 @@ target failure?
 
 Priority: `P0`
 
-If the current owner cannot be confirmed from the Location Store, the Framework must not create a
-missing Spot from a local guess, or send a new message to a stale route.
+If the current owner of a Spot with an unknown location cannot be confirmed from the Location Store,
+the Framework must not create a missing Spot from a local guess. Continuing to send to a Spot whose
+location is already known is confirmed in
+[Config 6 SF-B3](config-6-store-failure-recovery.en.md#sf-b3-a-store-outage-alone-does-not-stop-running-objects).
 
-**Verification question:** During a Store outage, does a new request end in a bounded failure with
-no handler run?
+**Verification question:** During a Store outage, does a request to a Spot with an unknown location
+end in `Unavailable` with no handler run?
 
-- Starting condition: The Spot is made Ready, then Location Store access is blocked.
-- Procedure: After the cached location's validity period ends, a request is sent.
-- Verification: The request ends in a contracted Store/route failure, and the handler execution
-  count across every owner is 0.
+- Starting condition: The Spot is made Ready, then Location Store access is blocked. The caller that
+  sends the request has never looked up this Spot.
+- Procedure: That caller sends a request with an Instance intent.
+- Verification: The request ends once in `Unavailable`, and the handler execution count across every
+  owner is 0.
 - Contract basis: [Location Runtime](../spec/server/05-location-relocation/01-location-runtime.en.md),
   [Framework Error Model](../spec/server/00-foundation/07-framework-error-model.en.md)
 
@@ -608,8 +610,7 @@ duplicate-process the same first operation. If only the source terminates before
 `Ready`, the target continues the creation; if the target terminates, the reservation is released.
 
 **Verification question:** After a source or target crash, does the existing call end in exactly one
-terminal, with a follow-up call handled within the same-generation-recovery or explicit-new-activation
-boundary?
+terminal, with a follow-up call handled by the target's activation in progress or by a new activation?
 
 - Starting condition: The target's factory waits on an application gate. A node that isn't crashed sends the
   follow-up request.

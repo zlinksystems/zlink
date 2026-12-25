@@ -15,7 +15,6 @@ import org.junit.jupiter.api.*;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.*;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
@@ -65,8 +64,6 @@ final class InstanceIntentAuthorityFollowTest {
         var backend = new Backend(scenario);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://" + spotId)
                 .setRoutingId(RoutingId.from("new-owner"))

@@ -33,7 +33,6 @@ Instance Spot 생성은 Spot manager의 public Create·GetOrCreate 기능으로 
 | Instance owner | 2 | 같은 stable type의 Instance factory와 packet·timer handler를 제공한다. |
 | User Spot owner | 1 | 같은 ID에 다른 kind의 Spot을 만드는 경합과 existing-only 회귀를 검증한다. |
 | Location Store | 1 | Global Spot location과 node 상태를 제공한다. |
-| Relocation Store | 1 | Instance relocation과 activation 복구에 필요한 Framework state를 보존한다. |
 | External state store | 1 | Application domain state를 보존한다. |
 | E2E runner | 1 | Process와 network·Store 장애만 제어하고 Framework operation은 역할 server의 public endpoint로 시작한다. |
 
@@ -233,14 +232,15 @@ Send 성공 뒤 target이 종료되어도 Framework가 다른 owner에서 같은
 
 우선순위: `P0`
 
-Location Store에서 current owner를 확인할 수 없으면 Framework는 local 추측으로 Missing Spot을 만들거나 오래된
-route에 신규 message를 보내서는 안 된다.
+위치를 모르는 Spot의 current owner를 Location Store에서 확인할 수 없으면 Framework는 local 추측으로 Missing
+Spot을 만들어서는 안 된다. 위치를 이미 아는 Spot으로 계속 보내는 경우는
+[Config 6의 SF-B3](config-6-store-failure-recovery.ko.md#sf-b3-store-장애만으로-실행-중인-객체를-멈추지-않는다)에서 확인한다.
 
-**검증 질문:** Store 장애 중 신규 request가 handler 실행 없이 bounded failure로 끝나는가.
+**검증 질문:** Store 장애 중 위치를 모르는 Spot으로 보낸 request가 handler 실행 없이 `Unavailable`로 끝나는가.
 
-- 시작 조건: Spot을 Ready로 만든 뒤 Location Store 접근을 차단한다.
-- 절차: Cached location의 유효 기간이 끝난 뒤 request를 보낸다.
-- 검증: Request는 계약된 Store·route failure로 끝나고 모든 owner의 handler 실행 수는 0이다.
+- 시작 조건: Spot을 Ready로 만든 뒤 Location Store 접근을 차단한다. Request를 보낼 caller는 이 Spot을 찾은 적이 없다.
+- 절차: 그 caller가 Instance intent가 있는 request를 보낸다.
+- 검증: Request는 `Unavailable`로 한 번 끝나고 모든 owner의 handler 실행 수는 0이다.
 - 계약 근거: [Location runtime](../spec/server/05-location-relocation/01-location-runtime.ko.md), [Framework error model](../spec/server/00-foundation/07-framework-error-model.ko.md)
 
 #### IS-E2E-15 Kind·type atomic conflict
@@ -505,8 +505,8 @@ Cold activation 중 process가 종료되어도 다음 request가 영구 대기�
 안 된다. 생성이 `Ready`가 되기 전에 source만 종료되면 target이 생성을 계속하고, target이 종료되면
 reservation이 해제된다.
 
-**검증 질문:** Source 또는 target crash 뒤 기존 call이 terminal 하나로 끝나고 후속 call이 같은 generation
-recovery 또는 명시적 새 activation 경계 안에서 처리되는가.
+**검증 질문:** Source 또는 target crash 뒤 기존 call이 terminal 하나로 끝나고 후속 call이 target에서
+진행 중인 activation이나 새 activation에서 처리되는가.
 
 - 시작 조건: Target의 factory가 Application gate에서 대기한다. 후속 request는 crash하지 않는 다른 node가 보낸다.
 - 절차: Factory 진입을 확인한 뒤 source만, 또는 target만 crash하는 두 실행을 따로 한다. Source 실행에서는

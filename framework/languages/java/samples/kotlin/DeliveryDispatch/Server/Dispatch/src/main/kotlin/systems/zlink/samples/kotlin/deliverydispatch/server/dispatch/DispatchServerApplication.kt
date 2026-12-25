@@ -13,7 +13,7 @@ import systems.zlink.framework.channels.ZLinkClient
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -29,7 +29,7 @@ import systems.zlink.samples.kotlin.deliverydispatch.server.configuration.Sample
 )
 class DispatchServerApplication {
     @Bean
-    fun dispatchFramework(locations: ZLinkRedisLocationStore): ZLinkFrameworkConfigurer =
+    fun dispatchFramework(locations: ZLinkEtcdLocationStore): ZLinkFrameworkConfigurer =
         ZLinkFrameworkConfigurer { options ->
             options.addLocationStore(locations)
             options.useCoroutineHandlers(Dispatchers.Default)
@@ -59,7 +59,7 @@ class DispatchServerApplication {
             // --8<-- [end:doc-dd-dispatch-register]
         }
 
-    @Bean fun locationStore(): ZLinkRedisLocationStore = SampleLocationStore.create()
+    @Bean fun locationStore(): ZLinkEtcdLocationStore = SampleLocationStore.create()
 
     @Bean(destroyMethod = "close")
     fun readinessReporter(meshes: ZLinkRouteMeshRuntime): DeliveryDispatchReadinessReporter =

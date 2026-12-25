@@ -9,7 +9,7 @@ $ConfigDir = Join-Path $SampleDir "build/sample-config"
 $WaitAttempts = 300
 $WaitIntervalMilliseconds = 100
 $Processes = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
-$RedisContainerId = $null
+$LocationContainer = $null
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 New-Item -ItemType Directory -Force -Path $LogDir, $StoreDir, $ConfigDir | Out-Null
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $LogDir "*.log"), (Join-Path $StoreDir "*"), (Join-Path $ConfigDir "*.properties")
@@ -17,7 +17,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $LogDir "*.log"), (J
 function Cleanup { param([int]$Status)
     if ($Status -ne 0) { Get-ChildItem $LogDir -Filter "*.log" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Tail 200 -ErrorAction SilentlyContinue } }
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) { Stop-ZlinkSampleProcessTree -Process $Processes[$i] }
-    if ($RedisContainerId) { Remove-ZlinkSampleRedis $RedisContainerId }
+    if ($LocationContainer) { Remove-ZlinkSampleLocation $LocationContainer }
 }
 function Split-Endpoint([string]$Endpoint) { $parts = $Endpoint.Split(":"); @{ Host = $parts[0]; Port = [int]$parts[1] } }
 function Wait-Port([hashtable]$Endpoint) {
@@ -65,15 +65,15 @@ try {
     $endpoints = @(Get-ZlinkSampleApplicationEndpoints -Language Kotlin -Count 8)
     $apiAChannel = Split-Endpoint $endpoints[0]; $apiBChannel = Split-Endpoint $endpoints[1]; $workflowAChannel = Split-Endpoint $endpoints[2]; $workflowBChannel = Split-Endpoint $endpoints[3]
     $apiAHttp = Split-Endpoint $endpoints[4]; $apiBHttp = Split-Endpoint $endpoints[5]; $workflowAHttp = Split-Endpoint $endpoints[6]; $workflowBHttp = Split-Endpoint $endpoints[7]
-    $redis = Start-ZlinkSampleRedis "zlink-redis-kotlin-sample-shoppingmall" -Language Kotlin; $RedisContainerId = $redis.ContainerId
-    $redisEndpoint = $redis.Endpoint; Wait-Port (Split-Endpoint $redisEndpoint)
+    $location = Start-ZlinkSampleLocation "zlink-location-kotlin-sample-shoppingmall" -Language Kotlin
+    $LocationContainer = $location.ContainerId
     $prefix = "shoppingmall:kotlin:${PID}:$([Guid]::NewGuid().ToString('N')):"
     $apiAHttpUrl = "http://$($apiAHttp.Host):$($apiAHttp.Port)"; $apiBHttpUrl = "http://$($apiBHttp.Host):$($apiBHttp.Port)"; $workflowAHttpUrl = "http://$($workflowAHttp.Host):$($workflowAHttp.Port)"; $workflowBHttpUrl = "http://$($workflowBHttp.Host):$($workflowBHttp.Port)"
-    $writeRole = { param($path, $id, $channel, $http) Set-ZlinkSampleProperties -Path $path -Value @("sample.instanceId=$id", "sample.httpEndpoint=$http", "sample.logDirectory=$LogDir", "sample.channelEndpoint=$channel", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$prefix", "sample.storeDirectory=$StoreDir") }
+    $writeRole = { param($path, $id, $channel, $http) Set-ZlinkSampleProperties -Path $path -Value @("sample.instanceId=$id", "sample.httpEndpoint=$http", "sample.logDirectory=$LogDir", "sample.channelEndpoint=$channel", "sample.locationEndpoint=$($location.Endpoint)", "sample.locationNamespace=$($location.Namespace)", "sample.storeDirectory=$StoreDir") }
     $workflowAConfig = Join-Path $ConfigDir "workflow-a.properties"; $workflowBConfig = Join-Path $ConfigDir "workflow-b.properties"; $apiAConfig = Join-Path $ConfigDir "api-a.properties"; $apiBConfig = Join-Path $ConfigDir "api-b.properties"; $clientConfig = Join-Path $ConfigDir "client.properties"
     & $writeRole $workflowAConfig "workflow-a" "tcp://$($workflowAChannel.Host):$($workflowAChannel.Port)" $workflowAHttpUrl; & $writeRole $workflowBConfig "workflow-b" "tcp://$($workflowBChannel.Host):$($workflowBChannel.Port)" $workflowBHttpUrl; & $writeRole $apiAConfig "api-a" "tcp://$($apiAChannel.Host):$($apiAChannel.Port)" $apiAHttpUrl; & $writeRole $apiBConfig "api-b" "tcp://$($apiBChannel.Host):$($apiBChannel.Port)" $apiBHttpUrl
     Set-ZlinkSampleProperties -Path $clientConfig -Value @("sample.apiAHttpUrl=$apiAHttpUrl", "sample.apiBHttpUrl=$apiBHttpUrl")
-    Invoke-ZlinkSampleFrameworkJarBuild -FrameworkRoot "../../.." -GradleExecutable $Gradle -Arguments @("--no-daemon", "--no-parallel", "--max-workers=1", ":zlink-framework-core:jar", ":zlink-framework-spring-boot-starter:jar", ":zlink-framework-kotlin:jar", ":zlink-framework-locations-redis:jar", "--quiet")
+    Invoke-ZlinkSampleFrameworkJarBuild -FrameworkRoot "../../.." -GradleExecutable $Gradle -Arguments @("--no-daemon", "--no-parallel", "--max-workers=1", ":zlink-framework-core:jar", ":zlink-framework-spring-boot-starter:jar", ":zlink-framework-kotlin:jar", ":zlink-framework-locations-etcd:jar", "--quiet")
     Invoke-ZlinkSampleGradleBuild -GradleExecutable $Gradle -SettingsPath "standalone.settings.gradle.kts" -Arguments @("--no-daemon", "--no-parallel", "--max-workers=1", ":Server:OrderWorkflow:installDist", ":Server:CommerceApi:installDist", ":Client:installDist", "--quiet")
     Start-Role "Server/OrderWorkflow" "OrderWorkflow" $workflowAConfig "workflow-a.log" | Out-Null; Start-Role "Server/OrderWorkflow" "OrderWorkflow" $workflowBConfig "workflow-b.log" | Out-Null; Wait-Port $workflowAChannel; Wait-Port $workflowBChannel; Wait-Http $workflowAHttpUrl; Wait-Http $workflowBHttpUrl
     Start-Role "Server/CommerceApi" "CommerceApi" $apiAConfig "api-a.log" | Out-Null; Start-Role "Server/CommerceApi" "CommerceApi" $apiBConfig "api-b.log" | Out-Null; Wait-Port $apiAChannel; Wait-Port $apiBChannel; Wait-Http $apiAHttpUrl; Wait-Http $apiBHttpUrl

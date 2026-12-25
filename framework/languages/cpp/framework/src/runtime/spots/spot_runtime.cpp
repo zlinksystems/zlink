@@ -324,8 +324,9 @@ void report_actor_control_terminal (const std::shared_ptr<detail::spot_node_buil
         return;
     report_spot_dispatch_error (
       node, dispatch_error_surface_t::spot_actor, dispatch_message_kind_t::control,
-      detail::dispatch_reason_from_error (terminal.error ()), dispatch_error_action_t::drop,
-      std::nullopt, std::nullopt, std::move (spot_id), std::move (actor_id), terminal.exception ());
+      detail::dispatch_reason_from_error (detail::failure_kind (terminal)),
+      dispatch_error_action_t::drop, std::nullopt, std::nullopt, std::move (spot_id),
+      std::move (actor_id), terminal.exception ());
 }
 
 void report_spot_dispatch_trace (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
@@ -751,7 +752,7 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
     detail::observe_task_terminal (
       *executing, [executing, coordinator, barrier, report] (const result_t<void> &result) {
           if (!result)
-              (*report) (result_t<bool>::failure (result.error_kind (), result.error ()->what ()));
+              (*report) (detail::propagate_failure<bool> (result, "Spot close preparation failed"));
           const auto operation = coordinator->preparation_operation ();
           if (operation && operation->lifecycle == barrier)
               (void) coordinator->finish_preparation ();
@@ -1165,9 +1166,10 @@ spot_serial_executor_t::execute_actor_cancellable (const std::string &actor_id,
     const auto submitted = executor->execute_actor (std::move (name), std::move (work),
                                                     std::move (cancel), std::move (options));
     if (!submitted)
-        return result_t<actor_queue_submission_t>::failure (
-          submitted.error_kind (), submitted.error () != nullptr ? submitted.error ()->what ()
-                                                                 : "Actor handoff queue is closed");
+        return result_t<actor_queue_submission_t>::failure (detail::failure_kind (submitted),
+                                                            submitted.error () != nullptr
+                                                              ? submitted.error ()->what ()
+                                                              : "Actor handoff queue is closed");
     return result_t<actor_queue_submission_t>::success (
       actor_queue_submission_t{executor->queue (), submitted.value ()});
 }

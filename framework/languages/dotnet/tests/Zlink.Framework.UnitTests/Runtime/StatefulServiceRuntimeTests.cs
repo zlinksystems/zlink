@@ -20,6 +20,7 @@ using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Timers;
+using Zlink.Framework.UnitTests.Runtime;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -681,7 +682,8 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -3019,6 +3021,12 @@ public sealed partial class StatefulServiceRuntimeTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             node = runtime.GetSpotNodeRuntime("objects");
             prepared = await node.Catalog.PrepareReservedAsync(
                 typeof(ProductionUserSpot),
@@ -3125,6 +3133,12 @@ public sealed partial class StatefulServiceRuntimeTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             var node = runtime.GetSpotNodeRuntime("objects");
             prepared = await node.Catalog.PrepareInstanceReservedAsync(
                 "Tests.MonitoringInstanceSpot",
@@ -3182,6 +3196,12 @@ public sealed partial class StatefulServiceRuntimeTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             var nodeRuntime = runtime.GetSpotNodeRuntime("objects");
             timerScheduler = new ZLinkTimerScheduler();
             catalog = new ZLinkSpotNodeCatalog(
@@ -3311,12 +3331,12 @@ public sealed partial class StatefulServiceRuntimeTests
         targetRid = runtime.PrepareLocationNodeRoutingId();
         await locations.StartAsync(targetRid, CancellationToken.None);
         await runtime.StartAsync(CancellationToken.None);
-        var targetEndpoint = Assert.IsType<string>(
-            runtime.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
-        );
         await autoConnect.StartAsync(
             await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
             CancellationToken.None
+        );
+        var targetEndpoint = Assert.IsType<string>(
+            runtime.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
         );
         try
         {
@@ -3725,14 +3745,6 @@ public sealed partial class StatefulServiceRuntimeTests
         await sourceLocations.StartAsync(sourceRid, CancellationToken.None);
         await target.StartAsync(CancellationToken.None);
         await source.StartAsync(CancellationToken.None);
-        var sourceEndpoint = Assert.IsType<string>(
-            source.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
-        );
-        var targetEndpoint = Assert.IsType<string>(
-            target.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
-        );
-        targetRid = target.GetSpotNodeRuntime("objects").Node.RoutingId;
-        sourceRid = source.GetSpotNodeRuntime("objects").Node.RoutingId;
         await targetAutoConnect.StartAsync(
             await target.GetStartedStateForRoutingAsync(CancellationToken.None),
             CancellationToken.None
@@ -3741,6 +3753,14 @@ public sealed partial class StatefulServiceRuntimeTests
             await source.GetStartedStateForRoutingAsync(CancellationToken.None),
             CancellationToken.None
         );
+        var sourceEndpoint = Assert.IsType<string>(
+            source.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
+        );
+        var targetEndpoint = Assert.IsType<string>(
+            target.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
+        );
+        targetRid = target.GetSpotNodeRuntime("objects").Node.RoutingId;
+        sourceRid = source.GetSpotNodeRuntime("objects").Node.RoutingId;
         try
         {
             target.GetSpotNodeRuntime("objects").Node.ConnectPeer(sourceRid, sourceEndpoint);
@@ -3768,7 +3788,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 await AssertInvalidUserSpotCreationAsync(
                     damage,
                     locationProvider,
-                    locationStore,
+                    (ZLinkProviderLocationRepository)
+                        target.Services.GetRequiredService<ZLinkLocationRuntime>().Store,
                     target,
                     descriptor,
                     sourceRid
@@ -6133,7 +6154,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 1,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var context = Systems.Zlink.Zlink.CreateContext();
         context.Options.AutoHwmEnabled = false;
@@ -6214,7 +6236,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 1,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(

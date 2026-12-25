@@ -98,33 +98,33 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         auto dispatched =
           submission && submission.value ()
             ? std::move (*submission.value ())
-            : task_t<zlink::message_t> (
-                submission ? result_t<zlink::message_t>::success ({})
-                           : result_t<zlink::message_t>::failure (
-                               submission.error_kind (), submission.error ()
-                                                           ? submission.error ()->what ()
-                                                           : "SPOT subscription dispatch failed"));
+            : task_t<zlink::message_t> (submission ? result_t<zlink::message_t>::success ({})
+                                                   : result_t<zlink::message_t>::failure (
+                                                       detail::failure_kind (submission),
+                                                       submission.error ()
+                                                         ? submission.error ()->what ()
+                                                         : "SPOT subscription dispatch failed"));
         if (terminal_deferred && (deferred_terminal || local_terminal))
             *terminal_deferred = true;
-        detail::observe_task_terminal (
-          dispatched,
-          [state = _state, topic = record.topic, context_state = context->_state, accepted,
-           deferred_terminal = defer_terminal ()] (const result_t<zlink::message_t> &result) {
-              if (const auto application = accepted ? accepted->lock () : nullptr)
-                  (void) application->complete_native (std::nullopt);
-              if (!result) {
-                  const framework_exception_t error (
-                    result.error_kind (), result.error () ? result.error ()->what ()
-                                                          : "SPOT subscription dispatch failed");
-                  report_spot_dispatch_error (
-                    state, dispatch_error_surface_t::spot_route, dispatch_message_kind_t::send,
-                    dispatch_reason_from_error (error.kind ()), dispatch_error_action_t::drop,
-                    std::nullopt, topic, std::string (context_state->spot_id), std::nullopt,
-                    std::make_exception_ptr (error));
-              }
-              if (deferred_terminal)
-                  deferred_terminal ();
-          });
+        detail::observe_task_terminal (dispatched, [state = _state, topic = record.topic,
+                                                    context_state = context->_state, accepted,
+                                                    deferred_terminal = defer_terminal ()] (
+                                                     const result_t<zlink::message_t> &result) {
+            if (const auto application = accepted ? accepted->lock () : nullptr)
+                (void) application->complete_native (std::nullopt);
+            if (!result) {
+                const framework_exception_t error (
+                  detail::failure_kind (result),
+                  result.error () ? result.error ()->what () : "SPOT subscription dispatch failed");
+                report_spot_dispatch_error (
+                  state, dispatch_error_surface_t::spot_route, dispatch_message_kind_t::send,
+                  dispatch_reason_from_error (error.kind ()), dispatch_error_action_t::drop,
+                  std::nullopt, topic, std::string (context_state->spot_id), std::nullopt,
+                  std::make_exception_ptr (error));
+            }
+            if (deferred_terminal)
+                deferred_terminal ();
+        });
         return true;
     }
     const bool route_send = record.kind == runtime::host::record_kind_t::spot_send
@@ -272,7 +272,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                  operation_low =
                                    record.operation_id.low] (const result_t<void> &dispatched) {
                 if (!dispatched) {
-                    const framework_exception_t error (dispatched.error_kind (),
+                    const framework_exception_t error (detail::failure_kind (dispatched),
                                                        dispatched.error () != nullptr
                                                          ? dispatched.error ()->what ()
                                                          : "SPOT route send failed");
@@ -322,7 +322,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                            /* Internal route dispatcher failures are
                                      * framework-generated (zlink.origin marker). */
                                            detail::make_framework_origin_exception (
-                                             response.error_kind (),
+                                             detail::failure_kind (response),
                                              response.error () ? response.error ()->what ()
                                                                : "SPOT route request failed")),
                                          zlink::message_t::from (""));
@@ -348,15 +348,15 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                     replies.create_reply_header (runtime::messaging::message_kind_t::response,
                                                  header.channel_name, header),
                     std::move (response.value ()))
-                : replies.reply_raw_envelope (
-                    replies.create_error_header (
-                      header.channel_name, header,
-                      /* Internal route dispatcher failures are framework-
+                : replies.reply_raw_envelope (replies.create_error_header (
+                                                header.channel_name, header,
+                                                /* Internal route dispatcher failures are framework-
                        * generated (zlink.origin marker). */
-                      detail::make_framework_origin_exception (
-                        response.error_kind (), response.error () ? response.error ()->what ()
-                                                                  : "SPOT route request failed")),
-                    zlink::message_t::from (""));
+                                                detail::make_framework_origin_exception (
+                                                  detail::failure_kind (response),
+                                                  response.error () ? response.error ()->what ()
+                                                                    : "SPOT route request failed")),
+                                              zlink::message_t::from (""));
             (void) runtime::host::reply (record.reply_token, reply_parts.items ());
             return true;
         }
@@ -378,7 +378,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 if (!prepared) {
                     reply_error (prepared.error ()
                                    ? *prepared.error ()
-                                   : framework_exception_t (prepared.error_kind (),
+                                   : framework_exception_t (detail::failure_kind (prepared),
                                                             "Spot dispatch target unavailable"));
                     return true;
                 }
@@ -395,8 +395,9 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 auto body = codec.decode_body (encoded);
                 if (!body) {
                     reply_error (detail::make_framework_origin_exception (
-                      body.error_kind (), body.error () ? body.error ()->what ()
-                                                        : "Spot request envelope body is invalid"));
+                      detail::failure_kind (body), body.error ()
+                                                     ? body.error ()->what ()
+                                                     : "Spot request envelope body is invalid"));
                     return true;
                 }
                 spot_inbound_message_t inbound{.content_type = header.content_type,
@@ -813,7 +814,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             }
             if (!*session_relay_admission) {
                 const auto error =
-                  framework_exception_t (session_relay_admission->error_kind (),
+                  framework_exception_t (detail::failure_kind (*session_relay_admission),
                                          session_relay_admission->error ()
                                            ? session_relay_admission->error ()->what ()
                                            : "Bound Session relay source fence was rejected");
@@ -889,7 +890,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                        : detail::encode_actor_reply (
                            replies.create_error_header (
                              header.channel_name, header,
-                             framework_exception_t (response.error_kind (),
+                             framework_exception_t (detail::failure_kind (response),
                                                     response.error ()
                                                       ? response.error ()->what ()
                                                       : "Remote Actor session binding failed")),
@@ -1074,7 +1075,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                           : detail::encode_actor_reply (
                               writer.create_error_header (
                                 request_header.channel_name, request_header,
-                                framework_exception_t (result.error_kind (),
+                                framework_exception_t (detail::failure_kind (result),
                                                        result.error () ? result.error ()->what ()
                                                                        : "Actor handler failed")),
                               zlink::message_t{});

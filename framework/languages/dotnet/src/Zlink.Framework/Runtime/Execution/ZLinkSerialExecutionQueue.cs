@@ -2136,13 +2136,9 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 && (applicationAvailable || !candidate.ReservationHeld)
                 && (
                     (!candidate.ReservationHeld && candidate.Mailbox is null)
-                    || (headReady ??= PrepareApplicationUnderLock(head))
+                    || (headReady ??= head.IsReady)
                 )
-                && (
-                    isHead
-                        ? (headReady ??= PrepareApplicationUnderLock(head))
-                        : PrepareApplicationUnderLock(candidate)
-                )
+                && (isHead ? (headReady ??= head.IsReady) : candidate.IsReady)
             )
             {
                 if (
@@ -2162,20 +2158,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             previous = candidate;
         }
         return null;
-    }
-
-    private bool PrepareApplicationUnderLock(ZLinkSerialWorkItem item)
-    {
-        if (item.Preparation is null && item.QueuedAdmissionReturned)
-        {
-            var scope = item.QueuedAdmission!;
-            item.Preparation = new ZLinkSerialWorkPreparation(
-                scope.ReacquireAsync,
-                scope.ReleaseDurablePermit,
-                NotifyReadiness
-            );
-        }
-        return item.IsReady;
     }
 
     internal bool HasPendingAcceptedState(Func<object, bool> predicate)

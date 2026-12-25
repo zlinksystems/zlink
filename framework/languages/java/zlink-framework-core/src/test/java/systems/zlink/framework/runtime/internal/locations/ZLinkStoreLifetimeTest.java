@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +29,24 @@ class ZLinkStoreLifetimeTest {
                 store.submit(() -> false, ignored -> CompletableFuture.failedFuture(storeFailure));
 
         assertSame(storeFailure, failureOf(call));
+    }
+
+    /** A call whose operation threw an Error has ended, so the close does not wait for it. */
+    @Test
+    void closeDoesNotWaitForAnOperationThatThrewAnError() {
+        var missing = new NoClassDefFoundError("provider/Removed");
+
+        assertSame(
+                missing,
+                assertThrows(
+                        NoClassDefFoundError.class,
+                        () ->
+                                store.<Void>submit(
+                                        () -> false,
+                                        ignored -> {
+                                            throw missing;
+                                        })));
+        assertTrue(store.close().toCompletableFuture().isDone());
     }
 
     private Throwable failureOf(CompletionStage<?> call) {

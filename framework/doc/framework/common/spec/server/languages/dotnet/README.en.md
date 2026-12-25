@@ -14,7 +14,7 @@ types, methods, generic constraints, nullable, and async return types.
 | [Configuration and host](interfaces/02-configuration-host.en.md) | Defines the ASP.NET Core registration method, package boundary, DI, and startup contract. |
 | [Topology configuration](interfaces/03-configuration-topology.en.md) | Defines RouteMesh, ClientServer, and fanout builder and runtime options. |
 | [Location configuration and operations](interfaces/08-location-maintenance.en.md) | Defines application-facing Location options, readiness, and operational queries. |
-| [Location/Relocation provider](interfaces/08-authority-relocation.en.md) | Defines the generic atomic Location Store and immutable Relocation Store SPI. |
+| [Location Store provider](interfaces/08-authority-relocation.en.md) | Defines the generic atomic Location Store SPI. |
 | [Host monitoring](interfaces/10-topology-monitoring.en.md) | Defines host state, Relocate/Shutdown results, and operational status. |
 
 The Stream connector client is a separate package, and the

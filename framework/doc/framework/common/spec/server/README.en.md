@@ -22,7 +22,7 @@ is followed first.
 The rule for isolating verification runners so that samples and E2E suites for
 multiple language implementations of the same contract can run concurrently on
 one host belongs to the verification environment, not to this spec — see the
-[sample runner isolation standard](../../sample/README.en.md#the-sample-run-script-and-redis-isolation-standard)
+[sample runner isolation standard](../../sample/README.en.md#the-sample-run-script-and-location-server-isolation-standard)
 and the
 [E2E runner execution contract](../../e2e/README.en.md#27-run_e2e-execution-contract).
 
@@ -166,8 +166,7 @@ Actor Join, and so on), and the scope of automatic failover.
 | Document | Question It Answers | Layer |
 |---|---|---|
 | [01. location-runtime](05-location-relocation/01-location-runtime.en.md) | How does the Framework find an object's current location and move it to another node | Contract |
-| [02. location-store-redis](05-location-relocation/02-location-store-redis.en.md) | What must a direct implementation of the Location Store guarantee | Contract |
-| [03. relocation-store-redis](05-location-relocation/03-relocation-store-redis.en.md) | What must a direct implementation of relocation-related payload storage guarantee | Contract |
+| [02. location-store](05-location-relocation/02-location-store.en.md) | What must a direct implementation of the Location Store guarantee | Contract |
 | [04. relocation-flow](05-location-relocation/04-relocation-flow.en.md) | In what order do owner and message change while moving an Actor or Spot to another node | Contract+Implementation |
 | [05. host-relocation-flow](05-location-relocation/05-host-relocation-flow.en.md) | In what order does Host `Relocate` move workloads, and what does `Shutdown` clean up | Contract |
 | [06. failure-failover-policy](05-location-relocation/06-failure-failover-policy.en.md) | When a failure occurs, how far does the Framework automatically continue the same work | Contract |
@@ -268,8 +267,7 @@ document split across several new documents, the section ranges are given.
 | `19-stream-session` | [session/01-stream-session](04-session/01-stream-session.en.md) |
 | `20-session-actor-dispatch` | [session/02-session-actor-binding](04-session/02-session-actor-binding.en.md) |
 | `21-location-runtime` | [05-location-relocation/01-location-runtime](05-location-relocation/01-location-runtime.en.md) |
-| `22-location-store-redis` | [05-location-relocation/02-location-store-redis](05-location-relocation/02-location-store-redis.en.md) |
-| `23-relocation-store-redis` | [05-location-relocation/03-relocation-store-redis](05-location-relocation/03-relocation-store-redis.en.md) |
+| `22-location-store-redis` | [05-location-relocation/02-location-store](05-location-relocation/02-location-store.en.md) |
 | `24-runtime-monitoring` | [06-observability/01-runtime-monitoring](06-observability/01-runtime-monitoring.en.md) |
 | `25-runtime-metrics` | [06-observability/02-runtime-metrics](06-observability/02-runtime-metrics.en.md) |
 | `26-message-flow-tracing` | [06-observability/03-message-flow-tracing](06-observability/03-message-flow-tracing.en.md) |

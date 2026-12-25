@@ -102,7 +102,9 @@ class ctx_t ZLINK_FINAL
     void unregister_endpoints (const zlink::socket_base_t *socket_);
     endpoint_t find_endpoint (const char *addr_);
     bool pend_connection (const std::string &addr_, const endpoint_t &endpoint_, pipe_t **pipes_);
-    void connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_);
+    void connect_pending (const char *addr_,
+                          zlink::socket_base_t *bind_socket_,
+                          std::vector<socket_base_t *> *progress_peers_ = NULL);
     void release_pending_inproc (const std::string &addr_, socket_base_t *connect_socket_);
 
     enum

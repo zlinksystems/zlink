@@ -10,6 +10,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace.UncertainClosingOutcome;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.util.concurrent.CompletableFuture;
@@ -95,6 +96,13 @@ abstract class ZLinkSpotContextHost {
 
     abstract CompletionStage<Boolean> completeInstanceSpotClose(
             ZLinkInstanceSpotActivation activation);
+
+    CompletionStage<UncertainClosingOutcome> reconcileUncertainInstanceSpotClose(
+            ZLinkInstanceSpotActivation activation,
+            ZLinkSpotCloseCoordinator coordinator,
+            java.util.concurrent.CompletableFuture<Boolean> failedDecision) {
+        return CompletableFuture.completedFuture(UncertainClosingOutcome.STILL_UNCERTAIN);
+    }
 
     abstract boolean isActorMember(String spotId, String actorId);
 

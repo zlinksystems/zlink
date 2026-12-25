@@ -35,7 +35,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime.RelocationBlockedException;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -220,7 +219,10 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
-    /** A removal that runs at the inventory ends first, so its object is not part of it (§4). */
+    /**
+     * An in-flight {@code Closing} CAS settles before relocation publishes; post-CAS {@code
+     * onClosing} cleanup does not block host {@code Relocated} (§4, §12).
+     */
     @ParameterizedTest
     @EnumSource(
             value = Kind.class,
@@ -235,18 +237,28 @@ final class ZLinkRelocationPreflightWorkloadTest {
             var relocation = hosts.relocate(WAIT);
             awaitCondition(hosts::placementClosed);
 
-            assertFalse(hosts.sourceStore.relocatingPublished.isDone());
-            assertFalse(removal.isDone());
-            cleanup.release.complete(null);
-
-            assertTrue(await(removal));
-            assertRelocated(relocation);
+            if (kind == Kind.ACTOR) {
+                assertFalse(hosts.sourceStore.relocatingPublished.isDone());
+                assertFalse(removal.isDone());
+                cleanup.release.complete(null);
+                assertTrue(await(removal));
+                assertRelocated(relocation);
+            } else {
+                // Closing CAS already committed; host reaches Relocated without awaiting onClosing.
+                assertRelocated(relocation);
+                assertFalse(removal.isDone());
+                cleanup.release.complete(null);
+                assertTrue(await(removal));
+            }
             assertEquals(null, hosts.owner(kind, removed));
             assertEquals(TARGET, hosts.owner(Kind.SPOT_WIDE_SPOT, ANCHOR));
         }
     }
 
-    /** A Close that starts after the Spot passed its check still ends before the inventory (§4). */
+    /**
+     * A Close whose {@code Closing} CAS commits after the Spot check leaves the Spot out without
+     * blocking host {@code Relocated} on its {@code onClosing} cleanup (§4, §12).
+     */
     @Test
     void closeThatStartsAfterTheCheckEndsBeforeTheInventory() throws Exception {
         try (var hosts = new Hosts()) {
@@ -255,19 +267,15 @@ final class ZLinkRelocationPreflightWorkloadTest {
             var relocation = hosts.relocate(WAIT);
             awaitCondition(hosts::placementClosed);
             var closing = gate("closing:" + closed);
-            var removal = hosts.beginRemove(Kind.SPOT_WIDE_SPOT, closed);
+            var removal = hosts.beginRemove(Kind.SPOT_WIDE_SPOT, closed).toCompletableFuture();
             await(closing.entered);
 
-            var spots = ZLinkFrameworkRuntimeTestAccess.spots(hosts.source);
-            int followers = ZLinkSpotRuntimeTestAccess.closeFollowers(spots, closed);
             pending.gate().release.complete(null);
-            awaitCondition(
-                    () -> ZLinkSpotRuntimeTestAccess.closeFollowers(spots, closed) > followers);
-            assertFalse(hosts.sourceStore.relocatingPublished.isDone());
+            assertRelocated(relocation);
+            assertFalse(removal.isDone());
             closing.release.complete(null);
 
             assertTrue(await(removal));
-            assertRelocated(relocation);
             assertEquals(null, hosts.owner(Kind.SPOT_WIDE_SPOT, closed));
         }
     }
@@ -911,7 +919,6 @@ final class ZLinkRelocationPreflightWorkloadTest {
             RoutingId rid, ZLinkLocationStore locations, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
         if (peer != null) node.peerConnections().connect(peer);

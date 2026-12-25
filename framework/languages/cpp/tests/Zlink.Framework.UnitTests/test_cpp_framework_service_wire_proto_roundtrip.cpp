@@ -412,7 +412,7 @@ int main (int, char **)
       {"canonical-wire-regressions-v2.json", {5, 2, 0}},
       {"creation-operation-terminal-v2.json", {2, 1, 0}},
       {"instance-activation-recovery-v2.json", {1, 6, 0}},
-      {"protobuf-operation-boundaries-v2.json", {13, 19, 0}},
+      {"protobuf-operation-boundaries-v2.json", {14, 22, 0}},
       {"relocation-control-v2.json", {11, 5, 0}},
       {"relocation-data-chunk-v2.json", {1, 6, 0}},
       {"relocation-envelope-v2.json", {1, 6, 0}},
@@ -508,7 +508,7 @@ int main (int, char **)
         }
     }
     const std::map<std::string, std::size_t> expected{
-      {"canonical", 70},           {"validator", 44}, {"parse", 22},   {"durable-envelope", 18},
+      {"canonical", 71},           {"validator", 47}, {"parse", 22},   {"durable-envelope", 18},
       {"relocation-stream", 6},    {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
       {"authority-aggregate", 19}, {"dropped", 17}};
     for (const auto &[category, count] : counts)

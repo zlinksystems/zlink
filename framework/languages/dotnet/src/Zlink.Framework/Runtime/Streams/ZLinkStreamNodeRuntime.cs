@@ -142,8 +142,15 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         await _sessions.RequestStopAsync().ConfigureAwait(false);
     }
 
-    internal ValueTask<bool> DrainSessionsAsync(CancellationToken cancellationToken) =>
-        _sessions.DrainSessionsAsync(cancellationToken);
+    internal ValueTask<bool> DrainSessionsAsync(
+        CancellationToken cancellationToken,
+        TimeSpan? closeDeadline = null
+    )
+    {
+        if (closeDeadline is { } deadline)
+            LimitLinger(deadline);
+        return _sessions.DrainSessionsAsync(cancellationToken);
+    }
 
     internal ValueTask SealSessionAdmissionAsync(CancellationToken cancellationToken) =>
         _sessions.SealAdmissionAsync(cancellationToken);
@@ -153,15 +160,22 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 
     public ValueTask DisposeAsync() => DisposeAsync(CancellationToken.None);
 
-    /// <summary>Disposes the node; the token is the host shutdown deadline that forces session cleanup.</summary>
-    internal ValueTask DisposeAsync(CancellationToken deadline)
+    internal void LimitLinger(TimeSpan closeDeadline) =>
+        Socket.LimitLinger(
+            closeDeadline - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
+        );
+
+    internal ValueTask DisposeAsync(CancellationToken deadline, TimeSpan closeDeadline = default)
     {
         return new ValueTask(
-            ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, () => DisposeCoreAsync(deadline))
+            ZLinkRuntimeTaskRunner.RunDisposal(
+                ref _disposeTask,
+                () => DisposeCoreAsync(deadline, closeDeadline)
+            )
         );
     }
 
-    private async Task DisposeCoreAsync(CancellationToken deadline)
+    private async Task DisposeCoreAsync(CancellationToken deadline, TimeSpan closeDeadline)
     {
         var sessions = await _sessions.StopAsync().ConfigureAwait(false);
         var failures = new List<Exception>();
@@ -187,6 +201,14 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             .ConfigureAwait(false);
 
         var socketDisposed = false;
+        try
+        {
+            LimitLinger(closeDeadline);
+        }
+        catch (Exception exception)
+        {
+            failures.Add(exception);
+        }
         try
         {
             await Socket.DisposeAsync().ConfigureAwait(false);
@@ -376,8 +398,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         }
     }
 
-    private async ValueTask<ZLinkApplicationJobQueueLease> WaitForPermitAsync(
-        ValueTask<ZLinkApplicationJobQueueLease> permit,
+    private async ValueTask<ZLinkApplicationJobQueueReservation> WaitForPermitAsync(
+        ValueTask<ZLinkApplicationJobQueueReservation> permit,
         CancellationToken stopToken
     )
     {
@@ -436,13 +458,15 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 break;
             RoutingId? routingId = null;
             ZLinkBackendStreamReceive? received = null;
-            var permit = _applicationJobQueue.AcquireAsync(
+            var permit = _applicationJobQueue.AcquireBatchAsync(
+                1,
                 stopToken,
-                ZLinkApplicationJobOrigin.Remote
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
             );
             if (!permit.IsCompleted)
                 permit = WaitForPermitAsync(permit, stopToken);
-            ZLinkApplicationJobQueueLease? admission = await permit.ConfigureAwait(false);
+            var reservation = await permit.ConfigureAwait(false);
+            ZLinkApplicationJobQueueLease? admission = null;
             try
             {
                 await _receivePoller!.ResumeAsync().ConfigureAwait(false);
@@ -451,11 +475,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     try
                     {
                         if (!Socket.RecvPacket(out received, RecvFlags.DontWait))
-                        {
-                            admission.Dispose();
-                            admission = null;
                             break;
-                        }
 
                         routingId = received?.SourceRoutingId;
                         if (
@@ -466,8 +486,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         {
                             received?.Dispose();
                             received = null;
-                            admission.Dispose();
-                            admission = null;
+                            reservation.Dispose();
                             _runtime.ErrorSink.ReportRuntimeTaskException(
                                 $"stream-recv:{NodeName}",
                                 new InvalidDataException(
@@ -481,6 +500,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             throw new InvalidDataException(
                                 "EMSGSIZE: STREAM packet exceeds MaxMessageSize."
                             );
+                        admission = reservation.Claim(receivedBytes)!;
                         var unreliable = received.Unreliable;
                         var packet = received.TakePacket();
                         received.Dispose();
@@ -506,6 +526,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         received = null;
                         admission?.Dispose();
                         admission = null;
+                        reservation.Dispose();
                         if (routingId is { } sourceRoutingId)
                             HandlePeerReceiveFailure(sourceRoutingId, exception);
                         else
@@ -542,6 +563,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             {
                 received?.Dispose();
                 admission?.Dispose();
+                reservation.Dispose();
             }
         }
         failureBackoff.Reset();

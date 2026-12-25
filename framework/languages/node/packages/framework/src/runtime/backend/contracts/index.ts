@@ -107,6 +107,7 @@ export interface ZLinkBackendMeshNode {
     reporter: import('../../channels/dispatch-error-reporter').ZLinkDispatchErrorReporter,
     meshName: string
   ): void;
+  setDefaultRequestTimeoutMs?(timeoutMs: number): void;
   setSessionOwnerDescriptors?(
     source: import('../../foundation/service-stateful-runtime').ServiceSessionOwnerDescriptors
   ): void;
@@ -114,6 +115,10 @@ export interface ZLinkBackendMeshNode {
   refreshSessionOwnerLeases?(
     descriptors: readonly import('../../../contracts/Locations/Rows').ZLinkMeshNodeDescriptor[]
   ): void;
+  attachStoreContacts?(
+    contacts?: import('../../locations/mesh-store-contacts').ZLinkMeshStoreContacts
+  ): void;
+  renewConfirmationProbes?(nowMs?: number): void;
   setRoutingId(routingId: unknown): void;
   setBind(endpoint: string): void;
   setAdvertiseHost(host: string): void;

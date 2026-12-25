@@ -254,6 +254,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     record: import('../../foundation/service-stateful-wire-codec').ServiceMessageFollowRecord
   ) => void;
   private dispatchErrors?: ZLinkDispatchErrorReporter;
+  private defaultRequestTimeoutMs?: number;
   private requestSourceAcceptance?: import('../contracts').ZLinkBackendRequestSourceAcceptance;
   private sessionOwnerDescriptors?: ServiceSessionOwnerDescriptors;
   private readonly peerDisconnectedHandlers = new Set<(endpoint: string) => void>();
@@ -330,6 +331,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   setDispatchErrorReporter(reporter: ZLinkDispatchErrorReporter): void {
     this.dispatchErrors = reporter;
     this.stateful?.setDispatchErrorReporter(reporter, this.meshName);
+  }
+
+  setDefaultRequestTimeoutMs(timeoutMs: number): void {
+    this.defaultRequestTimeoutMs = timeoutMs;
+    this.stateful?.setDefaultRequestTimeoutMs(timeoutMs);
   }
 
   setSessionOwnerDescriptors(source: ServiceSessionOwnerDescriptors): void {
@@ -442,6 +448,18 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   private requests?: RequestRuntime;
+  private storeContacts?: import('../../locations/mesh-store-contacts').ZLinkMeshStoreContacts;
+
+  attachStoreContacts(
+    contacts?: import('../../locations/mesh-store-contacts').ZLinkMeshStoreContacts
+  ): void {
+    this.storeContacts = contacts;
+    this.runtime?.attachStoreContacts(contacts);
+  }
+
+  renewConfirmationProbes(nowMs?: number): void {
+    this.runtime?.renewConfirmationProbes(nowMs);
+  }
 
   setRequestRuntime(requests: RequestRuntime): void {
     this.requireNotStarted();
@@ -491,6 +509,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         for (const handler of this.peerDisconnectedHandlers) handler(endpoint);
       }
     });
+    if (this.storeContacts !== undefined) {
+      runtime.attachStoreContacts(this.storeContacts);
+    }
     runtime.start();
     this.stateful = new ServiceStatefulRuntime(
       runtime,
@@ -502,6 +523,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
     if (this.dispatchErrors !== undefined) {
       this.stateful.setDispatchErrorReporter(this.dispatchErrors, this.meshName);
+    }
+    if (this.defaultRequestTimeoutMs !== undefined) {
+      this.stateful.setDefaultRequestTimeoutMs(this.defaultRequestTimeoutMs);
     }
     if (this.sessionOwnerDescriptors !== undefined) {
       this.stateful.setSessionOwnerDescriptors(this.sessionOwnerDescriptors);

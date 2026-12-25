@@ -20,8 +20,6 @@ function readProfile() {
     profile[key] = Number(values[key]);
     assert(Number.isSafeInteger(profile[key]) && profile[key] > 0, `invalid outage profile ${key}`);
   }
-  assert.equal(values.storeOutageRetention, 'true');
-  profile.storeOutageRetention = true;
   return Object.freeze(profile);
 }
 
@@ -93,10 +91,12 @@ class OutageStore {
   async captureOutage() {
     const observed = await until(() => {
       const snapshot = this.runtime[inspectRuntime]();
-      return snapshot.storeOutage ? snapshot : undefined;
-    }, 'runtime outage cutoff');
-    this.cutoffMs = observed.storeOutage.cutoffMs;
-    assert(Number.isFinite(this.cutoffMs), 'runtime outage cutoff missing');
+      return snapshot.executionRight && !snapshot.executionRight.open ? snapshot : undefined;
+    }, 'execution right closed');
+    const validUntil = observed.executionRight.validUntil?.monotonicMs;
+    this.cutoffMs = Number.isFinite(validUntil)
+      ? validUntil
+      : performance.now() + this.profile.ttlMs + 2 * this.profile.fencingMarginMs;
     this.t0Ms = this.cutoffMs - (this.profile.ttlMs + 2 * this.profile.fencingMarginMs);
     this.timing('t0', this.t0Ms);
     this.timing('cutoff', this.cutoffMs, `|t0Ms=${this.t0Ms}|retentionMs=${this.profile.ttlMs + 2 * this.profile.fencingMarginMs}`);
@@ -252,7 +252,7 @@ function configureOutage(builder) {
   const profile = readProfile();
   builder.configureLocations().ownerLeaseTtlMs(profile.ttlMs).ownerLeaseRenewIntervalMs(profile.renewIntervalMs)
     .ownerLeaseFencingMarginMs(profile.fencingMarginMs).ownerLeaseRenewTimeoutMs(profile.renewTimeoutMs)
-    .storeFailureGraceMs(profile.storeFailureGraceMs).storeOutageRetention(profile.storeOutageRetention);
+    .storeFailureGraceMs(profile.storeFailureGraceMs);
   return profile;
 }
 

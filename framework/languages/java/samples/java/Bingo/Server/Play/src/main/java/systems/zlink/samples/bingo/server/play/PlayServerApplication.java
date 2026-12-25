@@ -13,9 +13,7 @@ import org.springframework.context.annotation.Bean;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkSpotRelocationCoordinationMode;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -47,16 +45,11 @@ public final class PlayServerApplication {
 
     @Bean
     ZLinkFrameworkConfigurer playFramework(
-            SampleTopology topology, ZLinkRedisLocationStore locations) {
+            SampleTopology topology, ZLinkEtcdLocationStore locations) {
         return options -> {
             options.addLocationStore(locations);
             options.configureDispatch().messageFlow(topology.diagnosticsLevel());
             options.configureLocations();
-            options.addRelocationStore(
-                    new ZLinkRedisRelocationStore(
-                            new ZLinkRedisRelocationOptions()
-                                    .setConnectionString(topology.redisEndpoint())
-                                    .setKeyPrefix(topology.redisKeyPrefix() + "relocation:")));
             options.addHandlersFromPackageOf(PlayServerApplication.class);
             ZLinkMeshNodeBuilder node = options.addRouteMesh(SampleNames.Mesh);
             node.listen(topology.selectedPlaySpotRouterEndpoint()).setRoutingIdPrefix("play");
@@ -90,7 +83,7 @@ public final class PlayServerApplication {
     }
 
     @Bean
-    ZLinkRedisLocationStore locationStore(SampleTopology topology) {
+    ZLinkEtcdLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }
 

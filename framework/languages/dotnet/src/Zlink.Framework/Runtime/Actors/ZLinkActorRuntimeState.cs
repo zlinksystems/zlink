@@ -78,6 +78,14 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal ZLinkActorId RuntimeActorId => _actorId;
 
+    private long _isolationCreationRenewal;
+
+    internal long IsolationCreationRenewal
+    {
+        get => Volatile.Read(ref _isolationCreationRenewal);
+        set => Volatile.Write(ref _isolationCreationRenewal, value);
+    }
+
     public ZLinkActorHandoffState Handoff { get; } =
         new(
             actorId.Value,
@@ -340,6 +348,26 @@ internal sealed class ZLinkActorRuntimeState(
 
     private readonly ZLinkLocationRuntime? _locationRuntime =
         services?.GetService<ZLinkLocationRuntime>();
+    internal const long NoExecutionTerm = -1;
+    private long _executionTerm = NoExecutionTerm;
+    private long _createdAttempt;
+
+    internal long ExecutionTerm => Volatile.Read(ref _executionTerm);
+
+    internal long CreatedAttempt => Volatile.Read(ref _createdAttempt);
+
+    // Recorded when creation starts, not when this reusable state object is constructed.
+    internal void BeginExecutionIncarnation(long term, long createdAttempt)
+    {
+        Volatile.Write(ref _executionTerm, term);
+        Volatile.Write(ref _createdAttempt, createdAttempt);
+    }
+
+    internal void ClearExecutionIncarnation()
+    {
+        Volatile.Write(ref _executionTerm, NoExecutionTerm);
+        Volatile.Write(ref _createdAttempt, 0);
+    }
 
     internal ZLinkObjectExecutionStatus ExecutionStatus
     {
@@ -1352,6 +1380,7 @@ internal sealed class ZLinkActorRuntimeState(
         Activation = null;
         Context = null;
         Actor = null;
+        ClearExecutionIncarnation();
         ClearActorMetric();
         ActorType = null;
         IsConfigured = false;
@@ -1511,6 +1540,11 @@ internal sealed class ZLinkActorRuntimeState(
             );
         }
 
+        if (publishClosing && Handoff.IsSourceMigrationInProgress)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{ActorId}' is sealed for relocation."
+            );
         if (publishClosing && _dispatchMailbox.IsDisposed)
             throw RuntimeGenerationStopped();
 
@@ -1719,6 +1753,7 @@ internal sealed class ZLinkActorRuntimeState(
                         Context = null;
                         NativeActorRef = null;
                         IsConfigured = false;
+                        ClearExecutionIncarnation();
                         Interlocked.Exchange(ref _contextInvalidated, 0);
                     }
                     else if (Actor is null && ContextInvalidated && _actorCreationTask is null)
@@ -1731,6 +1766,7 @@ internal sealed class ZLinkActorRuntimeState(
                         Context = null;
                         NativeActorRef = null;
                         IsConfigured = false;
+                        ClearExecutionIncarnation();
                         Interlocked.Exchange(ref _contextInvalidated, 0);
                     }
 
@@ -1862,6 +1898,115 @@ internal sealed class ZLinkActorRuntimeState(
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    private ZLinkRelocationDecision GetRelocationDecisionOnLane(
+        ZLinkAuthorityReadResult? authority = null
+    )
+    {
+        if (
+            authority is ZLinkAuthorityReadResult.Missing
+            || authority is ZLinkAuthorityReadResult.Found found
+                && ZLinkActorAuthorityPayloadCodec.IsClosing(found.Snapshot)
+            || Actor is null
+            || NativeActorRef is null
+        )
+            return new(ZLinkRelocationEligibility.Skip);
+        if (
+            _destroyPhase == ZLinkActorDestroyPhase.PublishingClosing
+            && _teardownAttempt?.Closing is { } closing
+        )
+            return new(ZLinkRelocationEligibility.PendingClosing, closing.Task);
+        if (_destroyPhase != ZLinkActorDestroyPhase.None)
+            return new(ZLinkRelocationEligibility.Skip);
+        return new(ZLinkRelocationEligibility.Move);
+    }
+
+    internal ValueTask<ZLinkRelocationDecision> GetRelocationDecisionAsync(
+        CancellationToken cancellationToken = default,
+        ZLinkAuthorityReadResult? authority = null
+    ) => ExecuteLockedAsync(() => GetRelocationDecisionOnLane(authority), cancellationToken);
+
+    internal async ValueTask<ZLinkRelocationEligibility> WaitForRelocationDecisionAsync(
+        CancellationToken cancellationToken,
+        ZLinkAuthorityReadResult? authority = null
+    )
+    {
+        while (true)
+        {
+            var decision = await GetRelocationDecisionAsync(cancellationToken, authority)
+                .ConfigureAwait(false);
+            if (decision.Eligibility != ZLinkRelocationEligibility.PendingClosing)
+                return decision.Eligibility;
+            await decision.PendingClosing!.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal async ValueTask<int?> TryBeginHandoffCaptureAsync(CancellationToken cancellationToken)
+    {
+        _locationRuntime?.EnsureRelocationAdmissionOpen();
+        while (true)
+        {
+            var decision = await WaitForRelocationDecisionAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (decision == ZLinkRelocationEligibility.Skip)
+                return null;
+            using var turn = await _dispatchMailbox
+                .EnterLifecycleAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await Handoff.WithdrawDeferredSuffixAsync().ConfigureAwait(false);
+            var attempt = await ExecuteLockedAsync(
+                    () =>
+                    {
+                        var current = GetRelocationDecisionOnLane();
+                        if (current.Eligibility != ZLinkRelocationEligibility.Move)
+                            return (
+                                PendingRequests: (int?)null,
+                                PendingClosing: current.PendingClosing
+                            );
+                        EnsureReusable();
+                        var pendingRequests = _dispatchMailbox.PendingRequestCount;
+                        Handoff.BeginCapture();
+                        return (
+                            PendingRequests: (int?)pendingRequests,
+                            PendingClosing: (Task?)null
+                        );
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (attempt.PendingRequests is { } count)
+                return count;
+            if (attempt.PendingClosing is null)
+                return null;
+            await attempt.PendingClosing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal async ValueTask<bool> TryBeginMemberHandoffCaptureAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        while (true)
+        {
+            var attempt = await ExecuteLockedAsync(
+                    () =>
+                    {
+                        var current = GetRelocationDecisionOnLane();
+                        if (current.Eligibility != ZLinkRelocationEligibility.Move)
+                            return (Started: false, PendingClosing: current.PendingClosing);
+                        Handoff.BeginCapture();
+                        return (Started: true, PendingClosing: (Task?)null);
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (attempt.Started)
+                return true;
+            if (attempt.PendingClosing is null)
+                return false;
+            await attempt.PendingClosing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public async ValueTask<int> BeginHandoffCaptureAsync(CancellationToken cancellationToken)

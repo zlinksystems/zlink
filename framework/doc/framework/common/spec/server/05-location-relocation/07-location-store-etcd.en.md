@@ -15,10 +15,8 @@ title: "Official etcd Location Store Provider"
 
 The [Location Store](../00-foundation/02-glossary.en.md#location-store), the store that several nodes
 use together to confirm the current owner and state, must not lose successful mutations after a
-failover ([Location Store SPI §1](02-location-store-redis.en.md#1-scope-and-audience)). Redis and
-Valkey with asynchronous replication can lose writes that already returned success when the
-primary changes, so a deployment that also handles failover automatically doesn't meet this
-requirement.
+failover ([Location Store SPI §1](02-location-store.en.md#1-scope-and-audience)). A store
+with asynchronous replication can lose writes that already returned success when the primary changes.
 
 A member of an etcd cluster that votes and confirms records is called a voter. etcd returns
 success for a write only after a majority of voters confirm the record. As long as a majority of
@@ -29,9 +27,9 @@ The following documents own what this document doesn't define.
 
 | Content | Owning document |
 |---|---|
-| Common results and size limits of the three operations (exact read, conditional atomic batch, snapshot scan) | [Location Store SPI §2~§6](02-location-store-redis.en.md#2-responsibilities-of-the-public-spi) |
-| Owner lease, execution rights, retention and release wait | [Location runtime §5~§6](01-location-runtime.en.md#5-execution-rights-and-admission-during-a-store-outage) |
-| Operational limits on Store clock error and host suspend | The clock and suspend operational limits in [Location Store SPI §1](02-location-store-redis.en.md#1-scope-and-audience) |
+| Common results and size limits of the three operations (exact read, conditional atomic batch, snapshot scan) | [Location Store SPI §2~§6](02-location-store.en.md#2-responsibilities-of-the-public-spi) |
+| Owner lease, execution right and release wait | [Location runtime §5~§6](01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) |
+| Operational limits on Store clock error | The clock operational limits in [Location Store SPI §1](02-location-store.en.md#1-scope-and-audience) |
 
 The Framework passes this provider the same keys and bytes as any other provider, and Framework
 behavior doesn't depend on the provider kind. The official extension of each language (C++,
@@ -46,8 +44,8 @@ Responsibilities divide as follows.
 | Application | Creates the provider and registers it with the Framework. Doesn't call SPI operations directly. |
 | Framework | Calls the SPI with keys, bytes, conditions, and retention. Owns generation issuance and execution-right decisions. |
 | etcd provider | Stores in the §3 format, decides expiry by the Store time in §4, and builds SPI results. |
-| Store maintenance process | Advances the Store time key and deletes expired records (§4, §8). Doesn't decide owners or execution rights. |
-| Operator | Follows the cluster deployment and recovery procedures in §2 and initializes new namespaces (§4.3). |
+| Location server (`zlink-location`) | Runs with etcd embedded. Initializes a new namespace, advances the Store time key, and deletes expired records (§4, §8). Doesn't decide owners or execution rights. |
+| Operator | Starts the Location servers and follows the deployment and recovery procedures in §2. |
 
 ## 2. Deployment Requirements
 
@@ -71,24 +69,24 @@ the operator's responsibility.
   no writes resumed afterward, qualifies. Use any other snapshot only for investigation and data
   extraction. `--bump-revision` raises only etcd's internal revision and doesn't restore counter or
   authority values, so it doesn't replace this condition.
-- **When restoring, use an `--initial-cluster-token` that has never been used, and confirm that the
-  restored cluster's cluster ID differs from the previous cluster's.** etcd derives the cluster ID
-  from the member configuration and the token, so restoring with the same inputs can produce the
-  same ID again. The property in §3.4 that versions don't match another cluster's versions depends
+- **When restoring, or when emptying and creating again, use an `--initial-cluster-token` that has
+  never been used, and confirm that the new cluster's cluster ID differs from the previous
+  cluster's.** etcd derives the cluster ID from the member configuration and the token, so creating
+  a cluster with the same inputs can produce the same ID again. The property in §3.4 that versions don't match another cluster's versions depends
   on this procedure. While restoring, block access to the previous cluster and its writers.
 - **The provider connects only to the configured cluster endpoints and uses only linearizable
   reads.** A serializable read returns the connected member's local state, so a member separated
   from the majority can return an old value as success.
-- **Run one Store maintenance process on each voter VM, and configure and confirm that the local
-  monotonic rate of that host is at most 1.0005 (§4.1).**
+- **Every voter is a Location server.** Don't connect the provider to an etcd that isn't a Location server.
+  Nothing advances Store time there, so leases don't expire (§4.1).
+- **Configure and confirm that the local monotonic rate of the hosts that run Location servers is at most
+  1.0005 (§4.1).**
 - **etcd settings follow the lower bounds in §9.2.**
 
 ## 3. Storage Format
 
 The format in this section is a MUST-level contract that providers in different languages must
-follow to read each other's records in the same cluster. The Redis provider's key layout and
-record format ([§8~§9](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance))
-don't apply to this provider. Keys and value bytes passed by the Framework are stored as-is; the
+follow to read each other's records in the same cluster. Keys and value bytes passed by the Framework are stored as-is; the
 provider doesn't interpret or change them.
 
 ### 3.1 Key Layout
@@ -168,167 +166,110 @@ observation, and it extends the remaining time when the leader changes.
 ### 4.1 Properties of Store Time
 
 **The increase of Store time has an upper bound relative to real elapsed time.** If the local
-monotonic clock of the host running the Store maintenance process advances at no more than `ρ`
+monotonic clock of the host running the Location server advances at no more than `ρ`
 times the rate of real time, then over any real time interval `L` Store time increases by at most
-`1.01 × ρ × L + 1.01 s`. The 1% is an allowance for catching up when Store time falls behind, and
-1.01 s is the most a single write can add (§4.2). This document takes `ρ` as 1.0005. This value is
+`ρ × L + 1 s`. The 1 s is the most a single write can add (§4.2). This document takes `ρ` as 1.0005.
+This value is
 an operational upper bound. The local monotonic clock is subject to rate correction by the time
 synchronization tool, and the default correction limits of the operating system and tool can be
 larger (for example, chrony's default maximum slew rate is larger than 0.05%). The operator
-configures and confirms that the rate of the Store maintenance process hosts, combining the time
+configures and confirms that the rate of the Location server hosts, combining the time
 correction limit and hardware clock error, is at most 1.0005. A
-lease expires by Store time while the owner measures its
-execution deadline with its own local monotonic clock, so if Store time runs faster than real time,
-the lease can expire before the owner's deadline and another owner can release an object that is
-still running. Conversely, if Store time runs slowly or stops, the lease only expires late and
-executions don't overlap.
+lease expires by Store time, while an owner that is left alone measures when to close new work with
+its own local monotonic clock. So if Store time runs faster than real time, another owner can release
+an object that is still running before that owner closes. Conversely, if Store time runs slowly or
+stops, the lease only expires late and executions don't overlap.
 
-So Store time doesn't copy the host's wall clock value. The Store maintenance process adds only the
-elapsed time it measured itself, and no more than a fixed amount at a time. Even if all Store
-maintenance processes stop and restart, or one process pauses for a long time after reading and
+So Store time doesn't copy the host's wall clock value. The Location server adds only the
+elapsed time it measured itself, and no more than 1 second at a time. Even if all Location
+servers stop and restart, or one server pauses for a long time after reading and
 then writes, Store time doesn't jump forward at once.
 
-[Location Store SPI §1](02-location-store-redis.en.md#1-scope-and-audience) requires the sum of
+**Store time doesn't catch up when it falls behind.** It falls behind real time by the time the servers
+were stopped and by the time the writes took, and a server never adds that time to a later write. Falling behind is the
+safe direction, and the remaining time of a lease is the difference of two Store times from the same
+read, so how far Store time is behind doesn't affect it. Running faster than real time to catch up would
+use up the allowance in the formula below.
+
+[Location Store SPI §1](02-location-store.en.md#1-scope-and-audience) requires the sum of
 the amount the Store clock jumps forward and the difference in progress of node local monotonic
 clocks to stay within the fencing margin. The longest interval involved in deciding one lease is
-the retention limit `TTL + 2·margin` plus the release wait `3·margin`, that is `TTL + 5·margin`. A
-domain that uses this provider must satisfy the following for every owner lease TTL.
+the time from the old owner's last successful renewal to the release by another host, that is
+`owner isolation timeout + margin`. A domain that uses this provider must satisfy the following.
 
 ```text
-(1.01 × ρ − 1) × (TTL + 5·margin) + 1.01 s + D ≤ margin
-// ρ : upper bound on the local monotonic rate of Store maintenance process hosts (1.0005)
+(ρ − 1) × (owner isolation timeout + margin) + 1 s + D ≤ margin
+// ρ : upper bound on the local monotonic rate of Location server hosts (1.0005)
 // D : difference in local monotonic progress between owner and releaser nodes over that interval
 ```
 
-With the default settings (TTL 30 s, margin 5 s), the first two terms add up to about 1.59 s, so
-`D` may be up to 3.4 s. Settings with a longer TTL or a smaller margin are checked again with this
-formula. For example, TTL 1,000 s with margin 5 s can't be used with this provider, because the
-first term alone exceeds 10 s.
+With the default settings (owner isolation timeout 60 s, margin 5 s), the first two terms add up to
+about 1.03 s, so `D` may be up to 3.9 s. The Framework checks this formula at startup with `D` as 0
+([Location runtime §5](01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)).
+The operator confirms the part that comes from a `D` above 0. For example, startup fails with a TTL of
+7 days and a margin of 5 s, because the first term alone exceeds 300 s.
 
-**If Store time stops, leases don't expire.** Even if all Store maintenance processes stop,
-provider operations keep succeeding, but meanwhile the lease of a dead owner doesn't expire, so the
-release wait, re-creation on another node, and relocation cleanup that depends on expiry don't
-start. Executions don't overlap; only availability drops. Successful reads and writes aren't
-evidence that Store time is advancing, so the operator monitors that the Store maintenance
-processes are running and that the Store time key is updated.
+**If Store time stops, leases don't expire.** Even when the Location server keeps handling reads and
+writes, if only the updates of Store time stop, the lease of a dead owner doesn't expire meanwhile and the
+release wait doesn't advance, so re-creation on another node and relocation cleanup that depends on
+expiry don't start. Executions don't overlap; only availability drops. Successful reads and writes aren't
+evidence that Store time is advancing, so the operator monitors that the Store time key is updated.
 
-### 4.2 Update Procedure of the Store Maintenance Process
-
-The Store maintenance process runs separately from provider instances, one on each voter VM. Its
-official implementation is a single command-line tool in the Node.js etcd extension package; the
-other languages' extensions don't include it.
+### 4.2 Update Procedure of the Location Server
 
 - **Store time isn't updated inside provider instances.** Running the same procedure in provider
   instances would still satisfy the bound in §4.1. But then every host running the application
-  would have to meet the `ρ` and wall clock conditions, and the Store time key would be read every
+  would have to meet the `ρ` condition, and the Store time key would be read every
   second as many times as there are hosts. Updates are limited to a few hosts the operator manages,
-  and initialization (§4.3) and expiry cleanup (§8) live in the same tool.
+  and initialization (§4.3) and expiry cleanup (§8) live in the same server.
 
-Each Store maintenance process repeats the following.
+Each Location server repeats the following.
 
 1. Read the Store time key with a linearizable read. Call the local monotonic time when the response
    arrived `a`, the value read `C`, and its `mod_revision` `v`.
-2. After 1 second, read it again. If the `mod_revision` differs from `v`, another process updated it;
-   start again from step 1 with this value.
+2. When 1 second has passed since `a`, read it again. If the `mod_revision` differs from `v`, another
+   server updated it; start again from step 1 with this value.
 3. If it is the same, compute the amount to add `e = min(b − a, 1000)` (milliseconds, rounded down),
-   where `b` is the local monotonic time just before sending the write. If the host's wall clock `W`
-   is greater than `C + e`, change `e` to `min(e + 10, W − C)`.
-4. Write `C + e` to the Store time key on the condition that its `mod_revision` is still `v`. If the
-   condition is false, start again from step 1.
+   where `b` is the local monotonic time just before sending the write.
+4. Write `C + e` to the Store time key on the condition that its `mod_revision` is still `v`. On success,
+   take the time when the response arrived as the new `a`, `C + e` as the new `C`, and the written
+   `mod_revision` as the new `v`, and go to step 2. If the condition is false or no result arrives, start
+   again from step 1.
 
 The procedure produces the bound in §4.1 for the following reasons.
 
 - `a` is a time after `C` was written and `b` is a time before the new value is written, so `b − a`
   measured by the local monotonic clock doesn't exceed `ρ` times the real time elapsed between the
   two writes.
-- One write adds at most 1,010 milliseconds. Because a write requires seeing the value unchanged for
-  1 second of local monotonic time in step 2, two consecutive writes, by whichever process, are at
+- One write adds at most 1 second. Because a write requires seeing the value unchanged for
+  1 second of local monotonic time in step 2, two consecutive writes, by whichever server, are at
   least `1/ρ` seconds apart in real time. So an interval `L` contains at most `ρ × L + 1` writes, and
-  the increase is at most `1.01 × ρ × L + 1.01 s`.
-- If `b − a` is longer than 1 second (the process paused after reading), only 1 second is added, so
-  Store time only falls behind. The shortfall is caught up 10 milliseconds per write by the
-  correction in step 3, and the catch-up never overtakes the host wall clock. If the host wall clock
-  goes backward, there is simply no correction, and Store time keeps advancing by elapsed time.
+  the increase is at most `ρ × L + 1 s`.
+- If `b − a` is longer than 1 second (the server paused after reading), only 1 second is added, so
+  Store time only falls behind.
 
-When several Store maintenance processes run together, the conditions in steps 2 and 4 make only
+When several Location servers run together, the conditions in steps 2 and 4 make only
 one of them write, about once per second.
 
-The Store maintenance process only advances Store time and doesn't decide owners, leases, or
+This procedure only advances Store time and doesn't decide owners, leases, or
 generations. The Framework and SPI commits decide execution rights.
 
 ### 4.3 Initializing a New Namespace and Loss of the Store Time Key
 
-The operator creates the Store time key only once, with the Store maintenance process's
-initialization command, when a new namespace is first used. The initialization command creates the
-Store time key with the host wall clock value only if the namespace has no keys at all; if even one
-key exists, it writes nothing and fails. §4.4 defines the command form.
+The Location server creates the Store time key only once, when it first opens a new namespace. It sends
+the comparison that the namespace has no keys at all and the creation of the Store time key in one
+transaction, and the first value is the host wall clock. Even when several servers start at the same
+time, only one succeeds. Reading first and writing separately would let another initialization or write
+come in between.
 
 The update procedure (§4.2) doesn't create the Store time key. If the Store time key is missing in a
-namespace in operation, the Store maintenance process writes nothing and reports an error, and the
+namespace that has other keys, the Location server writes nothing and reports an error, and the
 provider returns a Store failure for every operation. Recreating Store time would start it from a
 smaller value than before and could change the meaning of expiry times already recorded, so the
 same namespace isn't initialized again.
 
-### 4.4 Store Maintenance Tool Commands
-
-The Store maintenance tool is a single command, `zlink-location-etcd-admin`, provided by the Node.js
-etcd extension package. All three subcommands take the same configuration file with
-`--config <file>`.
-
-```text
-zlink-location-etcd-admin init    --config <file>  // Performs the §4.3 initialization once and exits
-zlink-location-etcd-admin run     --config <file>  // Performs §4.2 updates and §8 cleanup until stopped
-zlink-location-etcd-admin cleanup --config <file>  // Performs §8 cleanup once and exits
-```
-
-The configuration file is UTF-8 JSON and holds the same values as the provider options (§11), under
-the same conditions. Certificates and passwords are taken as file paths, so secret values aren't
-written into the configuration file.
-
-```json
-{
-  "endpoints": ["https://10.0.0.1:2379"],
-  "namespace": "zlink-game",
-  "tls": {
-    "trustedCaPemFile": "ca.pem",
-    "clientIdentity": {
-      "certificatePemFile": "client.pem",
-      "keyPemFile": "client-key.pem"
-    }
-  },
-  "credentials": {
-    "user": "zlink-admin",
-    "passwordFile": "password.txt"
-  },
-  "operationTimeoutMs": 5000
-}
-```
-
-| Field | Corresponding §11 option |
-|---|---|
-| `endpoints`, `namespace` | The option of the same name (required) |
-| `tls.trustedCaPemFile`, `tls.clientIdentity` | `tls`'s `trustedCa` and `clientIdentity`. PEM file paths instead of values |
-| `credentials.user`, `credentials.passwordFile` | `credentials`. The password is a file path |
-| `operationTimeoutMs` | `operationTimeout` (milliseconds) |
-
-- **`init` sends the comparison that the namespace has no keys and the creation of the Store time key
-  in one transaction.** Even if several operators run it at once, only one succeeds. Reading first
-  and writing separately would let another initialization or write slip in between.
-- **`run` reports errors while etcd can't be reached and retries on the next cycle without exiting.**
-  If the Store time key is missing, it writes nothing and exits (§4.3). On `SIGINT` or `SIGTERM` it
-  starts no new requests, waits for the replies to sent requests within the operation timeout, and
-  exits.
-- The interval and procedure of `run`'s expiry cleanup follow §8.
-- Error messages go to standard error and don't contain passwords, certificate contents, or etcd
-  response bodies.
-
-| Exit code | Meaning |
-|---|---|
-| 0 | Success. For `run`, stopped by `SIGINT` or `SIGTERM` |
-| 1 | The configuration file or command arguments are invalid. Decided before connecting to etcd |
-| 2 | `init`: the namespace has keys, so it wasn't initialized |
-| 3 | `run`, `cleanup`: the Store time key is missing |
-| 4 | `init`, `cleanup`: etcd can't be reached, or a request ended in a timeout or error |
+Errors and logs that the Location server prints don't contain passwords, certificate contents, or etcd response
+bodies.
 
 ## 5. Exact Read
 
@@ -351,7 +292,7 @@ expiry times, then sends a transaction that applies only if the metadata of the 
 is unchanged and the records that hadn't expired still haven't.
 
 A **decision key** is a key that a condition names or that an `Add`
-([SPI §4.1](02-location-store-redis.en.md#41-capacity-counters)) changes. `Add` computes its new value from the
+([SPI §4.1](02-location-store.en.md#41-capacity-counters)) changes. `Add` computes its new value from the
 current one, so even without a condition the provider compares that the key is unchanged.
 
 ```mermaid
@@ -386,14 +327,14 @@ sequenceDiagram
    performed again.
 2. **Condition decision.** If the `formatTag` in any metadata read in step 1 is unknown, or a payload that step 1
    needs for the decision is missing or its length or `mod_revision` differs from the metadata, end with a Store failure.
-   Then decide by the definitions in [SPI §4](02-location-store-redis.en.md#4-conditional-atomic-batch)
+   Then decide by the definitions in [SPI §4](02-location-store.en.md#4-conditional-atomic-batch)
    at `c`.
    - `Missing` is true if there is no metadata or `expiresAtMs ≤ c`.
    - `Version` is true if not expired and the version built from the read metadata equals the
      expected value.
    - `Value` is true if not expired and the payload bytes equal the expected bytes. If
      `payloadLength` differs from the expected byte length, it is false.
-   - `SumAtMost` and `Add` follow [SPI §4.1](02-location-store-redis.en.md#41-capacity-counters). The value of a key
+   - `SumAtMost` and `Add` follow [SPI §4.1](02-location-store.en.md#41-capacity-counters). The value of a key
      without metadata or that has expired is `0`, and a value whose `payloadLength` is over 19 isn't a canonical
      decimal.
 
@@ -443,7 +384,7 @@ Store time update interval.
 
 If the operation timeout or cancellation is reached while performing it again, end with a Store
 failure. If the result of a sent transaction wasn't received, whether it committed is unknown, and
-[SPI §6](02-location-store-redis.en.md#6-cancellation-result-loss-and-errors) applies.
+[SPI §6](02-location-store.en.md#6-cancellation-result-loss-and-errors) applies.
 
 ### 6.1 Sending Several Batches in One Transaction
 
@@ -479,7 +420,7 @@ On the first page, the provider reads the Store time key in one linearizable rea
 and fixes the response's revision as `R` and the Store time as `c0`. This `(R, c0)` is the
 snapshot. Every page, including the first, reads metadata keys and payload keys at revision `R`,
 returns `StoreNow = c0`, and also decides expiry by `c0`
-([SPI §5](02-location-store-redis.en.md#5-size-bounded-snapshot-scan)).
+([SPI §5](02-location-store.en.md#5-size-bounded-snapshot-scan)).
 
 - Metadata keys are read in order from the prefix range, at most 1,000 at a time. Keys with
   `expiresAtMs ≤ c0` are skipped. The items to put in the page are chosen first by the metadata's
@@ -505,8 +446,8 @@ returns `StoreNow = c0`, and also decides expiry by `c0`
 
 ## 8. Cleaning Up Expired Records
 
-An expired record is already `Missing` by Store time but remains in etcd. The Store maintenance
-process cleans up in rounds. One round reads the namespace's metadata to the end in pages of at most
+An expired record is already `Missing` by Store time but remains in etcd. The Location server
+cleans up in rounds. One round reads the namespace's metadata to the end in pages of at most
 1,000, and deletes both the metadata key and the payload key of records with
 `expiresAtMs ≤ Store time`. The next round starts 60 seconds after the previous round finishes. The deletion is conditioned on the read metadata's
 `mod_revision` being unchanged; if the lease was written again in the meantime, it isn't deleted.
@@ -519,7 +460,7 @@ reads and commits.
 
 ### 9.1 SPI Limits and etcd Request Size
 
-The provider doesn't lower the limits in [SPI §3~§5](02-location-store-redis.en.md#3-key-value-version-and-clock)
+The provider doesn't lower the limits in [SPI §3~§5](02-location-store.en.md#3-key-value-version-and-clock)
 (1 MiB value, batch of 2,048 unique keys and encoded 4 MiB, page of 1,000 items and 4 MiB). In etcd
 requests, one Framework key appears in a metadata read and comparison, a metadata write, and a
 payload write. For the largest SPI batch, the read transaction for the decision has at most 2,049
@@ -548,7 +489,7 @@ batch is processed.
 
 | Situation | Provider result |
 |---|---|
-| A majority of voters can't be reached, leader election in progress, request timeout | Store failure. If the result of a sent write wasn't received, whether it committed is unknown ([SPI §6](02-location-store-redis.en.md#6-cancellation-result-loss-and-errors)) |
+| A majority of voters can't be reached, leader election in progress, request timeout | Store failure. If the result of a sent write wasn't received, whether it committed is unknown ([SPI §6](02-location-store.en.md#6-cancellation-result-loss-and-errors)) |
 | etcd returns an error for a write, including `NOSPACE` | Store failure. etcd can return an error after applying the write, so it isn't assumed unapplied; whether it committed is treated as unknown. |
 | No Store time key, damaged storage format (§3.1, §3.2) | Store failure |
 | Compaction during a scan, snapshot validity exceeded, cursor from another cluster | `Expired` |
@@ -560,7 +501,7 @@ etcd error falls under, and how a request rejected with an auth error is handled
 
 ### 10.1 etcd Call Rules
 
-**The official provider and the Store maintenance tool call etcd directly with etcd v3.6.16's official
+**The official provider calls etcd directly with etcd v3.6.16's official
 gRPC definitions (proto).** They don't use per-language etcd client libraries. Existing clients each
 have their own policy of resending requests whose result wasn't received, or conversions that drop the
 cluster ID and error description from responses, which makes it hard to get the same results across
@@ -609,16 +550,16 @@ operationTimeout  // Upper bound on the total time of one operation, including r
 
 The provider checks these conditions when it is created and rejects violations with the language's
 argument error before connecting to etcd. This includes a list that mixes http and https endpoints,
-`tls` given with http endpoints, and an empty certificate, key, user, or password. The Store time update interval and catch-up rate, and the snapshot validity,
+`tls` given with http endpoints, and an empty certificate, key, user, or password. The Store time update interval and the snapshot validity
 aren't options.
 
 ## 12. Verification Requirements
 
 Confirm the following using only the public surface — the return values of the three SPI
 operations of the four language etcd providers, the key and value bytes stored in etcd in the §3
-format, and running, stopping, and the initialization command of the Store maintenance process.
+format, and running and stopping the Location server.
 Each item leads to one test. Every provider-common item in
-[SPI §10](02-location-store-redis.en.md#10-verification-requirements) must also pass with this
+[SPI §9](02-location-store.en.md#9-verification-requirements) must also pass with this
 provider.
 
 **Cross-language format**
@@ -630,12 +571,12 @@ provider.
 **Store time**
 
 - Even if the provider host's clock is set differently from Store time, `StoreNow` and expiry results of read, commit, and scan are the same.
-- Even if all Store maintenance processes stop for 60 seconds and restart, the difference between the Store time read while stopped and the Store time at any point after the restart doesn't exceed `1.01 × ρ × L + 1.01 s` for the real elapsed time `L` in between.
-- Even if a Store maintenance process pauses for 20 seconds right after reading Store time and then writes, Store time doesn't increase by more than 1.01 s at once.
-- Even if the wall clock of a Store maintenance process host is set backward or far forward, Store time doesn't decrease and doesn't increase by more than `1.01 × ρ × L + 1.01 s` over any interval `L`.
-- With three Store maintenance processes running, the Store time key is written about once per second.
-- The initialization command creates the Store time key only in an empty namespace and fails in a namespace that has keys.
-- In a namespace whose Store time key was deleted, provider operations return a Store failure and the Store maintenance process doesn't recreate the key.
+- When all Location servers stop for 60 seconds and restart, the difference between the last Store time read before the stop and the first Store time read after the restart doesn't exceed `ρ × L + 1 s` for the time `L` during which a server handled reads. The 60 seconds of the stop aren't added.
+- Even if a Location server pauses for 20 seconds right after reading Store time and then writes, Store time doesn't increase by more than 1 s at once.
+- Even if the wall clock of a Location server host is set backward or far forward, Store time doesn't decrease and doesn't increase by more than `ρ × L + 1 s` over any interval `L`.
+- With three Location servers running, the Store time key is written about once per second.
+- Even when three Location servers open an empty namespace at the same time, the Store time key is created only once. It isn't created in a namespace that has other keys.
+- In a namespace whose Store time key was deleted, provider operations return a Store failure, and the Location server doesn't create the key even when it restarts.
 
 **Commit**
 
@@ -643,7 +584,11 @@ provider.
 - A `Version` condition on an expired key with the version from the read is `Conflict`.
 - If a key that hadn't expired at the read expires before the apply because of a Store time update, a `Version` condition on that key becomes `Conflict`.
 - If a condition key changes between the read and the apply, the result is `Applied` or `Conflict` according to the condition decided again, and if `Conflict`, the mutation is zero.
-- A batch of 2,048 unique keys and encoded 4 MiB applies as one commit with the §9.2 settings while three Store maintenance processes update normally, and meanwhile another provider's owner lease renewal finishes within 3 s.
+- A batch of 2,048 unique keys and encoded 4 MiB applies as one commit with the §9.2 settings while three Location servers update normally, and meanwhile another provider's owner lease renewal finishes within 3 s.
+- When several providers concurrently submit more `SumAtMost`/`Add` batches on the same counter than its limit allows, the stored value equals the sum of the batches that received `Applied` and doesn't exceed the limit. The `Put`s of a batch that received `Conflict` aren't stored. This is checked in a run without result loss or timeout.
+- If one of several batches submitted concurrently to the same instance names a counter that isn't a canonical decimal, only that batch is `Corrupt`, and the batches that use other counters are `Applied`.
+- In a language whose public SPI can cancel one batch, cancelling one of several batches submitted concurrently to the same
+  instance doesn't cancel the others, and each ends with its own result.
 - Even if Store time is updated several times between the read and the apply, if the condition keys are unchanged and haven't expired, the commit is `Applied` and the returned `StoreNow` is the Store time at the read.
 
 **Failure**

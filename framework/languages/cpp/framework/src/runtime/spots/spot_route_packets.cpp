@@ -183,7 +183,7 @@ result_t<zlink::message_t> encode_actor_bound_session_frame (stream_codec_t code
     auto encoded_frame = stream_runtime.encode_frame (header, payload);
     if (!encoded_frame) {
         return result_t<zlink::message_t>::failure (
-          encoded_frame.error_kind (),
+          detail::failure_kind (encoded_frame),
           encoded_frame.error () ? encoded_frame.error ()->what () : "STREAM frame encode failed");
     }
     return result_t<zlink::message_t>::success (
@@ -292,8 +292,9 @@ encode_legacy_handoff_terminal (runtime::messaging::envelope_header_t header,
         stamp_handoff_actor_route (metadata, source_fence);
     metadata.insert_or_assign ("__zlink.actorHandoffTerminalSuccess", terminal ? "1" : "0");
     if (!terminal) {
-        metadata.insert_or_assign ("__zlink.actorHandoffTerminalErrorKind",
-                                   std::to_string (static_cast<int> (terminal.error_kind ())));
+        metadata.insert_or_assign (
+          "__zlink.actorHandoffTerminalErrorKind",
+          std::to_string (static_cast<int> (detail::failure_kind (terminal))));
         metadata.insert_or_assign ("__zlink.actorHandoffTerminalErrorMessage",
                                    terminal.error () ? terminal.error ()->what ()
                                                      : "Actor handoff request failed");

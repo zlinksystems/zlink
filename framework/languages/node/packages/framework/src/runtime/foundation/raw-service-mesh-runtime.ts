@@ -4,6 +4,13 @@ import {
   RecordKind,
   type RecordPayloadWriter
 } from './record-envelope';
+import {
+  decodeAckStoreTime,
+  encodeAckStoreTime,
+  formatMeshStoreConnection,
+  parseMeshStoreConnection,
+  type ZLinkMeshStoreContacts
+} from '../locations/mesh-store-contacts';
 import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
@@ -277,6 +284,7 @@ export class RawServiceMeshRuntime {
   private readonly onReceiveFlowConfigFailure?: RawServiceMeshRuntimeOptions['onReceiveFlowConfigFailure'];
   private readonly resolveAdvertisedEndpoint?: RawServiceMeshRuntimeOptions['resolveAdvertisedEndpoint'];
   private descriptor: ServiceNodeDescriptor;
+  private storeContacts?: ZLinkMeshStoreContacts;
   private host?: ZLinkRawHostPort;
   router?: ZLinkRawRouterPort;
   private nextCorrelation = 1n;
@@ -1389,6 +1397,7 @@ export class RawServiceMeshRuntime {
         const peerAdmitted =
           this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) !==
           undefined;
+        if (!peerAdmitted && isConnectProbe(received)) return 'dropped';
         const wire = error instanceof ServiceWireParseError ? undefined : error.record;
         return this.reportProtocolError(received, wire, peerAdmitted);
       }
@@ -1606,6 +1615,42 @@ export class RawServiceMeshRuntime {
     return 'infrastructure';
   }
 
+  attachStoreContacts(contacts?: ZLinkMeshStoreContacts): void {
+    this.storeContacts = contacts;
+    if (contacts === undefined) return;
+    for (const peer of this.topology.peers()) {
+      contacts.peerReady(
+        formatMeshStoreConnection(
+          this.descriptor.meshName,
+          peer.descriptor.nodeRoutingId,
+          peer.liveness?.connectionId ?? peer.connectionId
+        )
+      );
+    }
+  }
+
+  renewConfirmationProbes(nowMs = performance.now()): void {
+    const confirmation = this.storeContacts?.confirmation();
+    if (confirmation === undefined || this.router === undefined || this.closed) return;
+    for (const connection of confirmation.unanswered) {
+      const parsed = parseMeshStoreConnection(this.descriptor.meshName, connection);
+      if (parsed === undefined) continue;
+      const peer = this.topology.admittedPeer(parsed.nodeRoutingId);
+      if (peer === undefined) continue;
+      const probe = this.liveness.renewProbe(
+        parsed.nodeRoutingId,
+        peer.liveness?.connectionId ?? peer.connectionId,
+        confirmation.number,
+        nowMs
+      );
+      if (probe === undefined) continue;
+      const parts = [encodeServiceRecord(livenessProbeCommand, { probeId: probe.probeId })];
+      void this.startControlSend(probe.nodeRoutingId, ServiceWireCommand.livenessProbe, () =>
+        this.submitControl(probe.nodeRoutingId, parts)
+      );
+    }
+  }
+
   private async processLiveness(
     received: ZLinkRawReceivedRecord,
     record: RouteMeshIngressRecord,
@@ -1619,13 +1664,34 @@ export class RawServiceMeshRuntime {
         probeId
       );
       if (ack === undefined) return 'protocolError';
+      const storeTime = encodeAckStoreTime(this.storeContacts?.directNews());
       const sent = await this.sendControl(received.sourceRid, ServiceWireCommand.livenessAck, [
-        encodeServiceRecord(livenessAckCommand, { probeId: ack.probeId })
+        encodeServiceRecord(
+          livenessAckCommand,
+          storeTime === undefined ? { probeId: ack.probeId } : { probeId: ack.probeId, storeTime }
+        )
       ]);
       if (!sent) return 'dropped';
     } else {
-      const { probeId } = record.wire.livenessAck as { probeId: bigint };
+      const { probeId, storeTime } = record.wire.livenessAck as {
+        probeId: bigint;
+        storeTime?: { storeId?: Uint8Array | null; storeTimeMs?: bigint | number | null } | null;
+      };
+      const confirmation = this.liveness.confirmationOf(
+        received.sourceRid,
+        received.routeGeneration,
+        probeId
+      );
       this.liveness.acknowledge(received.sourceRid, received.routeGeneration, probeId, nowMs);
+      this.storeContacts?.probeAcknowledged(
+        formatMeshStoreConnection(
+          this.descriptor.meshName,
+          received.sourceRid,
+          received.routeGeneration
+        ),
+        confirmation,
+        decodeAckStoreTime(storeTime)
+      );
     }
     return 'infrastructure';
   }
@@ -2150,9 +2216,35 @@ export class RawServiceMeshRuntime {
       );
     }
     if (result === 'notRequired' && previous !== undefined) {
-      this.liveness.disconnect(
-        descriptor.nodeRoutingId,
-        previous.liveness?.connectionId ?? previous.connectionId
+      const previousConnectionId = previous.liveness?.connectionId ?? previous.connectionId;
+      this.liveness.disconnect(descriptor.nodeRoutingId, previousConnectionId);
+      this.storeContacts?.peerClosed(
+        formatMeshStoreConnection(
+          this.descriptor.meshName,
+          descriptor.nodeRoutingId,
+          previousConnectionId
+        )
+      );
+    }
+    if (result === 'admitted') {
+      const admitted = this.topology.admittedPeer(descriptor.nodeRoutingId);
+      const previousConnectionId = previous?.liveness?.connectionId ?? previous?.connectionId;
+      const currentConnectionId = admitted?.liveness?.connectionId ?? connectionId;
+      if (previous !== undefined && previousConnectionId !== currentConnectionId) {
+        this.storeContacts?.peerClosed(
+          formatMeshStoreConnection(
+            this.descriptor.meshName,
+            descriptor.nodeRoutingId,
+            previousConnectionId!
+          )
+        );
+      }
+      this.storeContacts?.peerReady(
+        formatMeshStoreConnection(
+          this.descriptor.meshName,
+          descriptor.nodeRoutingId,
+          currentConnectionId
+        )
       );
     }
     if (
@@ -2212,9 +2304,14 @@ export class RawServiceMeshRuntime {
             expectedLifecycle: this.expectedPeers.get(nodeRoutingId)?.lifecycleGeneration
           }
     );
-    this.liveness.disconnect(
-      peer.descriptor.nodeRoutingId,
-      peer.liveness?.connectionId ?? peer.connectionId
+    const endedConnectionId = peer.liveness?.connectionId ?? peer.connectionId;
+    this.liveness.disconnect(peer.descriptor.nodeRoutingId, endedConnectionId);
+    this.storeContacts?.peerClosed(
+      formatMeshStoreConnection(
+        this.descriptor.meshName,
+        peer.descriptor.nodeRoutingId,
+        endedConnectionId
+      )
     );
     try {
       disconnectPhysical?.();
@@ -2514,4 +2611,16 @@ function logicalReply(reply: NonNullable<ZLinkRawReceivedRecord['reply']>): type
 function replyFields(parts: readonly Buffer[]): readonly Buffer[] {
   const { head, payload } = decodeServiceWireEnvelope(parts);
   return [head, payload];
+}
+
+/**
+ * The empty raw message that a peer ROUTER with the probe option sends when it connects
+ * (Core ROUTER, `ZLINK_ROUTER_OPT_PROBE`). It carries no service record.
+ */
+function isConnectProbe(received: ZLinkRawReceivedRecord): boolean {
+  return (
+    received.requestSeq === undefined &&
+    received.parts.length === 1 &&
+    received.parts[0]!.byteLength === 0
+  );
 }

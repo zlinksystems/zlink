@@ -20,7 +20,6 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-registry');
 const n = require('../../packages/nestjs/dist');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
-const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 const { ServiceRelocationObjectRestoreOwner } = require('../../packages/framework/dist/internal');
 
 test(
@@ -98,7 +97,6 @@ test(
       packetName: 'Ask'
     })(AskHandler);
 
-    const hostClock = fixedRidHostClock(t);
     async function startNode(role, targetEndpoint) {
       const routingId =
         role === 'owner'
@@ -124,7 +122,7 @@ test(
         .pollingIntervalMs(20)
         .ownerLeaseRenewIntervalMs(100)
         .ownerLeaseTtlMs(5000)
-        .ownerLeaseFencingMarginMs(500)
+        .ownerLeaseFencingMarginMs(1_100)
         .ownerLeaseRenewTimeoutMs(500);
       const mesh = builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(routingId);
       if (role === 'owner' || role === 'target') {
@@ -152,7 +150,6 @@ test(
         abortOnError: false
       });
       apps.push(app);
-      hostClock.passRidRelease(500);
       return app;
     }
 

@@ -720,6 +720,46 @@ final class ZLinkSerialExecutionQueueTest {
         }
     }
 
+    @Test
+    void admittedFirstMessageRunsBeforeRelocationBoundaryDuringActivationPreparation()
+            throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        var prepared = queue.prepareActivation(() -> CompletableFuture.completedFuture(null));
+        executor.runUntil(prepared.toCompletableFuture());
+        List<String> events = new CopyOnWriteArrayList<>();
+        Object firstRecord = new Object();
+        var first =
+                queue.enqueueMessage(
+                        firstRecord,
+                        ignored -> false,
+                        () -> {
+                            events.add("first");
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        () -> {},
+                        null);
+        // Open admission for the first message, then enqueue a relocation boundary before the
+        // drain step runs that admitted message.
+        var admitted = queue.openActivationPreparationAdmission(message -> message == firstRecord);
+        assertTrue(admitted.toCompletableFuture().isDone());
+        var boundary = queue.reserveRelocationTurnBoundary().orElseThrow();
+        var reached = boundary.reached().toCompletableFuture();
+        first.whenComplete((ignored, failure) -> queue.finishActivationPreparation());
+        try {
+            assertFalse(reached.isDone());
+            executor.runUntil(reached);
+            assertTrue(first.toCompletableFuture().isDone());
+            assertTrue(reached.isDone());
+            assertEquals(List.of("first"), events);
+        } finally {
+            boundary.release();
+            executor.runUntil(queue.finishActivationPreparation().toCompletableFuture());
+            executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
+            queue.close();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void discardedLifecycleMessagesReachQuiescence(boolean shared) throws Exception {

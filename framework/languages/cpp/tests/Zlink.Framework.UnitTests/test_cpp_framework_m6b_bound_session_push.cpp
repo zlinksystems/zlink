@@ -766,10 +766,11 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
       "bound-session:" + target.key, mesh::service_mailbox_domain_t::application,
       zlink::framework::test::stateful_route_frames (send, application), source_node.to_bytes (),
       std::nullopt, 19);
-    auto permit = jobs->try_reserve_supply ();
+    auto permit =
+      jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     assert (permit);
     queued.application_permit.emplace (std::move (*permit));
-    queued.application_permit->mark_queued ();
+    queued.application_permit->mark_queued (0);
     assert (jobs->snapshot ().queued_application_jobs == 1);
     assert (session_owner->transport ().mailbox ().try_enqueue (std::move (queued)));
     const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
@@ -895,5 +896,163 @@ void verify_bound_session_push_source_does_not_prejudge_current_binding ()
           protocol::application_payload_t::from_parts ({zlink::message_t::from ("{}")}))
         .result ();
     assert (!submitted || submitted.value () != zlink::submit_result_t::not_found);
+}
+
+// A node is never its own peer: a push whose Session owner is this node goes
+// to local Session owner admission instead of a peer send. A current binding
+// is delivered; a stale binding generation is accepted by the mailbox and
+// refused by the Session owner admission with one stale_target trace; and a
+// physical transport refusal is traced only for remote ingress.
+void verify_bound_session_push_to_local_session_owner_uses_local_admission ()
+{
+    using namespace zlink::framework;
+
+    auto observed = std::make_shared<telemetry_observations_t<message_flow_event_t>> ();
+    dispatch_options_t dispatch;
+    dispatch.message_flow (message_flow_log_mode_t::errors);
+    detail::dispatch_options_access_t::set_observer_for_tests (
+      dispatch, [observed] (const message_flow_event_t &event) {
+          if (event.outcome == message_flow_outcome_t::dropped)
+              observed->record (event);
+      });
+
+    auto session_owner = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor ("fw06-local-owner"),
+        .dispatch = dispatch,
+        .runtime_failures =
+          std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
+    const auto self = session_owner->status ().routing_id ();
+    const stateful::object_ref_t bound_actor{
+      stateful::object_kind_t::actor, "fw06-local-actor", 7, 11, "m6b-mesh", self.to_string ()};
+    const auto connection = session_owner->sessions ().open ("fw06-local-session");
+    const auto [bind_error, binding] =
+      session_owner->sessions ().bind_remote (connection, bound_actor, 13, 17);
+    assert (bind_error == stateful::stateful_error_t::none);
+
+    std::atomic_int deliveries{0};
+    std::atomic_bool refuse_writer{false};
+    session_owner->configure_bound_session_operations (host::bound_session_operations_t{
+      .bind =
+        [] (const protocol::bound_session_bind_t &, const zlink::routing_id_t &, std::uint64_t,
+            const zlink::framework::location_owner_token_t &,
+            std::function<bool (std::uint32_t, std::uint32_t,
+                                std::optional<protocol::stream_bind_reply_tail_t>)>) {
+            using bind_result_t = host::bound_session_bind_operation_result_t;
+            return zlink::framework::task_t<bind_result_t> (
+              zlink::framework::result_t<bind_result_t>::success (bind_result_t{}));
+        },
+      .send =
+        [&deliveries, &refuse_writer] (const protocol::bound_session_send_t &,
+                                       const stateful::stream_binding_t &, auto, auto *) {
+            if (refuse_writer.load (std::memory_order_acquire))
+                return task_t<void> (detail::boundary_failure<void> (
+                  detail::boundary_error_t::disconnected, "Session closed"));
+            deliveries.fetch_add (1, std::memory_order_acq_rel);
+            return task_t<void> (result_t<void>::success ());
+        },
+      .replaced = [] (const protocol::bound_session_replaced_t &) {},
+      .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
+                                     const stateful::stream_binding_t &,
+                                     const stateful::stream_binding_t &) { return false; },
+      .prepare_relocation_target_route = [] (const protocol::session_relocation_route_t &,
+                                             std::uint64_t) { return true; }});
+
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string (self.to_string ()), "player", "fw06-local-actor", 7);
+    const detail::stream_header_t push_header (
+      detail::stream_message_kind_t::send, stream_codec_t::raw, detail::stream_header_flags_t::none,
+      std::nullopt, "LocalOwnerPush");
+    const auto push_frame =
+      detail::stream_runtime_t::encode_frame_message (push_header, zlink::message_t::from ("{}"));
+    assert (push_frame);
+    const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
+                                   std::vector<zlink::message_t>, auto) {};
+    std::vector<std::pair<std::string, std::string>> trace_events;
+    const auto trace_recorder = [&trace_events] (std::string_view stage, std::string_view result) {
+        trace_events.emplace_back (stage, result);
+    };
+    const auto push = [&] (std::uint64_t binding_generation) {
+        const auto submitted = session_owner
+                                 ->send_bound_session (actor, self, binding_generation, 11, 13,
+                                                       protocol::application_payload_t::from_parts (
+                                                         {push_frame.value ().copy ()}),
+                                                       trace_recorder)
+                                 .result ();
+        (void) session_owner->dispatch_ready (noop_dispatch).result ();
+        return submitted;
+    };
+
+    const auto current = push (binding.binding_generation);
+    assert (current);
+    if (current.value () != zlink::submit_result_t::ok) {
+        std::cerr << "local session owner push failed with submit_result="
+                  << static_cast<int> (current.value ()) << '\n';
+        assert (current.value () == zlink::submit_result_t::ok);
+    }
+    assert (deliveries.load (std::memory_order_acquire) == 1);
+    assert (trace_events.size () == 1 && trace_events.back ().first == "router_admission_submit"
+            && trace_events.back ().second == "local");
+    acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (5));
+    assert (observed->snapshot ().empty ());
+
+    // Stale binding generation: admitted to mailbox (ok), refused by Session owner with one trace.
+    const auto stale = push (binding.binding_generation + 1);
+    assert (stale && stale.value () == zlink::submit_result_t::ok);
+    assert (deliveries.load (std::memory_order_acquire) == 1);
+    assert (trace_events.size () == 2 && trace_events.back ().first == "router_admission_submit"
+            && trace_events.back ().second == "local");
+    acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (5));
+    {
+        const auto drops = observed->snapshot ();
+        assert (drops.size () == 1);
+        assert (drops.front ().reason == message_flow_reason_t::stale_target);
+    }
+
+    // Physical refusal is traced only for remote ingress, not same-node push.
+    refuse_writer.store (true, std::memory_order_release);
+    const auto local_refused = push (binding.binding_generation);
+    assert (local_refused && local_refused.value () == zlink::submit_result_t::ok);
+    acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (5));
+    assert (observed->snapshot ().size () == 1);
+
+    const auto remote_node = zlink::routing_id_t::from ("fw06-remote-actor-owner");
+    const protocol::bound_session_send_t remote_send{
+      protocol::actor_route_fence_t{bound_actor.key, bound_actor.object_generation,
+                                    remote_node.to_bytes (), 13, 11, 17},
+      binding.binding_generation};
+    assert (session_owner->transport ().mailbox ().try_enqueue (
+      mesh::service_mailbox_record_t::from_parts (
+        "bound-session:" + bound_actor.key, mesh::service_mailbox_domain_t::application,
+        zlink::framework::test::stateful_route_frames (
+          remote_send, protocol::application_payload_t::from_parts ({push_frame.value ().copy ()})),
+        remote_node.to_bytes (), std::nullopt, 13)));
+    (void) session_owner->dispatch_ready (noop_dispatch).result ();
+    acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (5));
+    {
+        const auto drops = observed->snapshot ();
+        assert (drops.size () == 2);
+        assert (drops.back ().reason == message_flow_reason_t::target_closed);
+    }
+
+    // Closed local mailbox: returns terminated (mapped to shutting_down) and traces terminated.
+    refuse_writer.store (false, std::memory_order_release);
+    session_owner->transport ().close ();
+    const auto closed_push =
+      session_owner
+        ->send_bound_session (
+          actor, self, binding.binding_generation, 11, 13,
+          protocol::application_payload_t::from_parts ({push_frame.value ().copy ()}),
+          trace_recorder)
+        .result ();
+    assert (closed_push && closed_push.value () == zlink::submit_result_t::terminated);
+    assert (trace_events.back ().first == "router_admission_submit"
+            && trace_events.back ().second == "terminated");
+    const auto mapped_closed =
+      detail::one_way_native_submit_result (closed_push.value (), "local closed push");
+    assert (!mapped_closed && mapped_closed.error_kind () == framework_error_kind_t::shutting_down);
+    (void) session_owner->dispatch_ready (noop_dispatch).result ();
+    assert (deliveries.load (std::memory_order_acquire) == 1);
+    session_owner->close ();
 }
 }

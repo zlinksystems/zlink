@@ -42,7 +42,7 @@
       "id": "S",
       "type": "database",
       "label": "Location Store",
-      "sublabel": "an external store such as Redis",
+      "sublabel": "the Location server",
       "row": 1,
       "col": 1
     },

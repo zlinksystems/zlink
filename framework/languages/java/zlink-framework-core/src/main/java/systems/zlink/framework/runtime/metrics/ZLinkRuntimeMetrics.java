@@ -407,9 +407,6 @@ public final class ZLinkRuntimeMetrics {
     public enum LocationOperation {
         READ("read"),
         COMPARE_EXCHANGE("compare_exchange"),
-        RELOCATION_PUT("relocation_put"),
-        RELOCATION_GET("relocation_get"),
-        RELOCATION_DELETE("relocation_delete"),
         LEASE_RENEW("lease_renew"),
         RELEASE("release");
         private final Map<String, String> tags;

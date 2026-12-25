@@ -82,7 +82,7 @@ for (const outcome of ['ready', 'rejected', 'initialize-error', 'commit-error'])
     Injectable({ scope: Scope.TRANSIENT })(Subscription);
     Injectable({ scope: Scope.TRANSIENT })(Tick);
     const builder = nestjs.zlinkFramework().options({
-      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
     });
     const mesh = builder
       .addRouteMesh('pre-ready')

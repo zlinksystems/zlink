@@ -87,8 +87,7 @@ public sealed class RestoreAdmissionTests
             Assert.True(locations.IsOwnerAdmissionOpen);
             if (expired)
             {
-                var ttl = target.Services.GetRequiredService<ZLinkLocationOptions>().OwnerLeaseTtl;
-                time.AdvanceMonotonicOnly(ttl);
+                locations.ExecutionRight.LeaseLost(locations.OwnerToken);
                 Assert.False(locations.IsOwnerAdmissionOpen);
             }
 

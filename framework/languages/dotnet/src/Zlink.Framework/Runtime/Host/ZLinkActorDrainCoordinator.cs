@@ -20,11 +20,19 @@ internal sealed class ZLinkActorDrainCoordinator(
     )
     {
         var states = StandaloneActors(actorSessions.SnapshotStates());
-        if (states.Length == 0)
+        var active = new List<ZLinkActorRuntimeState>(states.Length);
+        foreach (var state in states)
+            if (
+                (
+                    await state.GetRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+                ).Eligibility != ZLinkRelocationEligibility.Skip
+            )
+                active.Add(state);
+        if (active.Count == 0)
             return null;
 
         foreach (
-            var actorType in states
+            var actorType in active
                 .Select(static state => state.ActorType)
                 .Where(static actorType => !string.IsNullOrWhiteSpace(actorType))
                 .Distinct(StringComparer.Ordinal)
@@ -45,7 +53,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                 )
                 .ConfigureAwait(false);
             foreach (
-                var state in states.Where(state =>
+                var state in active.Where(state =>
                     string.Equals(state.ActorType, actorType, StringComparison.Ordinal)
                 )
             )
@@ -71,8 +79,16 @@ internal sealed class ZLinkActorDrainCoordinator(
         CancellationToken cancellationToken
     )
     {
-        var states = ActorsForDrain(actorSessions.SnapshotStates());
-        if (states.Length == 0)
+        var allStates = ActorsForDrain(actorSessions.SnapshotStates());
+        var activeStates = new List<ZLinkActorRuntimeState>(allStates.Length);
+        foreach (var state in allStates)
+            if (
+                (
+                    await state.GetRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+                ).Eligibility != ZLinkRelocationEligibility.Skip
+            )
+                activeStates.Add(state);
+        if (activeStates.Count == 0)
             return new ZLinkActorDrainResult(
                 true,
                 null,
@@ -80,6 +96,8 @@ internal sealed class ZLinkActorDrainCoordinator(
                 ZLinkRelocationCommitKnowledge.NotCommitted,
                 true
             );
+
+        var states = activeStates.ToArray();
 
         var targetsByActorType = new Dictionary<string, ZLinkActorDrainCandidate[]>(
             StringComparer.Ordinal
@@ -201,6 +219,14 @@ internal sealed class ZLinkActorDrainCoordinator(
                     //  호출자가 deadline을 소진하고 `DeadlineExceeded`로 보고할
                     //  뿐 왜 못 옮겼는지 알 수 없었다. TargetRejected 쪽과 같게
                     //  표시를 남긴다.
+                    if (result == ZLinkStandaloneActorRelocationResult.Skipped)
+                        return new ZLinkActorDrainResult(
+                            true,
+                            null,
+                            0,
+                            ZLinkRelocationCommitKnowledge.NotCommitted,
+                            true
+                        );
                     if (result == ZLinkStandaloneActorRelocationResult.Deferred)
                     {
                         ZLinkFrameworkDebugLog.SpotDiscovery(

@@ -4,6 +4,7 @@ import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkOwnedMessageSerializer;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -33,12 +34,13 @@ public final class ZLinkPayloadEncoding {
             Object payload,
             String contentType,
             ZLinkChannelEnvelope.PreparedNames names) {
-        var encoded = encodeMessage(serializer, payload, contentType);
+        String selected = ZLinkReceivedPayload.contentType(payload, contentType);
+        var encoded = encodeMessage(serializer, payload, selected);
         try {
             return new EncodedPayload(
                     encoded,
                     ZLinkPacketNames.resolve(payload),
-                    Objects.requireNonNull(contentType, "contentType"),
+                    Objects.requireNonNull(selected, "contentType"),
                     names);
         } catch (RuntimeException | Error failure) {
             encoded.close();
@@ -97,6 +99,10 @@ public final class ZLinkPayloadEncoding {
 
     public static ZLinkStreamCodec streamCodec(
             ZLinkMessageSerializer serializer, Object payload, ZLinkStreamCodec fallback) {
+        String received = ZLinkReceivedPayload.contentType(payload, null);
+        if (received != null) {
+            return ZLinkReceivedPayload.streamCodec(serializer, received);
+        }
         return ZLinkCodecRegistration.streamCodecForDeclaredType(
                 serializer, declaredType(payload), fallback);
     }

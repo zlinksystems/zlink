@@ -115,10 +115,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 release = batch;
             return Task.CompletedTask;
         };
-        var floor = options.OwnerLeaseTtl + options.OwnerLeaseRenewInterval;
+        // The first renewal scans the leases, and every one of them has confirmed.
+        var releaseAt = options.OwnerLeaseRenewInterval + ReleaseWaitTime;
         for (
             var elapsed = TimeSpan.Zero;
-            elapsed < floor;
+            elapsed < releaseAt;
             elapsed += options.OwnerLeaseRenewInterval
         )
         {
@@ -193,24 +194,26 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IsolationWaitsOnlyForUnconfirmedLeaseSeenAfterTheFloor(bool seenAtFloor)
+    [InlineData(4, 40)]
+    [InlineData(39, 75)]
+    [InlineData(40, 75)]
+    public async Task IsolationWaitsFromTheLastUnconfirmedLeaseExpiry(
+        int leaseSeconds,
+        int releaseSeconds
+    )
     {
         var time = new ControllableTimeProvider();
         var store = new ZLinkInMemoryProviderLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var options = new ZLinkLocationOptions();
         var interval = options.OwnerLeaseRenewInterval;
-        var floor = options.OwnerLeaseTtl + interval;
-        var margin = interval;
-        var repository = new ZLinkProviderLocationRepository(observed, time, margin);
+        var repository = new ZLinkProviderLocationRepository(observed, time);
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         var old = await ClaimAsync(
             repository,
             "previous-owner",
-            seenAtFloor ? floor + interval : floor - interval
+            TimeSpan.FromSeconds(leaseSeconds)
         );
         var node = Descriptor("previous-node", old);
         await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim);
@@ -245,8 +248,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 release = batch;
             return Task.CompletedTask;
         };
-        var earliest = seenAtFloor ? floor + interval + 3 * margin : floor;
-        for (var elapsed = TimeSpan.Zero; elapsed < earliest; elapsed += interval)
+        var releaseAt = TimeSpan.FromSeconds(releaseSeconds);
+        for (var elapsed = TimeSpan.Zero; elapsed < releaseAt; elapsed += interval)
         {
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(raw));
             Assert.Null(release);
@@ -256,13 +259,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(raw));
         Assert.NotNull(release);
-        if (seenAtFloor)
-            Assert.Contains(
-                new ZLinkStoreCondition.Missing(
-                    ZLinkProviderLocationRepository.OwnerKey(old.OwnerId)
-                ),
-                release.Conditions
-            );
+        // A claim that the last scan did not see advances this counter.
+        Assert.Contains(
+            release.Conditions,
+            condition =>
+                condition is ZLinkStoreCondition.Version version
+                && version.Key == ZLinkProviderLocationRepository.OwnerCounterKey
+        );
     }
 
     [Fact]
@@ -570,13 +573,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             repository.ScheduleIsolatedAuthorityRelease(
                 new(
-                    new HashSet<ZLinkAuthorityKey>
-                    {
-                        ZLinkAuthorityKeyCodec.EncodeActor("pending"),
-                    },
-                    time.GetUtcNow()
+                    new HashSet<ZLinkAuthorityKey> { ZLinkAuthorityKeyCodec.EncodeActor("pending") }
                 ),
-                TimeSpan.Zero,
                 CancellationToken.None
             );
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -608,7 +606,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
-    public async Task FailedLocalCompletionBlocksAcknowledgmentUntilNextScanResolvesIt()
+    public async Task FailedLocalCompletionPostponesAcknowledgmentUntilNextScanResolvesIt()
     {
         var time = new ControllableTimeProvider();
         var store = new ZLinkInMemoryProviderLocationStore(time);
@@ -625,6 +623,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         };
         runtime.DiscardExecutionsAsync = _ =>
             ValueTask.FromException(new IOException("simulated local disposal failure"));
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.DiscardExecutionFailed = _ => failed.TrySetResult();
         var key = ZLinkAuthorityKeyCodec.EncodeActor(actor.ActorId);
         var raw = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
         await store.WriteAsync(new([], [new ZLinkStoreMutation.Put(raw, "{"u8.ToArray(), null)]));
@@ -633,8 +633,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
 
+        var lease = ZLinkProviderLocationRepository.OwnerKey(runtime.OwnerId);
+        var before = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(lease));
         time.Advance(options.OwnerLeaseRenewInterval);
-        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var after = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(lease));
+        Assert.True(before.Value.ExpiresAt < after.Value.ExpiresAt);
+        await failed.Task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Empty(await ScanKeysAsync(store, "authority-isolation-ack\0"));
 
         runtime.CaptureExecutions = static () => new HashSet<object>();
@@ -726,6 +731,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             },
         };
         var writer = new ZLinkProviderLocationRepository(observed);
+        await ClaimAsync(writer, "aggregate-writer");
         try
         {
             if (transition == "commit")
@@ -883,10 +889,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             repository.ReadTypedAuthorityAsync(actor).AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
-        var floor = options.OwnerLeaseRenewInterval + options.OwnerLeaseTtl;
+        var releaseAt = options.OwnerLeaseRenewInterval + ReleaseWaitTime;
         for (
             var elapsed = TimeSpan.Zero;
-            elapsed <= floor;
+            elapsed <= releaseAt;
             elapsed += options.OwnerLeaseRenewInterval
         )
         {
@@ -1038,8 +1044,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await ClaimAsync(claimant, other.OwnerId, options.OwnerLeaseTtl);
             }
         };
-        var floor = options.OwnerLeaseRenewInterval + options.OwnerLeaseTtl;
-        for (var elapsed = TimeSpan.Zero; elapsed < floor; )
+        var releaseAt = options.OwnerLeaseRenewInterval + ReleaseWaitTime;
+        for (var elapsed = TimeSpan.Zero; elapsed < releaseAt; )
         {
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(marker));
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(authority));
@@ -1127,13 +1133,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var leaseKey = ZLinkProviderLocationRepository.OwnerKey(owner.OwnerId);
         var actor = new ZLinkActorRuntimeState("isolated");
         var healthy = new ZLinkActorRuntimeState("healthy");
-        runtime.CaptureExecutions = () => new HashSet<object> { actor, healthy };
+        var disposed = false;
+        // The host tracks the Actor until its disposal ends.
+        runtime.CaptureExecutions = () =>
+            disposed ? new HashSet<object> { healthy } : new HashSet<object> { actor, healthy };
         runtime.ExecutionsDiscarded += executions =>
         {
             foreach (var execution in executions.OfType<ZLinkActorRuntimeState>())
                 execution.FenceRuntimeGeneration();
         };
-        var disposed = false;
         runtime.DiscardExecutionsAsync = executions =>
         {
             disposed = executions.SetEquals(new object[] { actor });
@@ -1147,13 +1155,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         var raced = false;
+        var fencedAtLeaseWrite = new List<bool>();
         observed.Inspect = async batch =>
         {
-            if (
-                raced
-                || !batch.Mutations.OfType<ZLinkStoreMutation.Put>().Any(put => put.Key == leaseKey)
-            )
+            if (!batch.Mutations.OfType<ZLinkStoreMutation.Put>().Any(put => put.Key == leaseKey))
                 return;
+            if (raced)
+            {
+                fencedAtLeaseWrite.Add(actor.ContextInvalidated);
+                return;
+            }
             raced = true;
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 new ZLinkProviderLocationRepository(store).ReadTypedAuthorityAsync(key).AsTask()
@@ -1163,9 +1174,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         Assert.True(raced);
         Assert.Equal(owner, runtime.OwnerToken);
-        Assert.True(disposed);
+        // The lease was written once after the race, with the Actor already closed.
+        Assert.Equal(new[] { true }, fencedAtLeaseWrite);
         Assert.True(actor.ContextInvalidated);
         Assert.False(healthy.ContextInvalidated);
+        // The acknowledgment follows the end of the local disposal.
+        await runtime.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        Assert.True(disposed);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.Equal(owner, runtime.OwnerToken);
         var marker = Assert.IsType<ZLinkStoreReadResult.Found>(
             await store.ReadAsync(new("authority-isolation\0actor\0isolated"))
         );

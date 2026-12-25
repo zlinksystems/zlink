@@ -38,6 +38,8 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
         _allocator (max_read_size_),
         _read_filled_buffer (false),
         _read_met_large_body (false),
+        _buffer_read_size (0),
+        _input_end (NULL),
         _undecoded (0)
     {
         _buf = _allocator.allocate ();
@@ -66,9 +68,11 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
             return;
         }
 
-        _buf = _allocator.allocate ();
+        //  The buffer starts at the input still to decode, or at the end of
+        //  the last read: no message points past either.
+        _buf = _allocator.allocate_after (_input_end - _undecoded, continued_read_size ());
         *data_ = _buf;
-        *size_ = _allocator.size ();
+        *size_ = static_cast<std::size_t> (_allocator.data () + _allocator.size () - _buf);
     }
 
     //  Processes the data in the buffer previously allocated using
@@ -81,11 +85,13 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
     {
         bytes_used_ = 0;
         _undecoded = size_;
+        _input_end = data_ + size_;
 
         //  Input at the start of the buffer is a new buffer read.
         if (data_ == _buf) {
             _read_filled_buffer = size_ >= _allocator.allocation_size ();
             _read_met_large_body = false;
+            _buffer_read_size = size_;
         }
 
         // The allocator can expose the decoder's destination directly for a
@@ -178,6 +184,12 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
         return _allocator.allocation_size ();
     }
 
+    //  What the rest of a block messages hold must exceed for the next read to
+    //  go there: the input still to decode, which stays in place, and as much
+    //  as the last buffer read held. A shorter rest cuts that read short, and a
+    //  frame that crosses the end of the block is copied.
+    std::size_t continued_read_size () const { return _undecoded + _buffer_read_size; }
+
     //  Next step. If set to NULL, it means that associated data stream
     //  is dead. Note that there can be still data in the process in such
     //  case.
@@ -196,8 +208,11 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
     //  What the last buffer read contained. Direct reads leave both alone.
     bool _read_filled_buffer;
     bool _read_met_large_body;
+    std::size_t _buffer_read_size;
 
-    //  Input passed to the last decode call that it has not consumed.
+    //  End of the input passed to the last decode call, and how much of that
+    //  input the call has not consumed.
+    const unsigned char *_input_end;
     std::size_t _undecoded;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (decoder_base_t)

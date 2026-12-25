@@ -212,6 +212,11 @@ void zlink::object_t::process_command (const command_t &cmd_)
             process_seqnum ();
             break;
 
+        case command_t::inproc_accepted:
+            process_inproc_accepted (cmd_.args.inproc_accepted.accepted);
+            process_seqnum ();
+            break;
+
         case command_t::conn_failed:
             process_conn_failed ();
             break;
@@ -257,9 +262,12 @@ bool zlink::object_t::pend_connection (const std::string &addr_,
     return _ctx->pend_connection (addr_, endpoint_, pipes_);
 }
 
-void zlink::object_t::connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_)
+void zlink::object_t::connect_pending (
+  const char *addr_,
+  zlink::socket_base_t *bind_socket_,
+  std::vector<socket_base_t *> *progress_peers_)
 {
-    return _ctx->connect_pending (addr_, bind_socket_);
+    return _ctx->connect_pending (addr_, bind_socket_, progress_peers_);
 }
 
 void zlink::object_t::destroy_socket (socket_base_t *socket_)
@@ -562,6 +570,16 @@ void zlink::object_t::send_inproc_connected (zlink::socket_base_t *socket_)
     send_command (cmd);
 }
 
+void zlink::object_t::send_inproc_accepted (zlink::socket_base_t *socket_,
+                                            inproc_accepted_t *accepted_)
+{
+    command_t cmd;
+    cmd.destination = socket_;
+    cmd.type = command_t::inproc_accepted;
+    cmd.args.inproc_accepted.accepted = accepted_;
+    send_command (cmd);
+}
+
 void zlink::object_t::send_done ()
 {
     command_t cmd;
@@ -591,6 +609,11 @@ void zlink::object_t::process_attach (i_engine *)
 }
 
 void zlink::object_t::process_bind (pipe_t *)
+{
+    zlink_assert (false);
+}
+
+void zlink::object_t::process_inproc_accepted (inproc_accepted_t *)
 {
     zlink_assert (false);
 }

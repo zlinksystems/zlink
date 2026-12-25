@@ -193,6 +193,7 @@ export class ZLinkSpotNodeRuntimeManager {
   private readonly disposal = new RuntimeDisposal();
   private readonly autoConnectLoops: ZLinkAutoConnectLoop[] = [];
   private readonly publishedMeshNodeDescriptors = new Map<string, ZLinkMeshNodeDescriptor>();
+  private unsubscribeStallConfirmation?: () => void;
   // Keep the revision source separate from the cached Store row. A new owner
   // lease may require a NewClaim against an empty Store, while peers still
   // retain the monotonic revision from this MeshNode lifecycle.
@@ -224,6 +225,7 @@ export class ZLinkSpotNodeRuntimeManager {
     options: ZLinkLocationOptionOverrides,
     events?: ZLinkLocationEventSink
   ): void {
+    this.unsubscribeStallConfirmation?.();
     this.locationAutoConnect = createSpotNodeLocationAutoConnectContext(
       runtime,
       stores,
@@ -232,6 +234,26 @@ export class ZLinkSpotNodeRuntimeManager {
       (meshName, descriptors) =>
         this.meshNodes.get(meshName)?.refreshSessionOwnerLeases?.(descriptors)
     );
+    const contacts = {
+      directNews: () => runtime.directNews(),
+      confirmation: () => runtime.confirmation(),
+      peerReady: (connection: string) => runtime.peerReady(connection),
+      peerClosed: (connection: string) => runtime.peerClosed(connection),
+      probeAcknowledged: (
+        connection: string,
+        confirmation: number,
+        news: ReturnType<ZLinkLocationRuntime['directNews']>
+      ) => runtime.probeAcknowledged(connection, confirmation, news)
+    };
+    for (const node of this.meshNodes.values()) {
+      node.attachStoreContacts?.(contacts);
+    }
+    const stallAware = runtime as { onStallConfirmation?(handler: () => void): () => void };
+    this.unsubscribeStallConfirmation = stallAware.onStallConfirmation?.(() => {
+      for (const node of this.meshNodes.values()) {
+        node.renewConfirmationProbes?.();
+      }
+    });
   }
 
   async requestPeerReconcile(meshName: string, peerRid: string): Promise<void> {
@@ -331,6 +353,9 @@ export class ZLinkSpotNodeRuntimeManager {
       if (this.options.dispatchErrors !== undefined) {
         node.setDispatchErrorReporter?.(this.options.dispatchErrors, spotNodeName);
       }
+      node.setDefaultRequestTimeoutMs?.(
+        spotNode.requestTimeoutMs ?? this.options.registration.requestTimeoutMs
+      );
       // Session-Actor binding §4: the Session owner identity comes from the
       // host's own descriptor or from a peer descriptor that passed the
       // Location runtime §4.1 owner lease check.
@@ -619,16 +644,20 @@ export class ZLinkSpotNodeRuntimeManager {
       // already have applied, so the next publication must not reuse it.
       this.descriptorRevisionByMesh.set(meshName, descriptor.descriptorRevision);
       const configuredRoutingId = configuredRoutingIdFor(registration);
+      // A new OwnerId (e.g. after Store replacement) must claim rather than renew (§5.1).
+      const isNewOwner = published !== undefined && published.ownerId !== owner.ownerId;
+      const isFirstForLifecycle =
+        configuredRoutingId !== undefined &&
+        published?.lifecycleGeneration !== descriptor.lifecycleGeneration;
       // Fixed RID release delay applies until this lifecycle confirms its first publication.
       const result = await location.runtime
         .writeMeshNode(
           descriptor,
-          configuredRoutingId !== undefined &&
-            published?.lifecycleGeneration !== descriptor.lifecycleGeneration
-            ? previousRevision === 0n
+          isFirstForLifecycle
+            ? previousRevision === 0n || isNewOwner
               ? ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
               : ZLinkInternalMeshNodeWriteIntent.FixedRidRenew
-            : previousRevision === 0n
+            : previousRevision === 0n || isNewOwner
               ? ZLinkLocationWriteIntent.NewClaim
               : ZLinkLocationWriteIntent.Renew,
           signal
@@ -646,12 +675,35 @@ export class ZLinkSpotNodeRuntimeManager {
       }
       this.publishedMeshNodeDescriptors.set(meshName, {
         ...descriptor,
-        ownerId: location.runtime.currentOwnerToken!.ownerId,
-        leaseGeneration: location.runtime.currentOwnerToken!.leaseGeneration,
+        ownerId: owner.ownerId,
+        leaseGeneration: owner.leaseGeneration,
         updatedAt: result.updatedAt
       });
     }
     if (releaseDelayPending !== undefined) throw releaseDelayPending;
+    if (
+      location.runtime.currentOwnerToken?.ownerId === owner.ownerId &&
+      location.runtime.currentOwnerToken.leaseGeneration === owner.leaseGeneration &&
+      this.allMeshNodesPublishedFor(owner)
+    ) {
+      (
+        location.runtime as {
+          descriptorPublished?(token: typeof owner): void;
+        }
+      ).descriptorPublished?.(owner);
+    }
+  }
+
+  private allMeshNodesPublishedFor(owner: {
+    readonly ownerId: string;
+    readonly leaseGeneration: bigint;
+  }): boolean {
+    for (const meshName of this.options.registration.spotNodes.keys()) {
+      if (!this.meshNodes.has(meshName)) continue;
+      const published = this.publishedMeshNodeDescriptors.get(meshName);
+      if (published === undefined || !sameOwnerToken(published, owner)) return false;
+    }
+    return true;
   }
 
   private localDescriptorFields(
@@ -1020,6 +1072,8 @@ export class ZLinkSpotNodeRuntimeManager {
     await settle(autoConnectLoops.map((loop) => loop.finishTransportShutdown(signal)));
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, 'SPOT node runtime cleanup failed.');
+    this.unsubscribeStallConfirmation?.();
+    this.unsubscribeStallConfirmation = undefined;
     this.entryActivations.clear();
     this.autoConnectLoops.length = 0;
     this.meshPumps.clear();

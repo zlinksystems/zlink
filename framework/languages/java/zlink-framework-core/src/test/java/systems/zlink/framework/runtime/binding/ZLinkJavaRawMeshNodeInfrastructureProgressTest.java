@@ -44,11 +44,7 @@ final class ZLinkJavaRawMeshNodeInfrastructureProgressTest {
             source.connectPeer(pausedEndpoint, pausedRid);
             await(() -> !router.routesSnapshot().isEmpty());
 
-            var frames =
-                    ZLinkJavaRawMeshNode.encodeLiveness(
-                            zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase
-                                    .LIVENESS_PROBE,
-                            1L);
+            var frames = ZLinkJavaRawMeshNode.encodeProbe(1L);
             var fill = source.sendLiveness(pausedRid, frames);
             var pending = source.sendLiveness(pausedRid, frames);
             assertFalse(pending.toCompletableFuture().isDone(), pending.toString());

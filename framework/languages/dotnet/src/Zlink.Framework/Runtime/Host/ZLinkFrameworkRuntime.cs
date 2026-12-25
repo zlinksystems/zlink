@@ -173,6 +173,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _locationRuntime.DiscardExecutionFailed = error =>
                 ErrorSink.ReportRuntimeTaskException("location-discard", error);
             _locationRuntime.ExecutionResumed += ResumeLocationExecution;
+            _locationRuntime.SignalProbeConfirmation = SignalLocationProbeConfirmation;
         }
         _actors = components.Actors;
         _actorBoundSessionCoordinator = new ZLinkActorBoundSessionCoordinator(
@@ -323,7 +324,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal ZLinkRelocationInterruptionObserver RelocationInterruption => _relocationInterruption;
 
-    internal async ValueTask<bool> DrainStreamSessionsAsync(CancellationToken cancellationToken)
+    internal async ValueTask<bool> DrainStreamSessionsAsync(
+        CancellationToken cancellationToken,
+        TimeSpan closeDeadline
+    )
     {
         var state = _state;
         if (state is null)
@@ -333,7 +337,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             state.RunStateAsync(() => state.StreamNodes.Values.ToArray())
         );
         foreach (var streamNode in streamNodes)
-            drained &= await streamNode.DrainSessionsAsync(cancellationToken).ConfigureAwait(false);
+            drained &= await streamNode
+                .DrainSessionsAsync(cancellationToken, closeDeadline)
+                .ConfigureAwait(false);
         return drained;
     }
 
@@ -618,6 +624,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 {
                     if (bundle.ClientServerServer is { } identity)
                         await identity.WaitForAcceptedWorkAsync().ConfigureAwait(false);
+                    // A reply that waits for room is not final yet
+                    // (client-server channel section 6, step 4).
+                    if (bundle.ReplyGate.Replies is { } replies)
+                        await replies.WhenEmpty().ConfigureAwait(false);
                 }
             }
             await DrainAcceptedTargetAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
@@ -815,6 +825,57 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// </summary>
     internal bool IsOwnerAdmissionOpen =>
         _locationRuntime is null || _locationRuntime.IsOwnerAdmissionOpen;
+
+    internal long CurrentLocationExecutionTerm => _locationRuntime?.CurrentTerm ?? 0;
+
+    internal long CurrentLocationAttemptNumber => _locationRuntime?.CurrentAttemptNumber ?? 0;
+
+    internal ZLinkObjectExecutionStatus CheckLocationExecutionTerm(long term) =>
+        _locationRuntime?.CheckExecutionTerm(term) ?? ZLinkObjectExecutionStatus.Allowed;
+
+    private void WireExecutionRightToMeshNodes(ZLinkFrameworkComponentState state)
+    {
+        if (_locationRuntime is not { } locations)
+            return;
+        var executionRight = locations.ExecutionRight;
+        foreach (var spotNode in state.SpotNodes.Values)
+            if (
+                spotNode.Node
+                is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
+            )
+            {
+                var meshNode = wrapper.NativeNode;
+                meshNode.PeerReadyCallback = executionRight.PeerReady;
+                meshNode.PeerClosedCallback = executionRight.PeerClosed;
+                meshNode.ReadDirectStoreNews = () => executionRight.DirectNews;
+                meshNode.ReadPendingProbeConfirmation = () => executionRight.PendingConfirmation;
+                meshNode.ProbeAcknowledgedCallback = executionRight.ProbeAcknowledged;
+            }
+    }
+
+    private void SignalLocationProbeConfirmation()
+    {
+        if (_state is not { } state)
+            return;
+        // Dispatch off the execution-right notification stack so peer admission
+        // holding one MeshNode's _socketGate cannot synchronously acquire another's.
+        using (ExecutionContext.SuppressFlow())
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(
+                static nodes =>
+                {
+                    foreach (var spotNode in nodes.SpotNodes.Values)
+                        if (
+                            spotNode.Node
+                            is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
+                        )
+                            wrapper.NativeNode.SignalProbeConfirmation();
+                },
+                state,
+                preferLocal: false
+            );
+        }
+    }
 
     internal ZLinkObjectExecutionStatus GetLocationExecutionStatus(object execution) =>
         _locationRuntime?.GetExecutionStatus(execution) ?? ZLinkObjectExecutionStatus.Allowed;
@@ -1114,13 +1175,29 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         bool boundExecution = false
     ) => AwaitStateLane(AdmitOperationAsync(countAsRequest, boundExecution)).Enter();
 
+    private TaskCompletionSource _relocationWorkChanged = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    internal Task RelocationWorkChanged => Volatile.Read(ref _relocationWorkChanged).Task;
+
+    internal void NotifyRelocationWorkChanged()
+    {
+        var current = Interlocked.Exchange(
+            ref _relocationWorkChanged,
+            new(TaskCreationOptions.RunContinuationsAsynchronously)
+        );
+        current.TrySetResult();
+    }
+
     /// <summary>
     /// Decides operation admission on the runtime state lane. The caller enters the result in
     /// its own frame: an async method cannot publish the ambient lease to its caller.
     /// </summary>
     internal ValueTask<ZLinkRuntimeOperationAdmission> AdmitOperationAsync(
         bool countAsRequest = false,
-        bool boundExecution = false
+        bool boundExecution = false,
+        bool allowDuringRelocation = false
     )
     {
         if (
@@ -1147,7 +1224,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 : ValueTask.FromResult(default(ZLinkRuntimeOperationAdmission));
         }
 
-        return AdmitUnnestedOperationAsync(countAsRequest, boundExecution);
+        return AdmitUnnestedOperationAsync(countAsRequest, boundExecution, allowDuringRelocation);
     }
 
     private ValueTask<ZLinkRuntimeOperationAdmission> AdmitNestedRequestAsync()
@@ -1158,8 +1235,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         );
     }
 
-    private ZLinkRuntimeOperationAdmission? RefuseClosedApplicationAdmission() =>
-        _drainAdmission.IsSealed ? ZLinkRuntimeOperationAdmission.Refused : null;
+    private ZLinkRuntimeOperationAdmission? RefuseClosedApplicationAdmission(
+        bool allowDuringRelocation = false
+    ) =>
+        _drainAdmission.IsSealed
+        && (!allowDuringRelocation || _drainAdmission.DrainOwner == ZLinkDrainOwner.Shutdown)
+            ? ZLinkRuntimeOperationAdmission.Refused
+            : null;
 
     internal void EnsureChannelOperationAdmitted()
     {
@@ -1178,16 +1260,20 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     private async ValueTask<ZLinkRuntimeOperationAdmission> AdmitUnnestedOperationAsync(
         bool countAsRequest,
-        bool boundExecution
+        bool boundExecution,
+        bool allowDuringRelocation
     )
     {
         var admitted = await _stateLane
             .RunAsync(() =>
             {
                 //  New host work: any drain-gate seal (relocation fence or
-                //  shutdown) refuses it.
-                if (RefuseClosedApplicationAdmission() is not null)
+                //  shutdown) refuses it unless the caller closes an existing object during relocation.
+                if (RefuseClosedApplicationAdmission(allowDuringRelocation) is not null)
                     return null;
+                var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
+                if (phase != ZLinkRuntimeLifecyclePhase.Running || _state is null)
+                    return AdmitOperationOnLane(countAsRequest, ownerAdmissionOpen: null);
                 var executionStatus = boundExecution
                     ? _locationRuntime?.GetExecutionStatus(null)
                         ?? ZLinkObjectExecutionStatus.Allowed
@@ -1648,6 +1734,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 var listenerRecords = new ZLinkListenerRecords();
                 Volatile.Write(ref _listenerRecords, listenerRecords);
                 _state = await _stateFactory.CreateAsync(listenerRecords).ConfigureAwait(false);
+                WireExecutionRightToMeshNodes(_state);
                 // A published relocation is not replayed during process startup.
                 // Recovery remains an explicit same-process operation; a new
                 // process must rediscover the current owner through the normal
@@ -1659,6 +1746,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             catch (Exception startFailure)
             {
+                ClearStreamLinger(_state);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
@@ -1682,6 +1770,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _gate.Release();
         }
     }
+
+    internal static void ClearStreamLinger(ZLinkFrameworkComponentState? state)
+    {
+        if (state is null)
+            return;
+        foreach (var stream in state.StreamNodes.Values)
+            stream.Socket.LimitLinger(TimeSpan.Zero);
+    }
+
+    internal void ClearStreamLinger() => ClearStreamLinger(_state);
 
     public ValueTask StopAsync(
         CancellationToken cancellationToken,

@@ -9,6 +9,7 @@ internal sealed class ZLinkSocketConfig
         IZLinkMeshNodeSocketConfig
 {
     internal const long DefaultMaxMessageSize = 16L * 1024L * 1024L;
+    internal static readonly TimeSpan DefaultStreamLinger = TimeSpan.FromSeconds(1);
     internal const long DefaultStreamMaxMessageSize = 64L * 1024L;
     internal const int DefaultPeerWeight = 100;
     internal const int MaximumPeerWeight = 10_000;

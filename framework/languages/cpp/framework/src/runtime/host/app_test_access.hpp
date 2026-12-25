@@ -4,11 +4,13 @@
 #include <zlink/framework/contracts/configuration/app.hpp>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
 namespace zlink::framework::runtime
 {
+class application_job_queue_t;
 class mesh_node_host_service_t;
 }
 
@@ -17,6 +19,7 @@ namespace zlink::framework::detail
 struct app_test_access_t
 {
     static runtime::mesh_node_host_service_t *mesh_host (app_t &app);
+    static std::shared_ptr<runtime::application_job_queue_t> application_jobs (app_t &app);
     static task_t<bool> startup_publication (app_t &app);
     static const std::atomic_bool &stop_requested (app_t &app);
     static std::uint64_t admission_queue_epoch (const app_t &app);

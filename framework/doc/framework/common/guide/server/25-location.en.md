@@ -27,189 +27,70 @@ lookup.**
 ## 2. The Store Requirement on a Node That Looks Up
 
 A lookup reads the Store, so the process doing the lookup has to have that Store registered
-**under the same prefix**. See [Store plugin setup](#store-setup) for registration.
+**under the same namespace**. Nodes that run Spots and Actors and nodes that only call them register the
+same single Store. See [The Location server and Store registration](#store-setup) for the code.
 
-A node that runs neither Spots nor Actors and only calls them needs the Location Store alone.
-The Relocation Store is required only on a node that registers an Instance Spot factory or any
-factory using `RecreateOnRelocation` or `PreserveStateWith`. A node with no Instance Spot factory
-where every factory uses `DisableRelocation` may omit it.
+### 2.1 The Location Server and Store Registration {#store-setup}
 
-### 2.1 Store Plugin Setup {#store-setup}
+For the Location Store, we recommend the **Location server** `zlink-location` that ZLink provides. It has etcd
+embedded. Start the server and register its address in your app. The server initializes the store, advances its
+clock, and cleans up expired records. To use another store, implement the Location Store interface yourself and
+register it.
 
-Choose **Redis** or **Redis with etcd**. Register each of the two Stores once with the existing APIs.
+**Start the server.** For development and for a small service, this one command is enough.
 
-| Plugin | Location Store | Relocation Store | Use when |
-| --- | --- | --- | --- |
-| Redis | Redis | Redis (same server) | Deployments meeting the [Redis durability condition](../../../common/spec/server/05-location-relocation/02-location-store-redis.en.md#1-scope-and-audience). |
-| Redis with etcd | etcd (3 voters) | Redis | Deployments needing automatic failover. |
+```sh
+zlink-location --data ./location-data
+```
 
-Run the registration code in the server's Framework configuration callback. Place `using`, `import` and `#include` declarations at file scope. Processes share the Location prefix or etcd namespace; the two Redis Stores use distinct key prefixes.
+It listens on `127.0.0.1:2379`. Records stay in the `--data` folder and continue after the server restarts.
 
-#### Redis
-
-Production Redis must meet the [durability condition that successful changes never roll back](../../../common/spec/server/05-location-relocation/02-location-store-redis.en.md#1-scope-and-audience). Both Stores use the same Redis server.
-
-=== "C#/.NET"
-
-    ```sh
-    dotnet add package Zlink.Framework.Locations.Redis
-    ```
-
-    ```csharp
-    using Zlink.Framework.Locations.Redis;
-
-    options.AddLocationStore(new ZLinkRedisLocationStore(new ZLinkRedisLocationOptions
-    {
-        ConnectionString = "127.0.0.1:6379",
-        KeyPrefix = "game:location:"
-    }));
-    options.AddRelocationStore(new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions
-    {
-        ConnectionString = "127.0.0.1:6379",
-        KeyPrefix = "game:relocation:"
-    }));
-    ```
-
-=== "C++"
-
-    Use the `framework-locations-redis` extension from the installed `zlink_framework` package.
-
-    ```cmake
-    find_package(zlink_framework CONFIG REQUIRED)
-    target_link_libraries(my_server PRIVATE zlink::framework zlink::framework_locations_redis)
-    ```
-
-    ```cpp
-    #include <zlink/locations/redis.hpp>
-    namespace fw = zlink::framework;
-
-    options.add_location_store<fw::redis::redis_location_store_t> ()
-      .set_connection_string ("127.0.0.1:6379")
-      .set_key_prefix ("game:location:");
-    options.add_relocation_store<fw::redis::redis_relocation_store_t> ()
-      .set_connection_string ("127.0.0.1:6379")
-      .set_key_prefix ("game:relocation:");
-    ```
-
-=== "Java"
-
-    Use the same version as Framework core. Kotlin installs the same Java packages.
-
-    ```kotlin
-    implementation("systems.zlink:zlink-framework-locations-redis:$zlinkFrameworkVersion")
-    ```
-
-    ```java
-    import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-    import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
-
-    options.addLocationStore(new ZLinkRedisLocationStore(new ZLinkRedisLocationOptions()
-        .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:location:")));
-    options.addRelocationStore(new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions()
-        .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:relocation:")));
-    ```
-
-=== "Kotlin"
-
-    Use the same version as Framework core. Kotlin installs the same Java packages.
-
-    ```kotlin
-    implementation("systems.zlink:zlink-framework-locations-redis:$zlinkFrameworkVersion")
-    ```
-
-    ```kotlin
-    import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-    import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
-
-    options.addLocationStore(ZLinkRedisLocationStore(ZLinkRedisLocationOptions()
-        .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:location:")))
-    options.addRelocationStore(ZLinkRedisRelocationStore(ZLinkRedisRelocationOptions()
-        .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:relocation:")))
-    ```
-
-=== "Node/TypeScript"
-
-    ```sh
-    npm install @zlink-systems/framework-locations-redis
-    ```
-
-    ```typescript
-    import { ZLinkRedisLocationStore, ZLinkRedisRelocationStore }
-      from '@zlink-systems/framework-locations-redis';
-
-    builder.addLocationStore(new ZLinkRedisLocationStore({
-      url: 'redis://127.0.0.1:6379', keyPrefix: 'game:location:'
-    }));
-    builder.addRelocationStore(new ZLinkRedisRelocationStore({
-      url: 'redis://127.0.0.1:6379', keyPrefix: 'game:relocation:'
-    }));
-    ```
-
-The Framework owns Store lifetime after registration.
-
-#### Redis with etcd
-
-Use this choice for deployments needing automatic failover. Place the Location Store on three etcd voters on separate physical hosts and the Relocation Store on Redis. Install the Redis package as well. Initialize the namespace before use and run the Store management process as described in the [etcd operations requirements](../../../common/spec/server/05-location-relocation/07-location-store-etcd.en.md). The HTTP endpoints below assume a trusted development network; configure production TLS and authentication through the options in that document.
+**Register it in the application.** Run the registration code in the server's Framework configuration
+callback. Place `using`, `import` and `#include` declarations at file scope. All processes that have to find
+each other use the same Location server and the same namespace. The namespace `zlink` in the code below is the
+server's default. If you changed it on the server, give the application the same value.
 
 === "C#/.NET"
 
     ```sh
-    dotnet add package Zlink.Framework.Locations.Redis
     dotnet add package Zlink.Framework.Locations.Etcd
     ```
 
     ```csharp
     using Zlink.Framework.Locations.Etcd;
-    using Zlink.Framework.Locations.Redis;
 
     options.AddLocationStore(new ZLinkEtcdLocationStore(o =>
     {
-        o.Endpoints.Add("http://etcd-1:2379");
-        o.Endpoints.Add("http://etcd-2:2379");
-        o.Endpoints.Add("http://etcd-3:2379");
-        o.Namespace = "game";
-    }));
-    options.AddRelocationStore(new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions
-    {
-        ConnectionString = "127.0.0.1:6379",
-        KeyPrefix = "game:relocation:"
+        o.Endpoints.Add("http://127.0.0.1:2379");
+        o.Namespace = "zlink";
     }));
     ```
 
 === "C++"
 
-    Use the `framework-locations-redis` extension from the installed `zlink_framework` package. Also install `framework-locations-etcd`; build the Framework with `-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON` and its gRPC dependencies.
+    Import from a `zlink_framework` package installed with the `framework-locations-etcd` extension.
 
     ```cmake
     find_package(zlink_framework CONFIG REQUIRED)
-    target_link_libraries(my_server PRIVATE zlink::framework zlink::framework_locations_redis zlink::framework_locations_etcd)
+    target_link_libraries(my_server PRIVATE zlink::framework zlink::framework_locations_etcd)
     ```
 
     ```cpp
     #include <zlink/locations/etcd.hpp>
-    #include <zlink/locations/redis.hpp>
     namespace fw = zlink::framework;
 
     fw::etcd::etcd_location_options_t location;
-    location.endpoints = {"http://etcd-1:2379", "http://etcd-2:2379", "http://etcd-3:2379"};
-    location.key_namespace = "game";
+    location.endpoints = {"http://127.0.0.1:2379"};
+    location.key_namespace = "zlink";
     options.add_location_store(
       std::make_shared<fw::etcd::etcd_location_store_t>(location));
-    options.add_relocation_store<fw::redis::redis_relocation_store_t> ()
-      .set_connection_string ("127.0.0.1:6379")
-      .set_key_prefix ("game:relocation:");
     ```
 
 === "Java"
 
-    Use the same version as Framework core. Kotlin installs the same Java packages.
+    Use the same version as Framework core. Kotlin installs the same Java package.
 
     ```kotlin
-    implementation("systems.zlink:zlink-framework-locations-redis:$zlinkFrameworkVersion")
     implementation("systems.zlink:zlink-framework-locations-etcd:$zlinkFrameworkVersion")
     ```
 
@@ -217,58 +98,66 @@ Use this choice for deployments needing automatic failover. Place the Location S
     import java.util.List;
     import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
     import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 
     options.addLocationStore(new ZLinkEtcdLocationStore(new ZLinkEtcdLocationOptions()
-        .setEndpoints(List.of("http://etcd-1:2379", "http://etcd-2:2379", "http://etcd-3:2379"))
-        .setNamespace("game")));
-    options.addRelocationStore(new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions()
-        .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:relocation:")));
+        .setEndpoints(List.of("http://127.0.0.1:2379"))
+        .setNamespace("zlink")));
     ```
 
 === "Kotlin"
 
-    Use the same version as Framework core. Kotlin installs the same Java packages.
+    Use the same version as Framework core. Kotlin installs the same Java package.
 
     ```kotlin
-    implementation("systems.zlink:zlink-framework-locations-redis:$zlinkFrameworkVersion")
     implementation("systems.zlink:zlink-framework-locations-etcd:$zlinkFrameworkVersion")
     ```
 
     ```kotlin
     import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
     import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-    import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 
     options.addLocationStore(ZLinkEtcdLocationStore(ZLinkEtcdLocationOptions()
-        .setEndpoints(listOf("http://etcd-1:2379", "http://etcd-2:2379", "http://etcd-3:2379"))
-        .setNamespace("game")))
-    options.addRelocationStore(ZLinkRedisRelocationStore(ZLinkRedisRelocationOptions()
-        .setConnectionString("127.0.0.1:6379").setKeyPrefix("game:relocation:")))
+        .setEndpoints(listOf("http://127.0.0.1:2379"))
+        .setNamespace("zlink")))
     ```
 
 === "Node/TypeScript"
 
     ```sh
-    npm install @zlink-systems/framework-locations-redis @zlink-systems/framework-locations-etcd
+    npm install @zlink-systems/framework-locations-etcd
     ```
 
     ```typescript
     import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
-    import { ZLinkRedisRelocationStore } from '@zlink-systems/framework-locations-redis';
 
     builder.addLocationStore(new ZLinkEtcdLocationStore({
-      endpoints: ['http://etcd-1:2379', 'http://etcd-2:2379', 'http://etcd-3:2379'],
-      namespace: 'game'
-    }));
-    builder.addRelocationStore(new ZLinkRedisRelocationStore({
-      url: 'redis://127.0.0.1:6379', keyPrefix: 'game:relocation:'
+      endpoints: ['http://127.0.0.1:2379'],
+      namespace: 'zlink'
     }));
     ```
 
-The Framework owns Store lifetime after registration.
+After registration, the Framework manages the Store's lifetime.
+
+**In production, add the following.**
+
+- **When applications connect from other computers,** configure the server's listen address and TLS
+  certificates, and give the applications the `https://` address. An application trusts the CAs that the
+  operating system trusts; for a CA of your own, give its certificate as PEM in the TLS options of your language. You can also give a user name and a password,
+  or a client certificate.
+- **Don't run the provided container image in production as it is.** Its default configuration is for development and accepts
+  unencrypted connections. Replace `/etc/zlink-location/location.json` with a configuration file that sets the listen
+  address, the TLS certificates, and the users. With TLS on, the health check of the image only checks that the
+  server accepts connections.
+- **When the service must survive the loss of one computer,** join three Location servers on different computers
+  into one cluster, and register all three addresses in the applications. This isn't the same as listing the
+  addresses of three servers that were started separately: each of those is a store of its own.
+- **Keep the `--data` folder on a disk that survives a power loss.** If the folder is lost, there is no way to
+  bring back everything up to the last record. When only one of three servers lost its folder, remove that server
+  and add a new one. When a single server lost its folder, stop every application and then start with a new
+  folder. The location records up to then are gone, and the applications start empty.
+
+The meaning and conditions of each option are defined by the
+[etcd Location Store](../../../common/spec/server/05-location-relocation/07-location-store-etcd.en.md#11-public-options).
 
 ## 3. Asking Where an Id Is
 

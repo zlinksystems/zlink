@@ -171,9 +171,8 @@ ZLinkSpotCreateResult result = await spotManager
 Mesh가 없으면 `NotFound`로 끝난다. Framework는 role, stable type capability, active·pending
 capacity를 먼저 검사하고 남은 후보를 node-wide placement weight로 선택한다.
 
-Encoded creation request는 최대 1 MiB다. Framework는 reservation 전에 변경할 수 없는 content
-reference와 hash를 creation intent에 기록하고, Spot이 [Ready](../00-foundation/02-glossary.ko.md#ready)가
-되거나 실패한 생성을 정리할 때까지 유지한다. 생성 권한을 얻은 target만 request를
+Encoded creation request는 최대 1 MiB다. Source가 target에 보내며 Location Store에 저장하지
+않는다. 생성 권한을 얻은 target만 request를
 [factory](../00-foundation/02-glossary.ko.md#factory)에 전달한다. **Factory는, 같은 ActorId/Spot ID의
 서로 다른 logical incarnation을 구분하는 번호인
 [ObjectGeneration](../00-foundation/02-glossary.ko.md#objectgeneration)을 포함한 `(SpotId,
@@ -213,26 +212,22 @@ Reply는 create callback이 반환한 opaque framework message다.
 
 ### 3.3 Remote User Spot 생성 — command 47과 20
 
-Owner가 다른 MeshNode이면 source는 [Location Store](../00-foundation/02-glossary.ko.md#location-store)에
-generic reservation을 만든 다음 command 47 `userSpotCreate`를 선택한 target으로 보낸다. 이
-command에는 다음 값이 들어간다.
+만들 target이 다른 MeshNode이면 source는 command 47 `userSpotCreate`를 그 target으로 보낸다. Source는 자리를 예약하지
+않는다. 이 command에는 다음 값이 들어간다.
 
 - Reply를 원래 request와 연결하는 correlation
 - Terminal result를 한 번만 만들게 하는 operation ID
-- Source node RID와 lifecycle generation
+- Source node RID와 [lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation)
+- Target node RID와 lifecycle generation
 - Global Spot ID와 stable type
-- Provider가 발급한 reservation fence
 - Create 전체에 적용하는 하나의 deadline
+- Application payload로 싣는 creation request
 
-[Reservation fence](../00-foundation/02-glossary.ko.md#reservation-fence)에는 expected `StoreVersion`,
-`ObjectGeneration`, 같은 object incarnation에서 authority owner가 바뀐 순서를 나타내는
-[`AuthorityOwnerGeneration`](../00-foundation/02-glossary.ko.md#authority-owner-generation), target node RID와
-[lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation), target owner lease와 pending
-capacity delta가 들어간다. Creation request bytes는 command payload로 다시 보내지 않는다.
-Target은 Location Store의 Pending creation projection에서 reference, hash와 encoded size를
-Store에서 직접 읽고 변경되지 않은 creation content를 확인한 뒤에만 factory와 initialize를 실행한다.
+Target은 자신을 owner로 reservation을 만든 뒤에만 받은 creation request로 factory와 initialize를 실행한다. 만들지 못했을
+때의 답과, 그 답을 받은 source가 하는 일은
+[Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다)이 정한다.
 
-Target은 같은 reservation을 commit한 결과를 command 20 `reply`로 한 번만 반환한다. Reply의
+Target은 그 reservation을 commit한 결과를 command 20 `reply`로 한 번만 반환한다. Reply의
 `correlation`, `terminalResult`, `failureCode`, operation-specific tail 순서는 바꾸지 않는다.
 성공 tail에는 `Existing`·`Created`·`Rejected`와 `SpotRef`가 들어간다. `Existing`에는
 application reply가 없고 `Created`와 `Rejected`에는 callback이 만든 reply가 선택적으로 들어갈
@@ -665,9 +660,8 @@ Instance intent·`InMesh`, `SpotRef`, command 47·20·48의 wire tail, 반환값
 - User Spot Create·GetOrCreate가 target RID와 endpoint를 application에 요구하지 않는다.
 - Spot manager가 Instance Spot create·get-or-create를 제공하지 않는다.
 - Concurrent create가 authority attempt와 factory execution 하나로 수렴한다.
-- Remote User Spot create가 provider reservation과 target lifecycle을 command 47에 고정하고
-  Pending creation content를 Store에서 직접 읽은 뒤 command 20으로 terminal result를 한 번만
-  반환한다.
+- Remote User Spot create는 생성 요청과 target lifecycle을 command 47에 싣고, target이 자신을 owner로 예약해 만든 뒤
+  command 20으로 terminal result를 한 번만 반환한다.
 - `SpotRef`가 public generation을 보존하되 messaging target으로 사용되지 않는다.
 
 **Direct call과 cold activation**

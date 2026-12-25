@@ -21,6 +21,7 @@ string, and `Pong`, which carries a number.
 
 Install the dependencies and run the generation command from `framework/languages/node/tutorial/StreamClient`.
 The `protobufjs-cli` static-module target generates a constructor for each message that exists at runtime.
+Values with missing proto2 `required` fields are encoded with default values (0 for numbers, empty string for strings) without an error, so the application must check them before sending.
 A React Native app installs protobufjs 7.6.x. The versions checked from 8.6.6 on create a `TextDecoder` at import
 and fail on Hermes.
 
