@@ -7,7 +7,7 @@ import {
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import { waitForAuthorityChange } from '../locations/authority-observation';
 import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
-import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
+import { routingIdsEqual } from '../routing-id';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -34,6 +34,7 @@ import type {
   ZLinkObjectCreationStore
 } from '../locations/internal-store-contracts';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import { randomOperationId } from '../locations/creation-operation-id';
 import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
 import type {
@@ -71,7 +72,7 @@ export interface ZLinkActorPlacementCoordinatorOptions {
     meshName: string | undefined,
     stableType: string,
     signal?: AbortSignal,
-    excludedHostRuns?: ReadonlyMap<string, bigint>
+    excluded?: ZLinkPlacementExclusions
   ) => Promise<ZLinkActorPlacementTarget | undefined>;
   readonly remoteCreate: (
     meshName: string,
@@ -194,7 +195,7 @@ export class ZLinkActorPlacementCoordinator {
     const remainingMs = Math.max(0, timeoutMs);
     const deadline = createObjectOperationDeadline(remainingMs, 'Actor creation', signal);
     const deadlineMs = performance.now() + remainingMs;
-    const excludedHostRuns = new Map<string, bigint>();
+    const excluded = new ZLinkPlacementExclusions();
     const operationId = randomOperationId();
     try {
       for (;;) {
@@ -239,12 +240,7 @@ export class ZLinkActorPlacementCoordinator {
           if (released === false) await waitForAuthorityChange(deadline.signal);
           if (released !== undefined) continue;
         }
-        const target = await this.options.target(
-          meshName,
-          stableType,
-          deadline.signal,
-          excludedHostRuns
-        );
+        const target = await this.options.target(meshName, stableType, deadline.signal, excluded);
         if (target === undefined) {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
@@ -281,7 +277,7 @@ export class ZLinkActorPlacementCoordinator {
         );
         if (reserved.kind === 'typeMismatch') throw actorTypeMismatch(actorId);
         if (reserved.kind === 'placementCapacityExhausted') {
-          excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
+          excluded.excludeNode(target);
           continue;
         }
         if (reserved.kind === 'alreadyExists' || reserved.kind === 'conflict') {
@@ -347,7 +343,7 @@ export class ZLinkActorPlacementCoordinator {
         ) {
           //  The target refused before the callback and cancelled its reservation
           //  (Actor model §6.3); exclude this host run like a Reserve failure.
-          excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
+          excluded.excludeNode(target);
           continue;
         }
         if (

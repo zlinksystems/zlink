@@ -165,6 +165,7 @@ import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         implements ZLinkSpotManager, AutoCloseable {
@@ -238,6 +239,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private final List<ZLinkInternalMeshNode> routeMeshNodes;
     final Map<String, ZLinkInternalMeshNode> routeMeshNodesByName;
     private final Map<String, ZLinkActivationAdmission> activationAdmissions;
+    // Generations that a closed Instance Spot starts for its retained requests. They take no
+    // MeshNode activation admission.
+    private final ZLinkActivationAdmission instanceReincarnations =
+            new ZLinkActivationAdmission(Integer.MAX_VALUE);
     private volatile ZLinkLocationRepository userSpotAuthorityStore;
     volatile ZLinkLocationRepository userSpotLocationStore;
     private volatile systems.zlink.framework.runtime.locations.ZLinkLocationRuntime
@@ -2267,12 +2272,34 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return CompletableFuture.completedFuture(null);
     }
 
-    public void beginRelocation() {
+    /** Refuses new placements. The stage ends with the placements admitted before. */
+    public CompletionStage<Void> beginRelocation() {
         relocating = true;
+        return CompletableFuture.allOf(
+                Stream.concat(
+                                activationAdmissions.values().stream(),
+                                Stream.of(instanceReincarnations))
+                        .map(admission -> admission.beginRelocation().toCompletableFuture())
+                        .toArray(CompletableFuture[]::new));
     }
 
     public void cancelRelocation() {
+        activationAdmissions.values().forEach(ZLinkActivationAdmission::cancelRelocation);
+        instanceReincarnations.cancelRelocation();
         relocating = false;
+    }
+
+    /**
+     * Ends when every User Spot Close that runs now has ended, whatever its result. The authority
+     * commit orders the Close of an Instance Spot with its relocation (Host relocation §12).
+     */
+    CompletionStage<Void> awaitUserSpotClosesSettled() {
+        return CompletableFuture.allOf(
+                spotLifecycle.userSpotActivations().stream()
+                        .map(SpotActivationBase::runningClose)
+                        .filter(Objects::nonNull)
+                        .map(close -> close.handle((ignored, failure) -> null))
+                        .toArray(CompletableFuture[]::new));
     }
 
     public CompletionStage<Void> awaitDrainBarrier() {
@@ -6334,7 +6361,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private CompletionStage<Boolean> completeInstanceSpotClose(
             ZLinkInstanceSpotActivation activation, boolean hasIntent) {
-        if (!hasIntent || instanceCloseReleaseFailure() != null) {
+        ZLinkActivationAdmission.Permit reincarnation = null;
+        if (hasIntent && instanceCloseReleaseFailure() == null) {
+            try {
+                reincarnation =
+                        instanceReincarnations.acquire(
+                                "Instance Spot '" + activation.context.spotId() + "'");
+            } catch (ZLinkFrameworkException relocationStarted) {
+                // The retained requests end like those of a Close during relocation.
+            }
+        }
+        if (reincarnation == null) {
             return releaseInstanceSpotAuthority(activation)
                     .thenApply(
                             released -> {
@@ -6342,6 +6379,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 return released;
                             });
         }
+        var admitted = reincarnation;
+        CompletionStage<Boolean> stage;
+        try {
+            stage = reincarnateClosedInstanceSpot(activation);
+        } catch (RuntimeException | Error failure) {
+            admitted.close();
+            throw failure;
+        }
+        return ZLinkActivationAdmission.releaseWhenDone(admitted, stage);
+    }
+
+    private CompletionStage<Boolean> reincarnateClosedInstanceSpot(
+            ZLinkInstanceSpotActivation activation) {
         var store = requireUserSpotLocationStore();
         String key =
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(

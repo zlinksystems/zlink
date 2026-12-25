@@ -332,9 +332,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 {
                     await Context.DisposeAsync().ConfigureAwait(false);
                     ErrorSink.Dispose();
-                    ForceStopTokenSource.Dispose();
-                    StopTokenSource.Dispose();
-                    BoundSessionStopTokenSource.Dispose();
+                    // The stop token sources stay readable: late work still asks them, and a plain
+                    // source without a timer or wait handle holds nothing to release.
                 })
                 .ConfigureAwait(false);
 

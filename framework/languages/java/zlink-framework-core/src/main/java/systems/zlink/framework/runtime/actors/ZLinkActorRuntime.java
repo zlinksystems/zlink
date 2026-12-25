@@ -79,6 +79,7 @@ import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolv
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
@@ -95,6 +96,8 @@ import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -294,6 +297,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private volatile boolean draining;
     private final AtomicReference<CompletableFuture<Void>> closeStage = new AtomicReference<>();
     private volatile boolean relocating;
+    // Creations of this host without a target command. They take no MeshNode activation admission.
+    private final ZLinkActivationAdmission localCreations =
+            new ZLinkActivationAdmission(Integer.MAX_VALUE);
     private volatile CreationSubmitter creationSubmitter;
     private final ConcurrentMap<String, Set<AcceptedHandoffOperation>> acceptedHandoffOperations =
             new ConcurrentHashMap<>();
@@ -334,12 +340,63 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return draining;
     }
 
-    public void beginRelocation() {
+    /** Refuses new Actors and Joins. The stage ends with the local creations admitted before. */
+    public CompletionStage<Void> beginRelocation() {
         relocating = true;
+        return localCreations.beginRelocation();
     }
 
     public void cancelRelocation() {
+        localCreations.cancelRelocation();
         relocating = false;
+    }
+
+    /** What the relocation check of one local Actor depends on. */
+    public record RelocationActor(
+            String actorId,
+            long objectGeneration,
+            String actorType,
+            String meshName,
+            String spotId) {}
+
+    /**
+     * @param settled the Actor is not being created, moved, joined or destroyed
+     */
+    public record RelocationActorState(RelocationActor actor, boolean settled) {}
+
+    /** Reads every local Actor with its membership in one lane turn. */
+    public List<RelocationActorState> relocationActors() {
+        Set<String> teardowns = dispatches.runningTeardowns().keySet();
+        return inStateLane(
+                () ->
+                        actorRegistry.entries().stream()
+                                .map(
+                                        entry -> {
+                                            var context = entry.context();
+                                            return new RelocationActorState(
+                                                    new RelocationActor(
+                                                            context.actorId(),
+                                                            context.objectGeneration(),
+                                                            entry.actorType(),
+                                                            context.meshName(),
+                                                            context.joinedSpotId()),
+                                                    entry.settled()
+                                                            && !teardowns.contains(
+                                                                    context.actorId()));
+                                        })
+                                .sorted(Comparator.comparing(state -> state.actor().actorId()))
+                                .toList());
+    }
+
+    /** Ends when every Join, move and teardown that runs now has ended, whatever its result. */
+    public CompletionStage<Void> awaitMembershipSettled() {
+        var running =
+                new ArrayList<CompletableFuture<Void>>(dispatches.runningTeardowns().values());
+        actorRegistry.contexts().forEach(context -> running.add(context.membershipSettled()));
+        return CompletableFuture.allOf(
+                running.stream()
+                        .map(stage -> stage.handle((ignored, failure) -> null))
+                        .toArray(CompletableFuture[]::new));
     }
 
     public void setActorJoinAuthorityStore(ZLinkLocationRepository authority) {
@@ -976,10 +1033,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         requireActorId(actorId);
         locations.ensureOwnerAdmissionOpen();
         if ((draining || relocating) && intent != ZLinkLocationWriteIntent.TAKEOVER) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.REJECTED,
-                            "actor creation is rejected while the node is draining"));
+            return localCreationRejected();
         }
         if (createRequest == null) {
             throw new ZLinkConfigurationException("createRequest is required");
@@ -992,6 +1046,45 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             }
             return CompletableFuture.completedFuture(existing);
         }
+        ZLinkActivationAdmission.Permit creation;
+        try {
+            creation = localCreations.acquire("Actor '" + actorId + "'");
+        } catch (ZLinkFrameworkException relocationStarted) {
+            return localCreationRejected();
+        }
+        CompletionStage<ZLinkActor> stage;
+        try {
+            stage =
+                    claimAndActivateLocalActor(
+                            actorId,
+                            actorType,
+                            createRequest,
+                            factoryType,
+                            notifyCreated,
+                            intent,
+                            responseSink);
+        } catch (RuntimeException | Error failure) {
+            creation.close();
+            throw failure;
+        }
+        return ZLinkActivationAdmission.releaseWhenDone(creation, stage);
+    }
+
+    private static <T> CompletionStage<T> localCreationRejected() {
+        return CompletableFuture.failedFuture(
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.REJECTED,
+                        "actor creation is rejected while the node is draining"));
+    }
+
+    private CompletionStage<ZLinkActor> claimAndActivateLocalActor(
+            String actorId,
+            String actorType,
+            ZLinkMessage createRequest,
+            Class<? extends ZLinkActorFactory> factoryType,
+            boolean notifyCreated,
+            ZLinkLocationWriteIntent intent,
+            Consumer<ZLinkActorCreateResponse> responseSink) {
         Object createContext = actorCreateContextSupplier.get();
         if (locations.claimsActors(intent)) {
             return locations
@@ -5145,6 +5238,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         DefaultActorContext context() {
             return context;
         }
+
+        /** Ready in the Store and neither moving nor joining. */
+        boolean settled() {
+            return !pendingTransfer
+                    && context.membershipSettled().isDone()
+                    && (context.execution == null || context.execution.authorityConfirmed());
+        }
     }
 
     private record PublishPreparedTransfer(
@@ -5242,6 +5342,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         void releaseDeferredJoin(Object claim) {
             state.releaseDeferredJoin(claim);
+        }
+
+        CompletableFuture<Void> membershipSettled() {
+            return state.membershipSettled();
         }
 
         void requireApplicationExecution() {
