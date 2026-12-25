@@ -2462,7 +2462,8 @@ store record golden fixture. Each item maps to one test.
   ACK for a probe sent before the pause does not count as this confirmation. At 15 seconds the confirmation
   ends whether or not both have arrived, and the host evaluates rules 1 to 4 and the publication state again. Another
   pause in the meantime does not restart the 15 seconds. If the process resumes from that pause after those 15 seconds,
-  the host closes again and starts no new turn before it has confirmed a new renewal and the ACKs for new IDs.
+  the host does not open on the earlier confirmation. It closes again and starts no new turn until it has confirmed both
+  a new renewal and the ACKs for new IDs, or until 15 seconds have passed since it closed again.
 - When a renewal of the same token succeeds after a discard under rule 2, the discarded objects do not run, and newly
   created objects run without a new claim.
 - Store news with a different Store ID is not applied to the confirmed Store time, and the peer that sent it does not count
@@ -2470,7 +2471,8 @@ store record golden fixture. Each item maps to one test.
   time, and raises it if it is larger than the current value.
 - When a renewal of the same token succeeds, execution continues without reading object authorities one by one.
   When every reason for closing is gone, held work runs once.
-- When a host resumes from a pause, one contact keeps its connection, and no other reason for closing exists, held
+- When a host resumes from a pause, one contact keeps its connection, the host is not paused again during the
+  confirmation, and no other reason for closing exists, held
   work runs once at the earlier of two times, and has run 0 times before then. The first time is when the renewal has
   finished and the ACK for the new ID has been received. The second is when 15 seconds have passed since the host first
   closed. If the ACK arrives before the renewal finishes, held work still waits for the renewal until the 15 seconds
