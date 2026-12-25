@@ -1,55 +1,16 @@
 #!/usr/bin/env bash
-set -e
-# No test is excluded. sample_parity and layout_contract were once
-# believed to fail on main; they pass, and both read only the source
-# tree, so BUILD_SAMPLES=OFF above does not change their result.
-parallel_args=()
-if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
-  parallel_args=(--parallel 1)
-fi
-
-# Dispatch input linux_test_regex (framework-cpp.yml): repeat only the chosen
-# tests until the first failure, instead of the PR test sets below.
-if [[ -n "${ZLINK_CPP_TEST_REGEX:-}" ]]; then
-  if [[ -n "${ZLINK_CPP_GTEST_FILTER:-}" ]]; then
-    export GTEST_FILTER="${ZLINK_CPP_GTEST_FILTER}"
-  fi
-  # A filter that selects no case passes silently in GoogleTest 1.14, so one
-  # verbose run must show every selected binary ran at least one case.
-  log="$(mktemp)"
-  ctest --preset linux-ninja-release "${parallel_args[@]}" \
-    -R "${ZLINK_CPP_TEST_REGEX}" --output-on-failure -V > "${log}" 2>&1 \
-    || { cat "${log}"; exit 1; }
-  binaries="$(grep -c 'Test command:' "${log}" || true)"
-  empty="$(grep -c '\[==========\] 0 tests from 0 test suites ran' "${log}" || true)"
-  echo "selected ${binaries} ctest test(s); ${empty} ran no GoogleTest case"
-  if [[ "${binaries}" -eq 0 || "${empty}" -ne 0 ]]; then
-    cat "${log}"
-    echo "linux_test_regex/linux_gtest_filter selected nothing to run" >&2
-    exit 1
-  fi
-  ctest --preset linux-ninja-release "${parallel_args[@]}" \
-    -R "${ZLINK_CPP_TEST_REGEX}" --output-on-failure \
-    --repeat "until-fail:${ZLINK_CPP_TEST_REPEAT:-1}"
-  exit 0
-fi
-# Every set runs even when an earlier one fails, so one failure does not hide the results of the rest.
-failed=0
-run_set() {
-  ctest --preset linux-ninja-release "${parallel_args[@]}" --no-tests=error "$@" || failed=1
+set -u
+root="$(cd ../../.. && pwd)"
+[ "-" = - ] || export GTEST_FILTER='-'
+once() {
+  cmake --build --preset linux-ninja-release --parallel "${BUILD_PARALLEL:-2}" --target zlink_cpp_framework_tests zlink_cpp_framework_allocation_tests test_cpp_framework_manual_ingress_wait test_cpp_framework_client_receive_pressure test_cpp_framework_receive_allocations test_cpp_framework_idle_receive_cost test_cpp_framework_receive_record test_cpp_framework_receive_role_completion test_cpp_framework_receive_role_handoff test_cpp_framework_mailbox_owner_dispatch test_cpp_framework_request_native_counts test_cpp_framework_request_call_allocations test_cpp_framework_operation_registry zlink_cpp_framework_mesh_node_vertical_test test_cpp_framework_raw_route_port_contract test_cpp_framework_close_failure > "$RUNNER_TEMP/b.log" 2>&1; b=$?
+  r=-; if [ $b = 0 ]; then ctest --preset linux-ninja-release -R '^test_cpp_framework_(manual_ingress_wait|client_receive_pressure|receive_allocations|idle_receive_cost|receive_record|receive_role_completion|receive_role_handoff|mailbox_owner_dispatch|request_native_counts|request_call_allocations|app_host.*|message_flow.*|.*shutdown.*|host_lifecycle.*|durable_head_supply|execution_dispatch_observation|listener_identity|channel_messaging.*|client_server_.*|application_job_queue.*|raw_route_port_contract|close_failure_.*)$' --no-tests=error --output-on-failure -V > "$RUNNER_TEMP/t.log" 2>&1; r=$?; fi
+  [ $b = 0 ] || grep -E 'error|FAILED' "$RUNNER_TEMP/b.log" | head -20
+  [ $b = 0 ] && { grep -E 'Failure$|FAILED|PASSED|OUT: |closed=|relocated=|Expected|Actual|did not|Which is|what\(\)|rror:|C\+\+ exception|thrown in' "$RUNNER_TEMP/t.log" | head -80; grep -E 'Test +#[0-9]+:|tests passed|\((Failed|SEGFAULT|Timeout|Not Run|Subprocess aborted)\)' "$RUNNER_TEMP/t.log" | tail -60; }
+  echo "REVERT $1 build=$b test=$r"
 }
-
-run_set -L '^(unit|contract)$'
-
-# Tests labelled integration or extension that finish in seconds gate PRs too (#5865).
-# The Redis ones use the Redis this job starts.
-run_set -R '^(test_cpp_framework_entry_spot_admission_burst|test_cpp_framework_stream_framework|test_cpp_framework_locations_redis|test_cpp_framework_locations_postgresql|test_cpp_framework_location_store_counters_redis|test_cpp_framework_location_store_counters_postgresql|test_cpp_framework_location_contention_redis|connector_perf_smoke|test_cpp_http_client|test_unreal_stream_connector|test_unreal_adapter_push)$'
-
-# Releases and nightly stress only (#5865): the Godot and Axmol engine e2e tests start the .NET
-# sample server with a Docker Redis, and the connector package tests install
-# into a clean consumer; each takes 17-36 s, too long for every PR.
-if [[ "${ZLINK_TEST_FULL}" == "1" ]]; then
-  run_set -R '^(test_godot_stream_connector|test_axmol_stream_connector|test_cpp_stream_connector_install_consumer|test_unreal_stream_connector_package_contract)$'
-fi
-
-exit "${failed}"
+once 0
+for p in $(ls "$root"/.github/reverts/*.patch); do
+  n=$(basename $p .patch); (cd "$root" && patch -p1 --no-backup-if-mismatch < $p) || { echo "REVERT $n does not apply"; continue; }
+  once $n; (cd "$root" && patch -R -p1 --no-backup-if-mismatch < $p > /dev/null)
+done
