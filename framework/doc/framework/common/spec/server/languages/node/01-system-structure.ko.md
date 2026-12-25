@@ -28,7 +28,7 @@
 | `@zlink-systems/nestjs` | NestJS host adapter — `ZLinkModule.forRoot(...)` 등록 표면 | `framework`, NestJS common/core, `reflect-metadata`, `rxjs` |
 | `@zlink-systems/framework-codec-protobuf` | stream connector용 Protobuf codec **extension**(서버 Framework는 내장 codec 사용) | `framework`, `stream-connector`, `protobufjs` |
 | `@zlink-systems/framework-codec-msgpack` | MessagePack codec **extension** | `framework`, `stream-connector`, `@msgpack/msgpack` |
-| `@zlink-systems/framework-locations-redis` | Redis location store **extension** | `framework`, `zlink`, `redis` |
+| `@zlink-systems/framework-locations-etcd` | etcd location store **extension** | `framework`, `zlink`, `@grpc/grpc-js` |
 | `@zlink-systems/http-client` | fluent HTTP/JSON client | `framework`, `undici` |
 | `@zlink-systems/stream-connector` | **client** connector — 서버 framework에 의존하지 않는다 | `stream-wire` |
 | `@zlink-systems/stream-wire` | connector와 서버가 공유하는 **wire 계층** | 없음 |
@@ -39,7 +39,7 @@
  extension package로 분리한다. 현재 Node HTTP client는 framework codec registry를
  사용하지 않는다. Codec 공유 범위의 공통 계약은
  [Framework API §9](../../00-foundation/06-framework-api.ko.md#12-codec)을 따른다.
-- **[location store](../../00-foundation/02-glossary.ko.md#location-store) 구현도 extension이다.** core는 store 계약만 알고 Redis 구현은 별도 package가
+- **[location store](../../00-foundation/02-glossary.ko.md#location-store) 구현도 extension이다.** core는 store 계약만 알고 etcd 구현은 별도 package가
  제공한다(§10).
 - **connector는 서버 framework package를 참조하지 않는다.** 반대 방향도 같다.
 - **`stream-wire`는 환경 중립이다.** `Uint8Array`만 사용하고 `Buffer`에 의존하지 않으므로 Node와
@@ -52,7 +52,7 @@
 |---|---|---|
 | `@zlink-systems/framework` · `@zlink-systems/nestjs` | npm | 서버 애플리케이션 |
 | `@zlink-systems/framework-codec-*` | npm | codec이 필요한 서버·브라우저 client |
-| `@zlink-systems/framework-locations-redis` | npm | 다중 프로세스 배포 |
+| `@zlink-systems/framework-locations-etcd` | npm | 다중 프로세스 배포 |
 | `@zlink-systems/stream-connector` | npm | 브라우저 계열 client |
 | `@zlink-systems/stream-wire` | npm | connector와 서버가 공유 |
 
@@ -231,7 +231,7 @@ backend 어댑터 포트는
 ## 7. Spot·Actor 등록
 
 Spot·Actor factory는 owner MeshNode에 등록한다. [Spot direct](../../00-foundation/02-glossary.ko.md#spot-direct)와 Logical Multicast는 Node·Channel
-메시징과 같은 ROUTER를 사용한다. Discovery는 등록된 Redis location store를 사용한다.
+메시징과 같은 ROUTER를 사용한다. Discovery는 등록된 location store를 사용한다.
 
 | builder | 켜는 것 |
 |---|---|
@@ -310,7 +310,7 @@ stale binding을 새 connection으로 retarget하지 않는다.
 
 **임의 source 자동 발견은 지원하지 않는다.**
 
-Redis store는 `@zlink-systems/framework-locations-redis`가 제공한다(§1).
+etcd store는 `@zlink-systems/framework-locations-etcd`가 제공한다(§1).
 
 ## 11. Startup validation
 

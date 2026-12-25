@@ -1,18 +1,17 @@
 package systems.zlink.samples.zoneworld.server.configuration;
 
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 
-import java.time.Duration;
+import java.util.List;
 
 public final class SampleLocationStore {
     private SampleLocationStore() {}
 
-    public static ZLinkRedisLocationStore create(SampleTopology topology) {
-        return new ZLinkRedisLocationStore(
-                new ZLinkRedisLocationOptions()
-                        .setConnectionString(topology.redisEndpoint())
-                        .setKeyPrefix(topology.redisKeyPrefix() + "locations:")
-                        .setCommandTimeout(Duration.ofMillis(500)));
+    public static ZLinkEtcdLocationStore create(SampleTopology topology) {
+        return new ZLinkEtcdLocationStore(
+                new ZLinkEtcdLocationOptions()
+                        .setEndpoints(List.of(topology.locationEndpoint()))
+                        .setNamespace(topology.locationNamespace()));
     }
 }

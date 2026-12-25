@@ -101,6 +101,11 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
         return _test_wait_for_command_signal_count.load (
           std::memory_order_acquire);
     }
+    uint64_t test_command_wait_cv_wait_count () const
+    {
+        return _test_command_wait_cv_wait_count.load (
+          std::memory_order_acquire);
+    }
 #endif
 
 #ifdef HAVE_FORK
@@ -165,6 +170,7 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     std::atomic<uint32_t> _poller_notifications;
 #ifdef ZLINK_BUILD_TESTS
     std::atomic<uint64_t> _test_wait_for_command_signal_count;
+    std::atomic<uint64_t> _test_command_wait_cv_wait_count;
 #endif
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (mailbox_t)

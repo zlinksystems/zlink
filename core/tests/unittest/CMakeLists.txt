@@ -31,6 +31,7 @@ set(unittests
     unittest_submit_retry
     unittest_router_message_envelope
     unittest_complete_record_admission
+    unittest_send_credit_wait
     unittest_router_pipe_contract
     unittest_router_probe_progress
     unittest_router_probe_real_listener
@@ -38,10 +39,12 @@ set(unittests
     unittest_router_peer_weight
     unittest_recv_admission
     unittest_receive_metadata
+    unittest_subscribe_record
     unittest_publish_rollback
     unittest_monitor_ready_drain
     unittest_stream_disconnect_order
     unittest_stream_monitor_ready
+    unittest_stream_blocking_disconnect
     unittest_proxy_metadata
     unittest_proxy_close
     unittest_monitor_queue_accounting
@@ -52,6 +55,7 @@ set(unittests
     unittest_phase3_request_reply_owners
     unittest_inproc_unbind_peer_async
     unittest_inproc_reconnect_close
+    unittest_inproc_pending_owner
     unittest_flow_state_socket
     unittest_flow_state_monitor
     unittest_ctx_lifecycle
@@ -88,6 +92,7 @@ set(unittests
     unittest_flow_state_frame
     unittest_pipe_byte_charge
     unittest_asio_connecter_connect_drain
+    unittest_asio_closing_connections
     unittest_asio_listener_accept_drain
     unittest_accepted_handshake_term
     unittest_asio_write_turn_policy

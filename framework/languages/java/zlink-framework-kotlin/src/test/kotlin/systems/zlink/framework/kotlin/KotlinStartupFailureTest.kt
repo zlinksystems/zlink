@@ -63,8 +63,6 @@ class KotlinStartupFailureTest {
                     val mesh = options.addRouteMesh("startup").listen(endpoint)
                     if (fixedRid != null) {
                         mesh.setRoutingId(fixedRid)
-                        // Match Java StartupFailureTest: test conflict, not the release wait.
-                        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
                         options
                             .configureLocations()
                             .setOwnerLeaseRenewInterval(Duration.ofMillis(100))

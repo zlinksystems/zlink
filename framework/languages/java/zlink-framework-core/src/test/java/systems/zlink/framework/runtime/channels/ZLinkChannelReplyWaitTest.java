@@ -1,68 +1,32 @@
 package systems.zlink.framework.runtime.channels;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import org.junit.jupiter.api.Test;
 
-import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
+import java.util.List;
 
-import java.lang.reflect.Proxy;
-import java.time.Duration;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
-
-/** The forced stop ends the reply wait while a drain step may still be lowering it. */
+/** The forced stop ends the reply wait while the receive owner may still be submitting it. */
 final class ZLinkChannelReplyWaitTest {
-    private static final Duration INITIAL = Duration.ofSeconds(1);
-    private static final Duration REMAINING = Duration.ofMillis(500);
-
-    private final ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry(null);
-    private final AtomicReference<Duration> sendTimeout = new AtomicReference<>(INITIAL);
-    private final AtomicReference<Thread> forcedStop = new AtomicReference<>();
-
     @Test
-    void lateDrainStepDoesNotRestoreTheReplyWaitTheForcedStopEnded() throws Exception {
-        sockets.registerServer("server", RoutingId.from("server"), router());
+    void lateRetryDoesNotKeepTheReplyWaitTheForcedStopEnded() {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.blocked = true;
+            fixture.submit(client, "first");
+            fixture.submit(client, "second");
 
-        sockets.setClientServerSendTimeout(REMAINING);
+            // The forced stop runs between the owner's submit and its result.
+            fixture.router.duringSubmit =
+                    () -> ZLinkClientServerReplyQueueTest.onAnotherThread(fixture.queue::abandon);
+            fixture.pass();
 
-        forcedStop.get().join(TimeUnit.SECONDS.toMillis(10));
-        assertEquals(Duration.ZERO, sendTimeout.get());
-    }
-
-    /** Starts the forced stop between the drain step's read of the timeout and its write. */
-    private Duration readWhileTheForcedStopRuns() {
-        Duration read = sendTimeout.get();
-        var thread =
-                Thread.ofPlatform()
-                        .daemon()
-                        .unstarted(() -> sockets.setClientServerSendTimeout(Duration.ZERO));
-        if (forcedStop.compareAndSet(null, thread)) {
-            thread.start();
-            // It either finished, or waits until this drain step wrote its value.
-            while (thread.isAlive() && thread.getState() != Thread.State.BLOCKED)
-                Thread.onSpinWait();
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(
+                    List.of("first:shutdown:drop", "second:shutdown:drop"), fixture.outcomes());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
         }
-        return read;
-    }
-
-    private ZLinkBackendRouterSocket router() {
-        return (ZLinkBackendRouterSocket)
-                Proxy.newProxyInstance(
-                        ZLinkBackendRouterSocket.class.getClassLoader(),
-                        new Class<?>[] {ZLinkBackendRouterSocket.class},
-                        (proxy, method, arguments) ->
-                                switch (method.getName()) {
-                                    case "sendTimeout" -> readWhileTheForcedStopRuns();
-                                    case "setSendTimeout" -> {
-                                        sendTimeout.set((Duration) arguments[0]);
-                                        yield null;
-                                    }
-                                    case "peerWeight" -> 100;
-                                    case "hashCode" -> System.identityHashCode(proxy);
-                                    case "equals" -> proxy == arguments[0];
-                                    default -> null;
-                                });
     }
 }

@@ -24,10 +24,10 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 <!-- zlink-lang: kotlin -->
   자세한 내용과 오류 메시지는 [`kotlin/README.ko.md`](./kotlin/README.ko.md#전제-조건)를 본다.
 <!-- zlink-lang: end -->
-- **Docker Desktop.** Redis container를 실행한다.
+- **Docker Desktop.** 저장소를 clone한 뒤 `tutorial/`에서 Location 서버 container를 실행한다.
 
   ```bash
-  docker run --rm -p 6379:6379 redis
+  docker run --rm -p 127.0.0.1:2379:2379 $(cat ../location-server-image.txt)
   ```
 
 ## 내려받기와 설치
@@ -198,8 +198,8 @@ Server를 먼저, Client를 다음으로 실행한다. Java main class는
 
 ## 문제 해결
 
-언어마다 포트와 key prefix가 달라 문제 해결 항목도 다르다. Docker/Redis·JDK 관련 오류(연결 거부,
-`UnsupportedClassVersionError`, `No matching toolchain found`)와 stale Redis 키 정리는 아래 language
+언어마다 포트가 달라 문제 해결 항목도 다르다. Docker/Location 서버·JDK 관련 오류(연결 거부,
+`UnsupportedClassVersionError`, `No matching toolchain found`)와 tutorial 데이터 초기화는 아래 language
 README에 있다.
 
 <!-- zlink-lang: java -->

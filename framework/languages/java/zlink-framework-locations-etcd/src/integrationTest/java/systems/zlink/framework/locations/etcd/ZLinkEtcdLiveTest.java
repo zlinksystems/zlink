@@ -31,10 +31,13 @@ class ZLinkEtcdLiveTest {
     @Test
     void realEtcdConditionsExpirationMaximumBatchAndSnapshotPage() throws Exception {
         String endpoints = System.getenv("ZLINK_ETCD_ENDPOINTS");
-        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
         assumeTrue(
-                endpoints != null && namespace != null,
-                "Set ZLINK_ETCD_ENDPOINTS and initialize ZLINK_ETCD_NAMESPACE with the Node admin clock");
+                endpoints != null && !endpoints.isBlank(),
+                "Set ZLINK_ETCD_ENDPOINTS and initialize ZLINK_ETCD_NAMESPACE with the Store clock");
+        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
+        assertTrue(
+                namespace != null && !namespace.isBlank(),
+                "ZLINK_ETCD_NAMESPACE must be set when ZLINK_ETCD_ENDPOINTS is set");
         var options =
                 new ZLinkEtcdLocationOptions()
                         .setEndpoints(List.of(endpoints.split(",")))
@@ -178,6 +181,92 @@ class ZLinkEtcdLiveTest {
                                             cleanup.subList(
                                                     start, Math.min(start + 2048, cleanup.size()))),
                                     NEVER));
+            }
+        }
+    }
+
+    @Test
+    void concurrent128AddWritesNearLimitAcceptExactLimit() throws Exception {
+        String endpoints = System.getenv("ZLINK_ETCD_ENDPOINTS");
+        assumeTrue(
+                endpoints != null && !endpoints.isBlank(),
+                "Set ZLINK_ETCD_ENDPOINTS and initialize ZLINK_ETCD_NAMESPACE with the Store clock");
+        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
+        assertTrue(
+                namespace != null && !namespace.isBlank(),
+                "ZLINK_ETCD_NAMESPACE must be set when ZLINK_ETCD_ENDPOINTS is set");
+        var options =
+                new ZLinkEtcdLocationOptions()
+                        .setEndpoints(List.of(endpoints.split(",")))
+                        .setNamespace(namespace);
+        var counter = new ZLinkStoreKey("java-live-limit/" + UUID.randomUUID() + "/pending");
+        int total = 128;
+        int limit = 50;
+        try (var store = new ZLinkEtcdLocationStore(options)) {
+            try {
+                var ready = new CountDownLatch(total);
+                var go = new CountDownLatch(1);
+                var applied = new java.util.concurrent.atomic.AtomicInteger();
+                var conflicts = new java.util.concurrent.atomic.AtomicInteger();
+                var errors = new java.util.concurrent.atomic.AtomicInteger();
+                var executor = Executors.newFixedThreadPool(total);
+                try {
+                    var futures = new ArrayList<Future<?>>(total);
+                    for (int i = 0; i < total; i++) {
+                        futures.add(
+                                executor.submit(
+                                        () -> {
+                                            ready.countDown();
+                                            try {
+                                                go.await();
+                                                var result =
+                                                        await(
+                                                                store.write(
+                                                                        new ZLinkStoreWriteRequest(
+                                                                                List.of(
+                                                                                        new ZLinkStoreSumAtMostCondition(
+                                                                                                List
+                                                                                                        .of(
+                                                                                                                counter),
+                                                                                                1,
+                                                                                                limit)),
+                                                                                List.of(
+                                                                                        new ZLinkStoreAdd(
+                                                                                                counter,
+                                                                                                1))),
+                                                                        NEVER));
+                                                if (result instanceof ZLinkStoreWriteApplied)
+                                                    applied.incrementAndGet();
+                                                else if (result instanceof ZLinkStoreWriteConflict)
+                                                    conflicts.incrementAndGet();
+                                                else errors.incrementAndGet();
+                                            } catch (Exception error) {
+                                                errors.incrementAndGet();
+                                            }
+                                        }));
+                    }
+                    assertTrue(ready.await(10, TimeUnit.SECONDS));
+                    go.countDown();
+                    for (var future : futures) future.get(30, TimeUnit.SECONDS);
+                } finally {
+                    executor.shutdownNow();
+                }
+                assertEquals(0, errors.get());
+                assertEquals(limit, applied.get());
+                assertEquals(total - limit, conflicts.get());
+                var stored =
+                        assertInstanceOf(
+                                ZLinkStoreReadFound.class, await(store.read(counter, NEVER)));
+                assertArrayEquals(
+                        Integer.toString(limit)
+                                .getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        stored.value().bytes());
+            } finally {
+                await(
+                        store.write(
+                                new ZLinkStoreWriteRequest(
+                                        List.of(), List.of(new ZLinkStoreDelete(counter))),
+                                NEVER));
             }
         }
     }

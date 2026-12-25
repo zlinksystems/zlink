@@ -232,6 +232,9 @@ final class ZLinkSpotActivationFactory {
                                     () -> {
                                         spot.configure();
                                         context.closeRegistration();
+                                        // The source still subscribes. The verified cutover opens
+                                        // these (relocation flow §4.4).
+                                        backendSpot.closeSubscriptions();
                                         context.bindSubscriptions(backendSpot);
                                         return CompletableFuture.completedFuture(
                                                 new SpotActivationCreateResult(

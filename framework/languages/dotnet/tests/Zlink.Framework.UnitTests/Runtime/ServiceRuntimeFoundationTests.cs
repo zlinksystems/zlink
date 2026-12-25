@@ -18,6 +18,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.UnitTests.Runtime;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -1607,9 +1608,10 @@ public sealed class ServiceRuntimeFoundationTests
                 .IsType<ZLinkBackendSpotNodeWrapper>(runtime.GetMeshNodeRuntime(meshName).Node)
                 .NativeNode;
             var localEndpoint = local.Status().LocalEndpoint;
-            Assert.True(locations.IsOwnerAdmissionOpen);
+            Assert.False(locations.IsOwnerAdmissionOpen);
             await autoConnect.StartAsync(state);
             autoConnectStarted = true;
+            Assert.True(locations.IsOwnerAdmissionOpen);
 
             await using var context = Systems.Zlink.Zlink.CreateContext();
             await using var peer = new ZLinkManagedMeshNode(context, meshName);
@@ -3193,7 +3195,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         // The process owns this poller until both logical node sources leave it.
         using var receivePoller = new PausedReceivePoller(
@@ -3275,7 +3278,7 @@ public sealed class ServiceRuntimeFoundationTests
             Assert.False(dispatched.Task.IsCompleted);
             Assert.Equal(0, Volatile.Read(ref receivedRecords));
 
-            await occupied.ReleaseForHandlerStartAsync();
+            occupied.Dispose();
             await dispatched.Task.WaitAsync(completionBound);
             var drained = applicationJobQueue.GetStatus();
             await WaitUntilAsync(() =>
@@ -3313,7 +3316,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: capacity,
                 EffectiveProcessorCount: capacity,
                 EffectiveMaxQueuedApplicationJobs: capacity
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(capacity)
         );
         var resumePermitCount = applicationJobQueue.GetStatus().ResumePermitCount;
         await using var source = new ZLinkManagedMeshNode(context, "orders");
@@ -3368,7 +3372,8 @@ public sealed class ServiceRuntimeFoundationTests
             }
         );
 
-        Task batchReady;
+        // Spec 04 §1: permits reserved for a receive are not waiting jobs, so
+        // only the queued ones pause the flow.
         using (
             var reservation = await applicationJobQueue.AcquireBatchAsync(
                 capacity,
@@ -3377,19 +3382,26 @@ public sealed class ServiceRuntimeFoundationTests
             )
         )
         {
-            await pausedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var reserved = applicationJobQueue.GetStatus();
-            Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, reserved.PressureState);
-            Assert.Equal((ulong)capacity, reserved.ReservedSupplyPermits);
-            Assert.Equal(0UL, reserved.QueuedApplicationJobs);
-            Assert.Equal(0UL, target.Status().PendingApplicationMessages);
-
-            // Spec 04 §6: the receive reservation counts as permits in use, so
-            // flow pauses before any record reaches the mailbox.
-            batchReady = WaitUntilAsync(() =>
-                target.Status().PendingApplicationMessages > resumePermitCount
-            );
+            Assert.Equal(capacity, reservation.Count);
+            // The metric counts only what a source without PAUSED reserved.
+            Assert.Equal(0UL, applicationJobQueue.GetStatus().ReservedSupplyPermits);
+            Assert.False(pausedFlow.Task.IsCompleted);
         }
+        var occupied = new List<ZLinkApplicationJobQueueLease>();
+        for (var index = 0; index < capacity; index++)
+            occupied.Add(
+                await applicationJobQueue.AcquireAsync(
+                    CancellationToken.None,
+                    ZLinkApplicationJobOrigin.Remote
+                )
+            );
+        await pausedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        foreach (var lease in occupied)
+            lease.Dispose();
+        Assert.Equal(0UL, target.Status().PendingApplicationMessages);
+        var batchReady = WaitUntilAsync(() =>
+            target.Status().PendingApplicationMessages > resumePermitCount
+        );
         await resumedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var resumed = applicationJobQueue.GetStatus();
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Running, resumed.PressureState);
@@ -3407,8 +3419,8 @@ public sealed class ServiceRuntimeFoundationTests
         }
         await batchReady;
         // Spec 04 §3: the preadmitted records retain their queued permits
-        // until the pump starts their handlers; §6 keeps flow paused while
-        // permits in use stay above the resume count.
+        // until the pump starts their handlers; §6 pauses the flow at the pause
+        // count and keeps it paused above the resume count.
         var paused = applicationJobQueue.GetStatus();
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, paused.PressureState);
         Assert.InRange(paused.PermitsInUse, paused.ResumePermitCount + 1, (ulong)capacity);
@@ -3422,6 +3434,347 @@ public sealed class ServiceRuntimeFoundationTests
             paused.PausePermitCount,
             (ulong)capacity
         );
+    }
+
+    // Spec 04 §10: jobs that pile up behind one owner do not keep an arrived record of
+    // another owner in Core, although the host tells its peers to pause.
+    [Fact]
+    public async Task Managed_mesh_receives_for_another_owner_past_the_job_count()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(ServiceRuntimeFoundationTests),
+                nameof(Managed_mesh_receives_for_another_owner_past_the_job_count)
+            )
+        )
+            return;
+        const int capacity = 2;
+        const int piled = 6;
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        using var applicationJobQueue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, capacity, 1, capacity)
+        );
+        using var receivePoller = new PausedReceivePoller(RoutingId.From("orders-piled-target"));
+        await using var source = new ZLinkManagedMeshNode(context, "orders");
+        await using var target = new ZLinkManagedMeshNode(
+            context,
+            "orders",
+            applicationJobQueue: applicationJobQueue,
+            receivePollerFactory: () => receivePoller
+        );
+        await using var pump = new ZLinkMeshDispatchPump(
+            target,
+            new ZLinkMeshCompletionTable(),
+            applicationJobQueue
+        );
+        var waiting =
+            new System.Collections.Concurrent.ConcurrentQueue<ZLinkBackendRouteReceived>();
+        pump.SetNodeRouteHandler(
+            (records, _) =>
+            {
+                foreach (var record in records)
+                    waiting.Enqueue(record);
+                return ValueTask.CompletedTask;
+            }
+        );
+        var suffix = Guid.NewGuid().ToString("N");
+        var targetEndpoint = $"inproc://orders-piled-target-{suffix}";
+        var targetRid = RoutingId.From("orders-piled-target");
+        source.SetRoutingId(RoutingId.From("orders-piled-source"));
+        source.SetBind($"inproc://orders-piled-source-{suffix}");
+        source.ConnectPeer(targetEndpoint, targetRid);
+        target.SetRoutingId(targetRid);
+        target.SetBind(targetEndpoint);
+        target.AddChannel("events");
+        var spot = (ZLinkManagedSpot)target.GetOrCreateSpot($"other-{suffix}", out _);
+        spot.SetSubscription("events", "created");
+        var state = pump.RegisterSpot(spot.SpotId);
+        var other = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pump.SetDispatchHandler(
+            spot.SpotId,
+            _ =>
+            {
+                if (state.Subscriptions.TryDequeue(out var message))
+                {
+                    message.ApplicationJobAdmission?.Dispose();
+                    message.Dispose();
+                    other.TrySetResult();
+                }
+                return (ValueTask.CompletedTask, null);
+            }
+        );
+        try
+        {
+            target.Start();
+            pump.EnsureStarted();
+            source.Start();
+            await WaitUntilAsync(() =>
+                source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
+            );
+
+            // Everything arrives before the target reads the first record.
+            receivePoller.PauseNextReceive();
+            for (var index = 0; index < piled; index++)
+            {
+                using var payload = Message.From(new byte[] { checked((byte)index) });
+                Assert.Equal(SubmitResult.Ok, source.SendToNode(targetRid, [payload]));
+            }
+            await receivePoller.ReceivePaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using (var payload = Message.From(new byte[] { 9 }))
+                source.EntrySpot().Publish("events", "created", [payload]);
+            receivePoller.ResumeReceive();
+
+            await other.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await WaitUntilAsync(() => waiting.Count == piled);
+            var status = applicationJobQueue.GetStatus();
+            Assert.Equal((ulong)piled, status.QueuedApplicationJobs);
+            Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, status.PressureState);
+        }
+        finally
+        {
+            receivePoller.ResumeReceive();
+            foreach (var record in waiting)
+                record.Dispose();
+        }
+        Assert.Equal(0UL, applicationJobQueue.JobMemoryBytes);
+    }
+
+    // The peer's 15 s stand still while this node cannot read, but the end of its
+    // connection is an event, not silence (transport liveness §3).
+    [Fact]
+    public async Task Managed_mesh_drops_a_disconnected_peer_while_it_waits_for_job_memory()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        // Only the memory is full. A full count would pause the peer, which then sends nothing.
+        using var applicationJobQueue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 100, 1, 100),
+            jobMemoryLimitBytes: 1
+        );
+        await using var source = new ZLinkManagedMeshNode(context, "orders");
+        await using var target = new ZLinkManagedMeshNode(
+            context,
+            "orders",
+            applicationJobQueue: applicationJobQueue
+        );
+        var suffix = Guid.NewGuid().ToString("N");
+        var targetEndpoint = $"inproc://orders-full-target-{suffix}";
+        var targetRid = RoutingId.From("orders-full-target");
+        source.SetRoutingId(RoutingId.From("orders-full-source"));
+        source.SetBind($"inproc://orders-full-source-{suffix}");
+        source.ConnectPeer(targetEndpoint, targetRid);
+        target.SetRoutingId(targetRid);
+        target.SetBind(targetEndpoint);
+        target.Start();
+        source.Start();
+        await WaitUntilAsync(() =>
+            source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
+        );
+
+        using var full = applicationJobQueue.CountHeld(ZLinkApplicationJobOrigin.Local, 0);
+        // A permit that the node took before the memory filled still admits a record, so
+        // one more is sent until the node has to wait.
+        await WaitUntilAsync(() =>
+        {
+            if (applicationJobQueue.GetStatus().CapacityWaiters == 1)
+                return true;
+            using var payload = Message.From(new byte[] { 1 });
+            Assert.Equal(SubmitResult.Ok, source.SendToNode(targetRid, [payload]));
+            return false;
+        });
+        Assert.Equal(1U, target.Status().AdmittedPeerCount);
+
+        await source.DisposeAsync();
+        await WaitUntilAsync(() => target.Status().AdmittedPeerCount == 0);
+        Assert.Equal(1UL, applicationJobQueue.GetStatus().CapacityWaiters);
+    }
+
+    // Spec 01 §9: a request that ends while its paused target gives it no room is taken
+    // back, and the room that appears later goes to the requests that still have a caller.
+    [Fact]
+    public async Task Managed_mesh_request_that_ended_before_it_was_sent_never_arrives()
+    {
+        const int each = 10;
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        using var applicationJobQueue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        await using var requester = new ZLinkManagedMeshNode(context, "orders");
+        await using var target = new ZLinkManagedMeshNode(
+            context,
+            "orders",
+            applicationJobQueue: applicationJobQueue
+        );
+        var suffix = Guid.NewGuid().ToString("N");
+        var targetEndpoint = $"inproc://orders-withdraw-target-{suffix}";
+        var targetRid = RoutingId.From("orders-withdraw-target");
+        requester.SetRoutingId(RoutingId.From("orders-withdraw-requester"));
+        requester.SetBind($"inproc://orders-withdraw-requester-{suffix}");
+        requester.ConnectPeer(targetEndpoint, targetRid);
+        target.SetRoutingId(targetRid);
+        target.SetBind(targetEndpoint);
+        target.Start();
+        requester.Start();
+        await WaitUntilAsync(() =>
+            requester.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
+        );
+
+        var arrived = new List<byte>();
+        var paused = applicationJobQueue.CountHeld(ZLinkApplicationJobOrigin.Local, 0);
+        // The requester's Core hears of the pause on its own time. Until then a request
+        // still arrives, and it ends unanswered.
+        do
+        {
+            arrived.Clear();
+            Request(0, TimeSpan.FromMilliseconds(100));
+            await WaitForTimeoutsAsync(1);
+            ReceiveArrived();
+        } while (arrived.Count != 0);
+        // Every live request waits between one that expires and one that its caller cancels.
+        const byte expired = 1;
+        const byte cancelled = 2;
+        const byte last = 3;
+        const byte firstLive = 10;
+        using var cancel = new CancellationTokenSource();
+        var cancelledCalls = new List<Task>();
+        for (var index = 0; index < each; index++)
+        {
+            Request(expired, TimeSpan.FromMilliseconds(200));
+            Request(checked((byte)(firstLive + index)), TimeSpan.FromSeconds(30));
+            using var part = Message.From(new[] { cancelled });
+            cancelledCalls.Add(
+                requester
+                    .RequestToNodeDirectAsync(
+                        targetRid,
+                        [part],
+                        SendFlags.None,
+                        null,
+                        TimeSpan.FromSeconds(30),
+                        cancel.Token
+                    )
+                    .AsTask()
+            );
+        }
+        await WaitForTimeoutsAsync(each);
+        cancel.Cancel();
+        foreach (var call in cancelledCalls)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                call.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+        Assert.Equal(0, ReceiveArrived());
+        paused.Dispose();
+
+        await WaitUntilAsync(() => ReceiveArrived() >= each);
+        // One more record lets any ended request before it arrive.
+        Request(last, TimeSpan.FromSeconds(30));
+        await WaitUntilAsync(() => arrived.Contains(last) || ReceiveArrived() > each + 1);
+        Assert.Equal(
+            Enumerable.Range(firstLive, each).Select(static value => (byte)value).Prepend(last),
+            arrived.Order()
+        );
+
+        async Task WaitForTimeoutsAsync(int count)
+        {
+            var results = new List<int>();
+            await WaitUntilAsync(() =>
+            {
+                Drain(
+                    requester,
+                    MeshReadyDomains.Infrastructure,
+                    record => results.Add(record.TerminalResult)
+                );
+                return results.Count == count;
+            });
+            Assert.All(results, static result => Assert.Equal((int)RequestResult.TimedOut, result));
+        }
+
+        void Request(byte value, TimeSpan timeout)
+        {
+            using var part = Message.From(new[] { value });
+            Assert.Equal(
+                SubmitResult.Ok,
+                requester.RequestToNode(targetRid, [part], out _, timeout)
+            );
+        }
+
+        int ReceiveArrived()
+        {
+            Drain(
+                target,
+                MeshReadyDomains.Application,
+                record => arrived.Add(record.ApplicationPayloadView!.Value.GetSpan(0)[0])
+            );
+            return arrived.Count;
+        }
+
+        static void Drain(
+            ZLinkManagedMeshNode node,
+            MeshReadyDomains domains,
+            Action<MeshReceiveRecord> take
+        )
+        {
+            using var ready = new MeshReadyBatch();
+            node.DrainReady(domains, ready, RecvFlags.DontWait);
+            for (var index = 0; index < ready.Count; index++)
+            {
+                using var claim = ready.TakeClaim(index);
+                using var received = new MeshReceiveBatch();
+                if (!claim.Receive(received, RecvFlags.DontWait))
+                    continue;
+                for (var record = 0; record < received.Count; record++)
+                    take(received[record]);
+            }
+        }
+    }
+
+    // Spec 04 §3: one publish waits for one permit, however many Spots on this host get it.
+    [Fact]
+    public async Task Managed_mesh_local_publish_waits_once_for_all_its_jobs()
+    {
+        const int children = 3;
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        using var applicationJobQueue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: 1
+        );
+        await using var node = new ZLinkManagedMeshNode(
+            context,
+            "events",
+            applicationJobQueue: applicationJobQueue
+        );
+        node.SetRoutingId(RoutingId.From("events-local"));
+        node.SetBind($"inproc://events-local-{Guid.NewGuid():N}");
+        node.AddChannel("events");
+        for (var index = 0; index < children; index++)
+            (
+                (ZLinkManagedSpot)node.GetOrCreateSpot($"events-local-{index}", out _)
+            ).SetSubscription("events", "created");
+        using var ready = new SemaphoreSlim(0);
+        node.SetReadyHandler(domains =>
+        {
+            ready.Release();
+            return domains;
+        });
+        node.Start();
+        var full = applicationJobQueue.CountHeld(ZLinkApplicationJobOrigin.Remote, 0);
+        using var header = Message.From(new byte[100]);
+        using var payload = Message.From(new byte[1000]);
+        node.EntrySpot().Publish("events", "created", [header, payload]);
+
+        Assert.Equal(1UL, applicationJobQueue.GetStatus().CapacityWaiters);
+        Assert.Equal(0UL, node.Status().PendingApplicationMessages);
+        full.Dispose();
+        var jobs = await ClaimMulticastChildrenAsync(node, ready, children);
+        try
+        {
+            Assert.Equal((ulong)children, applicationJobQueue.GetStatus().QueuedApplicationJobs);
+            // Header and payload count for each of them.
+            Assert.Equal(children * (4096UL + 2 * 1100), applicationJobQueue.JobMemoryBytes);
+        }
+        finally
+        {
+            jobs.ForEach(static job => job.Dispose());
+        }
+        Assert.Equal(0UL, applicationJobQueue.JobMemoryBytes);
     }
 
     [Fact]
@@ -3440,7 +3793,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         var requesterPeers = new Dictionary<RoutingId, ZLinkMeshPeer>();
         var replierPeers = new Dictionary<RoutingId, ZLinkMeshPeer>();
@@ -3562,7 +3916,7 @@ public sealed class ServiceRuntimeFoundationTests
         //  Closing removes the receive-flow target and its pre-receive waiter,
         //  if one is outstanding, before the external permit is returned.
         await requester.DisposeAsync();
-        await occupied.ReleaseForHandlerStartAsync();
+        occupied.Dispose();
         Assert.Equal(
             ZLinkApplicationJobQueuePressureState.Running,
             applicationJobQueue.GetStatus().PressureState
@@ -3638,7 +3992,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var target = new ZLinkManagedMeshNode(
             context,
@@ -3684,7 +4039,9 @@ public sealed class ServiceRuntimeFoundationTests
         await WaitUntilAsync(() => target.Status().AdmittedPeerCount == 1);
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
         var controlStatus = applicationJobQueue.GetStatus();
-        Assert.Equal(1UL, controlStatus.PeakPermitsInUse);
+        // RouteMesh does not count what it reserves, and a control record is no job.
+        Assert.Equal(0UL, controlStatus.PeakPermitsInUse);
+        Assert.Equal(0U, target.Status().PendingApplicationMessages);
         Assert.Equal(0UL, controlStatus.ReservedSupplyPermits);
         Assert.Equal(0UL, controlStatus.QueuedApplicationJobs);
 
@@ -3696,13 +4053,14 @@ public sealed class ServiceRuntimeFoundationTests
         await WaitUntilAsync(() => monitor.Status().ProtocolErrors > protocolErrors);
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
         var malformedStatus = applicationJobQueue.GetStatus();
-        Assert.Equal(1UL, malformedStatus.PeakPermitsInUse);
+        Assert.Equal(0UL, malformedStatus.PeakPermitsInUse);
+        Assert.Equal(0U, target.Status().PendingApplicationMessages);
         Assert.Equal(0UL, malformedStatus.ReservedSupplyPermits);
         Assert.Equal(0UL, malformedStatus.QueuedApplicationJobs);
     }
 
     [Fact]
-    public async Task Managed_mesh_logical_multicast_reacquires_one_shared_permit_per_child()
+    public async Task Managed_mesh_logical_multicast_delivers_every_child_past_the_limits_with_one_permit_each()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var applicationJobQueue = new ZLinkApplicationJobQueue(
@@ -3711,7 +4069,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var source = new ZLinkManagedMeshNode(context, "events");
         await using var target = new ZLinkManagedMeshNode(
@@ -3791,21 +4150,15 @@ public sealed class ServiceRuntimeFoundationTests
         sourceSpot.Publish(channelName, topic, [payload]);
 
         using var first = await firstDelivery.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        await WaitUntilAsync(() => applicationJobQueue.GetStatus().CapacityWaiters == 1);
-        Assert.False(secondDelivery.Task.IsCompleted);
-        var firstStatus = applicationJobQueue.GetStatus();
-        Assert.Equal(1UL, firstStatus.QueuedApplicationJobs);
-        Assert.Equal(1UL, firstStatus.PermitsInUse);
-
-        Assert.NotNull(first.ApplicationJobAdmission);
-        await first.ApplicationJobAdmission!.ReleaseForHandlerStartAsync();
-
+        // The record is in memory already, so its second child waits for nothing (spec 04 §3).
         using var second = await secondDelivery.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        var secondStatus = applicationJobQueue.GetStatus();
-        Assert.Equal(1UL, secondStatus.QueuedApplicationJobs);
-        Assert.Equal(1UL, secondStatus.PermitsInUse);
+        Assert.Equal(2UL, applicationJobQueue.GetStatus().QueuedApplicationJobs);
+        Assert.NotNull(first.ApplicationJobAdmission);
         Assert.NotNull(second.ApplicationJobAdmission);
-        await second.ApplicationJobAdmission!.ReleaseForHandlerStartAsync();
+        Assert.NotSame(first.ApplicationJobAdmission, second.ApplicationJobAdmission);
+        first.ApplicationJobAdmission!.Dispose();
+        Assert.Equal(1UL, applicationJobQueue.GetStatus().QueuedApplicationJobs);
+        second.ApplicationJobAdmission!.Dispose();
 
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
         Assert.Equal(2, Volatile.Read(ref deliveries));
@@ -3821,7 +4174,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var source = new ZLinkManagedMeshNode(context, "events");
         await using var target = new ZLinkManagedMeshNode(
@@ -3866,59 +4220,75 @@ public sealed class ServiceRuntimeFoundationTests
         source.EntrySpot().Publish(channelName, topic, [payload]);
 
         // Spec 04 application job queue: the receive permit moves into the owner
-        // mailbox with the record, a 1:N fanout posts no more children than the
-        // permits it holds, and its source keeps one waiter for the next permit.
-        for (var child = 0; child < children; child++)
+        // mailbox with the first child, and each other child counts its own.
+        var admitted = await ClaimMulticastChildrenAsync(target, ready, children);
+        try
         {
-            using var admitted = await ClaimOnlyMulticastChildAsync(target, ready);
-            if (child < children - 1)
-                await WaitUntilAsync(() => applicationJobQueue.GetStatus().CapacityWaiters == 1);
-            else
-                // After the last child the source receives again, so a later
-                // record such as a heartbeat may wait with the same one waiter.
-                Assert.True(applicationJobQueue.GetStatus().CapacityWaiters <= 1);
-            Assert.Equal(1UL, applicationJobQueue.GetStatus().PermitsInUse);
+            Assert.Equal((ulong)children, applicationJobQueue.GetStatus().QueuedApplicationJobs);
+            for (var child = 0; child < children; child++)
+            {
+                // The children wait for nothing. Only the source may wait, once, to receive.
+                Assert.InRange(applicationJobQueue.GetStatus().CapacityWaiters, 0UL, 1UL);
+                admitted[child].Dispose();
+                Assert.Equal(
+                    (ulong)(children - child - 1),
+                    applicationJobQueue.GetStatus().QueuedApplicationJobs
+                );
+            }
         }
+        finally
+        {
+            admitted.ForEach(static child => child.Dispose());
+        }
+        await WaitUntilAsync(() => applicationJobQueue.GetStatus().CapacityWaiters == 0);
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
-        Assert.Equal(0UL, applicationJobQueue.GetStatus().CapacityWaiters);
     }
 
-    private static async Task<IDisposable> ClaimOnlyMulticastChildAsync(
+    private static async Task<List<IDisposable>> ClaimMulticastChildrenAsync(
         ZLinkManagedMeshNode node,
-        SemaphoreSlim ready
+        SemaphoreSlim ready,
+        int count
     )
     {
         using var readyBatch = new MeshReadyBatch();
         using var receiveBatch = new MeshReceiveBatch();
-        while (true)
+        var children = new List<IDisposable>();
+        try
         {
-            Assert.True(
-                await ready.WaitAsync(TimeSpan.FromSeconds(3)),
-                "No multicast child reached an owner mailbox."
-            );
-            readyBatch.Reset();
-            await node.DrainReadyAsync(
-                MeshReadyDomains.Application,
-                readyBatch,
-                RecvFlags.DontWait
-            );
-            IDisposable? child = null;
-            for (var index = 0; index < readyBatch.Count; index++)
+            while (children.Count < count)
             {
-                receiveBatch.Reset();
-                await readyBatch.TakeClaim(index).ReceiveAsync(receiveBatch, RecvFlags.DontWait);
-                for (var record = 0; record < receiveBatch.Count; record++)
+                Assert.True(
+                    await ready.WaitAsync(TimeSpan.FromSeconds(3)),
+                    "No multicast child reached an owner mailbox."
+                );
+                readyBatch.Reset();
+                await node.DrainReadyAsync(
+                    MeshReadyDomains.Application,
+                    readyBatch,
+                    RecvFlags.DontWait
+                );
+                for (var index = 0; index < readyBatch.Count; index++)
                 {
-                    if (receiveBatch[record].Kind != MeshRecordKind.SpotMulticast)
-                        continue;
-                    Assert.Null(child);
-                    Assert.NotNull(receiveBatch.GetApplicationJobAdmission(record));
-                    child = receiveBatch.TakePayloadOwner(record);
+                    receiveBatch.Reset();
+                    await readyBatch
+                        .TakeClaim(index)
+                        .ReceiveAsync(receiveBatch, RecvFlags.DontWait);
+                    for (var record = 0; record < receiveBatch.Count; record++)
+                    {
+                        if (receiveBatch[record].Kind != MeshRecordKind.SpotMulticast)
+                            continue;
+                        Assert.NotNull(receiveBatch.GetApplicationJobAdmission(record));
+                        children.Add(receiveBatch.TakePayloadOwner(record)!);
+                    }
                 }
+                receiveBatch.Reset();
             }
-            receiveBatch.Reset();
-            if (child is not null)
-                return child;
+            return children;
+        }
+        catch
+        {
+            children.ForEach(static child => child.Dispose());
+            throw;
         }
     }
 
@@ -3932,7 +4302,8 @@ public sealed class ServiceRuntimeFoundationTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 8,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var source = new ZLinkManagedMeshNode(context, "events");
         await using var target = new ZLinkManagedMeshNode(
@@ -3966,13 +4337,12 @@ public sealed class ServiceRuntimeFoundationTests
         firstSpot.SetSubscription(channelName, topic);
         secondSpot.SetSubscription(channelName, topic);
 
-        var firstDelivery = new TaskCompletionSource<ZLinkBackendSubscribeMessage>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var delivered =
+            new System.Collections.Concurrent.ConcurrentQueue<ZLinkBackendSubscribeMessage>();
         void Capture(ZLinkMeshDispatchPump.SpotDispatchState state)
         {
             if (state.Subscriptions.TryDequeue(out var message))
-                firstDelivery.TrySetResult(message);
+                delivered.Enqueue(message);
         }
         var firstState = pump.RegisterSpot(firstSpot.SpotId);
         var secondState = pump.RegisterSpot(secondSpot.SpotId);
@@ -4004,17 +4374,18 @@ public sealed class ServiceRuntimeFoundationTests
         using var payload = Message.From(new byte[] { 7, 8, 9 });
         sourceSpot.Publish(channelName, topic, [payload]);
 
-        using var first = await firstDelivery.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        await WaitUntilAsync(() => applicationJobQueue.GetStatus().CapacityWaiters == 1);
-        Assert.Equal(1UL, applicationJobQueue.GetStatus().PermitsInUse);
+        await WaitUntilAsync(() => delivered.Count == 2);
+        Assert.Equal(2UL, applicationJobQueue.GetStatus().PermitsInUse);
 
         await pump.DisposeAsync();
         await target.DisposeAsync();
 
-        Assert.Equal(1UL, applicationJobQueue.GetStatus().PermitsInUse);
-        if (first.ApplicationJobAdmission is { } admission)
-            await admission.ReleaseForHandlerStartAsync();
-        first.Dispose();
+        Assert.Equal(2UL, applicationJobQueue.GetStatus().PermitsInUse);
+        foreach (var message in delivered)
+        {
+            message.ApplicationJobAdmission?.Dispose();
+            message.Dispose();
+        }
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
     }
 
@@ -4200,8 +4571,7 @@ public sealed class ServiceRuntimeFoundationTests
             ownerRid,
             3,
             owner.OwnerId,
-            checked((ulong)owner.LeaseGeneration),
-            null
+            checked((ulong)owner.LeaseGeneration)
         );
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await store.ReserveAsync(
@@ -4224,9 +4594,6 @@ public sealed class ServiceRuntimeFoundationTests
                         )
                     )
                 )
-                {
-                    ActivationRecovery = new("fixture-recovery", new byte[32], 0),
-                }
             )
         );
         var readyPayload = creating with { State = ZLinkInstanceSpotAuthorityState.Ready };

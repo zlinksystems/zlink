@@ -38,6 +38,9 @@ const {
   wrapMonitorSocket
 } = require('../../packages/framework/dist/runtime/backend/node/node-monitor-backend-adapter');
 const {
+  ZLinkNodeBackendAdapterFactory
+} = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
+const {
   RequestRuntime
 } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
 const {
@@ -1543,6 +1546,226 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), []);
   } finally {
+    await sockets.dispose();
+  }
+});
+
+test('client DEALER event loop handler settles after connect and reconnect with no topology observer', async () => {
+  class Echo {
+    constructor(n) {
+      this.n = n;
+    }
+  }
+  const monitorEvents = [];
+  let monitorWaiter;
+  let handlerCalls = 0;
+  let connectReadyCalls = 0;
+
+  const recordMonitorEvent = (event) => {
+    monitorEvents.push(event);
+    if (monitorWaiter !== undefined) {
+      const wake = monitorWaiter;
+      monitorWaiter = undefined;
+      wake();
+    }
+  };
+  const waitForMonitorEvent = async (predicate, startIndex, label) => {
+    const deadline = Date.now() + 10_000;
+    let index = startIndex;
+    for (;;) {
+      while (index < monitorEvents.length) {
+        const event = monitorEvents[index];
+        index += 1;
+        if (predicate(event)) return index;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error(`Timed out waiting for ${label}.`);
+      await new Promise((resolve) => {
+        const onEvent = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          if (monitorWaiter === onEvent) monitorWaiter = undefined;
+          resolve();
+        }, remaining);
+        monitorWaiter = onEvent;
+      });
+    }
+  };
+
+  // A handler that keeps being called never leaves 200 ms without a call.
+  const waitForQuietHandler = async (label, connectReadyBefore) => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const calls = handlerCalls;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (handlerCalls === calls && connectReadyCalls > connectReadyBefore) return;
+      assert.ok(Date.now() < deadline, `No connectReady followed by 200 quiet ms after ${label}.`);
+    }
+  };
+
+  const backendAdapterFactory = new ZLinkNodeBackendAdapterFactory();
+  const createChannelAdapter =
+    backendAdapterFactory.createChannelAdapter.bind(backendAdapterFactory);
+  const createMonitoringAdapter =
+    backendAdapterFactory.createMonitoringAdapter.bind(backendAdapterFactory);
+  backendAdapterFactory.createChannelAdapter = () => {
+    const adapter = createChannelAdapter();
+    const createDealerSocket = adapter.createDealerSocket.bind(adapter);
+    adapter.createDealerSocket = (context) => {
+      const dealer = createDealerSocket(context);
+      const setEventLoopHandler = dealer.setEventLoopHandler.bind(dealer);
+      dealer.setEventLoopHandler = (handler) => {
+        setEventLoopHandler((receiveReady, connectReady) => {
+          handlerCalls += 1;
+          if (connectReady) connectReadyCalls += 1;
+          handler(receiveReady, connectReady);
+        });
+      };
+      return dealer;
+    };
+    return adapter;
+  };
+  backendAdapterFactory.createMonitoringAdapter = () => {
+    const monitoring = createMonitoringAdapter();
+    return {
+      openSocketMonitor(socket) {
+        const monitor = monitoring.openSocketMonitor(socket);
+        monitor.onEvent(recordMonitorEvent);
+        return monitor;
+      }
+    };
+  };
+
+  const startServer = async (bind, routingId) => {
+    const registration = framework.createFrameworkRegistration({
+      channels: {
+        orders: {
+          server: { bind, routingId },
+          requestHandlers: [
+            { packetName: 'Echo', handler: { handle: (payload) => ({ n: payload.n }) } }
+          ]
+        }
+      }
+    });
+    const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+    await host.start();
+    return host;
+  };
+
+  let server;
+  let client;
+  try {
+    server = await startServer('tcp://127.0.0.1:0', 'srv-settle-1');
+    const endpoint = server.channelRuntime.clientServerServerSocket('orders').lastEndpoint;
+    const clientRegistration = framework.createFrameworkRegistration({
+      channels: { orders: { client: { manualConnections: [endpoint] } } }
+    });
+    client = new framework.ZLinkFrameworkRuntimeHost(
+      { registration: clientRegistration },
+      { backendAdapterFactory }
+    );
+    await client.start();
+
+    let index = await waitForMonitorEvent(
+      (event) =>
+        event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady && event.readyEdge,
+      0,
+      'initial ConnectionReady'
+    );
+    await waitForQuietHandler('connect', 0);
+
+    const connectBeforeReconnect = connectReadyCalls;
+    const stoppedServer = server;
+    server = undefined;
+    await stoppedServer.stop();
+    index = await waitForMonitorEvent(
+      (event) => event.nativeEvent === ZLinkSocketNativeEventType.Disconnected,
+      index,
+      'Disconnected'
+    );
+
+    server = await startServer(endpoint, 'srv-settle-2');
+    await waitForMonitorEvent(
+      (event) =>
+        event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady && event.readyEdge,
+      index,
+      'reconnect ConnectionReady'
+    );
+    await waitForQuietHandler('reconnect', connectBeforeReconnect);
+
+    const routeClient = new framework.DefaultZLinkRouteClient(
+      clientRegistration,
+      client.routeTransport,
+      client.spotRouterChannelIdForMesh,
+      client.channelTransport,
+      client.admission
+    );
+    assert.deepEqual(
+      await routeClient.requestToChannel('orders', new Echo(42)).timeout(5_000).submit(),
+      { n: 42 }
+    );
+  } finally {
+    if (client !== undefined) await client.stop();
+    if (server !== undefined) await server.stop();
+  }
+});
+
+test('connectReady forwards connection attempt read failures to oneWayFailureSink', async () => {
+  const registration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: ['tcp://127.0.0.1:9983'] } } }
+  });
+  const failure = new Error('row read failed');
+  const reported = [];
+  let eventLoopHandler;
+  let notified = 0;
+  let drained = 0;
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    {
+      createDealerSocket: () => ({
+        nativeInstance: {},
+        setChannelName() {},
+        setRoutingId() {},
+        setEventLoopHandler(handler) {
+          eventLoopHandler = handler;
+        },
+        connect() {},
+        disconnect() {},
+        connectionAttemptsSnapshot() {
+          throw failure;
+        },
+        async dispose() {}
+      })
+    },
+    {},
+    {
+      openSocketMonitor: () => ({
+        nativeInstance: {},
+        onEvent() {},
+        drain() {
+          drained += 1;
+          return 0;
+        },
+        async dispose() {}
+      })
+    },
+    (error) => reported.push(error)
+  );
+  const source = sockets.clientServerMonitoringSource('orders');
+  source.onChange(() => {
+    notified += 1;
+  });
+  try {
+    sockets.startManualClientServerConnections();
+    const notifiedBefore = notified;
+    eventLoopHandler(false, true);
+    assert.deepEqual(reported, [failure]);
+    assert.equal(drained, 0);
+    assert.equal(notified, notifiedBefore + 1);
+  } finally {
+    await source.dispose();
     await sockets.dispose();
   }
 });

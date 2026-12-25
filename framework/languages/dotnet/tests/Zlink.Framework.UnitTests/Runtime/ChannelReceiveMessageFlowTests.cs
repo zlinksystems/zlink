@@ -37,7 +37,6 @@ public sealed class ChannelReceiveMessageFlowTests(Xunit.Abstractions.ITestOutpu
             options.DisableImplicitHandlerAutoRegistration();
             if (routeMesh)
             {
-                options.ConfigureLocations().OwnerLeaseFencingMargin = TimeSpan.FromTicks(1);
                 options.UseTestLocationStore();
                 var mesh = options
                     .AddRouteMesh("flow-mesh")
@@ -85,7 +84,6 @@ public sealed class ChannelReceiveMessageFlowTests(Xunit.Abstractions.ITestOutpu
             options.DisableImplicitHandlerAutoRegistration();
             if (routeMesh)
             {
-                options.ConfigureLocations().OwnerLeaseFencingMargin = TimeSpan.FromTicks(1);
                 options.UseTestLocationStore();
                 var target = runtime.GetMeshNodeRuntime("flow-mesh").Node;
                 var mesh = options

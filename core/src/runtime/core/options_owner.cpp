@@ -164,8 +164,6 @@ zlink::options_owner_t zlink::option_owner_of (int option_)
 zlink::options_owner_t zlink::option_owner_of_bag_field (options_bag_field_t field_)
 {
     switch (field_) {
-        case options_bag_field_monitor_event_version:
-            return options_owner_core_socket;
         case options_bag_field_hello_msg:
         case options_bag_field_disconnect_msg:
         case options_bag_field_hiccup_msg:

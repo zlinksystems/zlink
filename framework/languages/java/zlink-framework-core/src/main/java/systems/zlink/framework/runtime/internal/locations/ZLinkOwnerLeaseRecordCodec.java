@@ -15,7 +15,7 @@ import java.io.IOException;
  * owner-lease\0{OwnerId}}, value {@code {recordVersion:1, ownerId, leaseGeneration}}
  * (leaseGeneration a JSON string, since it's a 64-bit value).
  *
- * <p>Three independent readers of this same Redis row must agree byte-for-byte on this encoding:
+ * <p>Three independent readers of this same record must agree byte-for-byte on this encoding:
  * {@link ZLinkProviderOwnerLeaseRepository} (the canonical writer), {@link
  * ZLinkProviderDescriptorRepository} (fences MeshNode/ClientServer/fanout writes against the
  * current lease), and {@link ZLinkProviderAuthorityRepository} (fences authority operations against
@@ -23,6 +23,11 @@ import java.io.IOException;
  * apart.
  */
 public final class ZLinkOwnerLeaseRecordCodec {
+    private static final String RECORD = "owner-lease";
+
+    /** Every owner lease key starts with it. */
+    static final String PREFIX = RECORD + "\0";
+
     private static final int RECORD_VERSION = 1;
     private static final String FIELD_RECORD_VERSION = "recordVersion";
     private static final String FIELD_OWNER_ID = "ownerId";
@@ -32,7 +37,7 @@ public final class ZLinkOwnerLeaseRecordCodec {
     private ZLinkOwnerLeaseRecordCodec() {}
 
     public static ZLinkStoreKey key(String ownerId) {
-        return ZLinkOpaqueRecordKey.of("owner-lease", ownerId);
+        return ZLinkOpaqueRecordKey.of(RECORD, ownerId);
     }
 
     static byte[] encode(String ownerId, long leaseGeneration) {

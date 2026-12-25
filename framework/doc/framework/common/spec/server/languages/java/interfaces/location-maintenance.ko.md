@@ -1,11 +1,11 @@
-# Java Location·Relocation 공개 인터페이스
+# Java Location 공개 인터페이스
 
 [Java 언어별 interface 목록](README.ko.md) · [공통 Location runtime](../../../05-location-relocation/01-location-runtime.ko.md) ·
-[공통 Redis provider](../../../05-location-relocation/02-location-store-redis.ko.md)
+[공통 Location Store SPI](../../../05-location-relocation/02-location-store.ko.md)
 
 이 문서는 application과 provider plugin 작성자가 알아야 하는 Java public contract만 정의한다.
 Authority, owner lease, reservation, capacity, aggregate와 relocation state machine은 Framework가 private
-record로 구성한다. Provider는 record의 의미를 해석하지 않고 opaque key·value와 immutable blob만 저장한다.
+record로 구성한다. Provider는 record의 의미를 해석하지 않고 opaque key·value만 저장한다.
 
 Store primitive와 interface는 opt-in artifact
 `systems.zlink:zlink-framework-provider-abstractions`의
@@ -14,13 +14,12 @@ Store primitive와 interface는 opt-in artifact
 
 ## Provider 등록과 수명
 
-Application은 기존 `ZLinkFrameworkOptions.addLocationStore(...)`와
-`addRelocationStore(...)`로 두 Store를 각각 등록한다. 두 Store를 묶거나 Redis를 직접 등록하는 별도
+Application은 `ZLinkFrameworkOptions.addLocationStore(...)`로 Store를 등록한다. 특정 provider를 등록하는 별도
 helper는 제공하지 않는다.
 
 등록이 성공하면 Store instance의 수명은 Framework로 이전된다. Store가 `AutoCloseable`을 구현하면
-Framework는 dependent runtime을 먼저 종료한 뒤 정확히 한 번 닫는다. 두 Store가 connection을 공유할
-때 각 Store가 해제할 connection lease는 provider가 관리한다.
+Framework는 dependent runtime을 먼저 종료한 뒤 정확히 한 번 닫는다. Store가 쓰는
+connection을 언제 닫는지는 provider가 관리한다.
 
 ## Location Store
 
@@ -186,96 +185,15 @@ caller는 commit의 중간 상태를 관찰할 수 없다.
 - Provider가 snapshot을 더 유지할 수 없으면 `ZLinkStoreScanExpired`를 반환한다. Framework는 부분
  결과를 버리고 첫 page부터 다시 읽는다.
 
-## Relocation Store
-
-```java
-public record ZLinkBlobReference(String value) {}
-
-public sealed interface ZLinkBlobPutResult
- permits ZLinkBlobStored, ZLinkBlobAlreadyStored, ZLinkBlobConflict {}
-
-public record ZLinkBlobStored(
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobPutResult {}
-
-public record ZLinkBlobAlreadyStored(
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobPutResult {}
-
-public record ZLinkBlobConflict(Instant storeNow)
- implements ZLinkBlobPutResult {}
-
-public sealed interface ZLinkBlobReadResult
- permits ZLinkBlobMissing, ZLinkBlobFound {}
-
-public record ZLinkBlobMissing(Instant storeNow)
- implements ZLinkBlobReadResult {}
-
-public record ZLinkBlobFound(
- byte[] bytes,
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobReadResult {}
-
-public sealed interface ZLinkBlobRenewResult
- permits ZLinkBlobRenewMissing, ZLinkBlobRenewed {}
-
-public record ZLinkBlobRenewMissing(Instant storeNow)
- implements ZLinkBlobRenewResult {}
-
-public record ZLinkBlobRenewed(
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobRenewResult {}
-
-public interface ZLinkRelocationStore {
- CompletionStage<ZLinkBlobPutResult> put(
- ZLinkBlobReference reference,
- byte[] payload,
- Duration retention,
- ZLinkStoreCancellation cancellation);
-
- CompletionStage<ZLinkBlobReadResult> read(
- ZLinkBlobReference reference,
- ZLinkStoreCancellation cancellation);
-
- CompletionStage<ZLinkBlobRenewResult> renew(
- ZLinkBlobReference reference,
- Duration retention,
- ZLinkStoreCancellation cancellation);
-
- CompletionStage<Void> delete(
- ZLinkBlobReference reference,
- ZLinkStoreCancellation cancellation);
-}
-```
-
-Reference와 put 재시도는 [Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다. Java 결과 타입은 `ZLinkBlobAlreadyStored`와 `ZLinkBlobConflict`다.
-
-Actor·Spot relocation의 application state·queue·timer handoff payload는 이 Store에 저장하지 않는다.
-Source가 payload를 memory에 유지한 채 source–target ordered mesh 연결로 직접 chunk 전송하며, source
-memory가 복원 원본이다. 이 Store에 남는 정상 실행 책임은 Instance Spot cold activation의 최초
-message·생성 정보 기록과 relocation 뒤 완료되는 pending request의 reply payload·terminal 결과 기록이다.
-
-Data chunk 하나는 application bytes 기준 최대 64 MiB이고, provider가 받는 encoded blob의 상한은
-[Relocation Store Redis §3](../../../05-location-relocation/03-relocation-store-redis.ko.md#3-reference와-저장-크기)이 소유한다.
-Framework는 저장하는 최대 256 GiB logical stream을 최대 4,096개의
-64 MiB chunk와 immutable root manifest로 나눈다. Checksum과 root·chunk 관계는 Framework가 계산하고
-검증하며 provider는 manifest를 해석하지 않는다.
-
-Read 재조정, renew와 delete는 [Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다.
-
 ## 취소와 오류
 
 `ZLinkStoreCancellation`은 provider I/O operation의 cancellation만 표현한다. 호출 전에 cancellation이
 요청되면 provider는 I/O나 commit을 시작하지 않는다. 호출이 시작된 뒤 cancellation, timeout 또는
-transport 오류가 발생하면 commit 여부가 불확실할 수 있으며 Framework가 직접 read와 version 또는
-caller-issued blob reference로 결과를 재조정한다.
+transport 오류가 발생하면 commit 여부가 불확실할 수 있으며 Framework가 직접 read와 version으로
+결과를 재조정한다.
 
-입력 범위 위반과 동일 key 중복은 `IllegalArgumentException`이다. Conflict, Missing, Expired와
-AlreadyStored는 닫힌 정상 결과다. 그 밖의 Store 호출 예외는 Framework가 provider failure로 분류한다.
+입력 범위 위반과 동일 key 중복은 `IllegalArgumentException`이다. Conflict, Missing과
+Expired는 닫힌 정상 결과다. 그 밖의 Store 호출 예외는 Framework가 provider failure로 분류한다.
 
 ## 운영 조회
 
@@ -314,42 +232,6 @@ public interface ZLinkLocationReadiness {
 `UNAVAILABLE` Framework error이며 page 일부를 반환하지 않는다. `ZLinkLocationObjectEntry`는 global ID, `ObjectGeneration`, MeshName, Node RID,
 상태와 stable type을 담는다. Raw authority row, Store key, scan cursor와 provider version은 application
 조회 계약에 포함하지 않는다.
-
-## Redis extension
-
-```java
-public final class ZLinkRedisLocationStore
- implements ZLinkLocationStore, AutoCloseable {
- public ZLinkRedisLocationStore(ZLinkRedisLocationOptions options);
-}
-
-public final class ZLinkRedisRelocationStore
- implements ZLinkRelocationStore, AutoCloseable {
- public ZLinkRedisRelocationStore(ZLinkRedisRelocationOptions options);
-}
-
-public final class ZLinkRedisLocationOptions {
- public String connectionString();
- public ZLinkRedisLocationOptions setConnectionString(String value);
- public String keyPrefix();
- public ZLinkRedisLocationOptions setKeyPrefix(String value);
- public Duration operationTimeout();
- public ZLinkRedisLocationOptions setOperationTimeout(Duration value);
-}
-
-public final class ZLinkRedisRelocationOptions {
- public String connectionString();
- public ZLinkRedisRelocationOptions setConnectionString(String value);
- public String keyPrefix();
- public ZLinkRedisRelocationOptions setKeyPrefix(String value);
- public Duration operationTimeout();
- public ZLinkRedisRelocationOptions setOperationTimeout(Duration value);
-}
-```
-
-Redis public surface는 두 Store class의 최소 constructor와 connection, key namespace, operation timeout
-options로 제한한다. Key layout, Lua script, private record encoding, retry와 shared connection reference
-count는 implementation detail이다.
 
 ## etcd extension
 
@@ -393,43 +275,10 @@ public final class ZLinkEtcdCredentials {
 ```
 
 이 class들은 `systems.zlink.framework.locations.etcd` package에 있다. etcd public surface는 Location Store
-class 하나의 최소 constructor와 위 options로 제한하며 Relocation Store는 제공하지 않는다. 각 option의
+class 하나의 최소 constructor와 위 options로 제한한다. 각 option의
 뜻과 조건은 [공통 option](../../../05-location-relocation/07-location-store-etcd.ko.md#11-공개-option)이 정하고, constructor는 그 조건에 어긋나면 etcd에 접속하기
 전에 `IllegalArgumentException`을 던진다. Kotlin은 같은 class를 사용한다. 나머지 동작은
 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
-
-## PostgreSQL extension
-
-```java
-public final class ZLinkPostgresqlLocationOptions {
- public String connectionString();                // JDBC URL(jdbc:postgresql:), 설정하지 않으면 null
- public ZLinkPostgresqlLocationOptions setConnectionString(String value);
- public String schema();                          // 기본 "zlink"
- public ZLinkPostgresqlLocationOptions setSchema(String value);
- public String namespace();                       // 설정하지 않으면 null
- public ZLinkPostgresqlLocationOptions setNamespace(String value);
- public Duration operationTimeout();              // 기본 5초
- public ZLinkPostgresqlLocationOptions setOperationTimeout(Duration value);
-}
-
-public final class ZLinkPostgresqlLocationStore
- implements ZLinkLocationStore, AutoCloseable {
- public ZLinkPostgresqlLocationStore(ZLinkPostgresqlLocationOptions options);
-}
-
-public final class ZLinkPostgresqlRelocationStore
- implements ZLinkRelocationStore, AutoCloseable {
- public ZLinkPostgresqlRelocationStore(ZLinkPostgresqlLocationOptions options);
-}
-```
-
-이 class들은 module `zlink-framework-locations-postgresql`의 `systems.zlink.framework.locations.postgresql`
-package에 있다. PostgreSQL public surface는 위 options와 Location Store·Relocation Store class 하나씩의
-constructor로 제한한다. 두 Store는 같은 options를 받으며 각각 등록한다. 각 option의 뜻과 조건은
-[공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하며, `connectionString`은 PostgreSQL JDBC driver가 받는
-`jdbc:postgresql:` URL이다. `null`은 option 객체의 초기값이며 유효한 설정값이 아니다. constructor는 그 조건에
-어긋나면 database에 접속하기 전에 `IllegalArgumentException`을 던진다. Kotlin은 같은 class를 사용한다.
-나머지 동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
 
 ## 공개하지 않는 계약
 
@@ -437,7 +286,7 @@ constructor로 제한한다. 두 Store는 같은 options를 받으며 각각 등
 
 - Authority, owner lease, reservation, capacity와 aggregate별 Store capability
 - Runtime publisher, resolver, cache, retry coordinator와 recovery state machine
-- Redis script client, key codec, row serializer와 connection lease
+- 저장소의 client, key codec, row serializer와 connection lease
 - Watch publisher, change-stamp event와 raw peer·Spot·Actor·route Store
 - Routing-ID slot, allocation group과 allocated-RID provider
 

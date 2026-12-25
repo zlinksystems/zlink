@@ -287,7 +287,7 @@ join하고, owner가 다르면 relocation이 일어나지만 client 연결은 �
 ## 10. 실행
 
 각 샘플 디렉터리의 runner 하나가 서버 여러 개와 client 시나리오를 함께 띄우고
-검증까지 수행한다. Location store가 필요한 샘플은 runner가 Redis 컨테이너를 직접
+검증까지 수행한다. 샘플에 필요한 Location 서버 컨테이너는 runner가 직접
 띄우고 끝나면 정리하므로 `docker`만 있으면 된다.
 
 === "C#/.NET"

@@ -27,7 +27,6 @@ factory/handler/lifecycle callbacks is recorded as application state.
 | Role | Count | Purpose and reason for separation |
 |---|---:|---|
 | Location Store | 1 | Provides global Spot/Actor current location and automatic topology. |
-| Relocation Store | 1 | Preserves the `PreserveStateWith` payload for cross-node Actor Join. |
 | Play node | 2 | The Object Server. Provides an Entry Spot, `SpotWide`/`PerActor` User Spots, and an Actor factory/handler. |
 | Session gateway | 2 | The Object Client. Provides Stream Session, Actor binding, and relay, but not an Actor/Spot factory. |
 | E2E client | per scenario | Uses the role servers' public endpoint and Stream connector. |

@@ -111,7 +111,7 @@ test('startup settles fresh v11 staging and prepared roots and cleans committed 
   const starting = await Promise.all([startup(t, store), startup(t, store, 'conversion-peer')]);
   assert.deepEqual(starting, [undefined, undefined]);
   const rows = await snapshot(store);
-  assert.equal(rows[marker]?.toString(), 'converted');
+  assert.equal(rows[marker]?.toString(), 'single-store');
   assert.equal(rows[pending]?.toString(), '1');
   for (const key of [root('fresh'), root('prepared'), root('committed'), child, capacity]) {
     assert.equal(rows[key], undefined, key);
@@ -131,11 +131,14 @@ test('startup leaves the entire Store unchanged when any v11 aggregate target le
     name: 'ZLinkConfigurationException',
     message: /live.*lease/i
   });
-  assert.deepEqual(await snapshot(store), before);
+  // The host identifies the Store before it converts anything.
+  const { 'store-id': storeId, ...unchanged } = await snapshot(store);
+  assert.equal(storeId.length, 16);
+  assert.deepEqual(unchanged, before);
   storeNow += 60_001;
   await startup(t, store, 'conversion-after-expiry');
   const rows = await snapshot(store);
-  assert.equal(rows[marker]?.toString(), 'converted');
+  assert.equal(rows[marker]?.toString(), 'single-store');
   assert.equal(rows[root('first')], undefined);
   assert.equal(rows[root('live')], undefined);
 });
@@ -183,7 +186,7 @@ for (const [state, phase] of ['staging', 'prepared', 'committed', 'aborted'].ent
     ]);
     await startup(t, store);
     const rows = await snapshot(store);
-    assert.equal(rows[marker]?.toString(), 'converted');
+    assert.equal(rows[marker]?.toString(), 'single-store');
     assert.equal(rows[javaRoot], undefined);
     assert.equal(rows[javaChild], undefined);
     assert.equal(rows[capacity], undefined);
@@ -264,7 +267,7 @@ test('startup releases Java and C++ prepared capacity and removes .NET terminal 
   ]);
   await startup(t, store);
   const rows = await snapshot(store);
-  assert.equal(rows[marker]?.toString(), 'converted');
+  assert.equal(rows[marker]?.toString(), 'single-store');
   assert.equal(rows[pending]?.toString(), '1');
   for (const key of [
     javaRoot,
@@ -352,7 +355,7 @@ test('startup rolls back a partially published C++ aggregate before deleting its
   ]);
   await startup(t, store);
   const rows = await snapshot(store);
-  assert.equal(rows[marker]?.toString(), 'converted');
+  assert.equal(rows[marker]?.toString(), 'single-store');
   assert.deepEqual(rows[authority], before);
   assert.equal(rows[pending]?.toString(), '1');
   for (const key of [cppRoot, page, lock]) assert.equal(rows[key], undefined, key);
@@ -416,10 +419,19 @@ test('startup publishes a .NET committed participant with the common authority m
       }
     ]
   ]);
+  const writes = t.mock.method(store, 'write');
   await startup(t, store);
+  const published = writes.mock.calls
+    .map((call) => call.arguments[0])
+    .filter(({ mutations }) => mutations.some(({ key }) => key.value === authority));
+  assert.equal(published.length, 1);
+  assert.ok(
+    published[0].conditions.some(({ kind, key }) => kind === 'value' && key.value === 'store-id'),
+    'the publication holds the Store ID'
+  );
   const rows = await snapshot(store);
   const stored = JSON.parse(rows[authority].toString());
-  assert.equal(rows[marker]?.toString(), 'converted');
+  assert.equal(rows[marker]?.toString(), 'single-store');
   assert.deepEqual(Buffer.from(stored.payload, 'base64'), committed);
   assert.equal(stored.ownerId, 'target-owner');
   assert.equal(stored.authorityOwnerGeneration, '9007199254740995');
@@ -534,7 +546,7 @@ test('startup settles other participants and preserves a corrupt committed parti
   assert.equal(page.items[0].snapshot.ownerId, 'target-owner');
   assert.equal(page.items[0].snapshot.authorityOwnerGeneration, 5n);
   const after = await snapshot(store);
-  assert.equal(after[marker]?.toString(), 'converted');
+  assert.equal(after[marker]?.toString(), 'single-store');
   assert.equal(after[settledRoot], undefined);
   for (const key of [dotnetRoot, damagedKey, damagedPayloadKey]) {
     assert.deepEqual(after[key], before[key], key);
@@ -591,6 +603,7 @@ for (const layout of ['legacy Node', 'common']) {
       authorityPayload,
       membershipMutation
     };
+    assert.equal((await repository.claimOwnerLease('inventory-writer', 30_000)).kind, 'claimed');
     const inventoryDigestSha256 = await repository.storeAggregateInventory({
       aggregateId: { value: uuid },
       aggregateGeneration: 1n,
@@ -634,7 +647,7 @@ for (const layout of ['legacy Node', 'common']) {
     await startup(t, store);
     const rows = await snapshot(store);
     const stored = JSON.parse(rows[authority].toString());
-    assert.equal(rows[marker]?.toString(), 'converted');
+    assert.equal(rows[marker]?.toString(), 'single-store');
     assert.deepEqual(Buffer.from(stored.payload, 'base64'), authorityPayload);
     assert.equal(stored.ownerId, 'target-owner');
     assert.equal(stored.objectGeneration, '3');

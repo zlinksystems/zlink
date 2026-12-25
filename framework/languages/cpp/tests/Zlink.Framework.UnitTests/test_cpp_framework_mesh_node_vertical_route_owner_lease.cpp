@@ -136,7 +136,8 @@ void verify_route_internal_packets_precede_application_dispatch ()
     auto application_jobs = std::make_shared<runtime::application_job_queue_t> (
       runtime::application_job_queue_configuration_t{application_job_queue_profile_t::balanced,
                                                      std::uint32_t{1}, 1, 1});
-    auto ingress_supply = application_jobs->try_reserve_supply ();
+    auto ingress_supply = application_jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (ingress_supply);
     auto ingress_entered = std::make_shared<std::latch> (1);
     auto multicast_received = std::make_shared<std::promise<std::string>> ();
@@ -235,7 +236,7 @@ void verify_route_internal_packets_precede_application_dispatch ()
     auto ingress_permit =
       std::make_shared<runtime::application_job_queue_t::permit_t> (std::move (*ingress_supply));
     ingress_supply.reset ();
-    ingress_permit->mark_queued ();
+    ingress_permit->mark_queued (0);
     auto before_multicast_handler = [permit = std::move (ingress_permit), ingress_entered] {
         permit->release_for_handler_entry ();
         ingress_entered->count_down ();

@@ -7,9 +7,8 @@ import java.util.HexFormat;
 
 /*
  * Framework-internal row key codec for in-memory bookkeeping and runtime
- * generation tracking. Backend extensions own their transport key codec, so
- * Redis keys are encoded in zlink-framework-locations-redis instead of calling
- * through this type.
+ * generation tracking. Location Store providers receive opaque keys and never
+ * call through this type.
  */
 final class ZLinkLocationKeyCodec {
     private static final HexFormat HEX = HexFormat.of();

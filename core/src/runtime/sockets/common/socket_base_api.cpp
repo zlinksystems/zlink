@@ -144,6 +144,19 @@ int zlink::socket_base_t::adopt_accepted_transport_pair (
     return 0;
 }
 
+std::shared_ptr<zlink::lane_set_end_t>
+zlink::socket_base_t::accepted_lane_set_end (const pipe_t *lane_)
+{
+    const blob_t &peer = lane_->get_transport_peer_identity ();
+    scoped_lock_t lock (_transport_pairs_sync);
+    const accepted_transport_pairs_t::const_iterator it =
+      _accepted_transport_pairs.find (transport_peer_key (peer.data (), peer.size ()));
+    return it != _accepted_transport_pairs.end ()
+               && it->second.pair_id == lane_->get_transport_pair_id ()
+             ? it->second.lanes_end
+             : std::shared_ptr<lane_set_end_t> ();
+}
+
 void zlink::socket_base_t::release_accepted_transport_pair (const pipe_t *lane_,
                                                             const unsigned char *peer_routing_id_,
                                                             size_t peer_routing_id_size_,
@@ -233,21 +246,21 @@ void zlink::socket_base_t::finish_close_reap ()
         if (it->second.local_type == endpoint_type_bind)
             release_endpoint (it->second.endpoint);
     }
-    materialize_pending_inprocs_before_reap ();
+    release_pending_inprocs_before_reap ();
     static_cast<mailbox_t *> (_mailbox)->clear_signalers ();
 
     send_reap (this);
 }
 
-void zlink::socket_base_t::materialize_pending_inprocs_before_reap ()
+void zlink::socket_base_t::release_pending_inprocs_before_reap ()
 {
     // Async command processing is quiesced before this helper runs, and the
-    // socket has not reached the reaper yet. Materialization therefore cannot
+    // socket has not reached the reaper yet. The release therefore cannot
     // erase this socket's inproc map while it is traversed. Iterate the
     // existing keys directly so close does not add an allocation-failure path.
     endpoint_runtime ().inprocs.for_each_unique_endpoint (
       [this] (const std::string &endpoint_) {
-          (void) get_ctx ()->materialize_pending_inproc (endpoint_, this);
+          get_ctx ()->release_pending_inproc (endpoint_, this);
       });
 }
 
@@ -312,8 +325,14 @@ int zlink::socket_base_t::xterm_peer_rid (const zlink_routing_id_t *peer_rid_,
         return -1;
     }
 
-    fail_blocking_send_waits_for_logical_target (peer_rid_,
-                                                 ZLINK_SEND_NOT_FOUND);
+    if (options.type == ZLINK_CORE_SOCKET_DEALER) {
+        if (!has_dealer_candidate (std::string (), endpoint_type_none, match))
+            fail_blocking_send_waits_for_logical_target (
+              NULL, ZLINK_SEND_NOT_FOUND);
+    } else {
+        fail_blocking_send_waits_for_logical_target (peer_rid_,
+                                                     ZLINK_SEND_NOT_FOUND);
+    }
     socket_reqrep_internal::fail_pending_requests_for_pipe (
       request_reply_state (), match);
     *target_out_ = match;
@@ -569,6 +588,8 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         if (transport_validated_)
             update_inproc_connection_attempt (application, true);
         notify_send_writable (application);
+        if (options.type == ZLINK_CORE_SOCKET_DEALER)
+            notify_submit_progress ();
     }
     if (ready_application && ready_completion
         && ready_completion != ready_application)
@@ -2153,20 +2174,18 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
     endpoint_runtime ().inprocs.erase_pipe (pipe_);
 
     uint32_t ready_count = 0;
-    bool ready_changed = false;
     {
         scoped_lock_t lock (monitor_runtime ().sync);
         endpoint_runtime ().detach_pipe (pipe_);
-        ready_changed = monitor_runtime ().erase_ready_connection (
-          endpoint_pair, routing_id_data, routing_id_size, &ready_count,
-          pair_id, pair_generation);
-    }
-    if (ready_changed) {
-        uint64_t values[1] = {ready_count};
-        event (endpoint_pair, routing_id_data, routing_id_size, values, 1,
-               ZLINK_EVENT_CONNECTION_READY, 0,
-               transport_lane_application,
-               pair_id, pair_generation);
+        if (monitor_runtime ().erase_ready_connection (
+              endpoint_pair, routing_id_data, routing_id_size, &ready_count,
+              pair_id, pair_generation)) {
+            uint64_t values[1] = {ready_count};
+            commit_monitor_event_locked (
+              endpoint_pair, routing_id_data, routing_id_size, values, 1,
+              ZLINK_EVENT_CONNECTION_READY, 0, transport_lane_application,
+              pair_id, pair_generation);
+        }
     }
 
     const std::string &identifier = pipe_->get_endpoint_pair ().identifier ();

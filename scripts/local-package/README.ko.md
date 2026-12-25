@@ -73,6 +73,9 @@ binding 고정값이 그 Framework 공개판이 요구한 binding과 같은지�
 `scripts/templates/check-template-bindings.py`가 `framework-<language>/v<version>` tag로
 확인한다. tag가 없으면 실패하므로 `git fetch --tags`가 필요하다.
 
+Location 서버 image의 version은 이 파일에서 고치지 않는다. `framework/location-server/VERSION`이 소유하고,
+`--sync-versions`가 그 값을 `ZLINK_TEMPLATE_LOCATION_SERVER_VERSION`과 샘플의 `location-server-image.txt`에 쓴다.
+
 ## 전체 빌드
 
 ```bash

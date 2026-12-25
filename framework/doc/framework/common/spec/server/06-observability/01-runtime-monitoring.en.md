@@ -285,7 +285,7 @@ capacity counters, aren't provided.
 an Object Server, placement weight is positive, there's headroom in both
 Actor/Spot capacity and activation concurrency, and the host doesn't meet the
 new-work blocking conditions of
-[Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops).**
+[Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage).**
 Activation concurrency's current value and limit aren't exposed as a separate
 field in public status.
 

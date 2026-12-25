@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -456,7 +455,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             await PublishCandidateAsync(
-                RequireLocationStore(runtime),
+                runtime,
                 "remote-instance-owner",
                 RoutingId.From("remote-instance-node"),
                 TimeSpan.FromMinutes(1)
@@ -542,18 +541,12 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task ColdActivationDispatchRestoresCanonicalRootAndReplyRoute(
-        bool recovered,
-        bool failHandler
-    )
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ColdActivationReturnsTheResultOfItsFirstRequest(bool failHandler)
     {
         var node = new CapturingSpotNode();
         var blobs = new InMemoryRelocationStore();
-        var repository = new ZLinkProviderRelocationRepository(blobs);
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             includeActorFactory: false,
@@ -607,91 +600,17 @@ public sealed partial class EntrySpotActorDispatchTests
             ZLinkMessageParts.DisposeAll(parts);
             var target = new ZLinkInstanceSpotActivationTarget(
                 store,
-                repository,
                 runtime.GetSpotNodeRuntime("entry").Catalog,
                 node,
                 runtime.Registration.SpotNodes["entry"],
                 () => owner
             );
-            InstanceSpotActivationTerminal? terminal = null;
-            if (recovered)
-            {
-                var root = ZLinkInstanceActivationRecoveryCodec.Encode(operation, null, payload);
-                var stored = await repository.PutRelocationAsync(root, TimeSpan.FromMinutes(1));
-                var creating = new ZLinkInstanceSpotAuthorityPayload(
-                    ZLinkInstanceSpotAuthorityState.Creating,
-                    operation.Target.TargetSpotId,
-                    operation.Target.StableType,
-                    "entry",
-                    node.RoutingId,
-                    descriptor.LifecycleGeneration,
-                    owner.OwnerId,
-                    checked((ulong)owner.LeaseGeneration),
-                    null
-                );
-                Assert.IsType<ZLinkObjectReserveResult.Reserved>(
-                    await store.ReserveAsync(
-                        new ZLinkObjectReservationRequest(
-                            ZLinkPlacementObjectKind.InstanceSpot,
-                            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(
-                                operation.Target.TargetSpotId
-                            ),
-                            operation.Target.StableType,
-                            ReadOnlyMemory<byte>.Empty,
-                            new ZLinkMeshNodeDescriptorKey("entry", node.RoutingId),
-                            descriptor.LifecycleGeneration,
-                            owner,
-                            ZLinkInstanceSpotAuthorityPayloadCodec.Encode(creating),
-                            new ZLinkCapacityVector(
-                                0,
-                                1,
-                                new ZLinkSpotTypeCapacityDelta(
-                                    ZLinkPlacementObjectKind.InstanceSpot,
-                                    operation.Target.StableType,
-                                    1
-                                )
-                            )
-                        )
-                        {
-                            ActivationRecovery = new(
-                                stored.Reference,
-                                SHA256.HashData(root),
-                                root.Length
-                            ),
-                        }
-                    )
-                );
-                await target.RecoverAsync(CancellationToken.None);
-                Assert.Equal(
-                    1,
-                    RecoveryColdHandler.Received.Count(value => value == message.Value)
-                );
-                var authority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
-                    await store.ReadAuthorityAsync(
-                        ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(
-                            operation.Target.TargetSpotId
-                        )
-                    )
-                );
-                Assert.True(
-                    ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                        authority.Snapshot.Payload.Span,
-                        out var cleared
-                    )
-                );
-                Assert.Null(cleared.ActivationRecovery);
-                Assert.IsType<ZLinkRelocationReadResult.Missing>(
-                    await repository.GetRelocationAsync(stored.Reference)
-                );
-                return;
-            }
-            else
-                terminal = await target.ActivateAsync(
-                    operation,
-                    null,
-                    payload,
-                    CancellationToken.None
-                );
+            var terminal = await target.ActivateAsync(
+                operation,
+                null,
+                payload,
+                CancellationToken.None
+            );
             Assert.Equal(RequestResult.Ok, terminal!.Result);
             if (failHandler)
             {
@@ -729,7 +648,6 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var node = new CapturingSpotNode();
         var blobs = new InMemoryRelocationStore();
-        var repository = new ZLinkProviderRelocationRepository(blobs);
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             includeActorFactory: false,
@@ -765,7 +683,6 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var target = new ZLinkInstanceSpotActivationTarget(
                 store,
-                repository,
                 runtime.GetSpotNodeRuntime("entry").Catalog,
                 node,
                 runtime.Registration.SpotNodes["entry"],
@@ -788,13 +705,13 @@ public sealed partial class EntrySpotActorDispatchTests
                 RequestResult.Ok,
                 (
                     await target.ActivateAsync(operation, null, payload, CancellationToken.None)
-                ).Result
+                )!.Result
             );
             Assert.Equal(1, RecoveryColdHandler.Received.Count(value => value == message.Value));
             var loserNode = new CapturingSpotNode();
             loserNode.SetRoutingId(RoutingId.From("reserve-loser-node"));
             var loserOwner = await PublishCandidateAsync(
-                store,
+                runtime,
                 "reserve-loser-owner",
                 loserNode.RoutingId,
                 TimeSpan.FromMinutes(5)
@@ -816,7 +733,6 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var loserTarget = new ZLinkInstanceSpotActivationTarget(
                 store,
-                repository,
                 runtime.GetSpotNodeRuntime("entry").Catalog,
                 loserNode,
                 runtime.Registration.SpotNodes["entry"],
@@ -1016,7 +932,7 @@ public sealed partial class EntrySpotActorDispatchTests
         const string spotId = "local-cold-send-deadline";
         HeldInstanceResolveStore? heldStore = null;
         var probe = new ColdSendProbe();
-        var relocationStore = new ObservedActivationRelocationStore();
+        var relocationStore = new InMemoryRelocationStore();
         using var observer = new CapturingMessageFlowObserver();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
@@ -1093,7 +1009,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 Assert.False(probe.Release.Task.IsCompleted);
                 Assert.False(targetFailure.Task.IsCompleted);
                 probe.Release.TrySetResult();
-                await relocationStore.Deleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             }
             await runtime.StopAsync(CancellationToken.None);
             Assert.Equal(!activationDeadlineExpires, probe.Message.Task.IsCompleted);
@@ -1329,40 +1244,6 @@ public sealed partial class EntrySpotActorDispatchTests
         public int HandlerCalls;
     }
 
-    private sealed class ObservedActivationRelocationStore : IZLinkRelocationStore
-    {
-        private readonly InMemoryRelocationStore inner = new();
-        public TaskCompletionSource Deleted { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public ValueTask<ZLinkBlobPutResult> PutAsync(
-            ZLinkBlobReference reference,
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        ) => inner.PutAsync(reference, payload, retention, cancellationToken);
-
-        public ValueTask<ZLinkBlobReadResult> ReadAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadAsync(reference, cancellationToken);
-
-        public ValueTask<ZLinkBlobRenewResult> RenewAsync(
-            ZLinkBlobReference reference,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        ) => inner.RenewAsync(reference, retention, cancellationToken);
-
-        public async ValueTask DeleteAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            await inner.DeleteAsync(reference, cancellationToken);
-            Deleted.TrySetResult();
-        }
-    }
-
     private sealed class ColdSendInstanceHandler(ColdSendProbe probe)
         : IZLinkSpotPacketHandler<ColdSendInstanceSpot, ProbeRouteMessage>
     {
@@ -1404,7 +1285,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             await PublishCandidateAsync(
-                RequireLocationStore(runtime),
+                runtime,
                 "remote-instance-owner",
                 RoutingId.From("remote-instance-node"),
                 TimeSpan.FromMinutes(1)
@@ -1579,7 +1460,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 warmPayload,
                 CancellationToken.None
             );
-            Assert.Equal(RequestResult.Ok, warmTerminal.Result);
+            Assert.Equal(RequestResult.Ok, warmTerminal!.Result);
             Assert.Contains(warmMarker, ActivationDeadlineSendHandler.Received);
 
             var expiredDeadline = checked((ulong)time.GetUtcNow().ToUnixTimeMilliseconds());
@@ -1604,7 +1485,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 sendPayload,
                 CancellationToken.None
             );
-            Assert.Equal(RequestResult.Ok, terminal.Result);
+            Assert.Equal(RequestResult.Ok, terminal!.Result);
             Assert.Contains(marker, ActivationDeadlineSendHandler.Received);
         }
         finally
@@ -1700,7 +1581,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 warmPayload,
                 CancellationToken.None
             );
-            Assert.Equal(RequestResult.Ok, warmTerminal.Result);
+            Assert.Equal(RequestResult.Ok, warmTerminal!.Result);
 
             var expiredDeadline = checked((ulong)time.GetUtcNow().ToUnixTimeMilliseconds());
             time.Advance(TimeSpan.FromSeconds(1));
@@ -1742,7 +1623,6 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var node = new CapturingSpotNode();
         var blobs = new InMemoryRelocationStore();
-        var repository = new ZLinkProviderRelocationRepository(blobs);
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             includeActorFactory: false,
@@ -1759,7 +1639,6 @@ public sealed partial class EntrySpotActorDispatchTests
         var owner = new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration);
         var target = new ZLinkInstanceSpotActivationTarget(
             store,
-            repository,
             runtime.GetSpotNodeRuntime("entry").Catalog,
             node,
             runtime.Registration.SpotNodes["entry"],

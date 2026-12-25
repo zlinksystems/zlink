@@ -2,7 +2,7 @@
 
 [Reference index](README.en.md)
 
-Store registration (`addLocationStore`/`addRelocationStore`), `configureLocations()`, and
+Store registration (`addLocationStore`), `configureLocations()`, and
 `isPeerReady` use the Java types and builders directly — the exact signature and options table
 follow
 [Java reference 07. Location authority](../../java/reference/07-location-authority.en.md)

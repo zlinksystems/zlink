@@ -189,7 +189,11 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         this.selectedMetadata,
         false,
         undefined,
-        this.message
+        this.message,
+        undefined,
+        undefined,
+        undefined,
+        this.options.actorId
       );
       let payload: Record<string, unknown>;
       try {

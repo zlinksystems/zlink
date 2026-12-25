@@ -24,10 +24,10 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 <!-- zlink-lang: kotlin -->
   Details and exact error text: [`kotlin/README.md`](./kotlin/README.md#prerequisites).
 <!-- zlink-lang: end -->
-- **Docker Desktop.** Runs Redis as one container.
+- **Docker Desktop.** After you clone the repository, run the Location server container from `tutorial/`.
 
   ```bash
-  docker run --rm -p 6379:6379 redis
+  docker run --rm -p 127.0.0.1:2379:2379 $(cat ../location-server-image.txt)
   ```
 
 ## Download and install
@@ -172,7 +172,7 @@ run Server first and Client second. The Java main classes are
 
 ## Troubleshooting
 
-Docker/Redis, JDK, and stale-key troubleshooting:
+Docker, Location server, JDK, and tutorial data troubleshooting:
 
 <!-- zlink-lang: java -->
 [`java/README.md`](./java/README.md#troubleshooting)

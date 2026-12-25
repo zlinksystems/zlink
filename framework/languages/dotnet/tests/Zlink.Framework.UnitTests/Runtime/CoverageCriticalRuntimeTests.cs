@@ -11,6 +11,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Streams;
+using Zlink.Framework.Tests.Common;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -224,8 +225,7 @@ public sealed class CoverageCriticalRuntimeTests
             ulong budgetBytes
         ) { }
 
-        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
-            throw new NotSupportedException();
+        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => EmptyCoreHwmBudget.Snapshot;
 
         public void ResetCoreHwmBudgetMetrics() => throw new NotSupportedException();
 

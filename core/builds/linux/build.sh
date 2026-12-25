@@ -2,7 +2,7 @@
 
 # Linux build script for libzlink
 # Supports both x64 and arm64 architectures
-# Requires: gcc, g++, make, cmake, pkg-config
+# Requires: gcc, g++, make, cmake, pkg-config, and python3 for the tests
 #
 set -e
 
@@ -177,9 +177,10 @@ cd "$REPO_ROOT"
 if [ "$RUN_TESTS" = "ON" ]; then
     echo ""
     echo "Step 5: Running tests..."
-    TEST_DIR="$BUILD_DIR"
-    bash "$REPO_ROOT/core/tests/run_test_lanes.sh" \
-        --build-dir "$TEST_DIR"
+    # Runs every registered test except those core/tests/ci-exclusions.txt names for Linux.
+    python3 "$REPO_ROOT/scripts/ci/core-ctest.py" --os linux \
+        --test-dir "$BUILD_DIR" --parallel "$(nproc)" \
+        --output-on-failure --no-tests=error
 fi
 
 # Step 6: Verify build

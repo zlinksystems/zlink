@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { ServiceStatefulRuntime } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
+import {
+  decodeStatefulReply,
+  encodeStatefulReply,
+  type ServiceStatefulReplyTail
+} from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
+import { ServiceWireFrameworkErrorCode } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type { RawServiceMeshRuntime } from '../../packages/framework/src/runtime/foundation/raw-service-mesh-runtime';
 import { ApplicationIngressRecordOwner } from '../../packages/framework/src/runtime/application-jobs/application-ingress-record-owner';
 import {
@@ -49,7 +55,7 @@ function makeFixture(
   const replies: Array<{
     readonly terminal: number;
     readonly code: number;
-    readonly tail?: unknown;
+    readonly tail?: ServiceStatefulReplyTail;
   }> = [];
   const actor = {
     context: { spotId: 'user-spot-a' },
@@ -139,7 +145,7 @@ function makeFixture(
       replies.push({ terminal: RequestResult.Ok, code: 0 });
       return SubmitResult.Ok;
     },
-    replyFailure(terminal: number, code: number, tail?: unknown) {
+    replyFailure(terminal: number, code: number, tail?: ServiceStatefulReplyTail) {
       replies.push({ terminal, code, tail });
       return SubmitResult.Ok;
     },
@@ -183,10 +189,15 @@ test('duplicate bind rejection preserves current and returns the content message
 
   await fixture.host.dispatchMeshActorBinding('actor-mesh', fixture.record);
 
-  assert.equal(fixture.replies.at(-1)?.terminal, RequestResult.Rejected);
-  assert.deepEqual(fixture.replies.at(-1)?.tail, {
-    kind: 'streamBindRejected',
-    rejectionMessage: 'already signed in'
+  const reply = fixture.replies.at(-1);
+  assert.ok(reply);
+  // The Session owner on another node reads this reply from the wire.
+  const wire = encodeStatefulReply(8n, reply.terminal, reply.code, reply.tail);
+  assert.deepEqual(decodeStatefulReply([wire], 8n, 'streamBind'), {
+    correlation: 8n,
+    terminalResult: RequestResult.Rejected,
+    failureCode: ServiceWireFrameworkErrorCode.requestRejected,
+    tail: { kind: 'streamBindRejected', rejectionMessage: 'already signed in' }
   });
   assert.equal(fixture.installed.length, 0);
   assert.equal(fixture.state.boundSession, fixture.current);

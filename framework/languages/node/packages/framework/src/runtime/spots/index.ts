@@ -145,6 +145,7 @@ import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotPreparationCompletion } from './spot-serial-executor';
 import { ZLinkSpotActivationLifecycle, type ZLinkNativeSpotAuthority } from './spot-activation';
 import { reportActorJoinCallbackFailure, ZLinkSpotActorMembership } from './spot-actor-membership';
+import { reportSpotPacketFailure } from './spot-packet-terminal';
 
 import {
   ZLinkFormalRemoteActorAdmissionRegistry,
@@ -481,6 +482,12 @@ export class DefaultZLinkSpotManager {
         this.activations.finishClose(activation.meshName, activation.spotId);
       },
       registerActivation: async (activation) => {
+        if (this.options.admission?.checkExecutionTerm(activation.createdInTerm) === 'lost') {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            `Spot '${String(activation.spotId)}' execution authority was discarded during creation.`
+          );
+        }
         this.options.admission?.requireRequest('Spot Ready confirmation', activation.meshName);
         const lifecycle = this.options.locationLifecycle;
         const executionAllowed = {
@@ -507,11 +514,14 @@ export class DefaultZLinkSpotManager {
         );
         const steadyReady = () =>
           !activation.executionBarrier.isSealed && !activation.serialExecutor.isPreparing;
+        let discarding = false;
         lifecycle?.trackExecution(
           activation.spot,
           steadyReady,
           (error) => {
-            if (!steadyReady()) return;
+            // A repeated call resumes a failed disposal.
+            if (!discarding && !steadyReady()) return;
+            discarding = true;
             activation.executionBarrier.discard();
             activation.serialExecutor.discardPendingApplication(error);
             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
@@ -526,7 +536,8 @@ export class DefaultZLinkSpotManager {
             this.options.detachedTaskRunner.runDetached('Discard Spot execution', () => disposal);
             return disposal;
           },
-          encodeAuthorityKey('user_spot', String(activation.spotId))
+          encodeAuthorityKey('user_spot', String(activation.spotId)),
+          activation.createdInTerm
         );
         lifecycle?.bindSpotExecution(activation.meshName, activation.spotId, activation.spot);
         const published = this.activations.register(activation);
@@ -605,7 +616,7 @@ export class DefaultZLinkSpotManager {
     meshName: string,
     spotId: RoutingId
   ): ZLinkSpotActivation | undefined {
-    return this.activations.resolve(meshName, spotId);
+    return this.activations.resolveRelocated(meshName, spotId);
   }
 
   async prepareRelocationSpot(
@@ -1605,9 +1616,11 @@ export class DefaultZLinkSpotManager {
         this.activations.finishClose(meshName, spotId);
         operation.activation.serial.rejectPendingReplays(error);
         operation.activation.serial.closeAdmission();
+        operation.activation.markClosed();
         throw error;
       }
     } else {
+      operation.activation.markClosed();
       await operation.authority?.release();
       operation.activation.serial.closeAdmission();
       if (!operation.activation.executionBarrier.isSealed) {
@@ -1666,7 +1679,12 @@ export class DefaultZLinkSpotManager {
       })
     );
     operation.authorityDecision = authorityPromise.then(
-      () => undefined,
+      (authority) => {
+        // Publish Closing before waking relocation waiters so isSpotClosing is already true.
+        if (authority !== undefined && seal !== undefined) {
+          operation.authority = authority;
+        }
+      },
       () => undefined
     );
     const authority = await authorityPromise;
@@ -2133,9 +2151,38 @@ export class DefaultZLinkSpotManager {
             record.reply(encodeChannelReplyParts(envelope.header, response, codecs))
           );
         });
-      await (admit === undefined ? dispatch() : admit(dispatch));
+      await (admit === undefined
+        ? dispatch()
+        : admit(
+            dispatch,
+            relocationAdmission !== undefined && record.kind === ReceiveKind.SpotSend
+              ? async (error) => {
+                  if (!(await relocationAdmission.confirmed)) return;
+                  reportSpotPacketFailure(
+                    this.options.dispatchErrors,
+                    {
+                      surface: ZLinkDispatchErrorSurface.SpotRoute,
+                      messageKind: ZLinkDispatchMessageKind.Send,
+                      action: ZLinkDispatchErrorAction.Drop,
+                      packetName,
+                      channelName: context.channelName,
+                      spotId: String(spotId),
+                      sourceRid: context.sourceRid,
+                      correlationId: context.correlationId,
+                      flowId: context.inboundFlow?.flowId,
+                      flowOrigin: context.inboundFlow?.flowOrigin
+                    },
+                    error
+                  );
+                }
+              : undefined
+          ));
     } catch (error) {
-      if (record.kind !== ReceiveKind.SpotRequest) throw error;
+      if (record.kind !== ReceiveKind.SpotRequest) {
+        // The confirmation or the serial turn already reported this send.
+        if (relocationAdmission !== undefined) return;
+        throw error;
+      }
       if (relocationAdmission !== undefined && !(await relocationAdmission.confirmed)) return;
       requireMeshSpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
     }

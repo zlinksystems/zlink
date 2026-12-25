@@ -240,12 +240,6 @@ RouteMesh에 참여하여 message를 보내거나 받는 runtime node다. Object
 | 공개 구성 | Descriptor, host owner lease, Spot·Actor location, durable authority, placement reservation과 generation counter를 관리한다. |
 | 수명 | Host마다 하나의 provider instance를 등록한다. Ephemeral descriptor와 durable authority는 서로 다른 수명 규칙을 사용한다. |
 
-<a id="relocation-store"></a>
-### Relocation Store
-
-Payload를 opaque bytes로 보관하는 provider의 옛 등록 표면이다. Framework는 여기에 아무것도 저장하지 않고 등록을
-요구하지 않는다([Location runtime §2](../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
-
 <a id="object-role"></a>
 ### Object Client와 Object Server role
 
@@ -326,7 +320,7 @@ generation의 lifecycle·relocation control이 새 incarnation의 상태를 바�
 | 형태 | 증가하는 generation 값 |
 | .NET 표기 | `ulong` |
 | 공개 구성 | `1..long.MaxValue` 범위의 정수 하나다. JSON에서는 decimal string으로 표현한다. |
-| 생성·관리 | Location Store provider가 그 Actor·Spot ID의 counter로 발급한다([Location Store §8](../05-location-relocation/02-location-store-redis.ko.md#8-공식-redis-provider--counter-발급)). 서로 다른 ID의 값은 비교하지 않는다. |
+| 생성·관리 | Framework가 Location Store에 있는 그 Actor·Spot ID의 counter로 발급한다([Location Store §8](../05-location-relocation/02-location-store.ko.md#8-generation-counter)). 서로 다른 ID의 값은 비교하지 않는다. |
 | 수명 | 같은 logical incarnation 동안 유지된다. Same-node Join, cross-node relocation과 `RecreateOnRelocation`에서도 바꾸지 않는다. Logical incarnation을 종료한 뒤 새 object를 만들 때 새 값을 발급한다. 최대값 뒤에는 값을 처음으로 되돌리지 않고 `GenerationExhausted`로 실패한다. |
 
 <a id="owner"></a>
@@ -475,7 +469,7 @@ Source가 target을 선택할 때 확인한 target 등록 정보의 version이�
 | .NET 표기 | Public type 없음 |
 | 공개 구성 | Ready object key, current owner route와 admission에 필요한 generation fence를 보관한다. 내부 storage 형식은 공개 계약이 아니다. |
 | 생성·관리 | Framework가 성공한 Ready authority 조회 결과로 만들고 source runtime에서 관리한다. |
-| 수명 | `RouteCacheMaxAge`, owner admission deadline과 [Message Follow duration](#message-follow-duration)의 제한을 넘지 않는다. Missing, Creating과 Store failure는 positive cache로 저장하지 않는다. |
+| 수명 | `RouteCacheMaxAge`와 [Message Follow duration](#message-follow-duration)의 제한을 따른다. Store에 닿지 못하는 동안의 예외는 [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)이 정한다. Missing, Creating과 Store failure는 positive cache로 저장하지 않는다. |
 
 <a id="creation-attempt"></a>
 ### Creation attempt
@@ -491,7 +485,7 @@ Store reservation이 factory와 callback 실행을 하나씩 직렬화한다. �
 | 식별 값 | [Reservation ID](#reservation-id) |
 | 시작 상태 | `Reserved` |
 | 최종 상태 | Authority는 Ready commit 또는 Creating cleanup으로 끝난다. Operation 결과는 별도 terminal record에 `Created`, `Rejected`, `Failed`로 기록한다. |
-| 생성 실행 | Reservation CAS에 성공한 caller만 factory와 생성 callback을 실행한다. |
+| 생성 실행 | `Reserve`에 성공한 target만 factory와 생성 callback을 실행한다. |
 | 수명 | Reservation은 Ready commit 또는 Creating cleanup까지 유지한다. Operation terminal은 original deadline 뒤 5분까지 유지한다. |
 
 <a id="reservation-id"></a>
@@ -502,8 +496,8 @@ Location Store에서 생성 또는 `SpotWide` User Spot 전체 relocation을 위
 같은 ID와 같은 요청을 다시 보내면 앞서 발급한 결과를 반환한다. 같은 ID로 내용이
 다른 요청을 보내면 `Conflict`다.
 
-Creation에서는 process 재시작 뒤 같은 작업을 계속하거나 정확히 그 작업만 취소할 때
-사용할 수 있다. relocation에서는 실행 중인 source와 target process 안에서
+Creation에서는 target이 `Reserve`의 응답을 잃었을 때 자기 예약인지 확인하고 정확히 그 예약만 이어 가거나 취소할 때
+사용한다. relocation에서는 실행 중인 source와 target process 안에서
 중복 요청을 구분하는 데만 사용하며 process 종료 뒤 작업을 이어받지 않는다. 서로
 다른 operation을 같은 application 결과에 합류시키는 식별자가 아니다.
 
@@ -805,7 +799,7 @@ Spot 초기화가 끝나기 전에 최초 application message가 handler로 전�
 |---|---|
 | 형태 | Provider-issued 복합 reservation record |
 | .NET 표기 | `ZLinkObjectReservation` |
-| 생성·관리 | Location Store provider가 successful `Reserve`에서 발급한다. Commit과 Abort는 같은 fence가 일치하는지 비교한다. |
+| 생성·관리 | Location Store provider가 successful `Reserve`에서 발급한다. 예약한 target만 쓰며 다른 node에 보내지 않는다. Commit과 Abort는 같은 fence가 일치하는지 비교한다. |
 | 수명 | 해당 Creating authority가 Ready로 commit되거나 그 abort로 정리될 때 닫힌다. |
 
 ```csharp
@@ -2028,7 +2022,7 @@ Actor·Spot authority와 maintenance role을 fence한다.
 | 형태 | Owner token과 expiry의 복합 lease record |
 | .NET 표기 | `ZLinkLocationOwnerToken`, `ZLinkOwnerLeaseReadResult.Found` |
 | 생성·관리 | Location Store provider가 claim 시 generation을 발급하고 host가 정해진 주기로 renew한다. |
-| 수명 | `LeaseExpiresAt`까지 유효하다. 기본 TTL은 30초다. 저장된 owner token과 다르거나 Store 기준 expiry를 지나면 stale이다. Store 장애 중 local 실행권은 [Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)가 소유하며 Store lease를 연장하지 않는다. |
+| 수명 | `LeaseExpiresAt`까지 유효하다. 기본 TTL은 30초다. 저장된 owner token과 다르거나 Store 기준 expiry를 지나면 stale이다. Store 장애 중 local 실행권은 [Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)가 소유하며 Store lease를 연장하지 않는다. |
 
 Owner identity는 다음 `ZLinkLocationOwnerToken`으로 묶는다.
 
@@ -2055,19 +2049,19 @@ public abstract record ZLinkOwnerLeaseReadResult
 }
 ```
 
-<a id="fencing-deadline"></a>
-### Fencing deadline
+<a id="owner-isolation-timeout"></a>
+### Owner isolation timeout
 
-Owner lease에서 계산하는 일반 새 작업 수용의 마지막 시점이다. Store 장애 중 보존 실행의
-허용 범위는 [Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)가 정한다.
+Location Store에 닿지 못하고 Store 시각을 알려 줄 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다. 다른 host가
+객체를 가져가기 전의 해제 대기는 이 시간에 fencing margin을 더하고 owner lease TTL을 뺀 값이다. 판정 규칙은 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)이 정한다.
 
 | 항목 | 내용 |
 |---|---|
-| 형태 | Absolute lease-derived deadline |
-| .NET 표기 | Public standalone type 없음. 계산 결과는 `DateTimeOffset` 시점이다. |
-| 공개 구성 | 마지막 valid owner lease deadline에서 fencing margin을 반영한 시점 하나다. |
-| 생성·관리 | Framework가 마지막으로 확인한 valid lease와 location option으로 계산한다. |
-| 수명 | 새 valid lease를 확인하면 갱신된다. 기본 TTL 30초·margin 5초에서 Location runtime §5의 요청 시작 기준 산식으로 25초 이하다. Deadline 뒤 일반 새 작업 차단과 보존 실행은 Location runtime §5를 따른다. |
+| 형태 | Startup에 정하는 기간 |
+| .NET 표기 | `OwnerIsolationTimeout` |
+| 공개 구성 | 기간 값 하나다. |
+| 생성·관리 | Application이 location option으로 지정한다. 지정하지 않으면 `owner lease TTL + 30초`다. |
+| 수명 | Host가 실행되는 동안 바뀌지 않는다. 마지막 성공 갱신의 요청 시작부터 잰다. |
 
 ## 9. Network listener
 

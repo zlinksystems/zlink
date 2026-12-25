@@ -18,7 +18,7 @@ fun sampleRootPath(): String {
 dependencies {
     implementation(sampleProject("Shared"))
     implementation(zlinkLibs.zlink.framework.core)
-    implementation(zlinkLibs.zlink.framework.locations.redis)
+    implementation(zlinkLibs.zlink.framework.locations.etcd)
     implementation(zlinkLibs.zlink.framework.spring.boot.starter)
     implementation(zlinkLibs.zlink.stream.connector)
     implementation(zlinkLibs.zlink.bindings)

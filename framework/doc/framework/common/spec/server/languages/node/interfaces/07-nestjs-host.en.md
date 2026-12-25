@@ -158,7 +158,7 @@ export interface ZLinkNestFrameworkAdditionalOptions {
 export interface ZLinkLocationOptions {
  ownerLeaseRenewIntervalMs(value: number): this;
  ownerLeaseTtlMs(value: number): this;
- storeOutageRetention(value: boolean): this;
+ ownerIsolationTimeoutMs(value: number): this;
  pollingIntervalMs(value: number): this;
  storeFailureGraceMs(value: number): this;
  ownerLeaseFencingMarginMs(value: number): this;
@@ -179,7 +179,6 @@ export interface ZLinkNestFrameworkOptionsBuilder {
  configureDispatch(): ZLinkDispatchOptionsBuilder;
  configureInboundDispatch(): ZLinkInboundDispatchOptions;
  addLocationStore(store: ZLinkLocationStore): this;
- addRelocationStore(store: ZLinkRelocationStore): this;
  setApplicationVersion(version: bigint): this;
  setMaintenanceWave(waveId: string): this;
  setActorTransferTimeout(timeoutMs: number): this;
@@ -218,9 +217,12 @@ export type ZLinkNestProviderDiscoveryRoot = string | {
 };
 ```
 
-`ownerLeaseTtlMs` defaults to 30 seconds (`30000` ms). `storeOutageRetention` is a startup-only bool option, default `false`.
-Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
+`ownerLeaseTtlMs` defaults to 30 seconds (`30000` ms).
+`ownerIsolationTimeoutMs` is the time until a host that can't reach the
+Location Store and isn't connected to any other host closes new work. It is set only at startup. If
+omitted, it is the owner lease TTL plus 30 seconds.
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+defines the allowed range and the condition that hosts in the same namespace must meet together.
 
 `disableImplicitHandlerAutoRegistration()` disables the scan that turns Nest provider metadata and
 role-root discoveries into handler registrations for the module built by this builder. Automatic
@@ -442,7 +444,6 @@ type and the Actor stable type that Entry Spot accepts (`actorType`), with the s
 format `<prefix>-entry-<lowercase-canonical-uuid-v4>`, and there's no
 caller-specified identity option.
 
-No factory needs `addRelocationStore(...)` ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
 A missing or duplicate Location Store registration is a configuration error before socket bind.
 
 `sessionRelocationSealTimeoutMs(value)` is a startup-only positive finite millisecond value

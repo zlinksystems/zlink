@@ -31,12 +31,6 @@ constexpr size_t receive_batch = 64;
 constexpr size_t auth_events_per_window = 8;
 constexpr std::chrono::seconds auth_window (1);
 
-struct yojimbo_runtime_t
-{
-    const bool ready = InitializeYojimbo ();
-    ~yojimbo_runtime_t () { if (ready) ShutdownYojimbo (); }
-};
-
 yojimbo::Address to_yojimbo (const udp::endpoint &endpoint_)
 {
     const auto address = endpoint_.address ();
@@ -369,8 +363,10 @@ int asio_udp_listener_t::set_local_address (const char *address_)
         errno = EINVAL;
         return -1;
     }
-    static const yojimbo_runtime_t runtime;
-    if (!runtime.ready) {
+    //  Never shut down: another thread can still bind while the process runs its
+    //  static destructors.
+    static const bool runtime_ready = InitializeYojimbo ();
+    if (!runtime_ready) {
         errno = EIO;
         return -1;
     }

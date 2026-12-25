@@ -140,7 +140,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
             router.connect(endpoint);
             awaitRoute(port, router, peerRid);
             awaitRoute(peerPort, peer, localRid);
-            var topology = new ZLinkServiceTopologyRegistry(current, port.stateLane());
+            var topology = new ZLinkServiceTopologyRegistry(localHello, port.stateLane());
             try (var node =
                     new ZLinkJavaRawMeshNode(
                             "rotation",
@@ -151,9 +151,15 @@ final class ZLinkJavaRawMeshNodePumpTest {
                             port,
                             Runnable::run,
                             router,
-                            current,
+                            localHello,
                             topology,
                             java.util.Map.of())) {
+                ZLinkJavaRawMeshNodeTesting.submitHello(node, peerRid);
+                // The descriptor changes while that HELLO still waits for its ADMIT.
+                node.descriptorStateLaneForTest()
+                        .runAsync(() -> node.publishLocalDescriptor(current))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
                 for (int command :
                         new int[] {
                             ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
@@ -170,13 +176,6 @@ final class ZLinkJavaRawMeshNodePumpTest {
                         assertNotNull(inbound);
                         pending.add(inbound);
                     }
-                    node.helloExchanges.put(
-                            peerRid,
-                            new ZLinkJavaRawMeshNode.HelloExchange(
-                                    peerRid,
-                                    pending.getFirst().routeGeneration(),
-                                    CompletableFuture.completedFuture(null),
-                                    localHello));
                     installClaims(
                             node,
                             () -> {
@@ -188,7 +187,9 @@ final class ZLinkJavaRawMeshNodePumpTest {
                     assertTrue(pending.isEmpty());
                     for (int command :
                             new int[] {
-                                ServiceRecord.ADMIT_FIELD_NUMBER, ServiceRecord.UPDATE_FIELD_NUMBER
+                                ServiceRecord.HELLO_FIELD_NUMBER,
+                                ServiceRecord.ADMIT_FIELD_NUMBER,
+                                ServiceRecord.UPDATE_FIELD_NUMBER
                             }) {
                         assertTrue(peerPort.waitForReadable(peer, Duration.ofSeconds(5)));
                         try (var response = peerPort.receive(peer)) {
@@ -197,7 +198,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                             assertEquals(
                                     command, ZLinkJavaRawMeshNodeTesting.observedCommand(head));
                             assertEquals(
-                                    command == ServiceRecord.ADMIT_FIELD_NUMBER ? 1 : 2,
+                                    command == ServiceRecord.UPDATE_FIELD_NUMBER ? 2 : 1,
                                     ZLinkControlWireTestDecoder.decodeAdmission(
                                                     codec, head, command, localRid)
                                             .descriptorRevision());
@@ -207,6 +208,63 @@ final class ZLinkJavaRawMeshNodePumpTest {
                     pending.forEach(ZLinkJavaRawServicePort.Inbound::close);
                 }
             }
+        }
+    }
+
+    @Test
+    void routeFirstObservedByAnIgnoredAdmitStillGetsItsHello() throws Exception {
+        var localRid = RoutingId.from("late-route-local");
+        var peerRid = RoutingId.from("late-route-peer");
+        var codec = new ZLinkServiceM6AWireCodec();
+        var local = admissionDescriptor(localRid, 1);
+        var pump = Executors.newSingleThreadExecutor();
+        try (var context = Zlink.createContext();
+                var port = new ZLinkJavaRawServicePort(context);
+                var peerPort = new ZLinkJavaRawServicePort(context);
+                var router = port.openRouter(localRid, true);
+                var peer = peerPort.openRouter(peerRid, true);
+                var node =
+                        ZLinkJavaRawMeshNodeTesting.create(
+                                "rotation",
+                                port,
+                                router,
+                                local,
+                                new ZLinkServiceTopologyRegistry(local, port.stateLane()),
+                                Map.of(),
+                                Runnable::run)) {
+            String endpoint = "inproc://late-route-" + UUID.randomUUID();
+            peer.bind(endpoint);
+            router.connect(endpoint);
+            // These snapshots clear the route readiness: only the record claim sees the route.
+            awaitRoute(port, router, peerRid);
+            awaitRoute(peerPort, peer, localRid);
+            peerPort.send(
+                            peer,
+                            localRid,
+                            List.of(
+                                    codec.encodeAdmission(
+                                            ServiceRecord.ADMIT_FIELD_NUMBER,
+                                            admissionDescriptor(peerRid, 1))))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            installClaims(
+                    node,
+                    () -> {
+                        var inbound = port.receiveNow(router);
+                        return inbound == null ? null : claimInbound(node, inbound);
+                    });
+            node.pumpForTest(pump);
+            pump.execute(() -> node.pumpTurnForTest(router));
+            assertTrue(
+                    peerPort.waitForReadable(peer, Duration.ofSeconds(5)),
+                    "the new route must get a HELLO without another readiness");
+            try (var hello = peerPort.receive(peer)) {
+                assertNotNull(hello);
+                assertEquals(
+                        ServiceRecord.HELLO_FIELD_NUMBER,
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(hello.frames().getFirst()));
+            }
+            assertFalse(node.observePeerRoute(peerRid).ready());
         }
     }
 

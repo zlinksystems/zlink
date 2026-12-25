@@ -4,7 +4,7 @@ title: "Actor와 Spot relocation 전체 흐름"
 
 # Actor와 Spot relocation 전체 흐름
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 02. Location Store](02-location-store.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)
 
 > **이 문서가 정의하는 것** — Actor나, node가 바뀌어도 같은 주소로 계속 message를 받는 논리
 > instance인 [Spot](../00-foundation/02-glossary.ko.md#spot) 하나를 source node에서 target
@@ -264,7 +264,7 @@ boundary 전 relay 구간을 폐기하고 재전송된 batch 전체로 한 번�
 
 대기 시간이 끝나도 검증된 cutover 없이 CAS나 application dispatch를 시작하지 않는다. Target은 `cutover_timeout` Warning을 기록한다. 늦은 cutover와 duplicate cutover는 Store가 승인한 authority를 다시 바꾸지 않는다.
 
-**검증된 cutover 전의 target staging은 source `Preserve` 확인, target lease 만료, target host의 종료 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal), target User Spot의 [Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여) 폐기 기록 중 먼저 확정된 것으로 끝나고 staging을 폐기한다.** 종료 seal 또는 폐기 기록과 cutover 검증의 순서는 그 target attempt를 소유한 실행 경계에서 한 번만 확정한다. Seal이나 폐기 기록이 먼저 확정되면 같은 attempt는 이후 Restore·cutover 수락·CAS를 시작하지 않는다. 폐기 기록은 [Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의 latch가 그 Spot이 수락한 attempt에 전달한다. 폐기 기록이 relay 수신 준비 reply가 accepted 상태가 되기 전에 확정되면 target은 §4.3과 같이 명시적 실패 reply(`Unavailable`)를 보내고, source는 §4.3·§9의 명시적 실패 복원 경로를 따른다. Cutover 검증이 먼저 확정되면 종료나 폐기는 그 attempt를 폐기하지 않으며, CAS 결과는 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다. Relay 수신 준비 reply가 accepted 상태가 된 뒤이거나 결과를 알 수 없는 경로에서는 어느 경우에도 source는 `Preserve` 성공 전에는 재개하지 않는다.
+**검증된 cutover 전의 target staging은 source `Preserve` 확인, target lease 만료, target host의 종료 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal), target User Spot의 [Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다) 폐기 기록 중 먼저 확정된 것으로 끝나고 staging을 폐기한다.** 종료 seal 또는 폐기 기록과 cutover 검증의 순서는 그 target attempt를 소유한 실행 경계에서 한 번만 확정한다. Seal이나 폐기 기록이 먼저 확정되면 같은 attempt는 이후 Restore·cutover 수락·CAS를 시작하지 않는다. 폐기 기록은 [Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)의 latch가 그 Spot이 수락한 attempt에 전달한다. 폐기 기록이 relay 수신 준비 reply가 accepted 상태가 되기 전에 확정되면 target은 §4.3과 같이 명시적 실패 reply(`Unavailable`)를 보내고, source는 §4.3·§9의 명시적 실패 복원 경로를 따른다. Cutover 검증이 먼저 확정되면 종료나 폐기는 그 attempt를 폐기하지 않으며, CAS 결과는 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다. Relay 수신 준비 reply가 accepted 상태가 된 뒤이거나 결과를 알 수 없는 경로에서는 어느 경우에도 source는 `Preserve` 성공 전에는 재개하지 않는다.
 Actor Join에서 이 폐기 뒤 도착한 Restore가 받는 결과 종류는 [Spot과 Actor 모델 §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)를 따른다.
 
 Source는 이 경계 뒤에도 이전 주소로 늦게 도착하는 message를 받을 수 있다. Owner 변경 전에는
@@ -771,4 +771,4 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 
 ---
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 03. Relocation Store (Redis)](03-relocation-store-redis.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 02. Location Store](02-location-store.ko.md) · [다음: 05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md)

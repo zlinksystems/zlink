@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.spots;
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
 import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -371,7 +372,30 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                 recordSizeHint,
                                 reply,
                                 failure,
-                                confirmation));
+                                confirmation,
+                                null));
+    }
+
+    void openSubscriptions(Staged staged) {
+        requireActive(staged);
+        staged.spot.openSubscriptions();
+    }
+
+    /** Holds a publish in the temporary queue, where it runs after the backlog. */
+    boolean acceptPublish(Staged staged, RoutingId publisher, Supplier<WireRecord> record) {
+        return acceptIngress(
+                staged,
+                () -> {
+                    var frozen = record.get();
+                    return new PendingIngress(
+                            SPOT_LANE,
+                            PendingIngress.frozenRecord(frozen),
+                            frozen.size(),
+                            null,
+                            null,
+                            null,
+                            publisher);
+                });
     }
 
     boolean acceptActorIngress(
@@ -676,7 +700,13 @@ final class ZLinkUserSpotAggregateStagingOwner {
         CompletionStage<List<byte[]>> replay;
         try {
             if (ingress.laneId().equals(SPOT_LANE)) {
-                replay = replaySpot(staged, ZLinkSpotAcceptedJournal.decode(record));
+                var accepted = ZLinkSpotAcceptedJournal.decode(record);
+                replay =
+                        replaySpot(
+                                staged,
+                                ingress.publisher() == null
+                                        ? accepted
+                                        : accepted.publishedBy(ingress.publisher()));
             } else {
                 var accepted = ZLinkActorAcceptedJournal.decode(record);
                 replay =
@@ -941,6 +971,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
         CompletionStage<List<byte[]>> replay(ZLinkSpotAcceptedJournal.Record record);
 
         CompletionStage<Void> discard();
+
+        default void openSubscriptions() {}
 
         default ZLinkSpot<?> actorSpot() {
             throw new IllegalStateException("staged Spot does not own Actor participants");
@@ -1484,6 +1516,11 @@ final class ZLinkUserSpotAggregateStagingOwner {
             }
 
             @Override
+            public void openSubscriptions() {
+                prepared.created().activation().backendSpot.openSubscriptions();
+            }
+
+            @Override
             public ZLinkSpot<?> actorSpot() {
                 return surface();
             }
@@ -1601,13 +1638,15 @@ final class ZLinkUserSpotAggregateStagingOwner {
         }
     }
 
+    /** {@code publisher} is the node a held publish came from; its record names this node. */
     private record PendingIngress(
             String laneId,
             Function<PreparedSpot, Supplier<WireRecord>> bindRecord,
             long recordSizeHint,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
-            CompletableFuture<Boolean> confirmation) {
+            CompletableFuture<Boolean> confirmation,
+            RoutingId publisher) {
         private PendingIngress(
                 String objectId,
                 boolean actor,
@@ -1621,7 +1660,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
                     record.size(),
                     reply,
                     failure,
-                    confirmation);
+                    confirmation,
+                    null);
         }
 
         private static Function<PreparedSpot, Supplier<WireRecord>> frozenRecord(

@@ -2,10 +2,10 @@
 
 [Reference index](README.en.md)
 
-This category covers Location/Relocation Store registration, `ZLinkLocationOptions` tuning, and
+This category covers Location Store registration, `ZLinkLocationOptions` tuning, and
 the entry points `ZLinkLocationReadiness` and `ZLinkLocationRuntimeQuery`
 (`ZLINK_LOCATION_RUNTIME_QUERY`) provide. The exact signatures are owned by the
-[Location/Relocation provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.en.md),
+[Location Store provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.en.md),
 the
 [NestJS host adapter exact interface](../../common/spec/server/languages/node/interfaces/07-nestjs-host.en.md),
 and the
@@ -14,21 +14,17 @@ and the
 
 ---
 
-## Location/Relocation Store registration (configuration time)
+## Location Store registration (configuration time)
 
 A host that uses distributed discovery, Instance Spot cold activation, or Actor/Spot relocation
 registers a Store implementation at the root.
 
 ```ts
 zlinkFramework()
-  .addLocationStore(new ZLinkRedisLocationStore({
-    url: "redis://redis-host:6379",
-    keyPrefix: "zlink:game:location",
-  }))
-  .addRelocationStore(new ZLinkRedisRelocationStore({
-    url: "redis://redis-host:6379",
-    keyPrefix: "zlink:game:relocation",
-  }));
+  .addLocationStore(new ZLinkEtcdLocationStore({
+    endpoints: ["http://127.0.0.1:2379"],
+    namespace: "game",
+  })); // registers a provider that stores small opaque location records
 ```
 
 **Options.** This call carries the following modifiers.
@@ -36,19 +32,19 @@ zlinkFramework()
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.addLocationStore(store: ZLinkLocationStore)` | Without it, distributed discovery/relocation is unavailable | One Store providing exact read, conditional atomic write (`write`), and bounded prefix scan (`scan`) |
-| `.addRelocationStore(store: ZLinkRelocationStore)` | Required if any factory uses `recreateOnRelocation()`/`preserveStateWith(...)`, or any Instance Spot factory exists | One Store that stores immutable relocation payloads under references the Framework issues |
-| `ZLinkRedisLocationOptions.keyPrefix` / `ZLinkRedisRelocationOptions.keyPrefix` | A valid configuration must specify a non-empty value (and the two must differ if they share the same Redis) | The Redis key namespace |
-| `.url` or `.client`/`.clientOptions` | Required (at least one) | The Redis connection setting |
-| `.operationTimeoutMs` | Implementation default | The provider I/O upper bound |
+| `ZLinkEtcdLocationOptions.endpoints` | Required (at least one) | The etcd client addresses. All `http://` or all `https://` |
+| `.namespace` | Required | The name that separates records when several services share one store. 1 to 64 UTF-8 bytes |
+| `.tls`, `.credentials` | None | The certificates and the etcd user authentication |
+| `.operationTimeoutMs` | 5000 | The time limit of one operation |
 
-**Completion result.** Registers synchronously with no return value. Each role registers exactly
-one — registering the same role twice, or missing a required Store, surfaces as a configuration
+**Completion result.** Registers synchronously with no return value. Register exactly one
+Store — registering a second one, or having none where one is needed, surfaces as a configuration
 error in startup validation. If a Store has `dispose()`, the Framework first shuts down the
 dependent runtime and then calls it exactly once.
 
 **When to use.** A node that only uses manual peers and needs no distributed location feature can
-start by omitting this entry. Besides the official Redis provider, another provider implementing
-the same `ZLinkLocationStore`/`ZLinkRelocationStore` (depending only on the opt-in package
+start by omitting this entry. Besides the official etcd provider, another provider implementing
+the same `ZLinkLocationStore` (depending only on the opt-in package
 `@zlink-systems/framework-provider-abstractions`) can also be registered.
 
 ---
@@ -158,7 +154,7 @@ real-time availability of a single MeshName/ChannelName.
 ---
 
 See the
-[Location/Relocation provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.en.md)
+[Location Store provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.en.md)
 and the
 [Location operational query and observability exact interface](../../common/spec/server/languages/node/interfaces/03-location-observability.en.md)
 (Korean-only) for the full rationale.

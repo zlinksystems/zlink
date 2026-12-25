@@ -13,8 +13,23 @@ internal interface IZLinkLocationRepository
     // Await successful observations before exposing the operation result.
     Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
 
-    ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    // Joins the Store this process will claim in and prepares its storage format.
+    ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(CancellationToken cancellationToken);
+
+    // Drops every value read from the joined Store. The next preparation joins again.
+    void ForgetStore() { }
+
+    // Connects Store time responses and Store replacement notices on one boundary.
+    void BindStoreObserver(
+        Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
+        Action storeChanged
+    ) { }
+
+    // Result of the most recent completed Store call (Location runtime §5).
+    bool IsStoreReachable => true;
+
+    // Called when a Store request hits its timeout deadline (distinguished from caller stop).
+    void RecordStoreUnreachable() { }
 
     ValueTask<ZLinkLocationWriteResult> UpdateMeshNodeAsync(
         ZLinkMeshNodeDescriptor descriptor,
@@ -33,6 +48,11 @@ internal interface IZLinkLocationRepository
         ZLinkPageRequest page,
         CancellationToken cancellationToken = default
     );
+
+    // Namespace-wide MeshNode descriptor scan without capacity reads (Location runtime §5.1).
+    ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListAllMeshNodeDescriptorsAsync(
+        CancellationToken cancellationToken = default
+    ) => throw new NotSupportedException("Listing all MeshNode descriptors is not supported.");
 
     ValueTask<ZLinkLocationWriteResult> UpdateClientServerAsync(
         ZLinkClientServerServerDescriptor descriptor,

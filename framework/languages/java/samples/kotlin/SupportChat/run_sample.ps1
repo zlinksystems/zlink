@@ -11,11 +11,10 @@ $SampleLogDir = Join-Path $RunDir "sample-logs"
 $BuildLog = Join-Path $LogDir "build.log"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 New-Item -ItemType Directory -Force -Path $SampleLogDir | Out-Null
-$RedisKeyPrefix = "supportchat:kotlin:${PID}:$([Guid]::NewGuid().ToString('N')):"
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
+$LocationContainer = $null
 $Status = 1
 
 function Cleanup {
@@ -29,8 +28,8 @@ function Cleanup {
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) {
         Stop-ZlinkSampleProcessTree -Process $Processes[$i]
     }
-    if ($RedisContainer) {
-        Remove-ZlinkSampleRedis $RedisContainer
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     if ($env:SUPPORTCHAT_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
@@ -109,32 +108,30 @@ try {
     $SupportRouterEndpoint = "tcp://127.0.0.1:$($ports[5])"
     $StreamEndpoint = "tcp://127.0.0.1:$($ports[6])"
 
-    $redis = Start-ZlinkSampleRedis "zlink-redis-kotlin-sample-supportchat" -Language Kotlin
-    $RedisContainer = $redis.ContainerId
-    $RedisEndpoint = $redis.Endpoint
-    Wait-Port "redis" "tcp://$RedisEndpoint"
+    $location = Start-ZlinkSampleLocation "zlink-location-kotlin-sample-supportchat" -Language Kotlin
+    $LocationContainer = $location.ContainerId
 
     $ApiConfig = Join-Path $RunDir "api.properties"
     $SessionConfig = Join-Path $RunDir "session.properties"
     $SupportConfig = Join-Path $RunDir "support.properties"
     Set-ZlinkSampleProperties -Path $ApiConfig -Value @(
-        "sample.redisEndpoint=$RedisEndpoint",
-        "sample.redisKeyPrefix=$RedisKeyPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.logDirectory=$SampleLogDir",
         "sample.apiChannelEndpoint=$ApiChannelEndpoint",
         "sample.apiSpotRouterEndpoint=$ApiRouterEndpoint",
         "sample.apiHttpEndpoint=$ApiHttpEndpoint"
     )
     Set-ZlinkSampleProperties -Path $SessionConfig -Value @(
-        "sample.redisEndpoint=$RedisEndpoint",
-        "sample.redisKeyPrefix=$RedisKeyPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.logDirectory=$SampleLogDir",
         "sample.sessionRouterEndpoint=$SessionRouterEndpoint",
         "sample.streamEndpoint=$StreamEndpoint"
     )
     Set-ZlinkSampleProperties -Path $SupportConfig -Value @(
-        "sample.redisEndpoint=$RedisEndpoint",
-        "sample.redisKeyPrefix=$RedisKeyPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.logDirectory=$SampleLogDir",
         "sample.supportChannelEndpoint=$SupportChannelEndpoint",
         "sample.supportSpotRouterEndpoint=$SupportRouterEndpoint"

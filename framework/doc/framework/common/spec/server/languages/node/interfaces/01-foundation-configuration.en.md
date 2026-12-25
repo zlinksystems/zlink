@@ -431,7 +431,7 @@ payload after the async call, it must copy it directly.
 
 The `Uint8Array` `capture(...)` returns has no relocation-adapter-specific
 size cap, and a zero-length one is a valid application payload. The
-framework doesn't record the payload in the Relocation Store; it
+framework doesn't record the payload in a store; it
 splits the payload in source memory into chunks of at most
 `relocationPayloadChunkLimitBytes` and sends them directly over the
 source–target ordered mesh connection. If the JavaScript
@@ -453,7 +453,7 @@ cancellation can't commit a terminal result. A source capture failure
 releases the reversible seal after durable abort, and a target restore
 failure discards the staging instance. Before every target fails, a
 replacement can be attempted within the
-[deadline](../../../00-foundation/02-glossary.en.md#deadline). Relocation Store,
+[deadline](../../../00-foundation/02-glossary.en.md#deadline). Location Store,
 authority CAS, recovery transport, and teardown failure aren't adapter
 failures — they're classified as `StoreUnavailable`,
 `RelocationFailed`, or `TeardownFailed` for that phase.
@@ -528,7 +528,7 @@ export declare function ZLinkHandlerGroup(groupName: string): ClassDecorator;
 export interface ZLinkLocationOptionValues {
  readonly ownerLeaseRenewIntervalMs: number;
  readonly ownerLeaseTtlMs: number;
- readonly storeOutageRetention: boolean;
+ readonly ownerIsolationTimeoutMs?: number;
  readonly pollingIntervalMs: number;
  readonly storeFailureGraceMs: number;
  readonly ownerLeaseFencingMarginMs: number;
@@ -571,9 +571,12 @@ export interface ZLinkInboundDispatchOptions {
 
 ```
 
-`ownerLeaseTtlMs` defaults to 30 seconds (`30000` ms). `storeOutageRetention` is a startup-only bool option, default `false`.
-Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
+`ownerLeaseTtlMs` defaults to 30 seconds (`30000` ms).
+`ownerIsolationTimeoutMs` is the time until a host that can't reach the
+Location Store and isn't connected to any other host closes new work. It is set only at startup. If
+omitted, it is the owner lease TTL plus 30 seconds.
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+defines the allowed range and the condition that hosts in the same namespace must meet together.
 
 The four diagnostic levels respectively mean disabled diagnostics, errors
 only, key transitions, and detailed diagnostics. The startup diagnostics level

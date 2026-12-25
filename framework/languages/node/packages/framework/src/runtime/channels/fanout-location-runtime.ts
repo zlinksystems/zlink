@@ -9,7 +9,8 @@ import {
 } from '../../contracts/Locations';
 import {
   zlinkRuntimeDefaultLocationOptions,
-  type ZLinkLocationOptionOverrides
+  type ZLinkLocationOptionOverrides,
+  type ZLinkResolvedLocationOptions
 } from '../../contracts/Locations/Options';
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import type { ZLinkBackendSubscriberSocket } from '../backend/contracts';
@@ -35,7 +36,7 @@ interface ActiveFanoutConnection {
 
 export class ZLinkFanoutLocationRuntime {
   private readonly lane = new ZLinkStateLane();
-  private readonly options: Required<ZLinkLocationOptionOverrides>;
+  private readonly options: ZLinkResolvedLocationOptions;
   private readonly store: ZLinkFanoutLocationStore;
   private readonly localDescriptors = new Map<string, ZLinkFanoutPublisherDescriptor>();
   private readonly publisherIdentities = new Map<

@@ -69,7 +69,9 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
+import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreNewsMesh;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkTopologyRuntimeProjection;
@@ -97,6 +99,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegi
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketConfig;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.spots.ZLinkActorJoinAdvertisedChunkLimit;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
@@ -158,7 +161,7 @@ import java.util.stream.Collectors;
  * Raw-binding RouteMesh owner. Service topology and application dispatch are implemented in
  * Framework code; the binding only owns ROUTER transport.
  */
-final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
+final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNewsMesh {
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
     final List<StateObserver> stateListeners = new CopyOnWriteArrayList<>();
     private static final int MAX_INGRESS_BATCH = 64;
@@ -174,6 +177,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private final String meshName;
     private final ZLinkMeshMessageMetrics messageMetrics;
     private volatile ZLinkDispatchErrorReporter dispatchErrorReporter;
+    private volatile Duration defaultRequestTimeout = Duration.ofSeconds(30);
     private final java.util.function.BiConsumer<
                     String, ZLinkServiceTopologyRegistry.ChannelSelectionFailure>
             selectionFailureObserver = this::recordChannelSelectionFailure;
@@ -204,6 +208,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             new ZLinkIngressOrder<>();
     final ZLinkIngressOrder<Optional<AcceptedAuthorities>> spotIngressOrder =
             new ZLinkIngressOrder<>();
+    final ZLinkIngressOrder<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>
+            instanceSpotIngressOrder = new ZLinkIngressOrder<>();
     // Descriptor mutation and deferred-ready state are one C2 group.
     final ZLinkStateLane descriptorStateLane = new ZLinkStateLane();
     // User operation slots and their retention sweep form one C2 group.
@@ -211,7 +217,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private final ZLinkServiceM6AWireCodec wire = new ZLinkServiceM6AWireCodec();
     private final ZLinkServiceM6BWireCodec statefulWire = new ZLinkServiceM6BWireCodec();
     final ZLinkServiceLivenessRegistry liveness;
-    private final Executor applicationDispatch;
+    private final ZLinkMeshStoreContacts storeContacts;
+    final Executor applicationDispatch;
     private final ZLinkServiceOperationRegistry operations;
     private final BiFunction<
                     ZLinkServiceNodeDescriptor, ZLinkStateLane, ZLinkServiceTopologyRegistry>
@@ -242,6 +249,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     /** Publishes the single observation of committed topology and selected-route facts. */
     void publishPeerObservation() {
         Map<RoutingId, ZLinkServiceTopologyRegistry.Peer> peers = new java.util.LinkedHashMap<>();
+        Map<RoutingId, String> readyConnections = new HashMap<>();
         Set<RoutingId> ready = new java.util.HashSet<>();
         Map<String, Long> counts = new HashMap<>();
         var current = topology;
@@ -252,7 +260,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         rid,
                         new ZLinkServiceTopologyRegistry.Peer(
                                 peer.descriptor(), peer.connectionId()));
-                if (current.isReady(peer)) ready.add(rid);
+                if (current.isReady(peer)) {
+                    ready.add(rid);
+                    readyConnections.put(rid, peer.connectionId());
+                }
                 for (var channel : peer.descriptor().channels()) {
                     counts.computeIfAbsent(channel.name(), current::readyChannelMemberCount);
                 }
@@ -268,6 +279,25 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         current == null ? null : Map.copyOf(counts),
                         java.util.Collections.unmodifiableMap(
                                 new java.util.LinkedHashMap<>(peerAdmissionExpectations)));
+        storeContacts.readyPeers(readyConnections);
+    }
+
+    @Override
+    public void exchangeStoreNews(ZLinkExecutionRight right) {
+        storeContacts.join(right);
+    }
+
+    /** Only the caller's lane may call the execution right, so the sends leave its turn. */
+    @Override
+    public void probeUnansweredContacts() {
+        ZLinkExecutionSubmission.infrastructureExecutor()
+                .execute(
+                        () ->
+                                port.inStateLane(
+                                                () ->
+                                                        storeContacts.renewProbes(
+                                                                liveness, nanoTime.getAsLong()))
+                                        .forEach(this::sendProbe));
     }
 
     /** Owns the route's first outbound admission snapshot and HELLO submission until ADMIT. */
@@ -279,6 +309,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         // Written once in the descriptor lane, retained until the exchange ends.
         private ZLinkServiceNodeDescriptor snapshot;
         CompletableFuture<Void> admitSubmission;
+        // Owned by the transport lane: Core accepted this route's HELLO.
+        private boolean helloSubmitted;
+        // An ADMIT came before Core accepted the HELLO.
+        private boolean admitIgnored;
 
         HelloExchange(
                 RoutingId target,
@@ -289,6 +323,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             this.routeGeneration = routeGeneration;
             this.submission = submission;
             this.snapshot = snapshot;
+        }
+
+        /** The same exchange with another HELLO; a null submission is announced next. */
+        private HelloExchange next(CompletableFuture<Void> submission) {
+            var next = new HelloExchange(target, routeGeneration, submission, snapshot);
+            next.admitSubmission = admitSubmission;
+            next.helloSubmitted = helloSubmitted;
+            return next;
         }
 
         long routeGeneration() {
@@ -619,6 +661,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (meshName == null || meshName.isBlank())
             throw new IllegalArgumentException("meshName is required");
         this.meshName = meshName;
+        this.storeContacts = new ZLinkMeshStoreContacts(meshName);
         this.messageMetrics = ZLinkMeshMessageMetrics.forMesh(meshName);
         this.currentTimeMillis = Objects.requireNonNull(currentTimeMillis, "currentTimeMillis");
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
@@ -791,6 +834,51 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     @Override
+    public void setDefaultRequestTimeout(Duration timeout) {
+        defaultRequestTimeout = Objects.requireNonNull(timeout, "timeout");
+    }
+
+    /**
+     * Ends a message that still waits when its limit passes, and only that message. A request with
+     * a deadline ends at its own deadline, also behind an earlier message. A message without one (a
+     * one-way send, or an Actor message whose header carries no deadline) gets the default request
+     * timeout of this node for its Store read (06-spot-address-messaging §5). A read that ends
+     * later finds the message ended.
+     *
+     * <p>Returns the {@link #nanoTime} deadline for a waiting request. Callers inspect it only when
+     * {@code place != null && request}.
+     */
+    <T> long limitWait(
+            ZLinkIngressOrder.Place<T> place,
+            CompletableFuture<T> read,
+            boolean request,
+            List<Message> parts) {
+        if (place == null) return 0L;
+        var remaining =
+                request
+                        ? ZLinkChannelEnvelope.remainingTime(parts).orElse(defaultRequestTimeout)
+                        : defaultRequestTimeout;
+        long delayNanos = TimeUnit.NANOSECONDS.convert(remaining);
+        long deadlineNanos = request ? nanoTime.getAsLong() + delayNanos : 0L;
+        ZLinkExecutionSubmission.orTimeout(
+                request ? place.accepted() : read,
+                delayNanos,
+                TimeUnit.NANOSECONDS,
+                ZLinkJavaRawMeshNode::waitDeadlineExceeded);
+        return deadlineNanos;
+    }
+
+    static ZLinkFrameworkException waitDeadlineExceeded() {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                "the message could not enter the queue in time");
+    }
+
+    boolean waitExpired(long deadlineNanos) {
+        return nanoTime.getAsLong() - deadlineNanos >= 0;
+    }
+
+    @Override
     public void confirmLocalOwnerFence(ZLinkInternalMeshNode.PeerAuthorityFence confirmed) {
         var descriptor = localDescriptor;
         var current = localAuthorityFence;
@@ -802,6 +890,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 && current.ownerLeaseGeneration()
                                         <= confirmed.ownerLeaseGeneration()))
             localAuthorityFence = confirmed;
+    }
+
+    @Override
+    public void clearLocalOwnerFence() {
+        localAuthorityFence = null;
     }
 
     @Override
@@ -1622,6 +1715,23 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (router != null && disconnectEndpoint) {
             router.disconnect(removed.endpoint());
         }
+        // Core reports the removal later. A request that starts now must not wait on this intent.
+        // A snapshot read after this count holds no row of this intent, but can hold a row of a new
+        // connection to the same endpoint: that connection is made only after this turn.
+        long removal = ++connectionRemovals;
+        port.stateLane()
+                .runNowOrQueue(
+                        () -> {
+                            if (connectionAttemptsReadAt >= removal) return null;
+                            connectionAttempts =
+                                    connectionAttempts.stream()
+                                            .filter(
+                                                    attempt ->
+                                                            !attempt.endpoint()
+                                                                    .equals(removed.endpoint()))
+                                            .toList();
+                            return null;
+                        });
         retireUnownedPeer(target);
     }
 
@@ -1761,20 +1871,35 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return CompletableFuture.completedStage(null);
         }
         knownPeerChannels.remove(target);
+        // Only requests already waiting at this removal end with it (submit-and-completion §5).
+        // Retirement can finish after a later request has started to wait.
+        var waiting = observersOf(target);
         return port.stateLane()
                 .runNowOrQueue(
                         () -> {
                             endedAdmissions.remove(target);
-                            disconnectAdmitted(target, admittedConnectionId(target));
+                            if (disconnectAdmitted(target, admittedConnectionId(target)))
+                                restartAdmission(target);
                             return topology == null || topology.peer(target).isEmpty();
                         })
                 .thenCompose(
                         absent ->
                                 runDescriptorTurn(
                                         () -> {
-                                            if (absent) signalLifecycleEnded(target);
+                                            if (absent) signalLifecycleEnded(waiting);
                                             return CompletableFuture.completedStage(null);
                                         }));
+    }
+
+    /**
+     * The peer's own connection can keep the route after this node removed its side. The peer stays
+     * Ready there and starts no handshake, so this node sends HELLO again (MeshNode §7.1). The
+     * exchange can still be open: the removal took back the ADMIT that would have ended it.
+     */
+    private void restartAdmission(RoutingId target) {
+        helloExchanges.computeIfPresent(target, (ignored, exchange) -> exchange.next(null));
+        // Core reports no change for this route. Management sends the HELLO.
+        port.signalReceiveOwner(router);
     }
 
     private record StateObserver(
@@ -1824,18 +1949,24 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private void signalLifecycleEnded() {
-        signalLifecycleEnded(null);
+        signalLifecycleEnded((RoutingId) null);
     }
 
     CompletionStage<Void> signalLifecycleEnded(RoutingId target) {
-        var observers =
-                stateListeners.stream()
-                        .filter(
-                                observer ->
-                                        target == null
-                                                || observer.target() == null
-                                                || observer.target().equals(target))
-                        .toList();
+        return signalLifecycleEnded(observersOf(target));
+    }
+
+    private List<StateObserver> observersOf(RoutingId target) {
+        return stateListeners.stream()
+                .filter(
+                        observer ->
+                                target == null
+                                        || observer.target() == null
+                                        || observer.target().equals(target))
+                .toList();
+    }
+
+    private CompletionStage<Void> signalLifecycleEnded(List<StateObserver> observers) {
         if (observers.isEmpty()) return CompletableFuture.completedFuture(null);
         return deliverStateSignal(
                 () ->
@@ -5890,6 +6021,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         });
                 actorIngressOrder.close(new IllegalStateException("MeshNode is closed"));
                 spotIngressOrder.close(new IllegalStateException("MeshNode is closed"));
+                instanceSpotIngressOrder.close(
+                        ZLinkFrameworkErrorOrigin.framework(
+                                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "MeshNode is closed"));
                 operations.close();
                 // Stop receiving queue transitions before the service port closes its
                 // ROUTER. The controller waits for any in-flight apply on this socket.
@@ -7344,6 +7478,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 ZLinkApplicationJobContext.transferToQueuedJob();
         var authority = readAcceptedAuthorities(inbound.source(), sourceLifecycle);
         var place = spotIngressOrder.arrive(header.target().spotId(), false, authority);
+        long waitDeadline = limitWait(place, authority, header.request(), messages);
+        boolean checkDeadline = place != null && header.request();
         try {
             var acceptance = place == null ? authority : place.accepted();
             var dispatched =
@@ -7351,13 +7487,30 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             (authorities, failure) -> {
                                 try (ZLinkApplicationJobContext.Scope ignored =
                                         ZLinkApplicationJobContext.enterQueued(applicationJob)) {
-                                    if (failure != null || authorities.isEmpty()) {
+                                    Throwable refusal =
+                                            failure == null
+                                                            && checkDeadline
+                                                            && waitExpired(waitDeadline)
+                                                    ? waitDeadlineExceeded()
+                                                    : failure;
+                                    if (refusal != null || authorities.isEmpty()) {
                                         int[] pair =
-                                                failure == null
+                                                refusal == null
                                                         ? SOURCE_OWNER_UNAVAILABLE
                                                         : ZLinkRequestFailureMapping.outgoing(
-                                                                failure);
+                                                                refusal);
                                         messages.close();
+                                        if (refusal != null)
+                                            reportReadFailure(
+                                                    ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                                                    header.request(),
+                                                    payload.packetName(),
+                                                    header.target().spotId(),
+                                                    null,
+                                                    inbound.source(),
+                                                    header.correlation(),
+                                                    pair[1],
+                                                    unwrap(refusal));
                                         replySpotFailure(inbound, header, pair[0], pair[1]);
                                         inbound.close();
                                         return;
@@ -7481,6 +7634,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             throw rejected;
         }
         return true;
+    }
+
+    /** Records a message that ended because the Store read before its queue failed. */
+    private void reportReadFailure(
+            ZLinkDispatchErrorSurface surface,
+            boolean request,
+            String packetName,
+            String spotId,
+            String actorId,
+            RoutingId source,
+            Object correlation,
+            int failureCode,
+            Throwable cause) {
+        ZLinkDispatchErrorReporter reporter = dispatchErrorReporter;
+        if (reporter == null || !reporter.errorsEnabled()) return;
+        reporter.report(
+                surface,
+                request ? ZLinkDispatchMessageKind.REQUEST : ZLinkDispatchMessageKind.SEND,
+                ZLinkDispatchErrorReporter.reasonFrom(cause, failureCode),
+                request ? ZLinkDispatchErrorAction.REPLY_ERROR : ZLinkDispatchErrorAction.DROP,
+                packetName,
+                null,
+                null,
+                spotId,
+                actorId,
+                source,
+                correlation,
+                cause);
     }
 
     private void replySpotFailure(
@@ -8551,6 +8732,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         header.target().actor().actorId(),
                         header.boundSession() != null,
                         authority);
+        // Actor headers carry no deadline, so the Store read gets the default request timeout.
+        limitWait(place, authority, false, receivedMessages);
         try {
             var acceptance = place == null ? authority : place.accepted();
             acceptance
@@ -8578,30 +8761,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                         ? SOURCE_OWNER_UNAVAILABLE
                                                         : ZLinkRequestFailureMapping.outgoing(
                                                                 failure);
-                                        ZLinkDispatchErrorReporter reporter = dispatchErrorReporter;
-                                        if (failure != null
-                                                && reporter != null
-                                                && reporter.errorsEnabled()) {
-                                            Throwable cause = unwrap(failure);
-                                            reporter.report(
+                                        if (failure != null)
+                                            reportReadFailure(
                                                     ZLinkDispatchErrorSurface.SPOT_ACTOR,
-                                                    header.request()
-                                                            ? ZLinkDispatchMessageKind.REQUEST
-                                                            : ZLinkDispatchMessageKind.SEND,
-                                                    ZLinkDispatchErrorReporter.reasonFrom(
-                                                            cause, pair[1]),
-                                                    header.request()
-                                                            ? ZLinkDispatchErrorAction.REPLY_ERROR
-                                                            : ZLinkDispatchErrorAction.DROP,
+                                                    header.request(),
                                                     payload.packetName(),
-                                                    null,
-                                                    null,
                                                     null,
                                                     header.target().actor().actorId(),
                                                     inbound.source(),
                                                     header.correlation(),
-                                                    cause);
-                                        }
+                                                    pair[1],
+                                                    unwrap(failure));
                                         replyActorFailure(inbound, header, pair[0], pair[1]);
                                         inbound.close();
                                         return;
@@ -9056,6 +9226,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             };
         }
         notRequiredPeers.remove(sourceRid);
+        if (command == CommandCase.ADMIT
+                && admitsWithoutHello(sourceRid, inbound.routeGeneration())) {
+            return () -> finishSelectedRouteObservation(routeChanges);
+        }
         // The record passed the selected-route fence, so its route
         // generation is the route Core selected for this RID (Core
         // ROUTER §10.1). That route is the admission's connection.
@@ -9202,6 +9376,49 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 .snapshot;
     }
 
+    private CompletionStage<Void> sendHello(HelloExchange exchange) {
+        var hello =
+                wire.encodeAdmission(
+                        CommandCase.HELLO.getNumber(),
+                        admissionSnapshot(exchange.target, exchange.routeGeneration()));
+        return port.inStateLane(
+                () -> {
+                    exchange.admitIgnored = false;
+                    return trySendAdmissionControl(exchange.target, List.of(hello))
+                            .thenCompose(ignored -> helloAccepted(exchange, hello));
+                });
+    }
+
+    CompletionStage<Void> helloAccepted(HelloExchange exchange, byte[] hello) {
+        // Core usually accepts inside the turn that submits, so no ADMIT comes before this mark.
+        if (!port.stateLane().isOnLane()) {
+            return port.stateLane()
+                    .runNowOrQueue(() -> helloAccepted(exchange, hello))
+                    .thenCompose(repeated -> repeated);
+        }
+        exchange.helloSubmitted = true;
+        // Core sends to the route selected now, so an ended exchange has nothing left to ask.
+        if (!exchange.admitIgnored || helloExchanges.get(exchange.target) != exchange)
+            return CompletableFuture.completedStage(null);
+        // The ADMIT ignored meanwhile may have answered this HELLO. The peer answers another one.
+        exchange.admitIgnored = false;
+        return trySendAdmissionControl(exchange.target, List.of(hello));
+    }
+
+    /**
+     * An ADMIT for a HELLO of an ended route can arrive on the route that replaced it. The peer has
+     * not admitted that route yet and would refuse a request sent on it (MeshNode §7.1). Requests
+     * follow this route's own HELLO on the same connection.
+     */
+    private boolean admitsWithoutHello(RoutingId peerRid, long generation) {
+        if (topology.isRouteReady(peerRid, routeConnectionId(generation))) return false;
+        var exchange = helloExchanges.get(peerRid);
+        if (exchange == null || exchange.routeGeneration() != generation) return true;
+        if (exchange.helloSubmitted) return false;
+        exchange.admitIgnored = true;
+        return true;
+    }
+
     private CompletionStage<Void> trySendAdmissionControl(RoutingId target, List<byte[]> frames) {
         try {
             var submitted = port.send(requireStarted(), target, frames);
@@ -9244,14 +9461,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (record.hasLivenessProbe()) {
             long probeId = record.getLivenessProbe().getProbeId();
             if (liveness.acknowledgeProbe(inbound.source(), connection, probeId).isPresent()) {
-                sendLiveness(inbound.source(), encodeLiveness(CommandCase.LIVENESS_ACK, probeId));
+                sendLiveness(inbound.source(), encodeAck(probeId, storeContacts.directNews()));
             }
         } else {
-            liveness.acknowledge(
-                    inbound.source(),
-                    connection,
-                    record.getLivenessAck().getProbeId(),
-                    System.nanoTime());
+            var ack = record.getLivenessAck();
+            long confirmation =
+                    liveness.confirmationOf(inbound.source(), connection, ack.getProbeId());
+            liveness.acknowledge(inbound.source(), connection, ack.getProbeId(), System.nanoTime());
+            storeContacts.acknowledged(inbound.source(), connection, confirmation, ack);
         }
     }
 
@@ -9276,15 +9493,23 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         var changes =
                 port.inStateLane(
                         () -> {
-                            if (connectionsChanged)
-                                connectionAttempts =
-                                        List.copyOf(requireStarted().connectionAttemptsSnapshot());
+                            if (connectionsChanged) readConnectionAttemptsOnLane();
                             return (readiness & ZLinkJavaSocketReceivePoller.ROUTE_CHANGED) != 0
                                     ? observeSelectedRoutesOnLane()
                                     : List.<RoutingId>of();
                         });
         if (connectionsChanged) publishStateChanged(observer -> true);
         finishSelectedRouteObservation(changes);
+    }
+
+    private void readConnectionAttemptsOnLane() {
+        long removals;
+        // A removal during the read leaves it unknown whether its row is in the snapshot.
+        do {
+            removals = connectionRemovals;
+            connectionAttempts = List.copyOf(requireStarted().connectionAttemptsSnapshot());
+        } while (removals != connectionRemovals);
+        connectionAttemptsReadAt = removals;
     }
 
     private List<RoutingId> observeSelectedRoutesOnLane() {
@@ -9296,6 +9521,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         Map<RoutingId, Long> previous = selectedRoutes;
         if (previous.equals(observed)) return List.of();
         selectedRoutes = Map.copyOf(observed);
+        // A record claim can observe the route after its turn's management already ran.
+        liveness.routesChanged();
         List<RoutingId> changes = new ArrayList<>();
         previous.forEach(
                 (peerRid, generation) -> {
@@ -9441,13 +9668,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 && current.submission() != null
                                 && (!admissionDue || !current.submission().isDone()))
                             return current;
+                        var submission = new CompletableFuture<Void>();
                         var exchange =
-                                new HelloExchange(
-                                        peerRid,
-                                        generation,
-                                        new CompletableFuture<>(),
-                                        sameRoute ? current.snapshot : null);
-                        if (sameRoute) exchange.admitSubmission = current.admitSubmission;
+                                sameRoute
+                                        ? current.next(submission)
+                                        : new HelloExchange(peerRid, generation, submission, null);
                         submissions.add(exchange);
                         return exchange;
                     });
@@ -9507,14 +9732,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                     if (peerAdmissionSealed.getAsBoolean()
                                             || helloExchanges.get(exchange.target) != exchange)
                                         return CompletableFuture.<Void>completedStage(null);
-                                    return trySendAdmissionControl(
-                                            exchange.target,
-                                            List.of(
-                                                    wire.encodeAdmission(
-                                                            CommandCase.HELLO.getNumber(),
-                                                            admissionSnapshot(
-                                                                    exchange.target,
-                                                                    exchange.routeGeneration()))));
+                                    return sendHello(exchange);
                                 })
                         .thenCompose(stage -> stage)
                         .whenComplete(
@@ -9523,16 +9741,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                     else exchange.submission.completeExceptionally(failure);
                                 });
             }
-            for (var probe : tick.probes()) {
-                try {
-                    sendLiveness(
-                            probe.nodeRoutingId(),
-                            encodeLiveness(CommandCase.LIVENESS_PROBE, probe.probeId()));
-                } catch (RuntimeException failure) {
-                    // Existing timeout policy owns eviction after transient
-                    // send failure.
-                }
-            }
+            tick.probes().forEach(this::sendProbe);
             List<RuntimeException> failures = new ArrayList<>();
             for (RoutingId peer : targets) {
                 try {
@@ -9552,21 +9761,32 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         };
     }
 
+    private void sendProbe(ZLinkServiceLivenessRegistry.Probe probe) {
+        try {
+            sendLiveness(probe.nodeRoutingId(), encodeProbe(probe.probeId()));
+        } catch (RuntimeException failure) {
+            // Existing timeout policy owns eviction after transient send failure.
+        }
+    }
+
     CompletionStage<Void> sendLiveness(RoutingId target, List<byte[]> frames) {
         return port.send(requireStarted(), target, frames);
     }
 
-    static List<byte[]> encodeLiveness(CommandCase command, long probeId) {
-        var record = ServiceWireV1.ServiceRecord.newBuilder();
-        switch (command) {
-            case LIVENESS_PROBE ->
-                    record.setLivenessProbe(
-                            ServiceWireV1.LivenessProbe.newBuilder().setProbeId(probeId));
-            case LIVENESS_ACK ->
-                    record.setLivenessAck(
-                            ServiceWireV1.LivenessAck.newBuilder().setProbeId(probeId));
-            default -> throw new IllegalArgumentException("unexpected liveness command");
-        }
+    static List<byte[]> encodeProbe(long probeId) {
+        return encodeLiveness(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setLivenessProbe(
+                                ServiceWireV1.LivenessProbe.newBuilder().setProbeId(probeId)));
+    }
+
+    static List<byte[]> encodeAck(long probeId, Optional<ServiceWireV1.StoreTime> storeTime) {
+        var ack = ServiceWireV1.LivenessAck.newBuilder().setProbeId(probeId);
+        storeTime.ifPresent(ack::setStoreTime);
+        return encodeLiveness(ServiceWireV1.ServiceRecord.newBuilder().setLivenessAck(ack));
+    }
+
+    private static List<byte[]> encodeLiveness(ServiceWireV1.ServiceRecord.Builder record) {
         return List.of(ZLinkServiceM6AWireCodec.encodeRecord(record.build()));
     }
 
@@ -9805,8 +10025,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 requestAdmission);
     }
 
-    // Written only by this socket's existing receive observer on the transport owner lane.
+    // Read from Core only by this socket's receive observer. Owned by the transport lane.
     private List<ConnectionAttempt> connectionAttempts = List.of();
+    // The removals Core had applied before that read. Owned by the transport lane.
+    private long connectionAttemptsReadAt;
+    // Written by the descriptor lane after Core applied the removal.
+    private volatile long connectionRemovals;
+
+    List<ConnectionAttempt> connectionAttemptsForTest() {
+        return connectionAttempts;
+    }
 
     private List<ConnectionAttempt> connectionAttemptsFor(RoutingId target) {
         var expectation = peerAdmissionExpectations.get(target);

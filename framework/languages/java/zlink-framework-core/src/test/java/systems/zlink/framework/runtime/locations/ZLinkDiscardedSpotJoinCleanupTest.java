@@ -76,8 +76,7 @@ final class ZLinkDiscardedSpotJoinCleanupTest {
     private void exercise(boolean fail, boolean applied, ZLinkUserSpotExecutionMode mode)
             throws Exception {
         var store = new HeldJoinStore(applied, fail);
-        var repository =
-                new ZLinkProviderLocationRepository(store, System::nanoTime, Duration.ofNanos(1));
+        var repository = new ZLinkProviderLocationRepository(store);
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         var locations =
                 new ZLinkLocationRuntime(
@@ -86,16 +85,11 @@ final class ZLinkDiscardedSpotJoinCleanupTest {
                         Duration.ofSeconds(30),
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(3),
-                        Duration.ofNanos(1),
                         System::nanoTime,
                         scheduler,
                         new ZLinkStateLane(Runnable::run));
         var options = new DefaultZLinkFrameworkOptions();
-        if (mode == ZLinkUserSpotExecutionMode.PER_ACTOR)
-            options.addRelocationStore(
-                    new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var objects =
                 options.addRouteMesh("discard-join")
                         .listen("inproc://discard-join-" + System.nanoTime())
@@ -121,6 +115,7 @@ final class ZLinkDiscardedSpotJoinCleanupTest {
                         ZLinkHandlerActivator.reflection(),
                         null,
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .hostLocationStore(repository)
                                 .locationRuntime(locations))) {
             await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
             await(locations.renewOwnerLeaseOnce());

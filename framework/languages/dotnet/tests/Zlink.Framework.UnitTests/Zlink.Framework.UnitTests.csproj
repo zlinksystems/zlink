@@ -63,6 +63,7 @@
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
+        <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
         <Compile Include="Runtime/CompressedSessionRelayTests.cs"/>
@@ -82,7 +83,9 @@
         <Compile Include="Runtime/EntrySpotActorDispatchTests.DrainDropLevel.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.StalePushDrop.cs"/>
         <Compile Include="Runtime/SessionBindingAdmissionAllocationTests.cs"/>
+        <Compile Include="Runtime/CreationReplyEncodingTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.CreationTerminals.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.JoinReply.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="Runtime/ActorRecreateAfterLeaseLossTests.cs"/>
@@ -238,6 +241,9 @@
         <Compile Include="Runtime/ClientServerSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/RouteMeshSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/ClientServerShutdownReplyTimeoutTests.cs"/>
+        <Compile Include="Runtime/ClientServerReplyRecordLog.cs"/>
+        <Compile Include="Runtime/ClientServerReplyQueueTests.cs"/>
+        <Compile Include="Runtime/ClientServerReplyWaitTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>
         <Compile Include="Runtime/SingleDealerServerTests.cs"/>
@@ -314,7 +320,9 @@
         <Compile Include="Runtime/LocationResolverTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
-        <Compile Include="Runtime/InstanceSpotActivationJournalTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotActivationTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotArrivalOrderTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotCreationRecordTests.cs"/>
         <Compile Include="Runtime/InstanceSpotRelocationReplayTests.cs"/>
         <Compile Include="Runtime/InstanceSpotRelocationCallerTests.cs"/>
         <Compile Include="Runtime/SameTargetInstanceActivationTests.cs"/>
@@ -324,6 +332,11 @@
         <Compile Include="Runtime/LocationRuntimeTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.RecoveryAdmission.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.DiscardedAuthority.cs"/>
+        <Compile Include="Runtime/LocationRuntimeTests.IsolationRenewalOrder.cs"/>
+        <Compile Include="Runtime/LocationStoreIdTests.cs"/>
+        <Compile Include="Runtime/LocationTimeRulesTests.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.WriterLease.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.IsolationReleaseTime.cs"/>
         <Compile Include="Runtime/LocationStoreOperationMetricsTests.cs"/>
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
         <Compile Include="Runtime/LogicalMulticastSubmitTests.cs"/>
@@ -340,6 +353,8 @@
         <Compile Include="Runtime/ChannelNoEligibleMemberTests.cs"/>
         <Compile Include="Runtime/FanoutNoDropTests.cs"/>
         <Compile Include="Runtime/BlockingSubmitTests.cs"/>
+        <Compile Include="Runtime/ExecutionRightTests.cs"/>
+        <Compile Include="Runtime/ExecutionRightHostTests.cs"/>
         <Compile Include="Runtime/OwnerLeaseTrackerTests.cs"/>
         <Compile Include="Runtime/SpotNodeInitializerTests.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.cs"/>
@@ -349,6 +364,7 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AttemptReplacement.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AuthorityIsolation.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.IsolationDeferredAcknowledgment.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OneMiBCreationRequest.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
@@ -457,6 +473,7 @@
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/CommittedJoinCallbackTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
+        <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>

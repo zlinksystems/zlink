@@ -8,6 +8,7 @@ $RunDir = Join-Path ([IO.Path]::GetTempPath()) ("zlink-gamequest-" + [Guid]::New
 $LogDir = Join-Path $RunDir "logs"
 $Processes = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 $RoleProcesses = @{}
+$LocationContainer = $null
 $RedisContainer = $null
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
@@ -119,6 +120,7 @@ function Cleanup([int]$Status) {
     foreach ($process in $Processes) {
         Stop-ZlinkSampleProcessTree -Process $process
     }
+    if ($LocationContainer) { Remove-ZlinkSampleLocation $LocationContainer }
     if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $RunDir
 }
@@ -146,6 +148,8 @@ try {
     $missionBHttp = "http://127.0.0.1:$missionBHttpPort"
     $missionARouter = "tcp://127.0.0.1:$missionARouterPort"
     $missionBRouter = "tcp://127.0.0.1:$missionBRouterPort"
+    $location = Start-ZlinkSampleLocation "zlink-location-java-sample-gamequest" -Language Java
+    $LocationContainer = $location.ContainerId
     $redis = Start-ZlinkSampleRedis "zlink-redis-java-sample-gamequest" -Language Java
     $RedisContainer = $redis.ContainerId
     $redisPrefix = "gamequest:java:${PID}:$([Guid]::NewGuid().ToString('N')):"
@@ -157,6 +161,8 @@ try {
             "sample.logDirectory=$LogDir",
             "sample.$EndpointKey=$Endpoint",
             "sample.httpEndpoint=$HttpEndpoint",
+            "sample.locationEndpoint=$($location.Endpoint)",
+            "sample.locationNamespace=$($location.Namespace)",
             "sample.redisEndpoint=$($redis.Endpoint)",
             "sample.redisKeyPrefix=$redisPrefix",
             "sample.spotRouterEndpoint=$Router"
@@ -189,7 +195,7 @@ try {
     $ownerUnavailableConfig = Write-ClientConfig "owner-unavailable-client" "owner-unavailable" $releaseFile
 
     $gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
-    Invoke-ZlinkSampleFrameworkJarBuild -FrameworkRoot "$SampleDir/../../.." -GradleExecutable $gradle -Arguments @("--no-daemon", ":zlink-framework-core:jar", ":zlink-framework-spring-boot-starter:jar", ":zlink-framework-locations-redis:jar", ":zlink-stream-connector:jar", "--quiet")
+    Invoke-ZlinkSampleFrameworkJarBuild -FrameworkRoot "$SampleDir/../../.." -GradleExecutable $gradle -Arguments @("--no-daemon", ":zlink-framework-core:jar", ":zlink-framework-spring-boot-starter:jar", ":zlink-framework-locations-etcd:jar", ":zlink-stream-connector:jar", "--quiet")
     Invoke-ZlinkSampleGradleBuild -GradleExecutable $gradle -SettingsPath "standalone.settings.gradle.kts" -Arguments @("--no-daemon", ":Server:GameApi:installDist", ":Server:QuestMission:installDist", ":Client:installDist", "--quiet")
 
     Start-Role "mission-a" "Server/QuestMission" "QuestMission" $missionAConfig | Out-Null

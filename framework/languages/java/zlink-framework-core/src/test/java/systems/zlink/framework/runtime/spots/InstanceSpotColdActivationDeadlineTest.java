@@ -9,7 +9,6 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPageRequest;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -79,7 +78,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -147,7 +146,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -197,7 +196,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -261,7 +260,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -391,7 +390,6 @@ final class InstanceSpotColdActivationDeadlineTest {
     private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationStore provider) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(provider);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("inproc://cold-deadline-" + UUID.randomUUID())
                 .objects()

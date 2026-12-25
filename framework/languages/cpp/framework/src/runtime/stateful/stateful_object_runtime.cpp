@@ -1231,18 +1231,54 @@ stateful_object_runtime_t::find_application_owner_on_lane (
   const relocation_restore_identity_t *temporary,
   stateful_error_t &error)
 {
+    const auto same_incarnation = [&] (const object_record_t &record) {
+        return record.reference.kind == owner.kind && record.reference.key == owner.key
+               && record.reference.object_generation == owner.object_generation
+               && record.reference.mesh_name == owner.mesh_name
+               && record.reference.node_id == owner.node_id;
+    };
+    const auto matches_restore = [] (const object_record_t &record,
+                                     const relocation_restore_identity_t &identity) {
+        return record.restore_identity == identity || record.committed_restore_identity == identity;
+    };
     if (temporary) {
         const auto entry = _objects.find (key_for (owner));
-        if (entry != _objects.end ()
-            && (entry->second.restore_identity == *temporary
-                || (entry->second.state == object_state_t::ready
-                    && same_exact_ref (entry->second.reference, owner))))
-            return &entry->second;
+        if (entry != _objects.end () && same_incarnation (entry->second)) {
+            if (matches_restore (entry->second, *temporary)) {
+                error = stateful_error_t::none;
+                return &entry->second;
+            }
+            if (!entry->second.restore_identity && !entry->second.committed_restore_identity
+                && entry->second.state == object_state_t::ready
+                && same_exact_ref (entry->second.reference, owner)) {
+                error = stateful_error_t::none;
+                return &entry->second;
+            }
+        }
         error = stateful_error_t::generation_stale;
         return nullptr;
     }
     if (!committed)
         return find_record_locked (owner, error);
+    // Verify an explicit restore identity before accepting a matching record so
+    // a prior attempt cannot enter a retry restore at the same generation.
+    if (!committed->restore.reference.empty ()) {
+        const auto entry = _objects.find (key_for (owner));
+        if (entry != _objects.end () && same_incarnation (entry->second)) {
+            if (matches_restore (entry->second, committed->restore)) {
+                error = stateful_error_t::none;
+                return &entry->second;
+            }
+            if (!entry->second.restore_identity && !entry->second.committed_restore_identity
+                && entry->second.state == object_state_t::ready
+                && same_exact_ref (entry->second.reference, committed->target)) {
+                error = stateful_error_t::none;
+                return &entry->second;
+            }
+        }
+        error = stateful_error_t::generation_stale;
+        return nullptr;
+    }
     // Fence publication can occur while the original waits for Store confirmation.
     // The current generation can accept immediately, or the same restore owns the hold.
     if (auto *current = find_record_locked (committed->target, error))

@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Release Location Server
+
+# Publishes ghcr.io/zlinksystems/zlink-location at the version of framework/location-server/VERSION.
+# It runs before the Framework releases, whose samples pull that image. A run without
+# publish_registry builds and tests the same images and publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      publish_registry:
+        description: 'Publish the image to ghcr.io'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+# Two runs could otherwise both find the version unpublished and push it.
+concurrency:
+  group: location-server-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve the server version
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      version: ${{ steps.image.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check that the samples and the templates name this version
+        run: python3 scripts/local-package/sync-version.py --check
+
+      - id: image
+        shell: bash
+        run: |
+          image="$(bash scripts/location-server/image-name.sh)"
+          echo "image=${image}" >> "${GITHUB_OUTPUT}"
+          echo "version=${image##*:}" >> "${GITHUB_OUTPUT}"
+
+  test:
+    name: Build and test the server
+    needs: resolve
+    uses: ./.github/workflows/framework-location-server.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+
+  # Pushes the images that the test job saved. The only job that may write packages.
+  publish:
+    name: Publish the image
+    if: inputs.publish_registry
+    needs: [resolve, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: location-server-image-*
+          path: images
+          merge-multiple: true
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${GITHUB_TOKEN}"
+
+      - name: Publish and record the digest
+        shell: bash
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: |
+          digest="$(bash scripts/location-server/publish-image.sh "${IMAGE}" images)"
+          echo "\`${IMAGE}@${digest}\` (run at ${GITHUB_SHA})" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+  # Without a login, as users pull. The first image of a package is private until the owner of the
+  # organization makes the package public; then run this job again.
+  check-public:
+    name: Check that anyone can pull the image
+    needs: [resolve, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: bash scripts/location-server/image-digest.sh "${IMAGE}"

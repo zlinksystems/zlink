@@ -43,6 +43,7 @@ if ($IsWindows) { $ServerBin = "$ServerBin.bat"; $ClientBin = "$ClientBin.bat" }
 
 $Processes = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 $NodeProcesses = @{}
+$LocationContainer = $null
 $RedisContainer = $null
 $ClientRunNumber = 0
 $Status = 0
@@ -244,6 +245,8 @@ function Write-ServerConfig {
         "sample.node-id=$Node",
         "sample.mesh-endpoint=tcp://127.0.0.1:$Mesh",
         "sample.stream-endpoint=tcp://127.0.0.1:$Stream",
+        "sample.location-endpoint=$($location.Endpoint)",
+        "sample.location-namespace=$($location.Namespace)",
         "sample.redis-endpoint=$RedisEndpoint",
         "sample.redis-key-prefix=$RedisKeyPrefix",
         "sample.subscriber-only=$($Subscriber.ToString().ToLowerInvariant())",
@@ -395,6 +398,8 @@ try {
     $OpsStream = $ports[4]; $OpsMesh = $ports[5]; $GatewayStream = $ports[6]
     $GatewayMesh = $ports[7]; $SpareMesh = $ports[8]
 
+    $location = Start-ZlinkSampleLocation "zlink-location-kotlin-sample-zoneworld" -Language Kotlin
+    $LocationContainer = $location.ContainerId
     $redis = Start-ZlinkSampleRedis "zlink-redis-kotlin-sample-zoneworld" `
         $(if ($env:ZLINK_REDIS_IMAGE) { $env:ZLINK_REDIS_IMAGE } else { "redis:7.2-alpine" }) -Language Kotlin
     $RedisContainer = $redis.ContainerId
@@ -420,7 +425,7 @@ try {
     Invoke-ZlinkSampleFrameworkJarBuild -FrameworkRoot "../../.." -GradleExecutable $RootGradle -Arguments @(
         "--no-daemon", "--no-parallel", "--max-workers=1",
         ":zlink-framework-core:jar", ":zlink-framework-spring-boot-starter:jar",
-        ":zlink-framework-locations-redis:jar", ":zlink-framework-kotlin:jar", ":zlink-stream-connector:jar", "--quiet")
+        ":zlink-framework-locations-etcd:jar", ":zlink-framework-kotlin:jar", ":zlink-stream-connector:jar", "--quiet")
     Invoke-ZlinkSampleGradleBuild -GradleExecutable $Gradle -SettingsPath "standalone.settings.gradle.kts" -Arguments @(
         "--no-daemon", "--no-parallel", "--max-workers=1", ":Server:installDist", ":Client:installDist", "--quiet")
 
@@ -605,6 +610,7 @@ try {
         }
     }
     if (-not $RunSucceeded) { Write-ZlinkSampleFrameworkFailureEvidence $LogDir }
+    if ($LocationContainer) { Remove-ZlinkSampleLocation $LocationContainer }
     if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
     if (-not $RunSucceeded -or $env:ZLINK_SAMPLE_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"

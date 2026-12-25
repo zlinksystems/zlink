@@ -23,6 +23,10 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
 
     void setTlsServer(String certificatePath, String keyPath, boolean requireClientCertificate);
 
+    Duration DEFAULT_LINGER = Duration.ofSeconds(1);
+
+    void setLinger(Duration linger);
+
     void setMaxMessageSize(long value);
 
     default void configureUdp(

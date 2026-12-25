@@ -185,6 +185,20 @@ jobs:
           fi
           [ "$(( ${#missing[@]} + ${#unknown[@]} ))" -eq 0 ]
 
+      # The samples pull this image, and the tutorial does after the publication.
+      - name: Check that the Location server image is public
+        if: steps.version.outputs.publish_registry == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ steps.version.outputs.target }}
+        run: |
+          for language in cpp java node; do
+            file="framework/languages/${language}/location-server-image.txt"
+            if [ -f "${file}" ] && { [ "${TARGET}" = "${language}" ] || [ "${TARGET}" = all ]; }; then
+              bash scripts/location-server/image-digest.sh "$(cat "${file}")"
+            fi
+          done
+
   # A mirror that cannot be written would otherwise show up only after the packages are public, so
   # every publish job waits for this check. The build jobs do not wait for it.
   check-mirror-access:
@@ -1029,10 +1043,30 @@ jobs:
     uses: ./.github/workflows/framework-cpp.yml
     with:
       full: true
+      # Batch the daily scheduled Windows C++ test build to cut build time; keep release and
+      # manual dispatches unbatched so every translation unit compiles alone.
+      windows_batch_kb: ${{ github.event_name == 'schedule' && 256 || 0 }}
       ref: ${{ needs.resolve.outputs.cpp_commit }}
       # Without a key of its own, the tests of every language in this run would share one
       # concurrency group and cancel each other.
       concurrency_key: release-cpp-${{ github.run_id }}
+
+  # Fast standalone C++20 STL source scan gate (no vcpkg, Conan, CMake, or Framework build).
+  # Gives an early ubuntu-24.04 signal in daily and release runs alongside test-cpp.
+  source-scan-cpp:
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    name: Run C++ source scan gate
+    runs-on: ubuntu-24.04
+    needs: resolve
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
+
+      - name: Run C++ source scan gate
+        run: bash scripts/ci/framework-cpp-source-scan-gate.sh
 
   # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
   source-cpp:
@@ -1358,6 +1392,7 @@ jobs:
       - mirror-java
       - mirror-kotlin
       - test-cpp
+      - source-scan-cpp
       - source-cpp
       - prebuilt-cpp
       - examples-cpp

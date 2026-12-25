@@ -95,11 +95,7 @@ final class ZLinkLocationHeartbeatBoundaryTest {
             runtime.start(RoutingId.from("node")).toCompletableFuture().join();
             var execution =
                     runtime.executionAsync(
-                            () -> null,
-                            () -> false,
-                            ignored -> CompletableFuture.completedFuture(null),
-                            () -> null,
-                            () -> pending);
+                            () -> null, () -> false, () -> false, () -> null, () -> pending);
             execution.ready().toCompletableFuture().join();
             var cleanup = execution.discardAsync().toCompletableFuture();
             runtime.setOwnerLeaseRecoveryListener(
@@ -131,9 +127,94 @@ final class ZLinkLocationHeartbeatBoundaryTest {
         }
     }
 
+    /** What an ended lease left behind can take any time; the next lease does not wait for it. */
     @Test
-    void servingDescriptorIsRepublishedAfterAdmissionDeadlineAcrossThreeRenewals()
-            throws Exception {
+    void cleanupOfAnEndedLeaseHoldsNeitherTheNextLeaseNorItsObjects() throws Exception {
+        var renewals = new AtomicInteger();
+        var claims = new AtomicInteger();
+        var reads = new AtomicInteger();
+        var disposal = new CompletableFuture<Void>();
+        var reservationRead = new CompletableFuture<ZLinkAuthorityReadResult>();
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+                            String ownerId, Duration ttl) {
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseClaimed(
+                                        new ZLinkLocationOwnerToken(
+                                                ownerId, claims.incrementAndGet()),
+                                        Instant.EPOCH.plus(ttl),
+                                        Instant.EPOCH));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        return CompletableFuture.completedFuture(
+                                renewals.incrementAndGet() == 1
+                                        ? new ZLinkOwnerLeaseRenewStale()
+                                        : new ZLinkOwnerLeaseRenewed(
+                                                Instant.EPOCH.plus(ttl), Instant.EPOCH));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkAuthorityReadResult> read(
+                            String key, ZLinkStoreCancellation cancellation) {
+                        reads.incrementAndGet();
+                        return reservationRead;
+                    }
+                };
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var runtime = runtime(store, clock, scheduler)) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            runtime.setOwnerLeaseRecoveryListener(
+                    ignored -> CompletableFuture.completedFuture(null));
+            var ended =
+                    runtime.executionAsync(
+                            () -> null, () -> false, () -> false, () -> null, () -> disposal);
+            ended.ready().toCompletableFuture().join();
+            var creation = runtime.startCreation();
+            creation.reservedAs(reservation(runtime.currentOwnerToken()));
+            var creating = creation.untilLost(new CompletableFuture<Void>()).toCompletableFuture();
+            for (int i = 0; i < 35; i++) {
+                var task = heartbeat(scheduler);
+                clock.addAndGet(Duration.ofSeconds(1).toNanos());
+                var next = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 1);
+                task.run();
+                next.get(100, TimeUnit.MILLISECONDS);
+                assertEquals(i + 1, renewals.get());
+                assertEquals(2, runtime.currentOwnerToken().leaseGeneration());
+                assertTrue(runtime.isOwnerAdmissionOpen());
+                var object =
+                        ZLinkLocationStoreOutageTest.objectExecution(runtime, () -> true, () -> {});
+                object.ready().toCompletableFuture().join();
+                assertDoesNotThrow(() -> object.check(true));
+            }
+            assertThrows(ExecutionException.class, () -> creating.get(3, TimeUnit.SECONDS));
+            assertFalse(disposal.isDone());
+            assertTrue(reads.get() > 0, "the reservation of the ended creation is being settled");
+        } finally {
+            disposal.complete(null);
+            reservationRead.complete(new ZLinkAuthorityMissing(Instant.EPOCH));
+        }
+    }
+
+    private static ZLinkObjectReservation reservation(ZLinkLocationOwnerToken owner) {
+        return new ZLinkObjectReservation(
+                ZLinkAuthorityKeyCodec.spot("room"),
+                "1",
+                1,
+                1,
+                "1",
+                new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node")),
+                1,
+                owner);
+    }
+
+    @Test
+    void renewalsAfterAStallKeepTheObjectsAndTheDescriptorOfTheSameLease() throws Exception {
         var clock = new AtomicLong(1L);
         var store = new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
@@ -145,7 +226,6 @@ final class ZLinkLocationHeartbeatBoundaryTest {
                         Duration.ofSeconds(30),
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(3),
-                        Duration.ofSeconds(5),
                         clock::get,
                         scheduler,
                         new ZLinkStateLane());
@@ -154,7 +234,6 @@ final class ZLinkLocationHeartbeatBoundaryTest {
         options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(30));
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(1));
         options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(3));
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofSeconds(5));
         options.addRouteMesh("game").listen("inproc://heartbeat-" + UUID.randomUUID());
         try (var host =
                 ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
@@ -171,46 +250,42 @@ final class ZLinkLocationHeartbeatBoundaryTest {
             assertTrue(host.isReady());
             // Startup readiness can precede completion of the location publication operation.
             runtime.publishWithStartupOwnerLease().toCompletableFuture().get(3, TimeUnit.SECONDS);
-            var execution = runtime.execution(() -> true, () -> {});
+            var execution =
+                    ZLinkLocationStoreOutageTest.objectExecution(runtime, () -> true, () -> {});
             execution.ready().toCompletableFuture().join();
             var owner = runtime.currentOwnerToken();
-            var row =
-                    store.listMeshNodes("game", ZLinkPageRequest.firstPage())
-                            .toCompletableFuture()
-                            .join()
-                            .items()
-                            .getFirst();
-            assertEquals(
-                    ZLinkLocationWriteStatus.STORED,
-                    store.removeMeshNode(new ZLinkMeshNodeDescriptorKey("game", row.rid()), owner)
-                            .toCompletableFuture()
-                            .join());
-            assertTrue(
-                    store.listMeshNodes("game", ZLinkPageRequest.firstPage())
-                            .toCompletableFuture()
-                            .join()
-                            .items()
-                            .isEmpty());
-            clock.addAndGet(Duration.ofSeconds(26).toNanos());
+            var published = descriptor(store);
+            clock.addAndGet(
+                    ZLinkTimerAdmissionTestRuntime.stallOf(
+                                    Duration.ofSeconds(1), Duration.ofSeconds(3))
+                            .toNanos());
             assertFalse(runtime.isOwnerAdmissionOpen());
             for (int i = 0; i < 3; i++) {
                 assertTrue(
                         runtime.renewOwnerLeaseOnce()
                                 .toCompletableFuture()
                                 .get(3, TimeUnit.SECONDS));
+                assertTrue(runtime.isOwnerAdmissionOpen());
                 assertEquals(owner, runtime.currentOwnerToken());
                 assertDoesNotThrow(() -> execution.check(true));
                 assertTrue(host.isReady());
                 assertEquals(
-                        1,
-                        store.listMeshNodes("game", ZLinkPageRequest.firstPage())
-                                .toCompletableFuture()
-                                .join()
-                                .items()
-                                .size());
+                        published.descriptorRevision(),
+                        descriptor(store).descriptorRevision(),
+                        "the descriptor already names this lease");
                 clock.addAndGet(Duration.ofSeconds(1).toNanos());
             }
         }
+    }
+
+    private static ZLinkMeshNodeDescriptor descriptor(ZLinkInMemoryLocationStore store) {
+        var rows =
+                store.listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .join()
+                        .items();
+        assertEquals(1, rows.size());
+        return rows.getFirst();
     }
 
     private abstract static class LeaseStore extends ZLinkLocationStoreTestAdapter {
@@ -243,7 +318,6 @@ final class ZLinkLocationHeartbeatBoundaryTest {
                 Duration.ofSeconds(30),
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(3),
-                Duration.ofSeconds(5),
                 clock::get,
                 scheduler,
                 new ZLinkStateLane(Runnable::run));

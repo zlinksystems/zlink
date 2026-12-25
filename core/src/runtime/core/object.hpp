@@ -4,6 +4,7 @@
 #define __ZLINK_OBJECT_HPP_INCLUDED__
 
 #include <string>
+#include <vector>
 
 #include "core/endpoint.hpp"
 #include "utils/macros.hpp"
@@ -17,6 +18,7 @@ struct command_t;
 class ctx_t;
 class pipe_t;
 class socket_base_t;
+struct inproc_accepted_t;
 class session_base_t;
 class io_thread_t;
 class own_t;
@@ -44,6 +46,8 @@ class object_t
                                                 void *userdata_);
 #endif
     void send_inproc_connected (zlink::socket_base_t *socket_);
+    void send_inproc_accepted (zlink::socket_base_t *socket_,
+                               zlink::inproc_accepted_t *accepted_);
     bool send_bind (zlink::own_t *destination_, zlink::pipe_t *pipe_, bool inc_seqnum_ = true);
 
   protected:
@@ -54,7 +58,9 @@ class object_t
     void unregister_endpoints (zlink::socket_base_t *socket_);
     zlink::endpoint_t find_endpoint (const char *addr_) const;
     bool pend_connection (const std::string &addr_, const endpoint_t &endpoint_, pipe_t **pipes_);
-    void connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_);
+    void connect_pending (const char *addr_,
+                          zlink::socket_base_t *bind_socket_,
+                          std::vector<socket_base_t *> *progress_peers_ = NULL);
 
     void destroy_socket (zlink::socket_base_t *socket_);
 
@@ -126,6 +132,7 @@ class object_t
     virtual void process_own (zlink::own_t *object_);
     virtual void process_attach (zlink::i_engine *engine_);
     virtual void process_bind (zlink::pipe_t *pipe_);
+    virtual void process_inproc_accepted (zlink::inproc_accepted_t *accepted_);
     virtual void process_activate_read ();
     virtual void process_activate_write (uint64_t generation_,
                                          uint64_t msgs_read_,

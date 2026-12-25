@@ -777,6 +777,38 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         assertEquals(0, admission.snapshot().active());
     }
 
+    /** Host relocation §7: a relocating host takes no inbound Actor and waits for a staged one. */
+    @Test
+    void hostRelocationRefusesANewInboundActorAndWaitsForTheStagedOne() {
+        var admission = new ZLinkActivationAdmission(8);
+        var backend = new FakeBackend();
+        var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend, admission);
+        UUID relocationId = UUID.randomUUID();
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId, "actor-a", 7, 11, false, new byte[0], List.of()));
+        var staged = owner.stage(request(relocationId, false), root).toCompletableFuture().join();
+        var settled = admission.beginRelocation().toCompletableFuture();
+        var operations = List.copyOf(backend.operations);
+
+        var refused =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                owner.stage(request(relocationId, false), root)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                assertInstanceOf(ZLinkFrameworkException.class, refused.getCause()).kind());
+        assertEquals(operations, backend.operations);
+        assertFalse(settled.isDone(), "the staged Actor is not published yet");
+        owner.publishHidden(
+                owner.closeDurableBacklog(staged, root, actorReplayer(owner, staged)), 0);
+        assertTrue(settled.isDone());
+    }
+
     @Test
     void discardedTargetNeverBecomesVisible() {
         FakeBackend backend = new FakeBackend();

@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
@@ -34,6 +35,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutc
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
@@ -2108,10 +2110,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         try (Message decoded =
                 Message.from(
                         ZLinkStreamPayloadCodec.decode(header, wirePayload, compressionCodec))) {
-            return ZLinkMessage.fromEncoded(
+            return ZLinkReceivedPayload.fromEncoded(
                     ZLinkMessagePayloads.encoded(decoded),
                     ZLinkCodecRegistration.serializerForReceivedStreamCodec(
-                            serializer, header.codec()));
+                            serializer, header.codec()),
+                    header.codec() == ZLinkStreamCodec.RAW
+                            ? null
+                            : registration
+                                    .codecs()
+                                    .contentTypeForReceivedStreamCodec(header.codec()));
         }
     }
 
@@ -2779,6 +2786,32 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         return completion;
     }
 
+    private Duration streamLinger() {
+        var deadline = streamDeadline;
+        if (deadline == null || forcedStop.isDone()) return Duration.ZERO;
+        return ZLinkDrainDeadline.lingerMillis(
+                Math.min(
+                        deadline.remainingNanos(),
+                        ZLinkBackendStreamSocket.DEFAULT_LINGER.toNanos()));
+    }
+
+    private void applyStreamLinger(ZLinkBackendStreamSocket stream) {
+        try {
+            stream.setLinger(streamLinger());
+        } catch (RuntimeException failure) {
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "STREAM socket linger update failed for " + stream.name(),
+                    failure);
+        }
+    }
+
+    private void applyStreamLinger() {
+        receiveLoops.values().forEach(reader -> applyStreamLinger(reader.stream));
+    }
+
     private CompletionStage<Void> finishSessions(
             List<SessionState> registered, boolean notifyServer) {
         List<SessionState> closing =
@@ -2806,13 +2839,24 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 })
                         .thenCompose(ignored -> awaitSessionTurns(registered));
 
+        if (!forcedStop.isDone()) applyStreamLinger();
+        // A forced stop ends the wait for the client before it closes a session.
+        var forced =
+                forcedStop.handle(
+                        (ignored, failure) -> {
+                            applyStreamLinger();
+                            return null;
+                        });
         for (SessionState state : closing) {
             CompletionStage<Void> notification =
                     notifyServer
                             ? sendSessionClosing(state.stream(), state.routingId())
                             : CompletableFuture.completedFuture(null);
             // The socket settles an in-flight closing control if the host deadline wins.
-            CompletableFuture.anyOf(notification.toCompletableFuture(), forcedStop)
+            CompletableFuture.anyOf(notification.toCompletableFuture(), forced)
+                    .handle((ignored, failure) -> forcedStop.isDone())
+                    .thenCompose(
+                            stopped -> stopped ? forced : CompletableFuture.completedFuture(null))
                     .whenComplete(
                             (ignored, failure) -> {
                                 recordSessionClosed(
@@ -2857,6 +2901,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             return;
         }
         for (StreamReceiveLoop reader : receiveLoops.values()) {
+            applyStreamLinger(reader.stream);
             reader.stream.close();
         }
         if (ownsContext) {
@@ -2892,6 +2937,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     null);
         }
         return executor.isTerminated();
+    }
+
+    private volatile ZLinkDrainDeadline streamDeadline;
+
+    public void beginDrain(ZLinkDrainDeadline deadline) {
+        streamDeadline = deadline;
+        beginDrain();
     }
 
     public void beginDrain() {

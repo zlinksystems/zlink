@@ -243,17 +243,6 @@ jobs:
     name: java-kotlin
     runs-on: ubuntu-24.04
 
-    services:
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -323,6 +312,13 @@ jobs:
             trap 'fail "line ${LINENO}: ${BASH_COMMAND} (exit $?)"' ERR
 
             mkdir -p "${log_dir}"
+            # Every tutorial uses the same namespace, so each language gets a new Location server.
+            docker run -d --name tutorial-location -p 127.0.0.1:2379:2379 \
+              "$(cat ../location-server-image.txt)" > /dev/null || fail "Location server"
+            trap 'docker rm -fv tutorial-location > /dev/null' EXIT
+            timeout 60 bash -c \
+              'until docker logs tutorial-location 2> /dev/null | grep "\"listen\"" > /dev/null; do sleep 0.2; done' \
+              || fail "the Location server did not become ready"
             "${server_bin}" > "${log_dir}/server.log" 2>&1 &
             local server_pid=$!
             "${client_bin}" > "${log_dir}/client.log" 2>&1 &
@@ -331,6 +327,7 @@ jobs:
             cleanup() {
               kill "$1" "$2" 2>/dev/null || true
               wait "$1" "$2" 2>/dev/null || true
+              docker rm -fv tutorial-location > /dev/null
             }
             trap "cleanup '${client_pid}' '${server_pid}'" EXIT
 

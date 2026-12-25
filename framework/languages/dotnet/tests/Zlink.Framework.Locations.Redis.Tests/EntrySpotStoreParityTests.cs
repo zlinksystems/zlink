@@ -127,11 +127,5 @@ public sealed class EntrySpotStoreParityTests(RedisTestFixture fixture)
             owner,
             new byte[] { 1 },
             new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(kind, StableType, 1))
-        )
-        {
-            ActivationRecovery =
-                kind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? new("fixture-recovery", new byte[32], 0)
-                    : null,
-        };
+        );
 }

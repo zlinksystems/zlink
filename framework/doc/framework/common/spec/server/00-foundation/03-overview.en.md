@@ -159,7 +159,7 @@ Automatic discovery uses a [location store](02-glossary.en.md#location-store)'s
   a ClientServer client looks up a dedicated server descriptor with the
   same ChannelName.** Neither descriptor can substitute for the other.
 - **A host that uses an Object Client/Server role or distributed
-  discovery explicitly registers the official Redis location store
+  discovery explicitly registers a Location Store
   instance.**
 
 A manual peer is a connection intent the application provides, either

@@ -85,13 +85,12 @@ final class ZLinkFrameworkLocationSubsystem {
                 construction.locationRuntime() == null
                         ? new ZLinkLocationRuntime(
                                 locationStores,
-                                registration.locations().options().ownerLeaseTtl(),
-                                registration.locations().options().ownerLeaseRenewInterval(),
-                                registration.locations().options().ownerLeaseRenewTimeout(),
-                                registration.locations().options().ownerLeaseFencingMargin())
+                                registration.locations().options(),
+                                registration.meshNodes().stream()
+                                        .anyMatch(MeshNodeRegistration::objectServer))
                         : construction.locationRuntime();
-        locationRuntime.setStoreOutageRetention(
-                registration.locations().options().storeOutageRetention());
+        // The host creates its descriptor publisher under the same condition.
+        if (locationStores.unifiedStore() != null) locationRuntime.awaitDescriptorPublication();
         CompletionStage<Void> startup =
                 locationRuntime.startWithStopDeadline(
                         RoutingId.from(locationRuntime.ownerId()), cleanupDeadline, telemetryHost);
@@ -116,6 +115,7 @@ final class ZLinkFrameworkLocationSubsystem {
                 ended ->
                         storeLocationResolvers.invalidateOwnerLease(
                                 ended.ownerId(), ended.leaseGeneration()));
+        storeLocationResolvers.meshNodesListed(locationRuntime::meshNodesListed);
         ZLinkClientServerRuntimeConfiguration clientServerConfiguration =
                 new ZLinkClientServerRuntimeConfiguration(
                         locationStores.clientServerStore(),

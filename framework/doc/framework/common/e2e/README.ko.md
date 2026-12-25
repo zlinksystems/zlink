@@ -236,7 +236,7 @@ C++처럼 같은 config를 여러 start order로 반복하는 runner는 config �
 `start_order=<variant>`를 함께 기록한다.
 
 실패하면 같은 위치에 `FAIL (<seconds>s, attempt <n>)`를 출력한다. bind 충돌처럼 재시도 대상인
-실패는 재시도 안내를 한 줄 출력한 뒤 같은 config를 다시 실행한다. Redis 시작 로그, log directory,
+실패는 재시도 안내를 한 줄 출력한 뒤 같은 config를 다시 실행한다. Location 서버 시작 로그, log directory,
 개별 server stdout/stderr 같은 진단 출력은 이 요약 라인 사이에 나올 수 있다.
 
 개별 config runner는 client 시나리오 진행 상황을 콘솔에 실시간으로 흘려보내야 한다. 로그 파일에만
@@ -244,7 +244,7 @@ C++처럼 같은 config를 여러 start order로 반복하는 runner는 config �
 `tee`처럼 콘솔 출력과 파일 저장을 함께 만족하는 방식으로 처리한다.
 
 `Ctrl-C`, `TERM`, 정상 종료 모두 같은 정리 경로를 사용한다. 집계 runner는 종료 시 자신이 시작한
-현재 config 하위 프로세스만 정리한다. Redis는 개별 config runner가 자신이 만든 container id만
+현재 config 하위 프로세스만 정리한다. Location 서버는 개별 config runner가 자신이 만든 container id만
 정리한다. 정리 함수는 여러 번 호출돼도 안전해야 한다. 중단 시에는 예를 들어 아래처럼 한 줄로
 정리 중임을 알린 뒤 종료한다.
 
@@ -316,8 +316,7 @@ C++처럼 같은 config를 여러 start order로 반복하는 runner는 config �
   않는 server라면 만들 수 없다.
 - `Program.cs`는 실행 진입점만 둔다. host 구성, DI 등록, framework 설정은 `*HostFactory.cs`에 둔다.
 - `AddZLinkFramework` 설정과 Store 등록은 `*HostFactory.cs`에서 바로 보이게 작성한다.
-  Location capability는 `AddLocationStore(instance)`, Relocation capability는
-  `AddRelocationStore(instance)`로 각각 등록한다. Redis 전용 또는 두 capability를 묶는 등록 함수는
+  Location Store는 `AddLocationStore(instance)`로 등록한다. 특정 저장소 전용 등록 함수는
   사용하지 않는다([Framework API — Location Store 등록](../spec/server/00-foundation/06-framework-api.ko.md#13-location-store-등록)).
   얇은 wrapper/extension 메서드 뒤에 framework 설정을 숨기지 않는다.
 - `Server/Driver`, `Server/TestRunner`, `Server/ScenarioRunner` 같은 별도 실행 프로젝트는 만들지
@@ -380,7 +379,7 @@ C++처럼 같은 config를 여러 start order로 반복하는 runner는 config �
 [Sample/E2E 설정 정책](../sample-e2e-configuration-policy.ko.md)을 필수로 따른다. 개별 config
 runner는 실행별 role 설정 파일을 생성하고 framework host에는 설정 파일 경로만 전달한다.
 Framework host가 아닌 standalone client는 직접 연결하는 endpoint, 요청 timeout과 scenario
-selector를 명시적인 CLI option으로 받되 시작할 때 한 번 검증한다. Endpoint, Redis, routing id,
+selector를 명시적인 CLI option으로 받되 시작할 때 한 번 검증한다. Endpoint, Location Store, routing id,
 timeout, 로그와 evidence 경로를 환경 변수나 JVM system property로 전달하지 않으며, server와
 client 애플리케이션 코드에서 직접 사용할 수 있는 환경 변수는 0개다.
 
@@ -394,27 +393,28 @@ binding을 사용하고, standalone client는 검증된 CLI 입력 또는 필요
 
 ### 2.7 `run_e2e.*` 실행 계약
 
-모든 언어의 실행 스크립트는 같은 사용 의미와 같은 Redis 구동 방식을 가져야 한다.
+모든 언어의 실행 스크립트는 같은 사용 의미와 같은 Location 서버 구동 방식을 가져야 한다.
 
-**필수 격리 규칙:** Redis가 필요한 각 E2E 실행은 그 실행만 사용하는 전용 Docker Redis
-container를 새로 만들어야 한다. 이미 실행 중인 container, host Redis, 다른 E2E나 sample이 만든
-Redis endpoint를 공유하거나 fallback으로 사용하면 안 된다. key prefix만 다르게 지정하는 것도
+**필수 격리 규칙:** Location Store가 필요한 각 E2E 실행은 그 실행만 사용하는 전용 Location 서버
+container를 새로 만들어야 한다. 이미 실행 중인 container, host에서 실행 중인 Location 서버, 다른 E2E나
+sample이 만든 endpoint를 공유하거나 fallback으로 사용하면 안 된다. Namespace만 다르게 지정하는 것도
 인스턴스 공유를 허용하지 않는다. pause, stop, restart, 지연 주입과 cleanup이 다른 실행에 영향을
 주지 않게 하는 것이 이 규칙의 목적이다.
 
-Redis가 필요한 실행은 언어별로 공유하는 인스턴스가 아니라 실행마다 별도 container와 key prefix를
-사용한다. Redis DB 번호만 나누는 방식은 격리로 보지 않는다. 같은 언어의 standalone config runner와 통합
+Location Store가 필요한 실행은 언어별로 공유하는 인스턴스가 아니라 실행마다 별도 container와 namespace를
+사용한다. Location 서버 하나는 namespace 하나만 관리하므로, scenario마다 새 namespace를 쓰는 config는
+Location 서버 container도 scenario마다 새로 만든다. 같은 언어의 standalone config runner와 통합
 runner가 호출한 config runner는 언어별 whole-run lock을 공유하므로 실제 config E2E process는 한
 번에 하나만 실행한다. 통합 runner 자체는 lock을 획득하지 않고 config runner를 순서대로 호출하며,
 호출된 config runner가 lock을 유지한다. 재귀 child runner와 다른 config에 위임하는 runner는 상위
 실행이 보유한 lock을 이어서 사용한다. 따라서 두 통합 실행은 config 경계에서 번갈아 진행될 수
 있지만, 같은 언어의 실제 config E2E process는 겹치지 않는다.
 
-서로 다른 언어의 같은 E2E는 동시에 실행할 수 있다. 각 실행의 Redis endpoint, application
+서로 다른 언어의 같은 E2E는 동시에 실행할 수 있다. 각 실행의 Location 서버 endpoint, application
 listener, 임시 설정, log directory와 cleanup 대상이 분리되므로 같은 Mesh·Channel·Actor·Spot 이름을
 사용해도 다른 언어의 process를 discovery 대상으로 인식하지 않는다.
 
-| 언어 | Redis host port | Application listener port |
+| 언어 | Location 서버 host port | Application listener port |
 |------|-----------------|---------------------------|
 | C++ | `30000-30099` | `30100-31999` |
 | .NET | `32000-32099` | `32100-33999` |
@@ -422,11 +422,11 @@ listener, 임시 설정, log directory와 cleanup 대상이 분리되므로 같�
 | Kotlin | `36000-36099` | `36100-37999` |
 | Node.js | `38000-38099` | `38100-39999` |
 
-Runner가 미리 정하는 Redis port와 application port는 해당 언어 구간에서만 고르고 OS bind로 사용
+Runner가 미리 정하는 Location 서버 port와 application port는 해당 언어 구간에서만 고르고 OS bind로 사용
 가능 여부를 확인한다. Runtime이 `port 0`으로 socket을 바로 bind한 뒤 실제 endpoint를 보고하는
-방식은 검사와 실제 bind 사이의 공백이 없으므로 사용할 수 있다. Redis container에는 선택한 host
+방식은 검사와 실제 bind 사이의 공백이 없으므로 사용할 수 있다. Location 서버 container에는 선택한 host
 port를 명시하며, 시작 뒤 `inspect` 결과가 선택값과 같은지 확인한다. Bind conflict가 발생하면 해당
-시도에서 만든 container만 제거하고 같은 Redis 구간에서 다시 선택한다. Java와 Kotlin은 source와
+시도에서 만든 container만 제거하고 같은 구간에서 다시 선택한다. Java와 Kotlin은 source와
 Gradle output 일부를 공유하므로 sample과 E2E가 같이 사용하는 build-only lock으로 Gradle 실행만
 직렬화하고 server process 시작 전에는 해제한다. 이 lock은 같은 runner 실행 환경 안에서 공유한다.
 동일 checkout을 WSL Bash와 Windows PowerShell에서 동시에 실행하는 조합은 서로 다른 OS lock
@@ -434,7 +434,7 @@ namespace를 사용하므로 지원하지 않는다.
 
 기준 템플릿은 이 디렉토리의 `runner-templates/` 아래에 둔다.
 
-- `runner-templates/redis-common.template.sh`: Redis helper 기준
+- `runner-templates/location-common.template.sh`: Location 서버 helper 기준
 - `runner-templates/run_e2e.template.sh`: 개별 config e2e runner 기준
 - `runner-templates/run_e2e_all.template.sh`: 통합 e2e runner 기준
 
@@ -445,12 +445,11 @@ namespace를 사용하므로 지원하지 않는다.
   client가 이해하는 하나의 scenario selector로 정규화해서 전달한다.
 - 스크립트는 build → 로그 디렉토리 생성 → 서버 시작 → readiness 확인 → client 실행 → 서버 종료
   순서를 책임진다.
-- 각 언어는 e2e runner들이 공유하는 Redis helper를 둔다. helper는 실행별 Redis container 생성,
+- 각 언어는 e2e runner들이 공유하는 Location 서버 helper를 둔다. helper는 실행별 container 생성,
   시작, 상태 확인과 그 실행이 만든 exact container ID 정리를 공통 함수로 제공한다. 개별 config
   script는 이 lifecycle 명령을 다시 조합하지 않는다. 장애 주입 시나리오는 helper가 반환한 exact
-  container ID에 한해 `pause`, `unpause`, `stop`, `start` 또는 짧은 `redis-cli` 조회를 직접 실행할
-  수 있다. 이 제어 명령에도 짧은 timeout을 둔다. 실행 중 Redis 명령을 계속 관찰하는 `monitor`는
-  timeout 예외로 background에서 실행할 수 있지만, runner가 PID를 기록하고 종료 시 정리해야 한다.
+  container ID에 한해 `pause`, `unpause`, `stop`, `start`를 직접 실행할 수 있다. 이 제어 명령에도 짧은
+  timeout을 둔다. `start` 뒤에는 helper의 준비 확인 함수로 서버가 다시 준비됐는지 확인한다.
 - readiness는 고정 sleep만으로 보지 않는다. 각 role server의 `/health`, 포트 open, 또는 명시 marker로
   확인한다.
 - 실패 시 `log_dir=...`를 출력하고, 각 role server와 client의 stdout/stderr/framework log를 남긴다.
@@ -458,25 +457,30 @@ namespace를 사용하므로 지원하지 않는다.
 - scale-out, restart, crash, store outage처럼 프로세스 제어가 필요한 경우는 스크립트나 client
   support process manager가 담당한다. framework request/send/publish 자체는 실제 역할 server endpoint
   내부에서만 수행한다.
-- Redis location store가 필요한 config의 개별 `run_e2e.*`는 실행마다 전용 Docker Redis
-  container를 새로 시작한다. 이미 실행 중인 Redis container나 host Redis endpoint를 재사용하면
-  안 된다. Redis key prefix가 달라도 장애 주입, pause/stop/restart, flush, cleanup, latency
+- Location Store가 필요한 config의 개별 `run_e2e.*`는 실행마다 전용 Location 서버
+  container를 새로 시작한다. 이미 실행 중인 container나 host에서 실행 중인 Location 서버를 재사용하면
+  안 된다. Namespace가 달라도 장애 주입, pause/stop/restart, cleanup, latency
   injection이 다른 실행에 영향을 줄 수 있기 때문이다. 실행 종료 시에는 자신이 만든 container
-  id만 정리한다. 개별 script가 같은 prefix의 다른 Redis container를 지우면 안 된다.
-- Docker Redis를 만들지 못하면 runner는 즉시 실패한다. host Redis나 다른 실행의 endpoint로
+  id만 정리한다. 개별 script가 같은 prefix의 다른 Location 서버 container를 지우면 안 된다.
+- Location 서버 container를 만들지 못하면 runner는 즉시 실패한다. host의 Location 서버나 다른 실행의 endpoint로
   자동 전환해서 성공 처리하면 안 된다.
-- Redis container 시작은 모든 언어에서 같은 순서를 사용한다.
-  언어별 Redis 구간에서 OS bind가 가능한 `<redis-port>`를 고른 뒤
-  `docker create --name <scoped-name> --tmpfs /data -p 127.0.0.1:<redis-port>:6379 <pinned-redis-image>`로
-  container를 만든다. `docker start <container-id>`로 시작한 뒤 `docker inspect`로 실행 상태와
+- Image는 `ghcr.io/zlinksystems/zlink-location:<버전>`이다. 이름과 버전은 언어마다 파일 하나
+  (`framework/languages/<언어>/location-server-image.txt`)에만 적고, 그 언어의 sample과 e2e runner가 함께
+  읽는다. Kotlin은 Java의 파일을 함께 읽는다. 게시되지 않은 버전은 저장소의 `scripts/location-server/Dockerfile`로 같은 이름의 image를 만든다.
+- Location 서버 container 시작은 모든 언어에서 같은 순서를 사용한다.
+  언어별 Location 서버 구간에서 OS bind가 가능한 `<location-port>`를 고른 뒤
+  `docker create --name <scoped-name> -p 127.0.0.1:<location-port>:2379 <image>`로
+  container를 만든다. 실행별 namespace를 담은 서버 설정 파일을 `docker cp`로 image의 기본 설정 파일
+  `/etc/zlink-location/location.json` 자리에 넣고
+  `docker start <container-id>`로 시작한다. 서버가 준비된 뒤 `docker inspect`로 실행 상태와
   publish된 host port가 선택값과 같은지 확인한다. `docker run -d` 출력에 의존해 container id와
   port를 동시에 처리하는 방식은 사용하지 않는다.
-- E2E Redis 데이터는 실행 중에만 필요하므로 Docker volume을 만들지 않는다. Redis 이미지가
-  선언한 `/data` volume은 `--tmpfs /data`로 덮어쓰고, container 정리에는 `docker rm -fv`를
-  사용한다. 이렇게 해야 반복 실행 후 anonymous volume이 남지 않는다.
-- Redis container 이름은 실행마다 고유해야 하며 가능한 경우 언어와 config 범위를 드러낸다.
+- E2E의 위치 기록은 container 안의 `/data`에 두고 Docker volume이나 tmpfs를 연결하지 않는다. Container를
+  멈췄다 다시 켜는 scenario에서는 기록이 남아야 하고, `docker rm -fv`로 container를 지우면 기록도 함께
+  없어져야 하기 때문이다.
+- Location 서버 container 이름은 실행마다 고유해야 하며 가능한 경우 언어와 config 범위를 드러낸다.
   Cleanup의 기준은 이름 prefix 검색이 아니라 helper가 반환한 exact container ID다.
-- 통합 e2e runner는 다른 실행의 Redis를 정리하지 않고 config별 개별 `run_e2e.*`를 순차 호출한다.
+- 통합 e2e runner는 다른 실행의 Location 서버를 정리하지 않고 config별 개별 `run_e2e.*`를 순차 호출한다.
   통합 runner는 language-wide lock을 직접 획득하지 않는다. 각 config runner가 lock을 획득하므로 같은
   언어의 다른 개별 실행이나 통합 실행은 현재 config가 끝날 때까지 기다린다.
 - 통합 runner는 shell config runner를 `bash ./run_e2e.sh`로 호출하며, 실행을 위해 source file의
@@ -485,25 +489,25 @@ namespace를 사용하므로 지원하지 않는다.
   인자가 있으면 지정한 config만 실행한다. config 안의 일부 시나리오만 실행할 때는
   `Config:ScenarioA,ScenarioB` 형식을 사용한다. 예: `./run_e2e_all.sh RegistrationCodec:RC-B2,RC-B4`
   또는 `./run_e2e_all.sh ResilienceLifecycle:RL-A4,RL-C3 PubSub:PS-A1`. 통합 runner는 이 선택
-  정보를 해석만 하고, 실제 readiness, Redis endpoint 생성, server 시작, client scenario 실행은
+  정보를 해석만 하고, 실제 readiness, Location 서버 container 생성, server 시작, client scenario 실행은
   해당 config의 개별 `run_e2e.*`에 위임한다.
 - 통합 e2e runner는 config별 내부 동작을 다시 구현하지 않는다. 선택한 개별 `run_e2e.*`를 호출하고,
-  retry 여부와 최종 결과만 관리한다. Redis endpoint 생성, readiness,
+  retry 여부와 최종 결과만 관리한다. Location 서버 container 생성, readiness,
   로그 위치, scenario 실행 세부 절차는 개별 config script와 공통 helper가 맡는다.
-- Redis host port는 언어별 Redis 구간에서 실행할 때마다 선택한다. Runner는 Docker에 그 값을
+- Location 서버 host port는 언어별 Location 서버 구간에서 실행할 때마다 선택한다. Runner는 Docker에 그 값을
   명시하고, `inspect` 결과가 선택값과 같은지 확인한 뒤 각 role server와 client에 전달한다.
-  Redis key prefix, routing id, log directory도 실행마다 고유해야 한다.
-- 같은 host에서 다른 sample/e2e가 Redis를 사용 중이어도 그 endpoint를 빌려 사용하지 않는다. 새
-  Docker Redis container와 실행별 key prefix를 만들고 해당 언어의 Redis 구간을 사용해야 테스트
+  Namespace, routing id, log directory도 실행마다 고유해야 한다.
+- 같은 host에서 다른 sample/e2e가 Location 서버를 사용 중이어도 그 endpoint를 빌려 사용하지 않는다. 새
+  Location 서버 container와 실행별 namespace를 만들고 해당 언어의 Location 서버 구간을 사용해야 테스트
   간섭을 막을 수 있다.
-- Redis lifecycle 명령과 짧은 장애 주입·조회 Docker 명령은 timeout으로 감싸고, Redis readiness는
-  port/readiness 대기 함수로 따로 확인한다. Background `redis-cli monitor`는 runner가 PID와 종료
-  정리를 소유하는 장기 실행 시나리오 제어이므로 이 timeout 규칙에서 제외한다. Redis 시작이 늦은
+- Container lifecycle 명령과 장애 주입 Docker 명령은 timeout으로 감싸고, Location 서버의 준비는
+  대기 함수로 따로 확인한다. 서버는 요청을 받을 수 있게 되면 stdout에 version과 listen 주소를 담은
+  JSON 한 줄을 쓰며, 대기 함수는 container의 이번 시작 뒤에 나온 이 줄을 기다린다. 서버 시작이 늦은
   경우와 Docker CLI가 응답하지 않는 경우를 같은 sleep으로 처리하지 않는다.
-- Redis helper가 실패하면 개별 runner도 즉시 실패해야 한다. shell runner에서는
-  `read ... < <(redis_start_function)`처럼 process substitution 결과를 읽는 방식으로 container id를
-  받지 않는다. 이 방식은 helper가 실패해도 `read` 자체는 성공할 수 있어 Redis 없이 서버를 시작하는
-  잘못된 실행으로 이어진다. helper는 `zlink_redis_start_scoped_assign`처럼 호출부 변수에 값을
+- Location 서버 helper가 실패하면 개별 runner도 즉시 실패해야 한다. shell runner에서는
+  `read ... < <(location_start_function)`처럼 process substitution 결과를 읽는 방식으로 container id를
+  받지 않는다. 이 방식은 helper가 실패해도 `read` 자체는 성공할 수 있어 Location 서버 없이 역할 서버를 시작하는
+  잘못된 실행으로 이어진다. helper는 `zlink_location_start_scoped_assign`처럼 호출부 변수에 값을
   대입하는 함수로 제공하고, 함수 실패가 그대로 runner 실패가 되게 한다.
 - 통합 e2e runner는 transient bind 실패(`Address already in use`, `EADDRINUSE`,
   `already bound`, `errno=98`)만 제한적으로 retry할 수 있다. scenario assertion 실패, runtime semantic
@@ -543,19 +547,19 @@ namespace를 사용하므로 지원하지 않는다.
 | Config | 서버 구성 | 다루는 것 |
 |--------|-----------|-----------|
 | [Config 1 — Location messaging](config-1-location-messaging.ko.md) | Location Store + Channel provider 2 + Object Server 2 + Object Client 2 | Public RouteMesh status, automatic·manual topology, Channel provider 선택, request·send, timeout·backpressure와 global object identity 충돌 |
-| [Config 2 — Spot 서비스](config-2-spot-service.ko.md) | Location Store + Relocation Store + Play node 2 + Session gateway 2 | Entry·User Spot, Actor create·Join, direct·Channel·multicast message, Session bind·relay·push, timer·close, crash와 scale-out |
+| [Config 2 — Spot 서비스](config-2-spot-service.ko.md) | Location Store + Play node 2 + Session gateway 2 | Entry·User Spot, Actor create·Join, direct·Channel·multicast message, Session bind·relay·push, timer·close, crash와 scale-out |
 | [Config 3 — Pub/Sub 이벤트](config-3-pubsub.ko.md) | Publisher + subscriber 3 + Location Store | Publisher discovery, topic filter, fanout, late subscriber, restart·Store 장애와 replay하지 않는 publish 의미 |
 | [Config 4 — 등록·codec](config-4-registration-codec.ko.md) | Channel caller·provider | 언어별 handler 등록 방식, startup 검증, DI lifecycle, 기본 typed JSON과 root codec extension |
 | [Config 5 — Resilience/lifecycle](config-5-resilience-lifecycle.ko.md) | 다중 node + Location Store | Restart·replacement·disconnect, terminal-once, hidden replay 금지, Relocate·Shutdown, capacity와 lifecycle 경합 |
-| [Config 6 — Store 장애·복구](config-6-store-failure-recovery.ko.md) | Location·Relocation Store + provider 2 + consumer | Store 장애 중 public failure, owner 무효화와 복구, relocation 결과, capacity reservation의 사용자 관찰 결과 |
+| [Config 6 — Store 장애·복구](config-6-store-failure-recovery.ko.md) | Location Store + provider 2 + consumer | Store 장애 중 public failure, owner 무효화와 복구, relocation 결과, capacity reservation의 사용자 관찰 결과 |
 | [Config 7 — Monitoring](config-7-monitoring.ko.md) | Location Store + service 2 | Public RouteMesh·host status, topology 변화, Store 장애 반영, 느린 observer 격리와 bounded snapshot |
 | [Config 8 — Execution turn](config-8-execution-turn.ko.md) | Play node 2 + worker service 2 + gateway | Spot·Actor serial execution, Yield·worker, deferred operation, 공통 timeout·shutdown과 지원 언어의 cancellation |
 | [Config 9 — To-actor messaging](config-9-to-actor-messaging.ko.md) | Actor node 2 + Session gateway 2 + caller | Bind와 독립된 Actor ID send·request, Actor 재생성, stale location과 route failure의 공개 결과 |
-| [Config 10 — Spot actor join/relocation](config-10-spot-actor-relocation.ko.md) | Location·Relocation Store + Actor node 2 + Session gateway 2 + caller | Local·remote Join, state와 이동 중 message 순서, Session binding route 갱신, Message Follow, PerActor·SpotWide relocation |
-| [Config 11 — 관측·운영 배포](config-11-observability-ops.ko.md) | Session + Play 2 + workflow 2 + Stores | Public flow correlation·metrics, maintenance Relocate·Shutdown, patch와 drain의 client·application 결과 |
+| [Config 10 — Spot actor join/relocation](config-10-spot-actor-relocation.ko.md) | Location Store + Actor node 2 + Session gateway 2 + caller | Local·remote Join, state와 이동 중 message 순서, Session binding route 갱신, Message Follow, PerActor·SpotWide relocation |
+| [Config 11 — 관측·운영 배포](config-11-observability-ops.ko.md) | Session + Play 2 + workflow 2 + Location Store | Public flow correlation·metrics, maintenance Relocate·Shutdown, patch와 drain의 client·application 결과 |
 | [Config 12 — Channel egress routing](config-12-channel-egress-routing.ko.md) | Session·Play·API + ClientServer service 2 | ChannelName routing, local egress 선택, weight·shutdown·restart와 request·send terminal |
 | [Config 13 — One-way submit admission](config-13-submit-admission.ko.md) | RouteMesh·ClientServer·Spot·Actor·Stream targets | One-way admission completion, 시간 상한 없는 send 대기, route 제거·shutdown, Logical Multicast commit 전 cancellation, zero target, ordering과 hidden retry 금지 |
-| [Config 14 — Instance Spot activation](config-14-instance-spot.ko.md) | Location·Relocation Store + caller 2 + owner 2 + User Spot owner | Cold activation, concurrent first call, first-message ordering, crash·deadline·capacity·relocation과 cross-language 결과 |
+| [Config 14 — Instance Spot activation](config-14-instance-spot.ko.md) | Location Store + caller 2 + owner 2 + User Spot owner | Cold activation, concurrent first call, first-message ordering, crash·deadline·capacity·relocation과 cross-language 결과 |
 
 ## 3.1 구성 축 — config를 관통하는 변형
 
@@ -630,12 +634,11 @@ e2e가 있었지만 그 구성 조합을 아무도 돌리지 않았던" 경로�
 
 - 테스트는 독립된 임시 작업 디렉토리와 로그 디렉토리를 사용한다.
 - 서버 프로세스는 config가 선언한 역할대로 시작한다. 공유 location store가 필요한 config는
-  실행 전에 store(Redis 등)를 준비하거나 별도 프로세스로 시작하고, 실행 후 자신이 만든 store
-  process 또는 container를 정리한다.
-  multi-process config의 공유 저장소는 공식 Redis extension을 기본으로 한다. 단일 process
+  실행 전에 Location 서버 container를 시작하고, 실행 후 자신이 만든 container를 정리한다.
+  multi-process config의 공유 저장소는 공식 etcd extension으로 연결한 Location 서버다. 단일 process
   smoke에서 위치 조회가 필요하면 process-local `IZLinkLocationStore` 구현체를
   `AddLocationStore(instance)`로 등록할 수 있다.
-- port, routing id, Redis key prefix, 저장소 경로는 실행마다 격리한다. Docker Redis를 사용하는
+- port, routing id, Location Store namespace, 저장소 경로는 실행마다 격리한다. Location 서버 container를 사용하는
   runner는 언어·e2e 범위 prefix로 container를 만들고 자신이 만든 container id만 정리한다.
   통합 runner도 같은 prefix의 다른 실행 container를 제거하지 않는다.
 - 서버 준비 여부는 sleep만으로 판단하지 않고, 포트 readiness 또는 readiness marker로 확인한다.

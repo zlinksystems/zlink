@@ -390,6 +390,7 @@ C++가 header-only를 벗어나면 바인딩은 컴파일된 산출물을 하나
   Core reply lifecycle이 완료를 소유한다. 제출이 받아들여진 뒤의 awaitable drop은 waiter만 detach하고 late completion은
   runtime drain이 정리한다. **C++에서 취소는 결과 객체를 버리는 것이다.** Request는 `admitted`와 `reply`를 모두 버린 것이 취소이며,
   하나만 버리면 요청은 계속되고 남은 결과로 끝을 안다. SEND는 `admitted`를 버린 것이 취소다. 재제출을 기다리는 operation을 취소하면 전송도 거둔다([비동기 실행 모델 §6](../async-execution-model.ko.md#6-caller-wait-cancellation)).
+  취소는 기다리지 않는다. 취소할 때 이미 시작한 재제출이 있으면 그 message는 전송될 수 있다.
 - `publish_operation_t`(PUB/XPUB)의 terminal은 synchronous `submit() -> bool` 하나다.
   PUB/XPUB는 lossy publish semantics를 가지므로 publish builder에는 `async()`가 없다.
   `ZLINK_PUB_OPT_NODROP`의 backpressure는 동기 submit에서만 표면화한다.
