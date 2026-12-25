@@ -156,9 +156,8 @@ worker 관련 타입은 `ZLinkWorkerCall<T>` · `ZLinkWorkerTask<T>`(동기) ·
 
 | Interface | 성격 |
 | --- | --- |
-| `ZLinkLocationStore` · `ZLinkRelocationStore` | 직접 구현하거나 제공 구현을 사용한다 |
+| `ZLinkLocationStore` | 직접 구현하거나 제공 구현을 사용한다 |
 | `ZLinkRedisLocationStore` · `ZLinkRedisLocationOptions` | Redis 구현과 설정 |
-| `ZLinkRedisRelocationStore` · `ZLinkRedisRelocationOptions` | 〃 |
 | `ZLinkLocationOptions` | 동작 값([16. Options](16-options.ko.md) §5) |
 | `ZLinkLocationReadiness` | 필요한 peer가 Ready인지 |
 | `ZLinkLocationRuntimeQuery` | 상태와 topology 조회 |
