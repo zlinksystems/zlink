@@ -1164,16 +1164,17 @@ has the same routing id, the target is ambiguous and the call fails.
 
 This function ends only the connection that exists now. The connection
 registration made by `zlink_connect()`, its automatic reconnect intent, and its
-[connection state row](#zlink_socket_connection_attempts_snapshot) stay, so Core
-connects to the same address again. To remove the registration as well, call
+[connection state row](#zlink_socket_connection_attempts_snapshot) stay. When
+automatic reconnect is enabled, Core connects to the same address again. To remove the registration as well, call
 `zlink_disconnect(endpoint)`. A connection accepted through `zlink_bind()` has no
 local connection registration; the peer's registration decides whether it
 comes back.
 
 When the connection actually ends depends on the transport. Over TCP it ends
 after the output already accepted is handed to the transport, so a peer that
-does not read delays it. Over inproc it ends at once, and records that the peer
-has not received yet are discarded.
+does not read delays it. Over inproc termination starts without waiting for
+queued records to drain, and records that the peer has not received yet are
+discarded.
 
 **Returns:** `ZLINK_CONNECT_OK` on success. Missing target maps to
 `ZLINK_CONNECT_NOT_FOUND`, duplicate routing id maps to

@@ -1090,12 +1090,13 @@ ROUTER와 STREAM은 routing map을 사용해 대상을 찾는다. STREAM에서�
 동일한 routing id가 둘 이상이면 대상을 확정할 수 없으므로 실패한다.
 
 이 함수는 지금 이어진 연결만 끝낸다. `zlink_connect()`로 만든 연결 등록, 자동 재연결 intent와
-[연결 상태 행](#zlink_socket_connection_attempts_snapshot)은 남으므로 Core가 같은 주소로 다시 연결한다. 등록까지 없애려면
+[연결 상태 행](#zlink_socket_connection_attempts_snapshot)은 남는다. 자동 재연결이 켜져 있으면 Core가 같은 주소로 다시 연결한다. 등록까지 없애려면
 `zlink_disconnect(endpoint)`를 호출한다. `zlink_bind()`로 받아들인 연결에는 local 연결 등록이 없으며, 다시
 이어질지는 상대의 연결 등록이 정한다.
 
 연결이 실제로 끝나는 때는 transport에 따라 다르다. TCP에서는 이미 받아들인 출력을 transport에 넘긴 뒤에
-끝나므로, 상대가 읽지 않으면 그만큼 늦어진다. inproc에서는 바로 끝나며 상대가 아직 받지 않은 record는 버려진다.
+끝나므로, 상대가 읽지 않으면 그만큼 늦어진다. inproc에서는 대기 중인 record가
+소진되기를 기다리지 않고 종료를 시작하며, 상대가 아직 받지 않은 record는 버려진다.
 
 **반환값:** 성공 시 `ZLINK_CONNECT_OK`. 대상 없음은
 `ZLINK_CONNECT_NOT_FOUND`, 중복 routing id는 `ZLINK_CONNECT_CONFLICT`,
