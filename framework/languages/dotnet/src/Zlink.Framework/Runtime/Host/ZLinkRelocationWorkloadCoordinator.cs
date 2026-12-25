@@ -2,11 +2,24 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.Runtime.Host;
 
+internal enum ZLinkRelocationEligibility
+{
+    Move = 0,
+    PendingClosing = 1,
+    Skip = 2,
+}
+
+internal readonly record struct ZLinkRelocationDecision(
+    ZLinkRelocationEligibility Eligibility,
+    Task? PendingClosing = null
+);
+
 internal enum ZLinkRelocationUnitOutcome
 {
     Pending = 0,
     Completed = 1,
     TerminalFailure = 2,
+    Skipped = 3,
 }
 
 internal enum ZLinkRelocationCommitKnowledge
@@ -54,6 +67,14 @@ internal readonly record struct ZLinkRelocationUnitResult
         new(
             ZLinkRelocationUnitOutcome.Completed,
             ZLinkRelocationCommitKnowledge.Committed,
+            null,
+            true
+        );
+
+    internal static ZLinkRelocationUnitResult Skipped() =>
+        new(
+            ZLinkRelocationUnitOutcome.Skipped,
+            ZLinkRelocationCommitKnowledge.NotCommitted,
             null,
             true
         );
