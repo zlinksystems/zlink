@@ -299,15 +299,15 @@ class actor_client_impl_t final : public actor_client_t,
             const auto failed =
               detail::propagate_failure<void> (actor, "actor route was not found");
             const auto *error = failed.error ();
-            throw framework_exception_t (failed.error_kind (), error != nullptr
-                                                                 ? error->what ()
-                                                                 : "actor route was not found");
+            throw framework_exception_t (detail::failure_kind (failed),
+                                         error != nullptr ? error->what ()
+                                                          : "actor route was not found");
         }
         const auto submitted = co_await submit_send (
           actor.value (), std::move (packet_name), std::move (message), std::move (metadata_frame));
         if (!submitted) {
             const auto *error = submitted.error ();
-            throw framework_exception_t (submitted.error_kind (),
+            throw framework_exception_t (detail::failure_kind (submitted),
                                          error != nullptr ? error->what () : "actor send failed");
         }
         co_return;
@@ -520,7 +520,7 @@ class actor_client_impl_t final : public actor_client_t,
         auto relayed = co_await relay_actor_command (
           runtime, actor, std::move (packet_name), std::move (message), _default_timeout, metadata);
         if (!relayed) {
-            invalidate_cached_route_on_stale (actor, relayed.error_kind ());
+            invalidate_cached_route_on_stale (actor, detail::failure_kind (relayed));
             co_return detail::propagate_failure<void> (relayed, "actor send failed");
         }
         co_return result_t<void>::success ();
@@ -584,7 +584,7 @@ class actor_client_impl_t final : public actor_client_t,
                                      : detail::propagate_failure<std::optional<zlink::message_t>> (
                                          relayed, "actor request failed");
               if (!decoded) {
-                  self->invalidate_cached_route_on_stale (actor, decoded.error_kind ());
+                  self->invalidate_cached_route_on_stale (actor, detail::failure_kind (decoded));
                   return result_t<reply_t>::success (
                     detail::propagate_failure<message_t> (decoded, "actor request failed"));
               }

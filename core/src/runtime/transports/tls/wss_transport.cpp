@@ -7,6 +7,7 @@
   && defined ZLINK_HAVE_ASIO_SSL
 
 #include "engine/asio/asio_debug.hpp"
+#include "transports/asio/asio_closing_connections.hpp"
 
 #include <openssl/ssl.h>
 
@@ -26,13 +27,13 @@ wss_transport_t::wss_transport_t (boost::asio::ssl::context &ssl_ctx,
 
 wss_transport_t::~wss_transport_t ()
 {
-    close ();
+    close (connection_close_t ());
 }
 
 bool wss_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
 {
     //  Close any existing stream
-    close ();
+    close (connection_close_t ());
 
     //  Create the underlying TCP socket
     ws_transport_common_internal::socket_t socket (io_context);
@@ -78,19 +79,15 @@ bool wss_transport_t::is_open () const
            && _connection->stream.next_layer ().next_layer ().is_open ();
 }
 
-void wss_transport_t::close ()
+void wss_transport_t::close (const connection_close_t &how_)
 {
     std::shared_ptr<connection_generation_t> connection =
       std::move (_connection);
 
     if (connection) {
-        boost::system::error_code ec;
-        connection->stream.next_layer ().next_layer ().cancel (ec);
-
         //  Avoid blocking WebSocket/SSL shutdown; just close the TCP layer.
-        connection->stream.next_layer ().next_layer ().shutdown (
-          boost::asio::ip::tcp::socket::shutdown_both, ec);
-        connection->stream.next_layer ().next_layer ().close (ec);
+        asio_closing_connections_t::close (
+          std::move (connection->stream.next_layer ().next_layer ()), how_);
         connection->read_message_state.reset ();
     }
 }

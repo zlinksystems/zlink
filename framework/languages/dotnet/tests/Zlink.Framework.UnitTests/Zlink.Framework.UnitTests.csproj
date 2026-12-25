@@ -63,6 +63,7 @@
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
+        <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
         <Compile Include="Runtime/CompressedSessionRelayTests.cs"/>
@@ -461,6 +462,7 @@
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/CommittedJoinCallbackTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
+        <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>

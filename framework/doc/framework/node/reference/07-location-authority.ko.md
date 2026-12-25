@@ -2,31 +2,27 @@
 
 [레퍼런스 목차](README.ko.md)
 
-이 category는 Location·Relocation Store 등록, `ZLinkLocationOptions` 조정, `ZLinkLocationReadiness`와
+이 category는 Location Store 등록, `ZLinkLocationOptions` 조정, `ZLinkLocationReadiness`와
 `ZLinkLocationRuntimeQuery`(`ZLINK_LOCATION_RUNTIME_QUERY`)가 제공하는 진입점을 다룬다. 정확한
 signature는
-[Location·Relocation provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.ko.md),
+[Location Store provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.ko.md),
 [NestJS host adapter exact interface](../../common/spec/server/languages/node/interfaces/07-nestjs-host.ko.md)와
 [Location 운영 조회와 observability exact interface](../../common/spec/server/languages/node/interfaces/03-location-observability.ko.md)가
 소유한다.
 
 ---
 
-## Location·Relocation Store 등록 (구성 시점)
+## Location Store 등록 (구성 시점)
 
 분산 discovery, Instance Spot cold activation 또는 Actor·Spot relocation을 사용하는 host가 Store
 구현을 root에 등록한다.
 
 ```ts
 zlinkFramework()
-  .addLocationStore(new ZLinkRedisLocationStore({
-    url: "redis://redis-host:6379",
-    keyPrefix: "zlink:game:location",
-  }))
-  .addRelocationStore(new ZLinkRedisRelocationStore({
-    url: "redis://redis-host:6379",
-    keyPrefix: "zlink:game:relocation",
-  }));
+  .addLocationStore(new ZLinkEtcdLocationStore({
+    endpoints: ["http://127.0.0.1:2379"],
+    namespace: "game",
+  })); // 작은 opaque location record를 저장하는 provider를 등록한다
 ```
 
 **옵션.** 이 호출에는 다음 modifier가 붙는다.
@@ -34,17 +30,17 @@ zlinkFramework()
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.addLocationStore(store: ZLinkLocationStore)` | 없으면 분산 discovery·relocation 불가 | exact read, conditional atomic write(`write`), bounded prefix scan(`scan`)을 제공하는 Store 하나 |
-| `.addRelocationStore(store: ZLinkRelocationStore)` | `recreateOnRelocation()`/`preserveStateWith(...)` factory나 Instance Spot factory가 하나라도 있으면 필수 | Framework가 발급한 reference에 immutable relocation payload를 저장하는 Store 하나 |
-| `ZLinkRedisLocationOptions.keyPrefix` / `ZLinkRedisRelocationOptions.keyPrefix` | 유효한 구성에는 반드시 비어 있지 않은 값을 지정해야 한다(둘이 같은 Redis를 사용하면 서로 달라야 함) | Redis key namespace |
-| `.url` 또는 `.client`/`.clientOptions` | 필수(하나 이상) | Redis 연결 설정 |
-| `.operationTimeoutMs` | 구현 기본값 | provider I/O 상한 |
+| `ZLinkEtcdLocationOptions.endpoints` | 필수(하나 이상) | etcd client 주소 목록. 모두 `http://`이거나 모두 `https://` |
+| `.namespace` | 필수 | 같은 저장소를 여러 서비스가 함께 쓸 때 record를 가르는 이름. UTF-8 1~64 bytes |
+| `.tls`, `.credentials` | 없음 | 인증서와 etcd 사용자 인증 |
+| `.operationTimeoutMs` | 5000 | operation 하나의 시간 상한 |
 
-**완료 결과.** 반환값 없이 동기로 등록된다. 각 역할은 정확히 하나만 등록한다 — 같은 역할을 두 번
-등록하거나 필수 Store가 없으면 startup 검증에서 configuration error로 드러난다. Store에 `dispose()`가
+**완료 결과.** 반환값 없이 동기로 등록된다. Store는 정확히 하나만 등록한다 — 두 번
+등록하거나 필요한데 없으면 startup 검증에서 configuration error로 드러난다. Store에 `dispose()`가
 있으면 Framework가 dependent runtime을 먼저 종료한 뒤 정확히 한 번 호출한다.
 
 **선택 기준.** Manual peer만 사용하고 분산 location 기능이 필요 없는 node는 이 항목을 생략하고 시작할
-수 있다. 공식 Redis provider 외에 같은 `ZLinkLocationStore`/`ZLinkRelocationStore`(opt-in package
+수 있다. 공식 etcd provider 외에 같은 `ZLinkLocationStore`(opt-in package
 `@zlink-systems/framework-provider-abstractions`만 의존)를 구현하는 다른 provider도 등록할 수
 있다.
 
@@ -151,6 +147,6 @@ Store key·version, owner lease generation, descriptor payload 같은 내부 정
 ---
 
 전체 근거는
-[Location·Relocation provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.ko.md)와
+[Location Store provider exact interface](../../common/spec/server/languages/node/interfaces/08-location-maintenance.ko.md)와
 [Location 운영 조회와 observability exact interface](../../common/spec/server/languages/node/interfaces/03-location-observability.ko.md)를
 참고한다.

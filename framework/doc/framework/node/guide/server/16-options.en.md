@@ -61,7 +61,7 @@ startup.**
 | Worker `IdleTimeout` | How long an idle thread is kept | 30 seconds |
 | `applicationVersion` · `maintenanceWave` | Version and maintenance group a rolling update compares | 0 · not set |
 | Handler discovery, filters, metadata policy | What is registered and which keys may pass | Only what is registered |
-| Location store · relocation store | Stores for placement and state transfer | Location store required for Object role `Client`/`Server` or automatic discovery; relocation store required when a `RecreateOnRelocation`/`PreserveStateWith` factory or an Instance Spot factory is registered |
+| Location store | The store that records locations | Required for Object role `Client`/`Server` or automatic discovery |
 
 - **The bind address defaults to loopback.** Set the bind address and the advertised address
   separately when a node or client on another host has to connect.
@@ -167,7 +167,7 @@ limit belongs to the STREAM node and the ClientServer listener
 | `OwnerLeaseFencingMargin` | Margin for releasing authority before expiry | 5 seconds |
 | `PollingInterval` | How often a store without change notification is re-read | 1 second |
 | `StoreFailureGrace` | How long a store failure is tolerated | 30 seconds |
-| `storeOutageRetention` | Whether objects that were ready before a store outage keep running for a bounded time after their lease expires. Turn it on only when every host in the domain runs 0.33.0 or later | `false` |
+| `OwnerIsolationTimeout` | How long until a host that can't reach the store and isn't connected to any other host closes new work. Keep its difference from `OwnerLeaseTtl` the same on every host in the same namespace | `OwnerLeaseTtl` + 30 seconds (60 seconds) |
 | `RouteCacheMaxAge` | How long a resolved location is reused | 15 seconds |
 | `MessageFollowDuration` | How long the former owner forwards messages to the new owner | 30 seconds |
 | `SessionRelocationSealTimeout` | Limit for waiting on a session route update | 3 seconds |
@@ -178,7 +178,12 @@ limit belongs to the STREAM node and the ClientServer listener
 
 **The lease values move together.** `max(OwnerLeaseRenewInterval, OwnerLeaseRenewTimeout) + OwnerLeaseRenewTimeout` must be
 smaller than `OwnerLeaseTtl - OwnerLeaseFencingMargin`. The defaults satisfy this at 8 seconds
-against 25 seconds. `RouteCacheMaxAge` must be at
+against 25 seconds. Two more relations involve `OwnerIsolationTimeout`, and they are
+checked even when you don't set it.
+`15 seconds + OwnerLeaseTtl + OwnerLeaseRenewInterval + 2 × OwnerLeaseRenewTimeout` must be smaller than
+`OwnerIsolationTimeout + OwnerLeaseFencingMargin` (56 seconds against 65 seconds by default), and
+`0.0005 × (OwnerIsolationTimeout + OwnerLeaseFencingMargin) + 1 second` must be at most
+`OwnerLeaseFencingMargin`. Startup fails if any of these is violated. `RouteCacheMaxAge` must be at
 least five seconds shorter than `MessageFollowDuration`, and `0` for either turns off the route
 cache and message forwarding respectively. Placement and transfer behavior are covered by
 [Location](25-location.en.md) and [Relocation](37-relocation.en.md).
@@ -231,7 +236,6 @@ the one intended.
 | At least one channel role or object role on the MeshNode | Configuration error at startup |
 | The STREAM node `bind` address and session type | Configuration error at startup |
 | Exactly one relocation policy per Spot or Actor factory | Configuration error at startup |
-| A relocation store when a `RecreateOnRelocation`/`PreserveStateWith` factory or an Instance Spot factory is registered | Configuration error at startup |
 | A location store when a MeshNode has Object role `Client` or `Server` | Configuration error at startup (including single-node setups) |
 | Metadata keys passed between a connection and an Actor | The value is dropped without an error |
 

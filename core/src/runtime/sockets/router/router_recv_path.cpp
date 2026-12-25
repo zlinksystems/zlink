@@ -247,12 +247,7 @@ void zlink::router_t::finish_current_in_record ()
         (void) reclassify_transport_pair_application_head (completed_pipe);
 }
 
-#if defined(_MSC_VER)
-__declspec(noinline)
-#else
-__attribute__((noinline))
-#endif
-void zlink::router_t::discard_unselected_record (msg_t *first_, pipe_t *pipe_)
+ZLINK_NOINLINE void zlink::router_t::discard_unselected_record (msg_t *first_, pipe_t *pipe_)
 {
     bool more = (first_->flags () & msg_t::more) != 0;
     while (more) {

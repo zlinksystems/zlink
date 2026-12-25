@@ -47,6 +47,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -86,9 +87,12 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
+import systems.zlink.framework.runtime.internal.messaging.ZLinkLocalActorJoiner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace.UncertainClosingOutcome;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -2290,15 +2294,38 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     /**
-     * Ends when every User Spot Close that runs now has ended, whatever its result. The authority
-     * commit orders the Close of an Instance Spot with its relocation (Host relocation §12).
+     * Ends when every in-flight Spot {@code Closing} CAS (User Spot and Instance Spot) has settled,
+     * without waiting for post-CAS cleanup (Host relocation §12). Uncertain idle closes start or
+     * join their authority re-read.
      */
     CompletionStage<Void> awaitUserSpotClosesSettled() {
         return CompletableFuture.allOf(
-                spotLifecycle.userSpotActivations().stream()
-                        .map(SpotActivationBase::runningClose)
+                Stream.concat(
+                                spotLifecycle.userSpotActivations().stream(),
+                                instanceSpotActivations.values().stream())
+                        .map(SpotActivationBase::resolveClosingDecision)
                         .filter(Objects::nonNull)
-                        .map(close -> close.handle((ignored, failure) -> null))
+                        .map(
+                                decision ->
+                                        decision.toCompletableFuture()
+                                                .handle((ignored, failure) -> null))
+                        .toArray(CompletableFuture[]::new));
+    }
+
+    /**
+     * Re-reads Store authority for User Spot and Instance Spot closes whose {@code Closing} CAS was
+     * uncertain, using the owner-lease heartbeat hook instead of a separate timer.
+     */
+    public CompletionStage<Void> reconcileUncertainCloses() {
+        return CompletableFuture.allOf(
+                Stream.concat(
+                                spotLifecycle.userSpotActivations().stream(),
+                                instanceSpotActivations.values().stream())
+                        .map(SpotActivationBase::reconcileUncertainClose)
+                        .map(
+                                stage ->
+                                        stage.toCompletableFuture()
+                                                .handle((ignored, failure) -> null))
                         .toArray(CompletableFuture[]::new));
     }
 
@@ -2588,7 +2615,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         : new systems.zlink.framework.runtime.actors
                                 .ZLinkSessionRelocationPeerClient(relocationMesh);
         actorAdmissions.attach(actorRuntime, this::isDraining, sessionRelocationPeer);
-        actorRuntime.setLocalActorJoiner(this::joinLocalActor);
+        actorRuntime.setLocalActorJoiner((ZLinkLocalActorJoiner) this::joinLocalActor);
     }
 
     /** The activation admission record of the named MeshNode (MeshNode §5.1). */
@@ -4982,7 +5009,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     private CompletionStage<ZLinkSpotActorJoinResult> joinLocalActor(
-            ZLinkActor actor, String targetSpotId, Message requestPart, long deadlineNanos) {
+            ZLinkActor actor,
+            String targetSpotId,
+            Message requestPart,
+            String contentType,
+            long deadlineNanos) {
         var resolvedTarget = spotLifecycle.actorJoinTarget(targetSpotId);
         SpotActivation targetActivation =
                 resolvedTarget instanceof SpotActivation user ? user : null;
@@ -4994,9 +5025,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
         }
         ZLinkMessage request =
-                ZLinkMessage.fromEncoded(
-                        systems.zlink.framework.ZLinkEncodedPayload.from(requestPart.toByteArray()),
-                        serializerForSpot());
+                ZLinkReceivedPayload.fromEncoded(
+                        ZLinkEncodedPayload.from(requestPart.toByteArray()),
+                        serializerForSpot(),
+                        contentType);
         ZLinkActorRuntime runtime = actorSessions.runtime();
         // An Actor has one move at a time; only the call that began it may fail it.
         AtomicBoolean moveBegun = new AtomicBoolean();
@@ -5993,6 +6025,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         actor,
                                         entry.context.spotId(),
                                         request,
+                                        null,
                                         System.nanoTime() + defaultRequestTimeout.toNanos())
                                 .thenApply(result -> (Void) null));
             }
@@ -6347,6 +6380,89 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 .failedFuture(
                                                                                         failure);
                                                                     }));
+                        });
+    }
+
+    @Override
+    CompletionStage<UncertainClosingOutcome> reconcileUncertainInstanceSpotClose(
+            ZLinkInstanceSpotActivation activation,
+            ZLinkSpotCloseCoordinator coordinator,
+            CompletableFuture<Boolean> failedDecision) {
+        var store = userSpotLocationRuntime == null ? null : requireUserSpotLocationStore();
+        if (store == null) {
+            return CompletableFuture.completedFuture(UncertainClosingOutcome.STILL_UNCERTAIN);
+        }
+        String key =
+                systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
+                        activation.context.spotId());
+        java.util.function.Predicate<ZLinkAuthoritySnapshot> extraMatch =
+                snapshot -> {
+                    var authority = userSpotAuthorities.decode(snapshot.payload()).orElse(null);
+                    return authority != null
+                            && authority.instance().isPresent()
+                            && authority.spotId().equals(activation.context.spotId())
+                            && activation.authorityFenceMatches(
+                                    snapshot.ownerId(),
+                                    snapshot.ownerLeaseGeneration(),
+                                    snapshot.authorityOwnerGeneration());
+                };
+        long nodeGeneration =
+                activation.hasExpectedNodeGeneration() ? activation.expectedNodeGeneration() : 0L;
+        return ZLinkRelocationClosingRace.resolveUncertainClosing(
+                        () -> store.read(key, () -> false),
+                        current ->
+                                ZLinkRelocationClosingRace.isClosingOrMissing(
+                                        systems.zlink.framework.locations.ZLinkPlacementObjectKind
+                                                .INSTANCE_SPOT,
+                                        activation.context.spotId(),
+                                        activation.context.objectGeneration(),
+                                        activation.context.meshName(),
+                                        activation.context.nodeRid(),
+                                        nodeGeneration,
+                                        false,
+                                        extraMatch,
+                                        current),
+                        current ->
+                                ZLinkRelocationClosingRace.isReadySameIncarnation(
+                                        systems.zlink.framework.locations.ZLinkPlacementObjectKind
+                                                .INSTANCE_SPOT,
+                                        activation.context.spotId(),
+                                        activation.context.objectGeneration(),
+                                        activation.context.meshName(),
+                                        activation.context.nodeRid(),
+                                        nodeGeneration,
+                                        extraMatch,
+                                        current))
+                .thenCompose(
+                        resolution -> {
+                            switch (resolution.outcome()) {
+                                case CLOSING -> {
+                                    return recordInstanceClosing(
+                                                    activation, key, resolution.snapshot())
+                                            .thenApply(
+                                                    ignored -> {
+                                                        coordinator.markCommitted();
+                                                        activation.resumeCommittedClose(
+                                                                coordinator);
+                                                        return systems.zlink.framework.runtime
+                                                                .internal.relocation
+                                                                .ZLinkRelocationClosingRace
+                                                                .UncertainClosingOutcome.CLOSING;
+                                                    });
+                                }
+                                case READY -> {
+                                    if (coordinator.clearUncertainDecision(failedDecision)) {
+                                        activation.releaseUncommittedCloseIfIdle(coordinator);
+                                    }
+                                    return CompletableFuture.completedFuture(
+                                            UncertainClosingOutcome.READY);
+                                }
+                                case STILL_UNCERTAIN -> {
+                                    return CompletableFuture.completedFuture(
+                                            UncertainClosingOutcome.STILL_UNCERTAIN);
+                                }
+                            }
+                            throw new IllegalStateException();
                         });
     }
 

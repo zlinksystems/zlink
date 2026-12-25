@@ -12,6 +12,9 @@ param(
     [switch]$IncludeTests,
     # Builds the product libraries and only the tests whose name matches this regular expression.
     [string]$OnlyTests = "",
+    # In a build with tests, sources of up to this many KB compile together. 0 compiles each one alone.
+    [ValidateRange(0, 4096)]
+    [int]$BatchKB = 0,
     [switch]$Install
 )
 
@@ -124,6 +127,9 @@ if (-not (Test-Path $Toolchain)) {
 if ($IncludeTests -and $Install) {
     throw "-IncludeTests enables test probes; use a separate build without -IncludeTests to install."
 }
+if ($BatchKB -gt 0 -and -not $IncludeTests) {
+    throw "-BatchKB needs -IncludeTests."
+}
 if ($OnlyTests) {
     if (-not $IncludeTests) {
         throw "-OnlyTests needs -IncludeTests."
@@ -160,7 +166,9 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=$TestsEnabled",
     # Always given, so that a build without -OnlyTests clears the value an earlier one left in the cache.
+    # The same for -BatchKB.
     "-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=$OnlyTests",
+    "-DZLINK_FRAMEWORK_CPP_BATCH_KB=$BatchKB",
     "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
 )

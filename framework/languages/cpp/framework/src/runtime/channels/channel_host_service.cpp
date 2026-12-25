@@ -229,15 +229,19 @@ class channel_host_service_t::server_loop_t
 
     bool receive ()
     {
+        bool supplied = true;
         while (!_stop->load (std::memory_order_acquire)) {
             apply_runtime_options ();
             drain_monitor_events ();
             try {
-                const auto readiness = _source->poll (std::chrono::milliseconds (-1));
+                // Without supply only a wake or management input ends the wait.
+                const auto readiness =
+                  _source->poll (std::chrono::milliseconds (-1), std::exchange (supplied, true));
                 if (!readiness || *readiness == zlink::poll_event_flag_t::none)
                     continue;
             }
             catch (...) {
+                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 break;
             }
             if (_stop->load (std::memory_order_acquire))
@@ -246,9 +250,10 @@ class channel_host_service_t::server_loop_t
             auto permit = _supply.take_batch (
               *_application_jobs, std::chrono::milliseconds::zero (),
               [this] { _source->signal_activity (); }, application_job_queue_t::origin_t::remote,
-              static_cast<std::uint32_t> (dispatch_limits::receive_batch_messages));
+              static_cast<std::uint32_t> (dispatch_limits::receive_batch_messages),
+              application_job_queue_t::source_kind_t::pausable);
             if (!permit) {
-                (void) _source->poll (std::chrono::milliseconds (-1), false);
+                supplied = false;
                 continue;
             }
             if (!*permit)
@@ -270,16 +275,13 @@ class channel_host_service_t::server_loop_t
                         break;
                     // A single-part wire record stays one Core message until the handler thread
                     // splits it, so this thread allocates no slice holders or part vectors.
-                    std::size_t bytes = 0;
-                    if (received.is_single_part ())
-                        bytes = received.first_part ().size ();
-                    else
-                        for (const auto &part : received.parts ())
-                            bytes += part.size ();
+                    const auto bytes = received.is_single_part ()
+                                         ? received.first_part ().size ()
+                                         : sum_part_bytes (received.parts ());
                     budget.account (bytes);
                     if (_source->accept_manual_inbound (received, &_runtime.dispatch_options_ref (),
                                                         &incoming.envelope_header)) {
-                        enqueue_application (incoming, std::move (next_permit));
+                        enqueue_application (incoming, std::move (next_permit), bytes);
                     } else {
                         received.close ();
                     }
@@ -349,7 +351,8 @@ class channel_host_service_t::server_loop_t
     }
 
     void enqueue_application (mesh::service_mailbox_record_t &record,
-                              application_job_queue_t::permit_t permit)
+                              application_job_queue_t::permit_t permit,
+                              std::size_t payload_bytes)
     {
         record.domain = mesh::service_mailbox_domain_t::application;
         // The permit travels inside the record: no shared control block or std::function is
@@ -416,9 +419,12 @@ class channel_host_service_t::server_loop_t
                 }
             }
         }
-        if (!_source->mailbox ().try_enqueue_for_owner (
-              _channel_name, std::move (record),
-              [&record] { record.application_permit->mark_queued (); }))
+        const bool enqueued = _source->mailbox ().try_enqueue_for_owner (
+          _channel_name, std::move (record),
+          [&record, payload_bytes] { record.application_permit->mark_queued (payload_bytes); });
+        if (enqueued && _application_jobs)
+            _application_jobs->publish_pressure ();
+        if (!enqueued)
             report_dispatch_rejection (record, true);
     }
 
@@ -749,6 +755,18 @@ std::size_t manual_channel_server_test_access_t::peer_count () const
     return _loop->_source->router ().routes_snapshot ().size ();
 }
 
+bool manual_channel_server_test_access_t::wait_for_receive_exit (
+  const channel_host_service_t &service, std::chrono::steady_clock::time_point deadline)
+{
+    for (const auto &loop : service._loops) {
+        if (!loop->_handler_executor->wait_for_idle_until (deadline))
+            return false;
+        if (!loop->_source || !loop->_source->mailbox ().is_closed ())
+            return false;
+    }
+    return !service._loops.empty ();
+}
+
 class channel_host_service_t::subscriber_loop_t
 {
   public:
@@ -810,9 +828,10 @@ class channel_host_service_t::subscriber_loop_t
             }
             // Permit before receive (Application job queue §3); runtime connection
             // changes keep applying while the supply is pending (hot path I1).
-            auto permit =
-              _supply.take (*_application_jobs, channel_poll_interval, {},
-                            zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+            auto permit = _supply.take (
+              *_application_jobs, channel_poll_interval, {},
+              zlink::framework::runtime::application_job_queue_t::origin_t::remote,
+              zlink::framework::runtime::application_job_queue_t::source_kind_t::unpausable);
             if (!permit)
                 continue;
             if (!*permit)
@@ -849,7 +868,9 @@ class channel_host_service_t::subscriber_loop_t
         const auto received_at = std::chrono::system_clock::now ();
         auto application_job =
           std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
-        application_job->mark_queued ();
+        application_job->mark_queued (sum_part_bytes (message.parts ()));
+        if (_application_jobs)
+            _application_jobs->publish_pressure ();
         auto parts = zlink::framework::runtime::messaging::message_parts_t (
           detail::backend::copy_binding_messages (message.parts ()));
         auto shared_parts =

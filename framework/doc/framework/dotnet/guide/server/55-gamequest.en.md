@@ -222,7 +222,8 @@ does not create the same Spot on another node by itself. Close and generations a
 
 ## 9. Running and Verifying
 
-One runner starts the Redis container, the server processes and the client scenario together.
+One runner starts the Location server container, the server processes and the client scenario together.
+If a language's sample keeps its business data in Redis, the runner also starts a separate Redis container.
 
 ```bash
 framework/languages/dotnet/samples/GameQuest/run_sample.sh

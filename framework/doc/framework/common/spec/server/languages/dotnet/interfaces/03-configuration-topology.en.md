@@ -29,7 +29,6 @@ public interface IZLinkFrameworkOptions
  void DisableImplicitHandlerAutoRegistration();
  IZLinkMetadataPolicyBuilder ConfigureMetadata();
  void AddLocationStore(IZLinkLocationStore store);
- void AddRelocationStore(IZLinkRelocationStore store);
  ZLinkLocationOptions ConfigureLocations();
  IZLinkNetworkOptions ConfigureNetwork();
  IZLinkDispatchOptions ConfigureDispatch();
@@ -684,11 +683,10 @@ is owned by the root's `ConfigureMetadata()`.
 
 A host using automatic discovery, distributed Spot/Actor address, or
 Actor relocation must explicitly register a location store. The official
-Redis location store package is the production default implementation.
+etcd location store package is the production default implementation.
 Without registration, host startup fails. A process-local in-memory
 implementation can only be registered in a single-process contract test.
-The store capability and the Redis constructor/options are owned
-by
-[.NET Location And Maintenance](08-location-maintenance.en.md).
+The store capability is owned by [Location Store provider](08-authority-relocation.en.md), and the etcd
+constructor and options by [Official etcd Location Store](08-location-provider-etcd.en.md).
 
 Defaults and validation for authentication admission are defined by [authentication admission](../../../04-session/03-authentication-admission.en.md).

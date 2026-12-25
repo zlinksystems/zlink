@@ -22,8 +22,7 @@ ChannelName 단일 호출, RouteMesh·ClientServer role builder, listener networ
 
 Global ActorId·SpotId, ActorRef·SpotRef, [User Spot](../../00-foundation/02-glossary.ko.md#entry-spot-user-spot과-instance-spot) manager의 명시적인 create/get-or-create,
 actor-free Instance Spot lifecycle도 Java 타입을 단일 기준으로 재사용한다. Location provider는 Java의 opaque
-key·value atomic batch를, Relocation provider는 Framework-issued reference 기반 immutable blob 계약을
-그대로 구현한다. Kotlin은
+key·value atomic batch 계약을 그대로 구현한다. Kotlin은
 ID-only direct call에 `send`와 `request` extension만 추가하며 Java member와 충돌하는 suspend
 `requestToSpot`을 선언하지 않는다. 정확한 extension과 Store type 재사용은
 [기능별 interfaces](interfaces/README.ko.md)가 고정한다.
@@ -32,7 +31,7 @@ ID-only direct call에 `send`와 `request` extension만 추가하며 Java member
 Core service driver, private binding 진입점과 별도 Kotlin runtime은 사용하지 않는다. Ready owner 호출은
 global ID로 current [authority](../../00-foundation/02-glossary.ko.md#authority)를 resolve하며 process-local handle이나 별도 address를 사용하지 않는다.
 
-공식 Redis location extension의 Kotlin 호출 경계와 Java type 재사용 규칙은
+공식 etcd location extension의 Kotlin 호출 경계와 Java type 재사용 규칙은
 [Location과 maintenance](interfaces/location-maintenance.ko.md)가 고정한다.
 
 ## 문서
