@@ -121,7 +121,7 @@ dispatch 예시:
 gh workflow run build.yml --ref core/v0.17.5 -f libzlink_version=0.17.5
 gh workflow run bindings-release.yml -f target=node -f version=0.17.7 -f create_release=true -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=binding -f version=0.17.7 -f publish_registry=true
-gh workflow run location-server-release.yml --ref release/<이름> -f publish_registry=true
+gh workflow run location-server-release.yml --ref release/0.37.0 -f publish_registry=true
 gh workflow run framework-release.yml -f target=node -f version=0.11.1 -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publish_registry=true
 ```
@@ -167,6 +167,7 @@ C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만�
 - **ghcr.io(Location 서버)**: `location-server-release.yml`은 시험한 두 image를 그대로 올리고, 마지막에 버전 tag가 둘을
   가리키게 한다. 중간에 실패하면 버전 tag가 없으므로 실패한 job만 다시 돌린다. 이미 있는 버전에는 아무것도 올리지
   않는다. digest는 실행의 요약에 남는다. `publish_registry`를 켜지 않으면 만들고 시험만 한다.
+  package가 아직 없는 첫 게시에서만 `first_image=true`를 함께 준다. 주지 않았는데 registry가 package를 보여 주지 않으면 올리지 않고 멈춘다.
   처음 올린 package는 비공개다. 조직 소유자가 package 설정에서 공개로 바꾼 뒤 실패한 `check-public` job을 다시 돌린다.
 - **ConanCenter·vcpkg**: 바이너리가 아니라 레시피만 등록한다. 사용자가 설치할 때 GitHub Release의
   source tarball을 받아 해시를 검증하고 직접 빌드한다. 머지는 upstream 유지관리자가 한다.

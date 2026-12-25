@@ -88,10 +88,15 @@ expect_log ''
 [[ $OUTPUT == "$DIGEST" ]] || fail "printed $OUTPUT"
 pass 'a published version is left as it is'
 
+FORBIDDEN='FAKE_ANSWER=failed to authorize: unexpected status from GET request to https://registry.example/token: 403 Forbidden'
 new_registry
-publish 0 FAKE_ANSWER='failed to authorize: unexpected status from GET request to https://registry.example/token: 403 Forbidden'
+publish 3 "$FORBIDDEN"
+expect_log ''
+pass 'nothing is pushed when the registry does not show the package'
+
+publish 0 "$FORBIDDEN" FIRST_IMAGE=true
 expect_log "$PUBLISHED"
-pass 'the first image of a package is published'
+pass 'the first image of a package is published when the run says it is the first'
 
 for answer in 'dial tcp: lookup registry.example: no such host' \
     'unexpected status from HEAD request to https://registry.example/v2/: 500 Internal Server Error' \

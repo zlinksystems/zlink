@@ -55,6 +55,14 @@ class LocationServerVersionTests(unittest.TestCase):
                 self.assertEqual([relative], self.changed(write=True))
                 self.assertEqual(expected, path.read_text(encoding="utf-8"))
 
+    def test_a_template_value_that_is_no_version_is_rewritten(self):
+        expected = (self.root / TEMPLATES).read_text(encoding="utf-8")
+        for value in ("dev", '"1.2.3"', ""):
+            with self.subTest(value):
+                self.write(TEMPLATES, expected.replace("SERVER_VERSION=1.2.3", "SERVER_VERSION=" + value))
+                self.assertEqual([TEMPLATES], self.changed(write=True))
+                self.assertEqual(expected, (self.root / TEMPLATES).read_text(encoding="utf-8"))
+
     def test_another_image_name_is_refused(self):
         self.write(IMAGE, "ghcr.io/example/location:1.2.3\n")
         with self.assertRaises(sync_version.SyncError):

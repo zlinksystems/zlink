@@ -1385,7 +1385,7 @@ def synchronize_location_server(sync: Synchronizer, version: str) -> None:
         sync.transform(
             path.relative_to(REPO_ROOT).as_posix(),
             lambda source: re.sub(
-                rf"^(ZLINK_TEMPLATE_LOCATION_SERVER_VERSION=){SEMVER}$",
+                r"^(ZLINK_TEMPLATE_LOCATION_SERVER_VERSION=).*$",
                 rf"\g<1>{version}",
                 source,
                 flags=re.M,
