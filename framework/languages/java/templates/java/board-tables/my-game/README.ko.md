@@ -21,7 +21,7 @@ flowchart LR
   tables -->|match requests| matchmaker[Matchmaker node · Pool Instance Spot]
   matchmaker -->|PrepareRoom| tables
   tables -->|RoomPrepared| matchmaker
-  tables -->|Location / lease| location[Redis]
+  tables -->|Location / lease| location[(Location server)]
 ```
 
 이전에 배정된 좌석으로 재접속할 때는 `JoinTableRequest`에 `reconnect: true`를 보냅니다. Actor가 속한 Table에서 요청을 처리합니다. 소속 Table이 없으면 Entry가 `ActionRejected`(`not-seated`)로 응답합니다. 이전 테이블 ID를 버리고 현재 세션에서 `FindMatch`를 보내 매칭으로 돌아갑니다. 첫 입장에서는 `reconnect`를 생략하거나 `false`를 보냅니다.
@@ -29,7 +29,7 @@ flowchart LR
 ## 사전 요구 사항
 
 - Compose v2가 포함된 Docker. Windows에서는 PowerShell 7도 필요합니다.
-- Maven Central과 Redis 컨테이너 레지스트리에 대한 네트워크 접근.
+- Maven Central, 그리고 Redis와 Location 서버 이미지의 레지스트리에 대한 네트워크 접근.
 - 게시된 ZLink Framework 0.34.2, STREAM connector 0.34.2, binding 1.26.0. 버전은 `build.gradle.kts`에서 관리합니다.
 
 Gradle wrapper와 모든 서버 모듈이 포함되어 있습니다. 이 디렉터리를 복사해 독립적으로 빌드할 수 있습니다. Windows에서는 PowerShell 7에서 명령을 실행합니다. 실행 스크립트는 Gradle이 선택한 JDK를 사용하고 native access를 활성화합니다. Windows에서는 `run-server.cmd`와 `run-e2e.cmd`를 사용합니다. Windows는 기본 실행 정책에서 내려받은 ZIP의 스크립트를 막으므로, 이 파일들이 그 프로세스에만 `-ExecutionPolicy Bypass`를 적용해 PowerShell 스크립트를 실행하고 실행 동안 콘솔을 UTF-8로 바꿉니다.
@@ -62,7 +62,7 @@ JDK 25를 설치하고 Docker를 시작합니다. 전용 터미널에서 서버�
 .\run-server.cmd
 ```
 
-실행 스크립트는 Redis, API node, Play node A와 B, Matchmaker, Session을 시작합니다. 모든 node가 준비되면 콘솔에 `Server ready: ws://127.0.0.1:<port>`가 출력됩니다. 클라이언트가 연결된 동안 터미널을 열어 둡니다. Ctrl+C를 누르면 node를 중지하고 이번 실행의 Redis Compose 프로젝트를 삭제합니다.
+실행 스크립트는 Redis, Location 서버, API node, Play node A와 B, Matchmaker, Session을 시작합니다. 모든 node가 준비되면 콘솔에 `Server ready: ws://127.0.0.1:<port>`가 출력됩니다. 클라이언트가 연결된 동안 터미널을 열어 둡니다. Ctrl+C를 누르면 node를 중지하고 이번 실행의 Compose 프로젝트를 삭제합니다.
 
 다른 터미널에서 `./run-e2e.sh` 또는 `.\run-e2e.cmd`를 실행합니다. PowerShell 스크립트를 직접 실행하려면 `pwsh -NoProfile -ExecutionPolicy Bypass -File ./run-server.ps1`과 `pwsh -NoProfile -ExecutionPolicy Bypass -File ./run-e2e.ps1`을 사용합니다. `run-server`로 시작한 서버가 실행 중이면 e2e 실행은 해당 서버에 대해 테스트 클라이언트만 실행하고 서버를 유지합니다. 이때 `table`, `reconnect`, `match`, `match-cancel`, `persist`를 실행합니다. `--scenario match` 또는 `-Scenario match`로 시나리오를 선택합니다. `--attach` 또는 `-Attach`를 추가하면 기존 서버가 반드시 있어야 합니다. `update`는 node를 교체하므로 서버가 실행 중이지 않고 e2e 실행이 자체 서버를 시작할 때만 실행됩니다.
 
@@ -176,7 +176,7 @@ Windows:
 .\run-e2e.cmd -Scenario table,reconnect,match,match-cancel,persist,update
 ```
 
-runner는 `zlink.structure.json`을 검증하고 격리된 배포가 필요하면 로컬 서버와 같은 Java server host를 사용합니다. 격리된 각 실행은 OS가 할당한 포트와 고유한 Redis 키 접두사를 사용합니다. server host는 적용된 설정과 각 node의 stdout, stderr, Framework message-flow 파일(`<node>.flow.log`)을 `.logs/run-<id>/` 아래에 보관합니다. 독립 실행 콘솔에는 서버와 게임 이벤트가 표시됩니다. 정리에 실패하면 종료 코드가 1이 됩니다.
+runner는 `zlink.structure.json`을 검증하고 격리된 배포가 필요하면 로컬 서버와 같은 Java server host를 사용합니다. 격리된 각 실행은 OS가 할당한 포트, 별도의 Location 서버와 고유한 Redis 키 접두사를 사용합니다. server host는 적용된 설정과 각 node의 stdout, stderr, Framework message-flow 파일(`<node>.flow.log`)을 `.logs/run-<id>/` 아래에 보관합니다. 독립 실행 콘솔에는 서버와 게임 이벤트가 표시됩니다. 정리에 실패하면 종료 코드가 1이 됩니다.
 
 | 시나리오 | 검증 내용 |
 | --- | --- |
@@ -187,7 +187,7 @@ runner는 `zlink.structure.json`을 검증하고 격리된 배포가 필요하�
 | `persist` | 별도 Play·Session에서 같은 플레이어 ID로 새 Actor를 만들고 기존 API node를 통해 정산된 칩을 읽습니다. |
 | `update` | drain, 다른 node에서의 정산, 원본 교체와 새 게임을 거치는 동안 Table 상태와 클라이언트 연결이 유지됩니다. 정산은 모든 패를 비우며 이후 비공개 패 조회는 빈 목록을 반환합니다. |
 
-`./run-e2e.sh --check-structure` 또는 `.\run-e2e.cmd -CheckStructure`로 Redis나 node를 시작하지 않고 실제 구조 파일을 검증할 수 있습니다.
+`./run-e2e.sh --check-structure` 또는 `.\run-e2e.cmd -CheckStructure`로 Redis, Location 서버나 node를 시작하지 않고 실제 구조 파일을 검증할 수 있습니다.
 
 시나리오 실행 전에 runner는 server table의 `--check-domain` 모드를 실행합니다. 일곱 개의 도메인 경계를 확인하고 `Domain checks: 7/7 passed`를 보고한 뒤 `ActionRejected` JSON 계약을 검증합니다. `retryAfterMs`는 속성 이름이 lower camel case인 부호 있는 32비트 JSON 정수입니다. 칩, pot과 hand 번호는 64비트 정수로 유지됩니다.
 
@@ -212,7 +212,7 @@ Message Follow는 명시적으로 30초로 설정되어 있습니다. `SAFE_TO_S
 
 ## 배포 순서
 
-1. Redis를 준비하고 node 설정 파일에 배포별로 고유한 공유 키 접두사 하나를 사용합니다. 게임 node가 접근할 수 있는 mesh 엔드포인트, Play가 접근할 수 있는 API 엔드포인트, 클라이언트가 접근할 수 있는 Session stream 엔드포인트를 설정합니다.
+1. API node가 쓸 Redis를 준비하고 `redisEndpoint`와 배포별로 고유한 `keyPrefix`를 설정합니다. Location 서버를 시작하고 모든 node 설정 파일에 `locationEndpoint`와 `locationNamespace`를 설정합니다. `locationNamespace`는 서버의 namespace와 같아야 하며 서버의 기본값은 `zlink`입니다. 게임 node가 접근할 수 있는 mesh 엔드포인트, Play가 접근할 수 있는 API 엔드포인트, 클라이언트가 접근할 수 있는 Session stream 엔드포인트를 설정합니다.
 2. `server/api/build/install/api/bin/api`를 `server/config/api.json`과 함께 시작합니다. Play는 공유 Location Store에서 API의 ClientServer 엔드포인트를 찾습니다.
 3. `server/table/build/install/table/bin/table`을 `server/config/play-a.json`과 `server/config/play-b.json` 각각에 대해 별도 프로세스로 시작합니다. Windows 실행 파일에는 `.bat` 접미사가 붙습니다.
 4. `server/matchmaker/build/install/matchmaker/bin/matchmaker`를 `server/config/matchmaker.json`과 함께 시작합니다.
@@ -220,6 +220,6 @@ Message Follow는 명시적으로 30초로 설정되어 있습니다. `SAFE_TO_S
 6. 선택한 Table 프로세스의 stdin에 `drain`을 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 기다린 다음 `shutdown`을 보내고 `STOPPED`와 프로세스 종료를 기다립니다.
 7. 같은 설정으로 교체 Table 프로세스를 시작합니다. 새 작업을 제출하기 전에 `READY`를 기다립니다.
 
-운영 환경의 실행 스크립트는 설정 파일을 직접 사용합니다. server host는 구조에서 node ID와 설정 경로를 도출하고 실행별 복사본에서만 Redis, 키 접두사와 리스너 엔드포인트 값을 교체합니다. 애플리케이션 transfer에는 Framework의 라우팅, membership 또는 lease 상태가 포함되지 않습니다.
+운영 환경의 실행 스크립트는 설정 파일을 직접 사용합니다. server host는 구조에서 node ID와 설정 경로를 도출하고 실행별 복사본에서만 Location 서버, Redis, 키 접두사와 리스너 엔드포인트 값을 교체합니다. 애플리케이션 transfer에는 Framework의 라우팅, membership 또는 lease 상태가 포함되지 않습니다.
 
 e2e runner는 public Table stable-type 제한을 통해 각 node의 선택적 `tableCapacity`를 선택된 시나리오 수로 설정합니다. 각 시나리오는 Table 하나를 유지하므로 runner는 `update`를 마지막에 실행합니다. update가 원본을 drain한 뒤에는 남은 node가 최대 용량에 도달하므로 교체 node만 새 table을 호스팅할 수 있습니다. 새 플레이어 두 명 모두 교체 node ID를 관찰해야 합니다. 용량을 생략하거나 0으로 설정하면 로컬 서버와 배포 용량에 제한이 없습니다. Entry 선언은 Table node에 속합니다. Matchmaker는 `pool-board` Instance Spot을 호스팅합니다.

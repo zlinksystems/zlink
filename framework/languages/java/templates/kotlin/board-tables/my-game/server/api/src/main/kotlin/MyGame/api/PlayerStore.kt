@@ -12,7 +12,7 @@ import systems.zlink.framework.kotlin.ZLinkSuspendingRequestHandler
 
 @Component
 class PlayerStore(config: NodeConfig, private val redis: RedisClient) {
-    private val prefix = config.keyPrefix + "players:"
+    private val prefix = requireNotNull(config.keyPrefix) + "players:"
 
     suspend fun loadPlayer(playerId: String): Long =
         withContext(Dispatchers.IO) {
