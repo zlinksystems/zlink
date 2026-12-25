@@ -545,7 +545,14 @@ internal sealed class ZLinkClientServerReplyQueue
                     && reply.ExpiresAt != long.MaxValue
                     && _clock.GetTimestamp() >= reply.ExpiresAt
                 )
+                {
                     ReplaceExpired(reply, ref outcome);
+                    if (Expired)
+                    {
+                        expired = true;
+                        break;
+                    }
+                }
                 if (
                     !Settle(reply, Resubmit(reply, out var error), error, ref outcome, out var sent)
                 )
@@ -967,6 +974,9 @@ internal sealed class ZLinkClientServerReplyQueue
 
     private Stripe StripeOf(ConnectionKey key) =>
         _stripes[(int)((uint)key.GetHashCode() % StripeCount)];
+
+    internal static int StripeIndexForTesting(RoutingId routingId, ulong routeGeneration) =>
+        (int)((uint)new ConnectionKey(routingId, routeGeneration).GetHashCode() % StripeCount);
 
     // A deadline that had passed when the request arrived says only that the clocks differ.
     private long ExpiresAt(in ZLinkClientServerReplyRequest request)

@@ -711,33 +711,102 @@ public sealed class ClientServerReplyQueueTests
     }
 
     [Fact]
+    public void Shutdown_deadline_expiring_during_replace_stops_before_resubmit()
+    {
+        var clock = new SequenceTimeProvider(TimeSpan.FromMilliseconds(1));
+        var h = new Harness(clock: clock);
+        h.Router.Answer = static (_, _) => NoRoom;
+        // Request deadline (+3s - 1ms) + 2s clock margin => ExpiresAt = +4999ms; shutdown deadline = +5000ms.
+        h.Submit("a", 1, deadlineIn: 3 * Second - Millisecond);
+        h.Gate.LimitDeadline(clock.GetElapsedTime(0, clock.GetTimestamp()) + 5 * Second, clock);
+        // Advance to 4998ms: roundStart < ExpiresAt so ReplaceExpiredReplies skips it.
+        clock.AdvanceMonotonic(5 * Second - 2 * Millisecond);
+        var submitsBeforeRetry = h.Router.Submits;
+        h.Router.Answer = static (_, _) => Sent;
+        // Retry() GetTimestamp sequence:
+        // 1) Retry() entry Expired check (4998ms), 2) roundStart (4998ms),
+        // 3) RetryStripe initial Expired check (4999ms -> not expired),
+        // 4) per-reply ExpiresAt check (4999ms -> triggers ReplaceExpired),
+        // 5) post-ReplaceExpired Expired check (5000ms -> expired before Resubmit).
+        clock.ScheduleAfterCalls((call: 3, advance: Millisecond), (call: 5, advance: Millisecond));
+
+        h.Queue.Retry();
+
+        Assert.Equal(submitsBeforeRetry, h.Router.Submits);
+        Assert.Empty(h.Router.TakenBy("a"));
+        Assert.Contains("shutdown/drop:corr-1", h.Log.Errors);
+        Assert.False(h.Queue.HasWaiting);
+        Assert.False(h.Queue.WhenEmpty().IsCompleted);
+        h.Queue.Close();
+        Assert.True(h.Queue.WhenEmpty().IsCompleted);
+    }
+
+    [Fact]
     public void A_reply_added_on_another_stripe_during_a_round_waits_for_the_next_round()
     {
         var h = new Harness();
         h.Router.Answer = static (_, _) => NoRoom;
-        // Put waiting replies across many distinct RIDs so at least two stripes are populated.
-        for (var i = 0; i < 32; i++)
-            h.Submit($"rid-{i}", i + 1);
+        string? firstRid = null;
+        string? laterRid = null;
+        var firstStripe = int.MaxValue;
+        var laterStripe = -1;
+        for (
+            var i = 0;
+            i < 64 && (firstRid is null || laterRid is null || firstStripe >= laterStripe);
+            i++
+        )
+        {
+            var candidate = $"rid-{i}";
+            var stripe = ZLinkClientServerReplyQueue.StripeIndexForTesting(
+                RoutingId.From(candidate),
+                1
+            );
+            if (stripe < firstStripe)
+            {
+                firstStripe = stripe;
+                firstRid = candidate;
+            }
+            if (stripe > laterStripe)
+            {
+                laterStripe = stripe;
+                laterRid = candidate;
+            }
+        }
+        Assert.NotNull(firstRid);
+        Assert.NotNull(laterRid);
+        Assert.True(firstStripe < laterStripe);
+
+        h.Submit(firstRid!, 1);
         var injected = false;
+        var laterSubmits = 0;
+        var laterRoutingId = RoutingId.From(laterRid!);
         h.Router.Answer = (rid, _) =>
         {
+            if (rid == laterRoutingId)
+            {
+                laterSubmits++;
+                // First submit queues corr-2 onto laterStripe during the active round;
+                // any retry during the same round would be observed as laterSubmits > 1.
+                return laterSubmits == 1 ? NoRoom : Sent;
+            }
             if (!injected)
             {
                 injected = true;
-                for (var i = 0; i < 32; i++)
-                    h.Submit($"rid-{i}", 100 + i);
+                h.Submit(laterRid!, 2);
             }
             return Sent;
         };
 
         h.Queue.Retry();
 
-        // Only the 32 replies present when Retry() started were sent in this round.
-        for (var i = 0; i < 32; i++)
-            Assert.Equal([$"corr-{i + 1}"], h.Router.TakenBy($"rid-{i}"));
-        Assert.Equal(32, h.Queue.WaitingReplies);
+        Assert.Equal(["corr-1"], h.Router.TakenBy(firstRid!));
+        Assert.Equal(1, laterSubmits);
+        Assert.Empty(h.Router.TakenBy(laterRid!));
+        Assert.Equal(1, h.Queue.WaitingReplies);
 
         h.Queue.Retry();
+        Assert.Equal(2, laterSubmits);
+        Assert.Equal(["corr-2"], h.Router.TakenBy(laterRid!));
         Assert.Equal(0, h.Queue.WaitingReplies);
     }
 
@@ -765,6 +834,24 @@ public sealed class ClientServerReplyQueueTests
         h.Clock.AdvanceMonotonic(3 * Millisecond);
         Assert.Equal(TimeSpan.Zero, h.Queue.RetryDelay);
         h.Queue.RetryIfDue(writableReady: false);
+        Assert.False(h.Queue.HasWaiting);
+        Assert.Equal(["corr-1"], h.Router.TakenBy("a"));
+    }
+
+    [Fact]
+    public void Writable_ready_retries_immediately_before_5ms_backoff_elapses()
+    {
+        var h = new Harness();
+        h.Router.Answer = static (_, _) => NoRoom;
+        h.Submit("a", 1);
+
+        h.Queue.Retry();
+        Assert.False(h.Queue.WantsWritable);
+        h.Router.Answer = static (_, _) => Sent;
+
+        h.Clock.AdvanceMonotonic(Millisecond);
+        Assert.Equal(4 * Millisecond, h.Queue.RetryDelay);
+        h.Queue.RetryIfDue(writableReady: true);
         Assert.False(h.Queue.HasWaiting);
         Assert.Equal(["corr-1"], h.Router.TakenBy("a"));
     }
@@ -1021,9 +1108,41 @@ public sealed class ClientServerReplyQueueTests
 
     private sealed record Padded(string Text);
 
+    private sealed class SequenceTimeProvider(TimeSpan _) : TimeProvider
+    {
+        private readonly ControllableTimeProvider _inner = new();
+        private (int Call, TimeSpan Advance)[] _schedule = [];
+        private int _calls;
+
+        public override long TimestampFrequency => _inner.TimestampFrequency;
+
+        public override DateTimeOffset GetUtcNow() => _inner.GetUtcNow();
+
+        internal void AdvanceMonotonic(TimeSpan delta) => _inner.AdvanceMonotonic(delta);
+
+        internal void ScheduleAfterCalls(params (int call, TimeSpan advance)[] schedule)
+        {
+            _calls = 0;
+            _schedule = schedule;
+        }
+
+        public override long GetTimestamp()
+        {
+            if (_schedule.Length > 0)
+            {
+                var call = Interlocked.Increment(ref _calls);
+                foreach (var entry in _schedule)
+                    if (entry.Call == call)
+                        _inner.AdvanceMonotonic(entry.Advance);
+            }
+            return _inner.GetTimestamp();
+        }
+    }
+
     private sealed class Harness
     {
         internal readonly ControllableTimeProvider Clock = new();
+        internal readonly TimeProvider Time;
         internal readonly FakeRouter Router = new();
         internal readonly ClientServerReplyRecordLog Log = new();
         internal readonly FakeMemory Memory = new();
@@ -1035,8 +1154,12 @@ public sealed class ClientServerReplyQueueTests
         private readonly ZLinkCodecRegistryBuilder _codecs;
         private int _wakes;
 
-        internal Harness(ZLinkDiagnosticsLevel level = ZLinkDiagnosticsLevel.Errors)
+        internal Harness(
+            ZLinkDiagnosticsLevel level = ZLinkDiagnosticsLevel.Errors,
+            TimeProvider? clock = null
+        )
         {
+            Time = clock ?? Clock;
             var registration = new ZLinkFrameworkRegistration();
             registration.DispatchOptions.Diagnostics.SetLevel(level);
             _codecs = registration.Codecs;
@@ -1047,7 +1170,7 @@ public sealed class ClientServerReplyQueueTests
                 _codecs,
                 Errors,
                 Log,
-                Clock,
+                Time,
                 Memory,
                 "server",
                 Gate
@@ -1065,7 +1188,7 @@ public sealed class ClientServerReplyQueueTests
             string? deadlineText = null
         )
         {
-            var receivedAt = Clock.GetUtcNow();
+            var receivedAt = Time.GetUtcNow();
             return new ZLinkClientServerReplyRequest(
                 RoutingId.From(rid),
                 null,
@@ -1085,7 +1208,7 @@ public sealed class ClientServerReplyQueueTests
                     DeadlineText = deadlineText,
                 },
                 receivedAt,
-                Clock.GetTimestamp()
+                Time.GetTimestamp()
             );
         }
 
