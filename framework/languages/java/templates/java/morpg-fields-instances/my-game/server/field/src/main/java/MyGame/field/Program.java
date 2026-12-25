@@ -7,21 +7,18 @@ import MyGame.admission.Entry;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 
-import systems.zlink.framework.locations.redis.*;
+import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.spring.*;
 
 @EnableZLinkFramework
 @SpringBootApplication(proxyBeanMethods = false)
 public class Program {
     @Bean
-    public ZLinkFrameworkConfigurer framework(
-            NodeConfig config,
-            ZLinkRedisLocationStore locations,
-            ZLinkRedisRelocationStore relocations) {
+    public ZLinkFrameworkConfigurer framework(NodeConfig config, ZLinkEtcdLocationStore locations) {
         return options -> {
             if (config.fieldCapacity() <= 0)
                 throw new IllegalArgumentException("Field capacity must be positive");
-            Hosting.configure(options, locations, relocations);
+            Hosting.configure(options, locations);
             options.addHandlersFromPackageOf(Program.class);
             options.addHandlersFromPackageOf(EnterWorld.class);
             var mesh =

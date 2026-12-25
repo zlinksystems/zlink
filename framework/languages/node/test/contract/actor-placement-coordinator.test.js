@@ -1,37 +1,36 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const test = require('node:test');
-const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-
+const {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkRuntimeState
+} = require('../../packages/framework/dist');
 const {
   ZLinkActorPlacementCoordinator
 } = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');
+const {
+  encodeCreationOperationTerminal
+} = require('../../packages/framework/dist/runtime/foundation/creation-operation-terminal-codec');
+const {
+  RequestResult
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  ServiceWireFrameworkErrorCode
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
+  ZLinkUnconfirmedReservationTracker
+} = require('../../packages/framework/dist/runtime/locations/target-creation-settlement');
 
-test('Actor create caller returns at its deadline while Ready commit reply is delayed', async () => {
+test('Actor create caller returns at its deadline while remote create reply is delayed', async () => {
   const timeoutMs = 40;
-  const COMPLETION_TOLERANCE_MS = 1000; // Allows CI scheduling delay while still bounding the 40 ms deadline.
+  const COMPLETION_TOLERANCE_MS = 1000;
   const startedAt = performance.now();
   let authority = { kind: 'missing' };
   let creationTerminal = { kind: 'missing' };
   let operation;
   const storeCalls = { reserve: [], abort: [], completeCreation: [] };
   const ready = deferred();
-  const creating = {
-    kind: 'snapshot',
-    objectGeneration: 1n,
-    authorityOwnerGeneration: 2n,
-    ownerId: 'owner',
-    ownerLeaseGeneration: 3n,
-    storeVersion: { value: 'version-1' },
-    pendingCreation: {
-      reservationId: 'reservation-1',
-      requestContentReference: 'record-v1',
-      requestSha256: Buffer.alloc(32),
-      requestEncodedSize: 0n
-    }
-  };
   const coordinator = new ZLinkActorPlacementCoordinator({
     store: {
       async readAuthority() {
@@ -39,7 +38,7 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
       },
       async reserve(request) {
         storeCalls.reserve.push(request);
-        return { kind: 'reserved', creating };
+        return { kind: 'placementCapacityExhausted' };
       },
       async abort(request) {
         storeCalls.abort.push(request);
@@ -86,12 +85,18 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
   const caller = coordinator.create('alice', 'player', false, 'play', Buffer.from('{}'), timeoutMs);
   await caller.then(
     () => assert.fail('caller should reject at its deadline'),
-    (error) => error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
+    (error) => assert.equal(error.kind, ZLinkFrameworkErrorKind.DeadlineExceeded)
   );
   assert.ok(performance.now() - startedAt <= timeoutMs + COMPLETION_TOLERANCE_MS);
-  // Store has accepted Ready and the terminal, but the remote CAS response remains unresolved.
   authority = { kind: 'snapshot', allocation: { state: 'active' } };
-  creationTerminal = { kind: 'found', terminalEnvelope: Buffer.from('Created') };
+  creationTerminal = {
+    kind: 'found',
+    terminalEnvelope: encodeCreationOperationTerminal({
+      terminalResult: RequestResult.Ok,
+      failureCode: ServiceWireFrameworkErrorCode.none,
+      creation: { createResult: 'created', actor: { actorId: 'alice', objectGeneration: 1n } }
+    })
+  };
   ready.resolve({
     terminalResult: 0,
     failureCode: 0,
@@ -105,14 +110,9 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
   assert.equal((await coordinator.options.store.readAuthority()).allocation.state, 'active');
   const replayed = await coordinator.options.store.readCreationTerminal(operation);
   assert.equal(replayed.kind, 'found');
-  assert.equal(replayed.terminalEnvelope.toString(), 'Created');
-  assert.equal(storeCalls.reserve.length, 1);
-  assert.equal(storeCalls.abort.length, 0, 'late accepted authority must not be rolled back');
-  assert.equal(
-    storeCalls.completeCreation.length,
-    0,
-    'late accepted terminal must not be rewritten'
-  );
+  assert.equal(storeCalls.reserve.length, 0);
+  assert.equal(storeCalls.abort.length, 0);
+  assert.equal(storeCalls.completeCreation.length, 0);
 });
 
 function deferred() {
@@ -123,9 +123,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-test('remote Actor factory failure aborts the exact authority capacity reservation', async (t) => {
-  const timeoutSpy = t.mock.method(globalThis, 'setTimeout');
-  const requestPayload = Buffer.from('{}');
+test('remote Actor callback failure records typed failed terminal and removes reservation', async () => {
   const snapshot = {
     kind: 'snapshot',
     objectGeneration: 1n,
@@ -142,27 +140,52 @@ test('remote Actor factory failure aborts the exact authority capacity reservati
       descriptorLifecycleGeneration: 9n,
       capacity: { actors: 1, spots: 0 }
     },
-    pendingCreation: {
-      reservationId: 'reservation-1',
-      requestContentReference: 'record-v1',
-      requestSha256: createHash('sha256').update(requestPayload).digest(),
-      requestEncodedSize: BigInt(requestPayload.length)
-    }
+    pendingCreation: { reservationId: 'reservation-1' },
+    storeNow: new Date()
   };
-  const aborts = [];
+  const completions = [];
   const coordinator = new ZLinkActorPlacementCoordinator({
     store: {
       async readAuthority() {
-        return snapshot;
+        return { kind: 'missing', storeNow: new Date() };
       },
-      async readCreationRequest() {
-        return requestPayload;
+      async readCreationTerminal() {
+        return { kind: 'missing', storeNow: new Date() };
       },
-      async abort(request) {
-        aborts.push(request);
-        return { kind: 'aborted' };
+      async reserve(request) {
+        return {
+          kind: 'reserved',
+          reservationId: request.reservationId,
+          creating: {
+            ...snapshot,
+            pendingCreation: { reservationId: request.reservationId }
+          }
+        };
+      },
+      async completeCreation(request) {
+        completions.push(request);
+        return {
+          kind: 'failed',
+          terminal: {
+            ...request.completion.terminal,
+            expiresAt: new Date(Date.now() + 300_000),
+            storeNow: new Date()
+          }
+        };
       }
-    }
+    },
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    targetHost: () => ({
+      meshName: 'profile',
+      nodeRid: 'api-a',
+      nodeGeneration: 9n,
+      entrySpotId: 'entry-a',
+      owner: () => ({ ownerId: 'owner-a', leaseGeneration: 3n }),
+      state: () => ZLinkFrameworkRuntimeState.Serving,
+      canHostActor: () => true
+    }),
+    target: async () => undefined,
+    remoteCreate: async () => assert.fail('unused')
   });
   const record = {
     actorId: 'failed',
@@ -171,44 +194,28 @@ test('remote Actor factory failure aborts the exact authority capacity reservati
     operation: { high: 1n, low: 2n },
     sourceNodeRid: 'caller',
     sourceNodeGeneration: 1n,
-    deadlineUnixMs: BigInt(Date.now() + 1000),
-    reservation: {
-      reservationId: 'reservation-1',
-      expectedStoreVersion: 'version-1',
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 1n,
-      targetNodeRid: 'api-a',
-      targetNodeGeneration: 9n,
-      targetOwnerId: 'owner-a',
-      targetOwnerLeaseGeneration: 3n,
-      pendingCapacityDelta: 1
-    }
+    targetNodeRid: 'api-a',
+    targetNodeGeneration: 9n,
+    payloadDescriptor: {
+      packetName: 'ZLinkFrameworkCreationRequest',
+      contentType: 'application/octet-stream'
+    },
+    deadlineUnixMs: BigInt(Date.now() + 1000)
   };
 
   await assert.rejects(
     () =>
       coordinator.handleRemoteCreate(
         record,
-        async () => {
-          throw new Error('factory failed');
-        },
-        new AbortController().signal
+        Buffer.from('{}'),
+        async () => ({ result: 'failed', error: new Error('factory failed') }),
+        new AbortController().signal,
+        'profile'
       ),
     /factory failed/
   );
-  assert.equal(timeoutSpy.mock.calls[0].arguments[1], 1000);
 
-  assert.deepEqual(aborts, [
-    {
-      key: { kind: 'actor', globalId: 'failed' },
-      reservationId: 'reservation-1',
-      expectedStoreVersion: 'version-1',
-      target: {
-        meshName: 'profile',
-        nodeRid: 'api-a',
-        nodeLifecycleGeneration: 9n,
-        owner: { ownerId: 'owner-a', leaseGeneration: 3n }
-      }
-    }
-  ]);
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].completion.kind, 'failed');
+  assert.equal(completions[0].expectedStoreVersion, 'version-1');
 });

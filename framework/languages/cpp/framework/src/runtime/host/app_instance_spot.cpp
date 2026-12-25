@@ -263,6 +263,10 @@ void configure_app_instance_spot (
             intent.stable_type = cached_route->stable_type;
             intent.mesh_name = cached_route->mesh_name;
         }
+        // A Ready route without an owner fence is the stored record of an owner that ended.
+        const bool has_ended_record =
+          cached_route && !cached_route->stable_type.empty ()
+          && cached_route->authority_state == runtime::user_spot_authority_state_t::ready;
         std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> sources;
         for (const auto &weak_mesh : weak_mesh_nodes) {
             const auto mesh = detail::lock_runtime_owner (weak_mesh);
@@ -300,7 +304,9 @@ void configure_app_instance_spot (
                     stable_types.insert (capability.stable_type);
         if (stable_types.empty ())
             co_return result_t<selected_instance_target_t>::failure (
-              framework_error_kind_t::not_found, "No Instance Spot target provides the type");
+              has_ended_record ? framework_error_kind_t::unavailable
+                               : framework_error_kind_t::not_found,
+              "No Instance Spot target provides the type");
         if (!intent.stable_type && stable_types.size () != 1)
             co_return result_t<selected_instance_target_t>::failure (
               framework_error_kind_t::invalid_operation,
@@ -321,14 +327,18 @@ void configure_app_instance_spot (
                   return capacity.object_kind == placement_object_kind_t::instance_spot
                          && capacity.stable_type == stable_type;
               });
-            const auto &spots = candidate.capacity.spots;
-            const auto spots_full =
-              spots.limit > 0
-              && spots.active + spots.reserved >= static_cast<std::uint64_t> (spots.limit);
-            const auto type_full = typed != candidate.capacity.spot_types.end ()
-                                   && typed->usage.limit > 0
-                                   && typed->usage.active + typed->usage.reserved
-                                        >= static_cast<std::uint64_t> (typed->usage.limit);
+            // Location runtime §6.1: the target releases the ended record of this ID before it
+            // reserves, so the slot that record holds on this candidate is counted as free.
+            const std::uint64_t releasing =
+              has_ended_record && cached_route->node_rid == candidate.rid ? 1 : 0;
+            const auto full = [releasing] (const auto &usage) {
+                return usage.limit > 0
+                       && usage.active + usage.reserved
+                            >= static_cast<std::uint64_t> (usage.limit) + releasing;
+            };
+            const auto spots_full = full (candidate.capacity.spots);
+            const auto type_full =
+              typed != candidate.capacity.spot_types.end () && full (typed->usage);
             if (capable && !spots_full && !type_full)
                 candidates.push_back (&candidate);
         }

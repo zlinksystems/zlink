@@ -162,11 +162,33 @@ for (let iteration = 1; iteration <= 40; iteration++) {
           async readAuthority() {
             return snapshot;
           },
+          async readCreationTerminal() {
+            return { kind: 'missing', storeNow: new Date() };
+          },
           async reserve() {
             reserves++;
             return { kind: 'typeMismatch' };
           }
         },
+        targetHost: () => ({
+          meshName: 'play',
+          nodeRid: 'live-node',
+          nodeGeneration: 1n,
+          entrySpotId: 'entry',
+          owner: () => ({ ownerId: 'live-owner', leaseGeneration: 1n }),
+          state: () => 1,
+          canHostActor: () => true
+        }),
+        remoteCreate: async (_mesh, _rid, request, payload) =>
+          await coordinator.handleRemoteCreate(
+            { kind: 'actorCreate', correlation: 1n, ...request },
+            payload.payload,
+            async () => {
+              throw new Error('factory must not run');
+            },
+            new AbortController().signal,
+            'play'
+          ),
         async target() {
           targets++;
           return {

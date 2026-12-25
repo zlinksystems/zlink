@@ -1107,6 +1107,7 @@ assembly Zlink.Framework
   type sealed-class Zlink.Framework.Contracts.Locations.ZLinkLocationOptions
     ctor ZLinkLocationOptions()
     property System.TimeSpan MessageFollowDuration { get; set; } [nullability=read:not-null,write:not-null]
+    property System.Nullable<System.TimeSpan> OwnerIsolationTimeout { get; set; } [nullability=read:nullable,write:nullable]
     property System.TimeSpan OwnerLeaseFencingMargin { get; set; } [nullability=read:not-null,write:not-null]
     property System.TimeSpan OwnerLeaseRenewInterval { get; set; } [nullability=read:not-null,write:not-null]
     property System.TimeSpan OwnerLeaseRenewTimeout { get; set; } [nullability=read:not-null,write:not-null]
@@ -1119,7 +1120,6 @@ assembly Zlink.Framework
     property System.TimeSpan RouteCacheMaxAge { get; set; } [nullability=read:not-null,write:not-null]
     property System.TimeSpan SessionRelocationSealTimeout { get; set; } [nullability=read:not-null,write:not-null]
     property System.TimeSpan StoreFailureGrace { get; set; } [nullability=read:not-null,write:not-null]
-    property System.Boolean StoreOutageRetention { get; set; } [nullability=read:not-null,write:not-null]
   type sealed-class Zlink.Framework.Contracts.Locations.ZLinkLocationPage<T> : System.IEquatable<Zlink.Framework.Contracts.Locations.ZLinkLocationPage<T>>
     generic T variance=invariant nullable=nullable
     ctor ZLinkLocationPage(System.Collections.Generic.IReadOnlyList<T> Items [nullability=read:not-null,write:not-null], System.String? ContinuationToken [nullability=read:nullable,write:nullable])

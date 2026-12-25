@@ -1099,8 +1099,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 };
         inStateLane(
                 () -> {
+                    // The new listener starts from the state that every other listener was told,
+                    // so the next change reaches all of them.
+                    publishOwnerAdmissionStateCore();
+                    boolean currentOpen = lastNotifiedOwnerAdmissionOpen;
                     ownerAdmissionListeners.add(guarded);
-                    boolean currentOpen = isOwnerAdmissionOpen();
                     ownerAdmissionNotificationLane.runAsync(
                             () -> {
                                 try {

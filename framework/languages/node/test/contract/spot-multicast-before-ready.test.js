@@ -111,12 +111,18 @@ for (const outcome of ['ready', 'rejected', 'initialize-error', 'commit-error'])
     const spots = app.get(nestjs.ZLINK_SPOT_MANAGER);
     const publisher = app.get(nestjs.ZLINK_SPOT_PUBLISHER_CLIENT);
     const store = spots.options.coordinator.options.store;
-    const commit = store.commit.bind(store);
-    store.commit = async (...args) => {
+    const completeCreation = store.completeCreation.bind(store);
+    store.completeCreation = async (...args) => {
+      if (args[0].completion.kind !== 'created') return await completeCreation(...args);
       commitEntered.resolve();
       await commitRelease.promise;
-      if (outcome === 'commit-error') throw new Error('Ready commit failed');
-      return await commit(...args);
+      if (outcome === 'commit-error') {
+        throw new framework.ZLinkFrameworkException(
+          framework.ZLinkFrameworkErrorKind.DataLost,
+          'Ready commit Store operation failed'
+        );
+      }
+      return await completeCreation(...args);
     };
     const received = [];
     const failures = [];

@@ -204,6 +204,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private handlingStoreReplaced = false;
   private renewalKickScheduled = false;
   private notifyingExecutionRight = false;
+  private executionRightNotificationPending = false;
   private readonly stallConfirmationHandlers = new Set<() => void>();
   private readonly storeReplacedHandlers = new Set<() => void>();
   private readonly ownershipLostHandlers = new Set<(event: ZLinkOwnershipLostEvent) => void>();
@@ -213,6 +214,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   ) => void;
   private readonly ownerLeaseRenewedHandlers = new Set<ZLinkOwnerLeaseRenewedHandler>();
   private readonly ownerLeaseRenewalFailedHandlers = new Set<() => void>();
+  private readonly ownerLeaseEndedHandlers = new Set<() => void>();
   private heartbeatTimer: unknown;
   private heartbeatRenewal?: Promise<unknown>;
   private startupStop?: AbortController;
@@ -507,34 +509,62 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     };
   }
 
+  onOwnerLeaseEnded(listener: () => void): () => void {
+    this.ownerLeaseEndedHandlers.add(listener);
+    return () => {
+      this.ownerLeaseEndedHandlers.delete(listener);
+    };
+  }
+
+  private notifyOwnerLeaseEnded(): void {
+    for (const listener of [...this.ownerLeaseEndedHandlers]) {
+      try {
+        listener();
+      } catch {
+        // Isolate listener failures so lease end notifications always reach all listeners.
+      }
+    }
+  }
+
   private onExecutionRightChanged(): void {
-    if (this.notifyingExecutionRight) return;
+    if (this.notifyingExecutionRight) {
+      this.executionRightNotificationPending = true;
+      return;
+    }
     this.notifyingExecutionRight = true;
     try {
-      const state = this.executionRight.state();
-      if (state.term !== this.observedExecutionTerm) {
-        this.observedExecutionTerm = state.term;
-        this.discardAllExecutions();
-      }
-      this.scheduleOwnerDeadlines();
-      this.notifyOwnerAdmissionState();
-      this.wakeExecution();
-      const confirmation = this.executionRight.confirmation();
-      if (confirmation !== undefined) {
-        for (const handler of [...this.stallConfirmationHandlers]) {
-          try {
-            handler();
-          } catch {
-            // Isolate listener failures so stall confirmation never blocks peer probes.
+      do {
+        this.executionRightNotificationPending = false;
+        const state = this.executionRight.state();
+        if (state.term !== this.observedExecutionTerm) {
+          this.observedExecutionTerm = state.term;
+          this.discardAllExecutions();
+          this.notifyOwnerLeaseEnded();
+        }
+        this.scheduleOwnerDeadlines();
+        this.notifyOwnerAdmissionState();
+        this.wakeExecution();
+        const confirmation = this.executionRight.confirmation();
+        if (confirmation !== undefined) {
+          for (const handler of [...this.stallConfirmationHandlers]) {
+            try {
+              handler();
+            } catch {
+              // Isolate listener failures so stall confirmation never blocks peer probes.
+            }
+          }
+          if (confirmation.renewalNeeded && this.started && !this.renewalKickScheduled) {
+            this.scheduleConfirmationRenewalKick();
           }
         }
-        if (confirmation.renewalNeeded && this.started && !this.renewalKickScheduled) {
-          this.scheduleConfirmationRenewalKick();
-        }
-      }
+      } while (this.hasPendingExecutionRightNotification());
     } finally {
       this.notifyingExecutionRight = false;
     }
+  }
+
+  private hasPendingExecutionRightNotification(): boolean {
+    return this.executionRightNotificationPending;
   }
 
   private notifyOwnerAdmissionState(): void {
@@ -639,6 +669,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       this.previousLeaseGeneration = undefined;
       this.ownerLeaseHealthy = false;
       this.ownerLeaseRenewedAt = undefined;
+      this.notifyOwnerLeaseEnded();
       for (const handler of [...this.storeReplacedHandlers]) {
         try {
           handler();
@@ -1027,6 +1058,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           }
           this.ownerLeaseHealthy = false;
           this.recordFailure('Owner lease token is stale.');
+          this.notifyOwnerLeaseEnded();
           for (const handler of this.ownerLeaseRenewalFailedHandlers) handler();
           return await this.claimFreshOwnerLease(signal, shutdownSignal);
         }

@@ -3885,6 +3885,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_join_route.cpp
       tests/support/spot_close_scenario_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_contract.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_acceptance.cpp
       # Keep the original GoogleTest registration order across translation units.
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_user_spot_creation.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relay_admission.cpp
@@ -4186,7 +4187,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_reserve_conflict.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_route_admission.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_store_errors.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_target_policy.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_target_policy.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_first_message_app.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_first_message_memory.cpp)
   target_include_directories(test_cpp_framework_instance_spot_activation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_instance_spot_activation)

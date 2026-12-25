@@ -1541,10 +1541,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
 
   requestUserSpotCreate(
     targetNodeRid: string,
-    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'>,
+    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'> & {
+      readonly operation?: { readonly high: bigint; readonly low: bigint };
+    },
+    payload: import('../../foundation/service-wire-m6a-codec').ServiceApplicationPayload,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult> {
-    return this.requireStateful().requestUserSpotCreate(targetNodeRid, request, timeoutMs);
+    return this.requireStateful().requestUserSpotCreate(targetNodeRid, request, payload, timeoutMs);
   }
 
   requestUserSpotClose(
@@ -1558,9 +1561,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   requestActorCreate(
     targetNodeRid: string,
     request: Omit<ServiceActorCreateRecord, 'kind' | 'correlation'>,
+    payload: import('../../foundation/service-wire-m6a-codec').ServiceApplicationPayload,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult> {
-    return this.requireStateful().requestActorCreate(targetNodeRid, request, timeoutMs);
+    return this.requireStateful().requestActorCreate(targetNodeRid, request, payload, timeoutMs);
   }
 
   forgetInstanceIntent(

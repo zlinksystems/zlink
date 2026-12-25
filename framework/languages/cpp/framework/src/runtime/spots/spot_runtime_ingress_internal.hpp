@@ -195,7 +195,12 @@ class actor_dispatch_admission_token_t final
         try {
             return _state->lane
               .run ([this, &actor_ref, actor_request_packet_name] {
-                  if (const auto rejected = _state->actor_destroy_rejection (_actor_key)) {
+                  // A session disconnect reaches this phase only when no destroy held it, so it
+                  // precedes a destroy that has started since.
+                  if (const auto rejected = _state->actor_destroy_rejection (_actor_key);
+                      rejected
+                      && actor_request_packet_name
+                           != runtime::protocol::session_disconnected_packet_name) {
                       return result_t<phase_snapshot_t>::failure (*rejected,
                                                                   "actor destruction is pending");
                   }

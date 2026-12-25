@@ -322,6 +322,14 @@ async function createOwner(given) {
   coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
     leaseTracker: { isOwnerTokenLive: async (token) => ownerLive(token) },
+    targetHost: () => ({
+      meshName: MESH,
+      nodeRid: NODE_RID,
+      nodeGeneration: 1n,
+      owner: () => ({ ownerId: 'owner-a', leaseGeneration: 1n }),
+      state: () => 1,
+      canHostSpot: () => true
+    }),
     joinPendingClose: (record, signal) =>
       manager.joinCloseOperation(
         record.target.spotId,

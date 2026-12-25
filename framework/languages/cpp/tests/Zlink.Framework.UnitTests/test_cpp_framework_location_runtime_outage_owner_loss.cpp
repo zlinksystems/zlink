@@ -515,12 +515,19 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
     spot_request.intent.stable_type = "room";
     spot_request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
-    for (const auto &request : {actor_request, spot_request}) {
-        const auto blocked = store ().reserve (request).result ();
-        EXPECT_FALSE (blocked);
-        if (!blocked)
-            EXPECT_EQ (framework_error_kind_t::unavailable, blocked.error_kind ());
-    }
+    store_location_resolvers_t resolvers (store (), options);
+    const auto expect_closed = [] (const auto &result) {
+        EXPECT_FALSE (result);
+        if (!result)
+            EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
+    };
+    expect_closed (store ().read_authority (actor_authority_key ("fresh-actor")).result ());
+    expect_closed (store ().list_mesh_nodes (descriptor.mesh_name).result ());
+    expect_closed (resolvers.resolve_spot_address (descriptor.mesh_name, "fresh-spot").result ());
+    expect_closed (resolvers.resolve_actor_address ("fresh-actor").result ());
+    expect_closed (resolvers.list_live_mesh_nodes (descriptor.mesh_name).result ());
+    for (const auto &request : {actor_request, spot_request})
+        expect_closed (store ().reserve (request).result ());
     EXPECT_EQ (status_t::ownership_lost, actor->execution_status ());
 
     release->complete (result_t<void>::success ());

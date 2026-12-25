@@ -21,6 +21,7 @@ bool verify_relocating_status_closes_admission ();
 bool verify_relocation_join_ignores_deadline ();
 bool verify_relocation_reject_reports_requested_target ();
 bool verify_application_signaled_relocation (bool shutdown_during_move = false);
+bool verify_relocation_closed_admission_is_store_unavailable ();
 bool verify_relocated_actor_follow_and_shutdown (bool aggregate = false,
                                                  bool missing_source = false);
 }

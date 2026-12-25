@@ -48,6 +48,12 @@ public sealed class ActivationAdmissionRelocationRestoreTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             var catalog = runtime.GetSpotNodeRuntime("objects").Catalog;
             var prepared = await catalog.PrepareReservedAsync(
                 typeof(InitializingTimerSpot),
@@ -179,6 +185,12 @@ public sealed class ActivationAdmissionRelocationRestoreTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             var catalog = runtime.GetSpotNodeRuntime("scanned-timers").Catalog;
             var source = await catalog.PrepareReservedAsync(
                 typeof(ScannedTimerSpot),
@@ -323,6 +335,12 @@ public sealed class ActivationAdmissionRelocationRestoreTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             var nodeRuntime = runtime.GetSpotNodeRuntime("objects");
             var admission = new ZLinkActivationConcurrencyAdmission(1);
             timerScheduler = new ZLinkTimerScheduler();

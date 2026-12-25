@@ -4237,7 +4237,7 @@ async function validateActorDestroy(fixture) {
   }
   assert.deepEqual(fixture.scenarios.map(({ name }) => name), [
     'remote-destroy-hides-closing-and-get-or-create-reincarnates',
-    'owner-duplicate-destroy-joins-terminal',
+    'owner-duplicate-destroy-joins-acceptance',
     'stale-actor-ref-destroy-is-invalid-operation',
     'expired-owner-closing-is-released-before-recreation',
     'request-during-closing-cas-is-unavailable-and-served-after-cas-failure',

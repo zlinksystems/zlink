@@ -67,6 +67,9 @@ class ReleasePrecheckTests(unittest.TestCase):
             package = root / field.relative
             package.parent.mkdir(parents=True)
             package.write_text('{"name":"com.zlink.network-sync","version":"0.35.0"}\n')
+            server_version = root / "framework/location-server/VERSION"
+            server_version.parent.mkdir(parents=True)
+            server_version.write_text("ZLINK_LOCATION_SERVER_VERSION=0.35.1\n")
             with patch.object(sync_version, "REPO_ROOT", root):
                 check = sync_version.Synchronizer(write=False)
                 check.regex(field.relative, field.pattern, lambda m: sync_version.replace_version_group(m, "0.35.1"), 1)

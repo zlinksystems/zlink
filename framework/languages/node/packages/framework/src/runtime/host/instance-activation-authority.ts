@@ -31,29 +31,23 @@ import type {
   ServiceInstanceActivationTarget,
   ServiceInstanceRouteFence
 } from '../foundation/service-stateful-wire-codec';
-import { macrotaskBoundary } from '../abort';
 import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
-import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
+import {
+  ZLinkUnconfirmedReservationTracker,
+  reserveTargetCreation
+} from '../locations/target-creation-settlement';
 
 interface PendingReservation {
   readonly creating: ZLinkAuthoritySnapshot;
   readonly owner: ZLinkLocationOwnerToken;
 }
 
-/** A submitted reservation, or its deletion, whose result this process does not know. */
-interface UnsettledReservation {
-  readonly target: ServiceInstanceActivationTarget;
-  readonly owner: ZLinkLocationOwnerToken;
-  readonly deadlineUnixMs: bigint;
-  /** The Store may still apply the reservation, so a missing record does not settle it. */
-  readonly mayArrive: boolean;
-}
-
 export interface ZLinkInstanceActivationAuthorityOptions {
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly meshName: string;
   readonly owner: () => ZLinkLocationOwnerToken | undefined;
+  readonly tracker?: ZLinkUnconfirmedReservationTracker;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly onReady?: (
     target: ServiceInstanceActivationTarget,
@@ -64,10 +58,11 @@ export interface ZLinkInstanceActivationAuthorityOptions {
 
 export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
   private readonly pending = new Map<string, PendingReservation>();
-  private readonly unsettled = new Map<string, UnsettledReservation>();
-  private settling = false;
+  private readonly tracker: ZLinkUnconfirmedReservationTracker;
 
-  constructor(private readonly options: ZLinkInstanceActivationAuthorityOptions) {}
+  constructor(private readonly options: ZLinkInstanceActivationAuthorityOptions) {
+    this.tracker = options.tracker ?? new ZLinkUnconfirmedReservationTracker();
+  }
 
   async read(
     target: ServiceInstanceActivationTarget,
@@ -128,76 +123,40 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     deadlineUnixMs: bigint
   ): Promise<ServiceInstanceAuthorityReserve> {
     const owner = this.requireOwner();
-    // §7.1: made before the first request, so that a record says whose reservation it is even
-    // after the reply was lost. A request that is sent again uses the same value.
+    // §7.1: made before the first request, reused across retries, tracked by shared state machine.
     const reservationId = randomUUID();
-    let attempt = 0;
-    let submittedAttempt = 0;
-    let resultUnknown = false;
-    const request: Parameters<ZLinkObjectCreationStore['reserve']>[0] = {
-      key: { kind: 'instance_spot', globalId: target.targetSpotId },
-      intent: { stableType: target.stableType },
-      target: this.creationTarget(target, owner),
-      creatingPayload: encodeServiceInstanceAuthorityPayload({
-        state: 'coldActivating',
-        stableType: target.stableType,
-        spotId: target.targetSpotId,
-        ownerId: owner.ownerId,
-        ownerLeaseGeneration: owner.leaseGeneration,
-        ownerMeshName: this.options.meshName,
-        ownerNodeRid: target.targetNodeRid,
-        ownerNodeGeneration: target.targetNodeGeneration
-      }),
-      capacity: {
-        actors: 0,
-        spots: 1,
-        spotType: { objectKind: 'instance_spot', stableType: target.stableType, count: 1 }
+    const result = await reserveTargetCreation({
+      store: this.options.store,
+      tracker: this.tracker,
+      request: {
+        key: { kind: 'instance_spot', globalId: target.targetSpotId },
+        intent: { stableType: target.stableType },
+        target: this.creationTarget(target, owner),
+        creatingPayload: encodeServiceInstanceAuthorityPayload({
+          state: 'coldActivating',
+          stableType: target.stableType,
+          spotId: target.targetSpotId,
+          ownerId: owner.ownerId,
+          ownerLeaseGeneration: owner.leaseGeneration,
+          ownerMeshName: this.options.meshName,
+          ownerNodeRid: target.targetNodeRid,
+          ownerNodeGeneration: target.targetNodeGeneration
+        }),
+        capacity: {
+          actors: 0,
+          spots: 1,
+          spotType: { objectKind: 'instance_spot', stableType: target.stableType, count: 1 }
+        },
+        reservationId
       },
-      reservationId,
-      onReserving: () => {
-        submittedAttempt = attempt;
-        this.unsettled.set(reservationId, { target, owner, deadlineUnixMs, mayArrive: true });
-      }
-    };
-    for (;;) {
-      attempt++;
-      let refused: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>> | undefined;
-      let current: Awaited<ReturnType<ZLinkAuthorityStore['readAuthority']>> | undefined;
-      try {
-        const result = await this.options.store.reserve(request, undefined, deadlineUnixMs);
-        if (result.kind === 'reserved') return this.reserved(owner, result.creating);
-        refused = result;
-        if ('current' in result) current = result.current;
-      } catch (error) {
-        if (submittedAttempt !== attempt || !isIndeterminateLocationStoreFailure(error)) {
-          if (!resultUnknown) this.unsettled.delete(reservationId);
-          throw error;
-        }
-        resultUnknown = true;
-        // §10: the Store is read again instead of guessing.
-        current = await this.options.store
-          .readAuthority(authorityKey(target.targetSpotId))
-          .catch(() => {
-            throw error;
-          });
-      }
-      if (current?.kind === 'snapshot') {
-        if (current.pendingCreation?.reservationId === reservationId) {
-          const reserved = this.reserved(owner, current);
-          if (sameOwner(this.options.owner(), owner)) return reserved;
-          await this.abort(target, reserved.reservation);
-          throw activationReservationFailed('stale');
-        }
-        // Another record of this ID advanced the generation that the submitted write expects.
-        resultUnknown = false;
-        refused ??= { kind: 'conflict', current };
-      }
-      if (refused !== undefined) {
-        if (!resultUnknown) this.unsettled.delete(reservationId);
-        throw this.reservationRefused(target, refused);
-      }
-      await macrotaskBoundary();
+      deadlineUnixMs,
+      expired: () => BigInt(Date.now()) >= deadlineUnixMs,
+      ownsLive: () => sameOwner(this.options.owner(), owner)
+    });
+    if (result.kind === 'reserved') {
+      return this.reserved(owner, result.creating);
     }
+    throw this.reservationRefused(target, result);
   }
 
   private reserved(
@@ -205,7 +164,6 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     creating: ZLinkAuthoritySnapshot
   ): ServiceInstanceAuthorityReserve {
     const token = creating.pendingCreation!.reservationId;
-    this.unsettled.delete(token);
     this.pending.set(token, { creating, owner });
     return {
       kind: 'reserved',
@@ -321,6 +279,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       return this.committed(target, reservation, current);
     }
     this.pending.delete(reservation.token);
+    this.tracker.finishReservation(reservation.token);
     return { kind: 'lost', route: read.route };
   }
 
@@ -330,6 +289,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     ready: ZLinkAuthoritySnapshot
   ): { readonly kind: 'committed'; readonly route: ServiceInstanceRouteFence } {
     this.pending.delete(reservation.token);
+    // Rule 4: confirmed Ready is never cleaned up by a subsequent renewal.
+    this.tracker.finishReservation(reservation.token);
     const route = routeFromSnapshot(ready);
     this.options.onReady?.(target, route, ready);
     return { kind: 'committed', route };
@@ -349,59 +310,25 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       reservation.token,
       pending.creating.storeVersion.value
     ).catch(() => false);
-    if (!deleted) {
-      this.unsettled.set(reservation.token, {
-        target,
-        owner: pending.owner,
-        deadlineUnixMs: 0n,
-        mayArrive: false
-      });
+    if (deleted) {
+      this.tracker.finishReservation(reservation.token);
+    } else {
+      this.tracker
+        .track(
+          { kind: 'instance_spot', globalId: target.targetSpotId },
+          reservation.token,
+          this.creationTarget(target, pending.owner)
+        )
+        .finishUnconfirmedCleanup();
     }
   }
 
   /**
    * §7.1: a write that was submitted before the operation deadline can be applied after it. Each
-   * owner lease renewal reads those records again and deletes the reservations of this process.
+   * owner lease renewal reads those ended records again and deletes the reservations of this host.
    */
   settleReservations(): Promise<void> | undefined {
-    if (this.unsettled.size === 0 || this.settling) return undefined;
-    this.settling = true;
-    return this.deleteUnsettledReservations().finally(() => {
-      this.settling = false;
-    });
-  }
-
-  private async deleteUnsettledReservations(): Promise<void> {
-    let unreadable: unknown;
-    for (const [reservationId, entry] of [...this.unsettled]) {
-      // Its own request still judges it.
-      if (entry.deadlineUnixMs > BigInt(Date.now())) continue;
-      try {
-        if (
-          !sameOwner(this.options.owner(), entry.owner) ||
-          (await this.deleteUnsettledReservation(reservationId, entry))
-        ) {
-          this.unsettled.delete(reservationId);
-        }
-      } catch (error) {
-        // An unreadable record concerns only its own ID, so the other reservations still end.
-        if (!isDataLost(error)) throw error;
-        unreadable ??= error;
-      }
-    }
-    if (unreadable !== undefined) throw unreadable;
-  }
-
-  /** Returns whether no submitted write can leave this reservation in the Store any more. */
-  private async deleteUnsettledReservation(
-    reservationId: string,
-    { target, owner, mayArrive }: UnsettledReservation
-  ): Promise<boolean> {
-    const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
-    if (current.kind !== 'snapshot') return !mayArrive;
-    // Another record of this ID advanced the generation that the submitted write expects.
-    if (current.pendingCreation?.reservationId !== reservationId) return true;
-    return this.deleteReservation(target, owner, reservationId, current.storeVersion.value);
+    return this.tracker.settleOnRenewal(this.options.store, this.options.owner);
   }
 
   private async deleteReservation(
@@ -444,12 +371,6 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     }
     return pending;
   }
-}
-
-function isDataLost(error: unknown): boolean {
-  return (
-    error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost
-  );
 }
 
 function readInstanceAuthorityPayload(

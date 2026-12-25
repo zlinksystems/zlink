@@ -376,20 +376,16 @@ public sealed partial class LocationRuntimeTests
             builder.AddRelocationStore(new InMemoryRelocationStore());
             builder.UseTestTimeProvider(time);
             options = builder.ConfigureLocations();
-            options.StoreOutageRetention = true;
             builder
                 .AddRouteMesh("isolation-instance")
                 .Listen("tcp://127.0.0.1:0")
                 .Objects()
                 .Server()
-                .AddInstanceSpotFactory<RecoveryInstanceSpot>(
+                .AddInstanceSpotFactory<IsolationOrderInstanceSpot>(
                     "isolation-instance",
                     factory => factory.DisableRelocation()
                 );
         });
-        var handlerGate = new RecoveryInstanceHandlerGate();
-        handlerGate.Release.SetResult();
-        services.AddSingleton(handlerGate);
         services.AddSingleton<IZLinkLocationRepository>(repository);
         services.AddSingleton(_ => new ZLinkLocationRuntime(options, repository, time));
         await using var provider = services.BuildServiceProvider();
@@ -446,6 +442,25 @@ public sealed partial class LocationRuntimeTests
             await runtime.ForceStopAsync(CancellationToken.None);
             await locations.StopAsync();
         }
+    }
+
+    private sealed class IsolationOrderInstanceSpot(IZLinkInstanceSpotContext context)
+        : IZLinkInstanceSpot
+    {
+        public IZLinkInstanceSpotContext Context { get; } = context;
+
+        public void Configure() => Context.Handlers.AddPacket<IsolationOrderInstanceHandler>();
+    }
+
+    private sealed class IsolationOrderInstanceHandler
+        : IZLinkSpotRequestHandler<IsolationOrderInstanceSpot, string, string>
+    {
+        public ValueTask<string> HandleAsync(
+            IsolationOrderInstanceSpot spot,
+            IZLinkMessageContext context,
+            string request,
+            CancellationToken ct
+        ) => ValueTask.FromResult("1");
     }
 
     [Fact]
