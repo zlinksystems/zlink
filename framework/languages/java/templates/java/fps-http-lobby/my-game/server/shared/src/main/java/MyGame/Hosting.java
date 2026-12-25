@@ -4,7 +4,7 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 
 import systems.zlink.framework.configuration.*;
-import systems.zlink.framework.locations.redis.*;
+import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.monitoring.*;
 import systems.zlink.framework.runtime.host.*;
 
@@ -17,16 +17,12 @@ import java.util.function.Consumer;
 public final class Hosting {
     private Hosting() {}
 
-    public static void configure(
-            ZLinkFrameworkOptions options,
-            ZLinkRedisLocationStore locations,
-            ZLinkRedisRelocationStore relocations) {
+    public static void configure(ZLinkFrameworkOptions options, ZLinkEtcdLocationStore locations) {
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         if (System.getProperty("MyGame.flowFile") != null)
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setMessageFollowDuration(Control.MESSAGE_FOLLOW);
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
     }
 
     public static <T> Flow.Subscription observe(

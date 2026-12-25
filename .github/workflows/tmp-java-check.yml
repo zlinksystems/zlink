@@ -1,0 +1,30 @@
+name: Temporary Java check
+on:
+  push:
+    branches: ['tmp/56-jvgh-tplk-1']
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/wire/fetch-wire.sh
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+      - run: bash scripts/ci/framework-java-build-binding.sh linux-x64 .artifacts/wsl
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Run
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
+        run: |
+          cp .github/tmp-check.sh "$RUNNER_TEMP/check.sh"; cd framework/languages/java
+          echo @@BEGIN; bash "$RUNNER_TEMP/check.sh"; echo "rc=$?"; echo @@END

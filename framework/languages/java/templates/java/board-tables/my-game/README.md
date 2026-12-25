@@ -12,13 +12,13 @@ flowchart LR
   tables -->|match requests| matchmaker[Matchmaker node · Pool Instance Spot]
   matchmaker -->|PrepareRoom| tables
   tables -->|RoomPrepared| matchmaker
-  tables -->|Location / lease| location[Redis]
+  tables -->|Location / lease| location[(Location server)]
 ```
 
 ## Prerequisites
 
 - Docker with Compose v2, and PowerShell 7 on Windows.
-- Network access to Maven Central and the Redis container registry.
+- Network access to Maven Central and the registries of the Redis and Location server images.
 - Published ZLink Framework 0.34.2, STREAM connector 0.34.2, and binding 1.26.0. Versions are owned by `build.gradle.kts`.
 
 The Gradle wrapper and all server modules are included. Copy this directory to build it independently. On Windows, run the commands in PowerShell 7; launchers use the JDK selected by Gradle and enable native access. On Windows use `run-server.cmd` and `run-e2e.cmd`: they run the PowerShell scripts with `-ExecutionPolicy Bypass` for that one process, because Windows blocks scripts from a downloaded ZIP under the default policy, and switch the console to UTF-8 while they run.
@@ -51,7 +51,7 @@ Install JDK 25 and start Docker. Run the server in a dedicated terminal.
 .\run-server.cmd
 ```
 
-The launcher starts Redis, the API node, Play nodes A and B, Matchmaker, and Session. When all nodes are ready, the console prints `Server ready: ws://127.0.0.1:<port>`. Keep the terminal open while clients are connected. Press Ctrl+C to stop the nodes and remove this run's Redis Compose project.
+The launcher starts Redis, the Location server, the API node, Play nodes A and B, Matchmaker, and Session. When all nodes are ready, the console prints `Server ready: ws://127.0.0.1:<port>`. Keep the terminal open while clients are connected. Press Ctrl+C to stop the nodes and remove this run's Compose project.
 
 From another terminal, run `./run-e2e.sh` or `.\run-e2e.cmd`. To invoke the PowerShell scripts directly, use `pwsh -NoProfile -ExecutionPolicy Bypass -File ./run-server.ps1` and `pwsh -NoProfile -ExecutionPolicy Bypass -File ./run-e2e.ps1`. While a server started by `run-server` is running, the e2e run only runs the test clients against it and leaves it running; it runs `table`, `reconnect`, `match`, `match-cancel` and `persist`. Select scenarios with `--scenario match` or `-Scenario match`. Add `--attach` or `-Attach` to require an existing server. `update` replaces a node, so it runs only when no server is running and the e2e run starts its own.
 
@@ -167,7 +167,7 @@ Windows:
 .\run-e2e.cmd -Scenario table,reconnect,match,match-cancel,persist,update
 ```
 
-The runner validates `zlink.structure.json` and uses the same Java server host as the local server when it needs an isolated deployment. Each isolated run uses OS-assigned ports and a unique Redis key prefix. The server host keeps effective settings and each node's stdout, stderr, and Framework message-flow file (`<node>.flow.log`) under `.logs/run-<id>/`. The standalone console shows server and game events. Cleanup failures cause exit code 1.
+The runner validates `zlink.structure.json` and uses the same Java server host as the local server when it needs an isolated deployment. Each isolated run uses OS-assigned ports, its own Location server and a unique Redis key prefix. The server host keeps effective settings and each node's stdout, stderr, and Framework message-flow file (`<node>.flow.log`) under `.logs/run-<id>/`. The standalone console shows server and game events. Cleanup failures cause exit code 1.
 
 | Scenario | Verification |
 | --- | --- |
@@ -178,7 +178,7 @@ The runner validates `zlink.structure.json` and uses the same Java server host a
 | `persist` | A new Actor in a separate Play and Session pair loads the same player ID’s settled chips through the original API node. The previous table ID returns `not-seated` on reconnect before a fresh join. |
 | `update` | Table state and client connections persist through drain, settlement on another node, source replacement, and a new hand. Settlement clears every hand, and a later private-hand query returns an empty list. |
 
-Use `./run-e2e.sh --check-structure` or `.\run-e2e.cmd -CheckStructure` to validate the actual structure files without starting Redis or nodes.
+Use `./run-e2e.sh --check-structure` or `.\run-e2e.cmd -CheckStructure` to validate the actual structure files without starting Redis, the Location server or nodes.
 
 Before the scenarios, the runner executes the server table's `--check-domain` mode. It checks seven domain boundaries and reports `Domain checks: 7/7 passed`, then verifies the `ActionRejected` JSON contract. `retryAfterMs` is a signed 32-bit JSON integer with the lower camel case property name; chips, pot, and hand numbers remain 64-bit integers.
 
@@ -203,7 +203,7 @@ Message Follow is explicitly configured for 30 seconds. The `SAFE_TO_SHUTDOWN` o
 
 ## Deployment sequence
 
-1. Provision Redis and use one shared, deployment-specific key prefix in the node configuration files. Set mesh endpoints reachable by all game nodes, an API endpoint reachable by Play, and a client-reachable Session stream endpoint.
+1. Provision Redis for the API node and set its `redisEndpoint` and a deployment-specific `keyPrefix`. Start a Location server and set its `locationEndpoint` and `locationNamespace` in every node configuration file. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. Set mesh endpoints reachable by all game nodes, an API endpoint reachable by Play, and a client-reachable Session stream endpoint.
 2. Start `server/api/build/install/api/bin/api` with `server/config/api.json`. Play discovers its ClientServer endpoint through the shared Location Store.
 3. Start `server/table/build/install/table/bin/table` with `server/config/play-a.json` and `server/config/play-b.json`, each as a separate process. Windows launchers have a `.bat` suffix.
 4. Start `server/matchmaker/build/install/matchmaker/bin/matchmaker` with `server/config/matchmaker.json`.
@@ -211,6 +211,6 @@ Message Follow is explicitly configured for 30 seconds. The `SAFE_TO_SHUTDOWN` o
 6. Send `drain` on the selected Table process's stdin. Wait for `RELOCATION_REQUESTED`, `RELOCATED` and `SAFE_TO_SHUTDOWN`, then send `shutdown` and wait for `STOPPED` and process exit.
 7. Start the replacement Table process with the same configuration. Wait for `READY` before submitting new work.
 
-Production launchers use the configuration files directly. The server host derives its node IDs and configuration paths from the structure and replaces Redis, key-prefix and listener endpoint values only in its run-specific copies. Application transfer contains no Framework routing, membership or lease state.
+Production launchers use the configuration files directly. The server host derives its node IDs and configuration paths from the structure and replaces Location server, Redis, key-prefix and listener endpoint values only in its run-specific copies. Application transfer contains no Framework routing, membership or lease state.
 
 The e2e runner sets each node's optional `tableCapacity` to the number of selected scenarios through the public Table stable-type limit. Each scenario retains one Table, so the runner executes `update` last. After update drains the source, the surviving node is at capacity, so only the replacement can host the new table. Both new players must observe the replacement node ID. Omitted or zero capacity leaves local server and deployment capacity unlimited. Entry declarations belong to Table nodes. Matchmaker hosts the `pool-board` Instance Spot.

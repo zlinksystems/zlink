@@ -14,7 +14,7 @@ flowchart LR
   players -->|STREAM| session["Session node"]
   session -->|relay| regionA
   regionA -->|GetOrCreate| instance
-  regionA -->|Location / lease| location[(Redis)]
+  regionA -->|Location / lease| location[(Location server)]
   regionB
 ```
 
@@ -38,7 +38,7 @@ On Windows:
 
 ## Local server
 
-Install JDK 25 and keep Docker with Compose v2 running for Redis. Run the command from this project directory.
+Install JDK 25 and keep Docker with Compose v2 running for the Location server. Run the command from this project directory.
 
 ```sh
 ./run-server.sh
@@ -50,7 +50,7 @@ On Windows, install PowerShell 7 and run the CMD wrapper.
 .\run-server.cmd
 ```
 
-The server builds the Java distributions, starts the nodes and Redis, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and Redis. A second server invocation is refused.
+The server builds the Java distributions, starts the nodes and the Location server, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and the Location server. A second server invocation is refused.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to use the running server. The runner detects `.logs/server.json` and prints `Using the running server`. With the server stopped, the default runner starts an isolated Docker stack. Attached runs skip `update` because it drains and replaces a play node.
 
@@ -62,7 +62,7 @@ Each run keeps effective node settings, node stdout and stderr, Framework messag
 
 ### Endpoint and first packet
 
-Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Redis endpoints are not client endpoints.
+Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Location server endpoints are not client endpoints.
 
 The default WebSocket endpoint uses the root path (`/`) and supports browsers, Unity WebGL and Cocos Creator web. An HTTPS page needs a reachable `wss://` endpoint. Loopback is reachable only from the same host/network namespace. The Docker e2e runner owns and removes its temporary deployment. For an external client, keep a deployment running, bind a reachable interface and port, expose the container port, and use the server's reachable host.
 
@@ -155,7 +155,7 @@ For local process debugging, install JDK 25 and use `./run-e2e.sh --local` or `.
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner checks `zlink.structure.json`, creates its own Redis Compose project and key prefix, starts each role, executes the selected scenarios, and removes only its processes and project. Logs and generated configuration are retained in `.logs/run-<id>/`.
+The runner checks `zlink.structure.json`, starts its own Location server, starts each role, executes the selected scenarios, and removes only its processes and project. Logs and generated configuration are retained in `.logs/run-<id>/`.
 
 | Scenario | Assertions |
 | --- | --- |
@@ -185,7 +185,7 @@ Validated against the published Framework 0.34.2 packages.
 
 ## Deployment sequence
 
-Start Redis, both Region processes, the play node (dungeon), and the Session node. Their entry points are `MyGame.region.Program`, `MyGame.instance.Program`, and `MyGame.session.Program`; supply the corresponding `server/config/<id>.json` path. Configure Redis, unique node IDs, a common key prefix, and listener endpoints before deployment. The supplied loopback port-zero settings are for local e2e; READY reports the Framework-published bound endpoints.
+Start the Location server, both Region processes, the play node (dungeon), and the Session node. Their entry points are `MyGame.region.Program`, `MyGame.instance.Program`, and `MyGame.session.Program`; supply the corresponding `server/config/<id>.json` path. Configure `locationEndpoint`, `locationNamespace`, unique node IDs, and listener endpoints before deployment. The supplied loopback port-zero settings are for local e2e; READY reports the Framework-published bound endpoints.
 
 Send `drain` to a play node (region). Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Send `shutdown`, wait for `STOPPED` and process exit, then start the replacement with the same configuration. Region relocation stores only player IDs and position/sequence values; Framework preserves routes, membership, leases, and Session binding.
 

@@ -33,15 +33,15 @@ Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/jav
 
 Run one scenario with `./run-e2e.sh --scenario party`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Start the server with `./run-server.sh` or `.\run-server.cmd` on Windows. Use its reported `ws://` endpoint and press Ctrl+C in its terminal to stop the nodes and Redis.
+Start the server with `./run-server.sh` or `.\run-server.cmd` on Windows. Use its reported `ws://` endpoint and press Ctrl+C in its terminal to stop the nodes and the Location server.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal. The runner attaches using `.logs/server.json` while the server is running and otherwise starts an isolated Docker stack. The [README](README.md#local-server) describes the checks that require isolation. Use `.logs/run-<id>/` for stdout, stderr, Framework message-flow logs and failure details. Docker build and cleanup output is under `.logs/docker-*/`.
 
 ## Project overview
 
-This Java 25 project is a MORPG example without a town in which players form a party in a lobby and enter a private dungeon directly. It runs a Session node for connections, a play node (party lobby) with the Entry Spot and Party Spots, play nodes A and B (dungeon) that create Dungeons on demand, and Redis for location and relocation state. `build.gradle.kts` pins the ZLink Framework to `0.34.2` and the binding to `1.26.0`.
+This Java 25 project is a MORPG example without a town in which players form a party in a lobby and enter a private dungeon directly. It runs a Session node for connections, a play node (party lobby) with the Entry Spot and Party Spots, play nodes A and B (dungeon) that create Dungeons on demand, and a Location server for object locations. `build.gradle.kts` pins the ZLink Framework to `0.34.2` and the binding to `1.26.0`.
 
-The project layout below describes where to add gameplay, and "Developing from this sample" describes how to carry its features into your own project. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout below describes where to add gameplay, and "Developing from this sample" describes how to carry its features into your own project. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [Java guide](https://docs.zlink.systems/java/guide/server/), [API reference](https://docs.zlink.systems/java/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the version pinned in `build.gradle.kts`.
 
@@ -87,7 +87,7 @@ An Actor is a game state object addressed by ID; `Player` in `server/shared/src/
 
 ### Shared contracts and hosting
 
-`server/shared/src/main/java/MyGame/` holds the messages and game constants shared by processes (`JoinLobbyRequest`, `LobbyView`, `CreatePartyRequest`, `JoinPartyRequest`, `PartyJoin`, `PartyView`, `ReadyRequest`, `EnterDungeonRequest`, `AdvanceRequest`, `ViewRequest`, `PrepareDungeon`, `DungeonPrepared`, `JoinDungeon`, `DungeonView`, `ActionRejected`, `SessionInfoRequest`, `SessionInfo`), `NodeConfig.java` defines process settings, and `Names.java` defines the mesh and type names. `Hosting.java` configures hosting and diagnostics and runs the stdin control loop (`drain`, `shutdown`), `Control.java` defines the control markers and deadlines, and `Stores.java` creates the Redis Location and Relocation stores. `NodeRole.java` holds the node roles, `Rules.java` the party and rejection rules, `Player.java`, `PlayerFactory.java`, and `PlayerTransfer.java` the shared Player Actor, and `Transfer.java` the cancellation check of the relocation adapters. Add contracts used by several processes here, and keep party and roster state in `Party` and `Dungeon` so separate processes do not independently modify the same fact.
+`server/shared/src/main/java/MyGame/` holds the messages and game constants shared by processes (`JoinLobbyRequest`, `LobbyView`, `CreatePartyRequest`, `JoinPartyRequest`, `PartyJoin`, `PartyView`, `ReadyRequest`, `EnterDungeonRequest`, `AdvanceRequest`, `ViewRequest`, `PrepareDungeon`, `DungeonPrepared`, `JoinDungeon`, `DungeonView`, `ActionRejected`, `SessionInfoRequest`, `SessionInfo`), `NodeConfig.java` defines process settings, and `Names.java` defines the mesh and type names. `Hosting.java` configures hosting and diagnostics and runs the stdin control loop (`drain`, `shutdown`), `Control.java` defines the control markers and deadlines, and `Stores.java` creates the Location Store client. `NodeRole.java` holds the node roles, `Rules.java` the party and rejection rules, `Player.java`, `PlayerFactory.java`, and `PlayerTransfer.java` the shared Player Actor, and `Transfer.java` the cancellation check of the relocation adapters. Add contracts used by several processes here, and keep party and roster state in `Party` and `Dungeon` so separate processes do not independently modify the same fact.
 
 ### E2E client
 
@@ -109,7 +109,7 @@ With [STREAM](https://docs.zlink.systems/java/guide/server/23-stream/), which pr
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation, created in `server/shared/src/main/java/MyGame/Stores.java`, and `docker-compose.yml` defines the Redis service of the e2e runs. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/java/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses the ZLink Location server through `ZLinkEtcdLocationStore`, created in `server/shared/src/main/java/MyGame/Stores.java`, and `docker-compose.yml` names the server image. One server holds one namespace, so every e2e scenario starts its own server. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/java/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 
@@ -169,7 +169,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains the effective settings that `Nodes.java` writes at node startup and the logs of each node.
 
-Settings files are `instanceA.json`, `instanceB.json`, `lobby.json`, `session.json`. Each node start has its own directory `<node>-<uuid>/` with `<node>-stderr.log` for diagnostic stderr and `<node>-stdout.log` for readiness and control stdout; a replaced node (the `update` scenario) logs to a new directory. In local mode `compose.log` records the Redis Compose output of the run and `.logs/build.log` records the local build. In Docker mode `.logs/docker-<project>/` holds `build.log`, `redis-start.log`, `redis.log`, and `cleanup.log`.
+Settings files are `instanceA.json`, `instanceB.json`, `lobby.json`, `session.json`. Each node start has its own directory `<node>-<uuid>/` with `<node>-stderr.log` for diagnostic stderr and `<node>-stdout.log` for readiness and control stdout; a replaced node (the `update` scenario) logs to a new directory. In local mode `compose.log` records the Compose output of the Location server and `.logs/build.log` records the local build. In Docker mode `.logs/docker-<project>/` holds `build.log` and `cleanup.log`. `.logs/run-<id>/location.log` holds the Location server log.
 
 ### Diagnostic levels
 

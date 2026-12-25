@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md)
 
-This Java template separates two MMORPG worlds into independent meshes and Redis stores. The accounts API node publishes the world list over HTTP. Session nodes relay typed STREAM messages to Player Actors. `GoldBalance` owns each player's gold and earn timing; each Zone owns the IDs of its connected players.
+This Java template separates two MMORPG worlds into independent meshes, Location servers and Redis databases. The accounts API node publishes the world list over HTTP. Session nodes relay typed STREAM messages to Player Actors. `GoldBalance` owns each player's gold and earn timing; each Zone owns the IDs of its connected players.
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,7 @@ PowerShell:
 
 ## Local server
 
-Install JDK 25 and keep Docker with Compose v2 running for Redis. Run the command from this project directory.
+Install JDK 25 and keep Docker with Compose v2 running for Redis and the Location servers. Run the command from this project directory.
 
 ```sh
 ./run-server.sh
@@ -54,7 +54,7 @@ On Windows, install PowerShell 7 and run the CMD wrapper.
 .\run-server.cmd
 ```
 
-The server builds the Java distributions, starts the nodes and Redis, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and Redis. A second server invocation is refused.
+The server builds the Java distributions, starts the nodes, Redis and the Location servers, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes, Redis and the Location servers. A second server invocation is refused.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to use the running server. The runner detects `.logs/server.json` and prints `Using the running server`. With the server stopped, the default runner starts an isolated Docker stack. Attached runs skip `update` because it drains and replaces a play node.
 
@@ -64,7 +64,7 @@ Each run keeps effective node settings, node stdout and stderr, Framework messag
 
 ### Endpoint and first packet
 
-Connect to the Session node's `players` STREAM listener. `server/config/sessionA.json` and `server/config/sessionB.json` configure `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Redis endpoints are not client endpoints. The Accounts default in `server/config/accounts.json` is `http://127.0.0.1:0`; use its `READY` JSON `httpEndpoint` plus `/worlds`.
+Connect to the Session node's `players` STREAM listener. `server/config/sessionA.json` and `server/config/sessionB.json` configure `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh, Redis and Location server endpoints are not client endpoints. The Accounts default in `server/config/accounts.json` is `http://127.0.0.1:0`; use its `READY` JSON `httpEndpoint` plus `/worlds`.
 
 This is WebSocket with no application path (URL root `/`). Browser, Unity WebGL and Cocos Creator web clients can use it; an HTTPS page requires a secure `wss://` deployment, which these defaults do not provide. Loopback is reachable only from the same host/network namespace. The Docker e2e runner owns and removes its temporary deployment. For an external client, keep a deployment running, bind a reachable interface and port, expose the container port, and use the server's reachable host.
 
@@ -158,7 +158,7 @@ PowerShell:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner checks `zlink.structure.json`, starts its own two Redis containers and six application processes, and records logs under `.logs/run-<id>/`. Ports, Compose project names, and Redis key prefixes are unique per run. Cleanup failures fail the run. `--check-structure` (PowerShell `-CheckStructure`) validates files without starting infrastructure.
+The runner checks `zlink.structure.json`, starts its own two Redis containers, two Location servers and six application processes, and records logs under `.logs/run-<id>/`. Ports, Compose project names, and Redis key prefixes are unique per run. Cleanup failures fail the run. `--check-structure` (PowerShell `-CheckStructure`) validates files without starting infrastructure.
 
 | Scenario | Assertions |
 | --- | --- |
@@ -187,7 +187,7 @@ Validated against the published Framework 0.34.2 packages.
 
 Start dbA and dbB, then channelA1, channelA2, and channelB in that order so each initially creates its configured fixed Zone. Start sessionA and sessionB next. Their `READY` lines publish the actual STREAM endpoints; set those values in the accounts configuration before starting accounts. Run a role with `java --enable-native-access=ALL-UNNAMED -cp 'server/<role>/build/install/<role>/lib/*' MyGame.<role>.Program server/config/<id>.json`.
 
-World A uses mesh `my-game-world-a` and dbA; world B uses `my-game-world-b` and dbB. Keep the Redis endpoint and key prefix consistent within a world. Application data uses `<keyPrefix>player:<id>`; Framework Location and Relocation data use separate suffixes. Player IDs are supplied by this example client; a production Session must authenticate them.
+World A uses mesh `my-game-world-a`, locationA and dbA; world B uses `my-game-world-b`, locationB and dbB. Keep `locationEndpoint` and `locationNamespace` consistent within a world, and keep the Redis endpoint and key prefix consistent between its play nodes. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. Application data uses `<keyPrefix>player:<id>` in Redis; Framework keeps object locations in the Location server. Player IDs are supplied by this example client; a production Session must authenticate them.
 
 For a channel update, send `drain` on its stdin and wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Then send `shutdown`, require `STOPPED` and a successful process exit, and start its replacement with the same configuration. Channel servers register both Player and Zone relocation adapters. The replacement does not reclaim relocated Zones: existing Location Store authority remains authoritative.
 
