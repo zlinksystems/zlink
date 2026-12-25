@@ -557,6 +557,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             return episode != null && episode.records.containsKey(this);
         }
 
+        /** The object is Ready: the Store commit of its authority is recorded here. */
+        public boolean authorityConfirmed() {
+            return confirmed != null;
+        }
+
         /** The recorded authority names an owner token that this host replaced. */
         private boolean ownerReplaced() {
             var recorded = confirmed;

@@ -1278,9 +1278,6 @@ export class ZLinkFrameworkRuntimeHost
               this.executionState?.abortController.abort();
             }
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
-            this.channelRuntime?.beginClientServerReplyDrain(
-              Math.max(0, deadlineAtMs - performance.now())
-            );
             if (teardown === undefined) {
               if (this.relocationOperation !== undefined) {
                 await step('host.await_relocation', () => this.relocationOperation!);
@@ -1307,7 +1304,7 @@ export class ZLinkFrameworkRuntimeHost
               }
             }
           } finally {
-            this.channelRuntime?.disableClientServerReplyWait();
+            if (shutdownSignal.aborted) this.channelRuntime?.closeClientServerReplies();
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
             await pollingQuiesced;
             await step('host.teardown', () =>
@@ -2252,7 +2249,7 @@ export class ZLinkFrameworkRuntimeHost
     forceReason?: ZLinkDrainForceReason
   ): Promise<void> {
     if (forceReason !== undefined) {
-      this.channelRuntime?.disableClientServerReplyWait();
+      this.channelRuntime?.closeClientServerReplies();
       this.spotNodeRuntime
         ?.meshNode(meshName)
         ?.cancelPendingOperations?.(
@@ -2679,7 +2676,7 @@ export class ZLinkFrameworkRuntimeHost
           message.close();
         }
       },
-      target: async (requestedMesh, stableType, signal, excludedHostRuns) => {
+      target: async (requestedMesh, stableType, signal, excluded) => {
         const clientMeshes = [...this.options.registration.spotNodes]
           .filter(([, node]) => hasObjectClientCapability(node.objectRole))
           .map(([meshName]) => meshName);
@@ -2711,7 +2708,7 @@ export class ZLinkFrameworkRuntimeHost
             stableType,
             meshNode,
             signal,
-            excludedHostRuns
+            excluded
           );
         if (selected === undefined) return undefined;
         const localStatus = meshNode?.status();
@@ -2828,7 +2825,7 @@ export class ZLinkFrameworkRuntimeHost
           message.close();
         }
       },
-      target: async (request, signal, excludedHostRuns) => {
+      target: async (request, signal, excluded) => {
         const meshName = selectUserSpotMesh(request.meshName);
         const meshNode = this.spotNodeRuntime?.meshNode(meshName);
         const selected =
@@ -2838,7 +2835,7 @@ export class ZLinkFrameworkRuntimeHost
             request.stableType,
             meshNode,
             signal,
-            excludedHostRuns
+            excluded
           );
         if (selected === undefined) return undefined;
         const localStatus = meshNode?.status();
@@ -2846,6 +2843,7 @@ export class ZLinkFrameworkRuntimeHost
           meshName,
           nodeRid: selected.rid,
           nodeGeneration: selected.lifecycleGeneration,
+          descriptorRevision: selected.descriptorRevision,
           owner: {
             ownerId: selected.ownerId,
             leaseGeneration: selected.leaseGeneration
@@ -3741,10 +3739,14 @@ export class ZLinkFrameworkRuntimeHost
               throw new RangeError('Duplicate bind rejection message exceeds Text16 capacity.');
             }
             if (
-              record.replyFailure?.(RequestResult.Rejected, 0, {
-                kind: 'streamBindRejected',
-                rejectionMessage: decision
-              }) !== SubmitResult.Ok
+              record.replyFailure?.(
+                RequestResult.Rejected,
+                ServiceWireFrameworkErrorCode.requestRejected,
+                {
+                  kind: 'streamBindRejected',
+                  rejectionMessage: decision
+                }
+              ) !== SubmitResult.Ok
             ) {
               throw new ZLinkConfigurationException(
                 `MeshNode Actor binding target '${binding.actor.actorId}' rejection acknowledgement failed.`
