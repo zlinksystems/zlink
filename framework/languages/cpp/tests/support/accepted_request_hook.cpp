@@ -41,8 +41,11 @@ accepted_request_hook_t::~accepted_request_hook_t ()
 
 bool accepted_request_hook_t::ran () const
 {
-    const std::lock_guard lock (hook.mutex);
-    return hook.pending != &_step && hook.running != &_step;
+    std::unique_lock lock (hook.mutex);
+    if (hook.pending == &_step)
+        return false;
+    hook.step_ended.wait (lock, [this] { return hook.running != &_step; });
+    return true;
 }
 } // namespace zlink::framework::test
 
