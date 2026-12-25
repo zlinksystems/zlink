@@ -96,6 +96,25 @@ function readValue(payload) {
   return payload?.value ?? payload?.Value;
 }
 
+/* Registers the shared Redis Location/Relocation Store. The key-prefix suffixes
+ * must match the peer hosts. */
+function addRedisStores(builder, keyPrefix) {
+  const locations = require(path.join(nodeRoot, 'packages/framework-locations-redis/dist'));
+  const url = `redis://${require_('redis-endpoint')}`;
+  builder.addLocationStore(
+    new locations.ZLinkRedisLocationStore({ url, keyPrefix: `${keyPrefix}:location` })
+  );
+  builder.addRelocationStore(
+    new locations.ZLinkRedisRelocationStore({ url, keyPrefix: `${keyPrefix}:relocation` })
+  );
+}
+
+/* Without a written address the channel roles find each other through the shared
+ * Redis Location Store. */
+function connectsAutomatically() {
+  return args['server-endpoint'] === undefined && args['publisher-endpoint'] === undefined;
+}
+
 async function channelServer() {
   if (args['event-file']) {
     const { LoggerProvider } = require(path.join(nodeRoot, 'node_modules/@opentelemetry/sdk-logs'));
@@ -145,12 +164,15 @@ async function channelServer() {
           builder.configureDispatch().messageFlow('normal');
           /* RouteMesh 10.x (1de8f43917) replaced enableServer(endpoint) with the
            * server().setBindHost(host).listen(port) role builder. */
-          const serverEndpoint = new URL(require_('server-endpoint'));
-          builder
-            .addClientServerChannel(require_('channel-name'))
-            .server()
-            .setBindHost(serverEndpoint.hostname)
-            .listen(Number(serverEndpoint.port))
+          const server = builder.addClientServerChannel(require_('channel-name')).server();
+          if (connectsAutomatically()) {
+            addRedisStores(builder, require_('redis-key-prefix'));
+            server.setBindHost('127.0.0.1').listen();
+          } else {
+            const serverEndpoint = new URL(require_('server-endpoint'));
+            server.setBindHost(serverEndpoint.hostname).listen(Number(serverEndpoint.port));
+          }
+          server
             .addRequestHandler('TestHostProfileRequest', ProfileRequestHandler)
             .addSendHandler('TestHostProfileSend', ProfileSendHandler);
           return builder.build();
@@ -171,15 +193,15 @@ async function channelClient() {
   Module({
     imports: [
       nestjs.ZLinkModule.forRootFactory({
-        useFactory: () =>
-          nestjs
-            .zlinkFramework()
-            /* RouteMesh 10.x (1de8f43917): enableClient(endpoint) is now
-             * client().connect(endpoint). */
-            .addClientServerChannel(require_('channel-name'))
-            .client()
-            .connect(require_('server-endpoint'))
-            .build()
+        useFactory: () => {
+          const builder = nestjs.zlinkFramework();
+          /* RouteMesh 10.x (1de8f43917): enableClient(endpoint) is now
+           * client().connect(endpoint). */
+          const client = builder.addClientServerChannel(require_('channel-name')).client();
+          if (connectsAutomatically()) addRedisStores(builder, require_('redis-key-prefix'));
+          else client.connect(require_('server-endpoint'));
+          return builder.build();
+        }
       })
     ]
   })(ClientModule);
@@ -192,7 +214,18 @@ async function channelClient() {
     new TestHostProfileRequest(value)
   );
   if (args['metadata-value'] !== undefined) request.metadata('tenant-id', args['metadata-value']);
-  const reply = await request.timeout(5000).submit();
+  /* Discovery reads the Store once per second (pollingIntervalMs), so an
+   * automatic connection gets twenty turns. */
+  const submitted = performance.now();
+  const reply = await request
+    .timeout(connectsAutomatically() ? 20000 : 5000)
+    .submit()
+    .catch((error) => {
+      const kind = error.kind === undefined ? error.name : errorKindWireName(error.kind);
+      appendEvent(`channel-client-error|${kind}|${error.message}`);
+      throw error;
+    });
+  appendEvent(`channel-client-elapsed-ms|${Math.round(performance.now() - submitted)}`);
   appendEvent(`channel-client-reply|${readValue(reply)}`);
   const send = client.sendToChannel(
     require_('channel-name'),
@@ -219,9 +252,10 @@ async function channelSubscriber() {
       nestjs.ZLinkModule.forRootFactory({
         useFactory: () => {
           const builder = nestjs.zlinkFramework();
+          if (connectsAutomatically()) addRedisStores(builder, require_('redis-key-prefix'));
           builder
             .addFanoutChannel(require_('channel-name'))
-            .enableSubscriber(require_('publisher-endpoint'))
+            .enableSubscriber(args['publisher-endpoint'])
             .addPublishHandler('TestHostPublishedEvent', PublishedEventHandler);
           return builder.build();
         }
@@ -241,12 +275,21 @@ async function channelPublisher() {
   Module({
     imports: [
       nestjs.ZLinkModule.forRootFactory({
-        useFactory: () =>
-          nestjs
-            .zlinkFramework()
-            .addFanoutChannel(require_('channel-name'))
-            .enablePublisher(require_('publisher-endpoint'))
-            .build()
+        useFactory: () => {
+          const builder = nestjs.zlinkFramework();
+          const channel = builder.addFanoutChannel(require_('channel-name'));
+          if (connectsAutomatically()) {
+            addRedisStores(builder, require_('redis-key-prefix'));
+            channel
+              .enablePublisher()
+              .setBindHost('127.0.0.1')
+              .setAdvertiseHost('127.0.0.1')
+              .setRoutingIdPrefix('cross-publisher');
+          } else {
+            channel.enablePublisher(require_('publisher-endpoint'));
+          }
+          return builder.build();
+        }
       })
     ]
   })(PublisherModule);
@@ -443,8 +486,6 @@ async function entrySpotRelocate() {
   const payloadBytes = Number(args['payload-bytes'] ?? 100000);
   const keyPrefix = args['redis-key-prefix'] ?? 'zlink-cross-relocation';
 
-  const locations = require(path.join(nodeRoot, 'packages/framework-locations-redis/dist'));
-
   function deterministicState(byteLength) {
     const state = new Uint8Array(byteLength);
     for (let index = 0; index < byteLength; index += 1) {
@@ -543,16 +584,7 @@ async function entrySpotRelocate() {
       nestjs.ZLinkModule.forRootFactory({
         useFactory: () => {
           const builder = nestjs.zlinkFramework();
-          const store = new locations.ZLinkRedisLocationStore({
-            url: `redis://${require_('redis-endpoint')}`,
-            keyPrefix: `${keyPrefix}:location`
-          });
-          const relocationStore = new locations.ZLinkRedisRelocationStore({
-            url: `redis://${require_('redis-endpoint')}`,
-            keyPrefix: `${keyPrefix}:relocation`
-          });
-          builder.addLocationStore(store);
-          builder.addRelocationStore(relocationStore);
+          addRedisStores(builder, keyPrefix);
           const mesh = builder
             .addRouteMesh(meshName)
             .listen(require_('bind-endpoint'))

@@ -70,6 +70,36 @@ internal static class TestHostScenarioConfigurator
         }
     }
 
+    // Registers the shared Redis Location/Relocation Store. The key-prefix suffixes
+    // must match the peer hosts. The channel modes use it when no address was written.
+    private static void AddRedisStores(
+        IZLinkFrameworkOptions framework,
+        TestHostOptions options,
+        string defaultKeyPrefix
+    )
+    {
+        var redisEndpoint =
+            options.RedisEndpoint
+            ?? throw new InvalidOperationException(
+                $"{options.Mode} mode requires --redis-endpoint."
+            );
+        var keyPrefix = options.RedisKeyPrefix ?? defaultKeyPrefix;
+        framework.AddLocationStore(
+            new ZLinkRedisLocationStore(o =>
+            {
+                o.ConnectionString = redisEndpoint;
+                o.KeyPrefix = $"{keyPrefix}:location";
+            })
+        );
+        framework.AddRelocationStore(
+            new ZLinkRedisRelocationStore(o =>
+            {
+                o.ConnectionString = redisEndpoint;
+                o.KeyPrefix = $"{keyPrefix}:relocation";
+            })
+        );
+    }
+
     private static void ConfigureChannelServer(IServiceCollection services, TestHostOptions options)
     {
         services.AddZLinkFramework(framework =>
@@ -79,15 +109,16 @@ internal static class TestHostScenarioConfigurator
                 ?? throw new InvalidOperationException(
                     "Channel server mode requires --channel-name."
                 );
-            var serverEndpoint =
-                options.ServerEndpoint
-                ?? throw new InvalidOperationException(
-                    "Channel server mode requires --server-endpoint."
-                );
-            var channel = framework
-                .AddClientServerChannel(meshName)
-                .Server()
-                .Listen(new Uri(serverEndpoint).Port);
+            var channel = framework.AddClientServerChannel(meshName).Server();
+            if (options.ServerEndpoint is { } serverEndpoint)
+            {
+                channel.Listen(new Uri(serverEndpoint).Port);
+            }
+            else
+            {
+                AddRedisStores(framework, options, "zlink-cross-channel");
+                channel.SetBindHost("127.0.0.1").SetAdvertiseHost("127.0.0.1").Listen();
+            }
             channel.AddRequestHandler<
                 TestHostProfileRequestHandler,
                 TestHostProfileRequest,
@@ -106,22 +137,21 @@ internal static class TestHostScenarioConfigurator
                 ?? throw new InvalidOperationException(
                     "Channel client mode requires --channel-name."
                 );
-            framework
-                .AddClientServerChannel(meshName)
-                .Client()
-                .Connect(
-                    options.ServerEndpoint
-                        ?? throw new InvalidOperationException(
-                            "Channel client mode requires --server-endpoint."
-                        )
-                );
+            var client = framework.AddClientServerChannel(meshName).Client();
+            if (options.ServerEndpoint is { } serverEndpoint)
+                client.Connect(serverEndpoint);
+            else
+                AddRedisStores(framework, options, "zlink-cross-channel");
         });
         services.AddHostedService(provider => new ChannelClientStartupRequestHostedService(
             provider.GetRequiredService<IZLinkRouteClient>(),
             provider.GetRequiredService<TestHostEventSink>(),
             options.ChannelName!,
             options.PublishValue ?? "dotnet-to-node",
-            options.MetadataValue
+            options.MetadataValue,
+            // Discovery reads the Store once per second (ZLinkLocationOptions.PollingInterval),
+            // so an automatic connection gets twenty turns.
+            TimeSpan.FromSeconds(options.ServerEndpoint is null ? 20 : 5)
         ));
     }
 
@@ -138,12 +168,15 @@ internal static class TestHostScenarioConfigurator
                         "Channel subscriber mode requires --channel-name."
                     )
             );
-            channel.Connect(
-                options.PublisherEndpoint
-                    ?? throw new InvalidOperationException(
-                        "Channel subscriber mode requires --publisher-endpoint."
-                    )
-            );
+            if (options.PublisherEndpoint is { } publisherEndpoint)
+            {
+                channel.Connect(publisherEndpoint);
+            }
+            else
+            {
+                AddRedisStores(framework, options, "zlink-cross-channel");
+                channel.EnableSubscriber();
+            }
             channel.AddHandler<ChannelSubscriptionEventHandler, TestHostPublishedEvent>();
         });
     }
@@ -155,19 +188,25 @@ internal static class TestHostScenarioConfigurator
     {
         services.AddZLinkFramework(framework =>
         {
-            framework
-                .AddFanoutChannel(
-                    options.ChannelName
-                        ?? throw new InvalidOperationException(
-                            "Channel publisher mode requires --channel-name."
-                        )
-                )
-                .EnablePublisher(
-                    options.PublisherEndpoint
-                        ?? throw new InvalidOperationException(
-                            "Channel publisher mode requires --publisher-endpoint."
-                        )
-                );
+            var channel = framework.AddFanoutChannel(
+                options.ChannelName
+                    ?? throw new InvalidOperationException(
+                        "Channel publisher mode requires --channel-name."
+                    )
+            );
+            if (options.PublisherEndpoint is { } publisherEndpoint)
+            {
+                channel.EnablePublisher(publisherEndpoint);
+            }
+            else
+            {
+                AddRedisStores(framework, options, "zlink-cross-channel");
+                channel
+                    .EnablePublisher()
+                    .SetBindHost("127.0.0.1")
+                    .SetAdvertiseHost("127.0.0.1")
+                    .SetRoutingIdPrefix("cross-publisher");
+            }
         });
 
         if (!string.IsNullOrWhiteSpace(options.PublishTopic))
@@ -304,26 +343,7 @@ internal static class TestHostScenarioConfigurator
         {
             if (!string.IsNullOrWhiteSpace(options.EventFilePath))
                 framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            var redisEndpoint =
-                options.RedisEndpoint
-                ?? throw new InvalidOperationException(
-                    "entry-spot-source/target mode requires --redis-endpoint."
-                );
-            var keyPrefix = options.RedisKeyPrefix ?? "zlink-cross-relocation";
-            framework.AddLocationStore(
-                new ZLinkRedisLocationStore(o =>
-                {
-                    o.ConnectionString = redisEndpoint;
-                    o.KeyPrefix = $"{keyPrefix}:location";
-                })
-            );
-            framework.AddRelocationStore(
-                new ZLinkRedisRelocationStore(o =>
-                {
-                    o.ConnectionString = redisEndpoint;
-                    o.KeyPrefix = $"{keyPrefix}:relocation";
-                })
-            );
+            AddRedisStores(framework, options, "zlink-cross-relocation");
 
             var meshName =
                 options.MeshName

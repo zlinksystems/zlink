@@ -42,6 +42,7 @@ import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotProbeRes;
 import systems.zlink.framework.actors.ZLinkActorClient;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorManager;
+import systems.zlink.framework.channels.ZLinkFanoutClient;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
@@ -79,6 +80,8 @@ import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle;
  *     handlers; (b) is a packet no handler is ever registered for.
  *   spot-route-client — connects to a peer and runs the common (a)/(b)/(c)
  *     scenario, recording markers to the event file.
+ *   channel-server, channel-client, channel-publisher, channel-subscriber —
+ *     see {@link ChannelScenario}.
  */
 @EnableZLinkFramework
 @SpringBootApplication(proxyBeanMethods = false)
@@ -225,6 +228,10 @@ public final class Program {
             }
             if ("login-admission-queue-server".equals(mode)) {
                 LoginAdmissionQueue.configure(options, args, locationStore, relocationStore);
+                return;
+            }
+            if (ChannelScenario.enabled(args)) {
+                ChannelScenario.configure(options, args, locationStore, relocationStore);
                 return;
             }
             if ("entry-spot-source".equals(mode) || "entry-spot-target".equals(mode)) {
@@ -842,7 +849,7 @@ public final class Program {
         sink.append("entry-join-probe-timeout|actor=" + id + "|last=" + last);
     }
 
-    private static void startDaemon(String name, Runnable body) {
+    static void startDaemon(String name, Runnable body) {
         Thread thread = new Thread(body, name);
         thread.setDaemon(true);
         thread.start();
@@ -976,6 +983,15 @@ public final class Program {
             + "|applicationStateBytes=" + lastReply.applicationStateBytes());
     }
 
+    @Bean(name = "channelScenarioRunner")
+    ApplicationRunner channelScenarioRunner(
+        HostArgs args,
+        EventSink sink,
+        ZLinkRouteClient client,
+        ZLinkFanoutClient publisher) {
+        return applicationArguments -> ChannelScenario.run(args, sink, client, publisher);
+    }
+
     @Bean(name = "spotRouteClientRunner")
     ApplicationRunner spotRouteClientRunner(
         HostArgs args,
@@ -1017,10 +1033,7 @@ public final class Program {
                 .toCompletableFuture()
                 .get(7, TimeUnit.SECONDS);
         } catch (ExecutionException | TimeoutException error) {
-            ZLinkFrameworkException framework = unwrap(error);
-            sink.append("spot-route-error|"
-                + (framework != null ? framework.kind().toString().toLowerCase() : "unknown")
-                + "|" + describe(error));
+            sink.append("spot-route-error|" + errorKind(error) + "|" + describe(error));
             return;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
@@ -1050,9 +1063,7 @@ public final class Program {
             sink.append(marker + "|unexpected-success");
         } catch (ExecutionException | TimeoutException error) {
             ZLinkFrameworkException framework = unwrap(error);
-            String kind = framework != null
-                ? framework.kind().toString().toLowerCase()
-                : "unknown";
+            String kind = errorKind(error);
             String origin = framework != null
                 && "framework".equals(framework.metadata().get("zlink.origin"))
                 ? "framework"
@@ -1061,6 +1072,11 @@ public final class Program {
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    static String errorKind(Throwable error) {
+        ZLinkFrameworkException framework = unwrap(error);
+        return framework == null ? "unknown" : framework.kind().name().toLowerCase(Locale.ROOT);
     }
 
     private static ZLinkFrameworkException unwrap(Throwable error) {
@@ -1133,7 +1149,7 @@ public final class Program {
                         + message);
     }
 
-    private static String describe(Throwable error) {
+    static String describe(Throwable error) {
         Throwable cause = error;
         while (cause.getCause() != null
             && (cause instanceof ExecutionException || cause instanceof CompletionException)) {
@@ -1142,7 +1158,7 @@ public final class Program {
         return cause.getMessage() == null ? cause.toString() : cause.getMessage();
     }
 
-    private static void sleepQuietly(long millis) {
+    static void sleepQuietly(long millis) {
         try {
             Thread.sleep(millis);
         } catch (InterruptedException error) {

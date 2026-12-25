@@ -281,6 +281,13 @@ std::string require (const std::string &name)
     return value;
 }
 
+/* Without a written address the channel roles find each other through the shared
+ * Redis Location Store. */
+bool connects_automatically ()
+{
+    return option ("server-endpoint").empty () && option ("publisher-endpoint").empty ();
+}
+
 void write_ready ()
 {
     const auto path = option ("ready-file");
@@ -638,13 +645,20 @@ class channel_client_service_t final : public fw::hosted_service_t
         auto request = client.request (_channel, test_host_profile_request_t{_value});
         if (!_metadata.empty ())
             request.metadata ("tenant-id", _metadata);
-        auto reply =
-          request.timeout (std::chrono::seconds (5)).async<test_host_profile_reply_t> ().result ();
+        /* Discovery reads the Store once per second (location_options_t::polling_interval),
+         * so an automatic connection gets twenty turns. */
+        const std::chrono::seconds timeout (connects_automatically () ? 20 : 5);
+        const auto submitted = std::chrono::steady_clock::now ();
+        auto reply = request.timeout (timeout).async<test_host_profile_reply_t> ().result ();
         if (!reply) {
-            sink.append (std::string ("channel-client-error|")
+            sink.append ("channel-client-error|" + error_kind_wire_name (reply.error_kind ()) + "|"
                          + (reply.error () ? reply.error ()->what () : "request failed"));
             co_return;
         }
+        sink.append ("channel-client-elapsed-ms|"
+                     + std::to_string (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                         std::chrono::steady_clock::now () - submitted)
+                                         .count ()));
         sink.append ("channel-client-reply|" + reply.value ().value);
         auto send = client.send (_channel, test_host_profile_send_t{_value + "-send"});
         if (!_metadata.empty ())
@@ -2170,7 +2184,7 @@ class user_spot_source_service_t final : public fw::hosted_service_t
 
 /* Shared Redis Location/Relocation Store wiring: the key-prefix suffixes must
  * match the peer hosts byte-for-byte or the two nodes never see each other. */
-void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool target)
+void configure_redis_stores (fw::zlink_framework_options_t &options, bool target)
 {
     const auto endpoint = require ("redis-endpoint");
     const auto prefix = option ("redis-key-prefix", "zlink-cross-user-spot-join");
@@ -2217,7 +2231,7 @@ int run_login_queue_server (int argc, char **argv)
         throw std::runtime_error ("Unexpected login queue role: " + files.role);
 
     auto &options = app.add_zlink_framework ();
-    configure_user_spot_stores (options, false);
+    configure_redis_stores (options, false);
     options.add_route_mesh (require ("mesh-name"))
       .listen (require ("bind-endpoint"))
       .set_automatic_routing_id_prefix (files.role)
@@ -2370,7 +2384,7 @@ int main (int argc, char **argv)
                 const auto mesh_name = require ("mesh-name");
                 g_user_spot_node_rid = require ("node-rid");
                 options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
-                configure_user_spot_stores (options, target);
+                configure_redis_stores (options, target);
 
                 auto mesh = options.add_route_mesh (mesh_name);
                 mesh.listen (require ("bind-endpoint"))
@@ -2411,13 +2425,18 @@ int main (int argc, char **argv)
                 return;
             }
             if (mode == "channel-server") {
-                const auto endpoint = require ("server-endpoint");
-                options.add_client_server_channel (require ("channel-name"))
-                  .server ()
-                  .set_bind_host (host_from_tcp_endpoint (endpoint))
-                  .set_advertise_host (host_from_tcp_endpoint (endpoint))
-                  .listen (port_from_tcp_endpoint (endpoint))
-                  .add_handler_group ("cross-language");
+                auto server =
+                  options.add_client_server_channel (require ("channel-name")).server ();
+                if (connects_automatically ()) {
+                    configure_redis_stores (options, false);
+                    server.set_bind_host ("127.0.0.1").set_advertise_host ("127.0.0.1").listen ();
+                } else {
+                    const auto endpoint = require ("server-endpoint");
+                    server.set_bind_host (host_from_tcp_endpoint (endpoint))
+                      .set_advertise_host (host_from_tcp_endpoint (endpoint))
+                      .listen (port_from_tcp_endpoint (endpoint));
+                }
+                server.add_handler_group ("cross-language");
                 options.handlers ()
                   .group ("cross-language")
                   .add<profile_request_handler_t> ()
@@ -2425,16 +2444,28 @@ int main (int argc, char **argv)
                 return;
             }
             if (mode == "channel-client") {
-                options.add_client_server_channel (require ("channel-name"))
-                  .client ()
-                  .connect (require ("server-endpoint"));
+                auto client =
+                  options.add_client_server_channel (require ("channel-name")).client ();
+                if (connects_automatically ())
+                    configure_redis_stores (options, false);
+                else
+                    client.connect (require ("server-endpoint"));
                 return;
             }
             if (mode == "channel-publisher") {
-                /* A manually-bound publisher without a routing identity
-                 * runs on the native path and needs no Location Store. */
-                options.add_fanout_channel (require ("channel-name"))
-                  .enable_publisher (require ("publisher-endpoint"));
+                auto channel = options.add_fanout_channel (require ("channel-name"));
+                if (connects_automatically ()) {
+                    /* The routing identity makes the publisher write its descriptor. */
+                    configure_redis_stores (options, false);
+                    channel.enable_publisher ()
+                      .set_bind_host ("127.0.0.1")
+                      .set_advertise_host ("127.0.0.1")
+                      .set_automatic_routing_id_prefix ("cross-publisher");
+                } else {
+                    /* A manually-bound publisher without a routing identity
+                     * runs on the native path and needs no Location Store. */
+                    channel.enable_publisher (require ("publisher-endpoint"));
+                }
                 return;
             }
             if (mode == "login-admission-server") {
@@ -2491,7 +2522,12 @@ int main (int argc, char **argv)
             }
             if (mode == "channel-subscriber") {
                 auto channel = options.add_fanout_channel (require ("channel-name"));
-                channel.connect (require ("publisher-endpoint"));
+                if (connects_automatically ()) {
+                    configure_redis_stores (options, false);
+                    channel.enable_subscriber ();
+                } else {
+                    channel.connect (require ("publisher-endpoint"));
+                }
                 channel.use_handler_group ("cross-language");
                 options.handlers ()
                   .group ("cross-language")

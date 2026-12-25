@@ -280,6 +280,277 @@ std::string unescape_nul (std::string value)
     return value;
 }
 
+// 01-location-runtime §3.4: the ClientServer server and fanout publisher
+// descriptors, driven through the production writer and reader. Every case
+// reports on its own line, so one wrong field does not hide the others.
+class channel_descriptor_golden_t
+{
+  public:
+    explicit channel_descriptor_golden_t (const nlohmann::json &root) : _root (root) {}
+
+    int run ()
+    {
+        verify<zlink::framework::client_server_server_descriptor_t> (
+          "clientServerDescriptor-normal", "client-server-descriptor", "serverRoutingIdHex",
+          &repository_t::update_client_server, &repository_t::list_client_servers);
+        verify<zlink::framework::fanout_publisher_descriptor_t> (
+          "fanoutPublisherDescriptor-normal", "fanout-publisher-descriptor",
+          "publisherRoutingIdHex", &repository_t::update_fanout_publisher,
+          &repository_t::list_fanout_publishers);
+        verify_mesh_rejections ();
+        return _failures;
+    }
+
+  private:
+    using repository_t = zlink::framework::runtime::provider_location_repository_t;
+    using store_t = zlink::framework::runtime::in_memory_location_store_t;
+
+    void check (bool passed, const std::string &name)
+    {
+        std::cerr << (passed ? "ok   " : "FAIL ") << name << '\n';
+        if (!passed)
+            ++_failures;
+    }
+
+    const nlohmann::json &golden_record (std::string_view name) const
+    {
+        for (const auto &vector : _root.at ("valueVectors").at ("genericOpaqueRecord"))
+            if (vector.at ("name").get<std::string> () == name)
+                return vector.at ("decoded");
+        throw std::runtime_error ("golden record is missing: " + std::string (name));
+    }
+
+    std::string golden_key (std::string_view record) const
+    {
+        for (const auto &vector : _root.at ("keyDerivation")) {
+            if (vector.at ("record").get<std::string> () != record)
+                continue;
+            const auto raw = from_hex (vector.at ("preimageHex").get<std::string> ());
+            return {reinterpret_cast<const char *> (raw.data ()), raw.size ()};
+        }
+        throw std::runtime_error ("golden key is missing: " + std::string (record));
+    }
+
+    static void put (store_t &store, const std::string &key, std::string_view value)
+    {
+        using namespace zlink::framework;
+        (void) std::get<store_write_applied_t> (
+          store.write ({{}, {store_put_t{{key}, bytes (value), std::nullopt}}}).result ().value ());
+    }
+
+    static nlohmann::json stored (store_t &store, const std::string &key)
+    {
+        using namespace zlink::framework;
+        const auto read = store.read ({key}).result ().value ();
+        const auto *found = std::get_if<store_found_t> (&read);
+        if (found == nullptr)
+            return nullptr;
+        return nlohmann::json::parse (std::string (
+          reinterpret_cast<const char *> (found->value.bytes.data ()), found->value.bytes.size ()));
+    }
+
+    // Issues the golden's own (OwnerId, LeaseGeneration): the provider-private
+    // counter holds the next lease generation.
+    static void
+    claim_golden_owner (store_t &store, repository_t &repository, const nlohmann::json &record)
+    {
+        repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        const auto generation = record.at ("leaseGeneration").get<std::string> ();
+        put (store, "zlink:v11:owner-counter", generation);
+        const auto claimed = repository
+                               .claim_owner_lease (record.at ("ownerId").get<std::string> (),
+                                                   std::chrono::seconds (30))
+                               .result ()
+                               .value ();
+        if (std::get<zlink::framework::owner_lease_claimed_t> (claimed).token.lease_generation
+            != std::stoll (generation))
+            throw std::runtime_error ("golden lease generation was not issued");
+    }
+
+    static zlink::routing_id_t &
+    routing_id (zlink::framework::client_server_server_descriptor_t &value)
+    {
+        return value.server_rid;
+    }
+
+    static zlink::routing_id_t &routing_id (zlink::framework::fanout_publisher_descriptor_t &value)
+    {
+        return value.publisher_rid;
+    }
+
+    template <class Descriptor>
+    static Descriptor golden_descriptor (const nlohmann::json &value, const char *routing_id_field)
+    {
+        const auto text = [&] (const char *field) { return value.at (field).get<std::string> (); };
+        Descriptor result;
+        result.channel_name = text ("channelName");
+        routing_id (result) = zlink::routing_id_t::from_hex (text (routing_id_field));
+        result.lifecycle_generation = std::stoull (text ("lifecycleGeneration"));
+        result.descriptor_revision = std::stoull (text ("descriptorRevision"));
+        result.endpoint = text ("endpoint");
+        if constexpr (requires { result.weight; })
+            result.weight = value.at ("weight").get<int> ();
+        if (text ("state") != "serving")
+            throw std::runtime_error ("golden descriptor state changed");
+        result.state = zlink::framework::framework_runtime_state_t::serving;
+        result.security_identity = text ("securityIdentity");
+        result.owner_id = text ("ownerId");
+        result.lease_generation = std::stoll (text ("leaseGeneration"));
+        result.updated_at = std::chrono::system_clock::time_point (
+          std::chrono::milliseconds (std::stoll (text ("updatedAtEpochMs"))));
+        return result;
+    }
+
+    template <class Descriptor> static bool same (Descriptor left, Descriptor right)
+    {
+        if constexpr (requires { left.weight; }) {
+            if (left.weight != right.weight)
+                return false;
+        }
+        return left.channel_name == right.channel_name && routing_id (left) == routing_id (right)
+               && left.lifecycle_generation == right.lifecycle_generation
+               && left.descriptor_revision == right.descriptor_revision
+               && left.endpoint == right.endpoint && left.state == right.state
+               && left.security_identity == right.security_identity
+               && left.owner_id == right.owner_id && left.lease_generation == right.lease_generation
+               && left.updated_at == right.updated_at;
+    }
+
+    template <class Read> void rejects (const std::string &name, Read read)
+    {
+        try {
+            (void) read ();
+            check (false, name + " (the record was accepted)");
+        }
+        catch (const std::exception &error) {
+            check (true, name + ": " + error.what ());
+        }
+    }
+
+    // An unknown state name and a JSON number in a string field are not read
+    // as a guess. MeshNode, ClientServer and fanout follow the same rule.
+    template <class Read>
+    void rejects_wrong_values (const std::string &name, const nlohmann::json &golden, Read read)
+    {
+        const auto with = [&] (const char *field, nlohmann::json value) {
+            auto record = golden;
+            record.at ("descriptor").at (field) = std::move (value);
+            return record;
+        };
+        rejects (name + " rejects an unknown state",
+                 [&] { return read (with ("state", "paused")); });
+        rejects (name + " rejects a numeric state", [&] { return read (with ("state", 1)); });
+        for (const char *field :
+             {"lifecycleGeneration", "descriptorRevision", "leaseGeneration", "updatedAtEpochMs"})
+            rejects (name + " rejects a numeric " + field, [&] {
+                return read (with (
+                  field, std::stoll (golden.at ("descriptor").at (field).get<std::string> ())));
+            });
+    }
+
+    template <class Descriptor, class Update, class List>
+    void verify (const std::string &name,
+                 std::string_view key_record,
+                 const char *routing_id_field,
+                 Update update,
+                 List list)
+    {
+        using namespace zlink::framework;
+        const auto &golden = golden_record (name);
+        const auto key = golden_key (key_record);
+        const auto descriptor =
+          golden_descriptor<Descriptor> (golden.at ("descriptor"), routing_id_field);
+
+        {
+            store_t store;
+            repository_t repository (store);
+            claim_golden_owner (store, repository, golden);
+            const auto written =
+              (repository.*update) (descriptor, location_write_intent_t::new_claim)
+                .result ()
+                .value ();
+            const auto record = stored (store, key);
+            check (written.status == location_write_status_t::stored && record == golden,
+                   name + " write: " + record.dump ());
+        }
+
+        const auto read = [&] (const nlohmann::json &record) {
+            store_t store;
+            repository_t repository (store);
+            put (store, key, record.dump ());
+            return (repository.*list) (descriptor.channel_name, location_page_request_t{})
+              .result ()
+              .value ()
+              .items;
+        };
+        try {
+            const auto items = read (golden);
+            check (items.size () == 1 && same (items.front (), descriptor), name + " read");
+        }
+        catch (const std::exception &error) {
+            check (false, name + " read: " + error.what ());
+        }
+
+        // Renew compares the stored row, here the bytes another language wrote.
+        try {
+            store_t store;
+            repository_t repository (store);
+            claim_golden_owner (store, repository, golden);
+            put (store, key, golden.dump ());
+            auto next = descriptor;
+            ++next.descriptor_revision;
+            const auto renewed =
+              (repository.*update) (next, location_write_intent_t::renew).result ().value ();
+            auto expected = golden;
+            expected["descriptorRevision"] = std::to_string (next.descriptor_revision);
+            expected["descriptor"]["descriptorRevision"] = expected["descriptorRevision"];
+            check (renewed.status == location_write_status_t::stored
+                     && stored (store, key) == expected,
+                   name + " renew");
+        }
+        catch (const std::exception &error) {
+            check (false, name + " renew: " + error.what ());
+        }
+
+        rejects_wrong_values (name, golden, read);
+        for (const auto &field : golden.at ("descriptor").items ()) {
+            auto record = golden;
+            record.at ("descriptor").erase (field.key ());
+            rejects (name + " rejects a missing " + field.key (), [&] { return read (record); });
+        }
+    }
+
+    void verify_mesh_rejections ()
+    {
+        const std::string name = "meshNodeDescriptor-normal";
+        const auto &golden = golden_record (name);
+        const auto key = golden_key ("mesh-node-descriptor");
+        const auto read = [&] (const nlohmann::json &record) {
+            store_t store;
+            repository_t repository (store);
+            put (store, key, record.dump ());
+            return repository
+              .list_mesh_nodes (golden.at ("descriptor").at ("meshName").get<std::string> ())
+              .result ()
+              .value ()
+              .items.size ();
+        };
+        check (read (golden) == 1, name + " read");
+        rejects_wrong_values (name, golden, read);
+        const auto rejects_unknown = [&] (const std::string &path) {
+            auto record = golden;
+            record.at ("descriptor").at (nlohmann::json::json_pointer (path)) = "unknown";
+            rejects (name + " rejects an unknown " + path, [&] { return read (record); });
+        };
+        rejects_unknown ("/objectRole");
+        rejects_unknown ("/objectCapabilities/0/objectKind");
+        rejects_unknown ("/objectCapabilities/0/policy");
+    }
+
+    const nlohmann::json &_root;
+    int _failures = 0;
+};
+
 }
 
 int main (int, char **)
@@ -492,6 +763,11 @@ int main (int, char **)
                             [] (std::uint8_t left, std::byte right) {
                                 return left == std::to_integer<std::uint8_t> (right);
                             }));
+    }
+
+    if (const auto failures = channel_descriptor_golden_t (root).run (); failures != 0) {
+        std::cerr << failures << " descriptor golden cases failed\n";
+        return 1;
     }
 
     // Drive both marker variants through the production ACK path. The marker
