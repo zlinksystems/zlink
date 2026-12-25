@@ -812,10 +812,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     /**
-     * Ends a message that still waits when its limit passes, and only that message. A request ends
-     * at its own deadline, also behind an earlier message. A one-way send has no deadline, so its
-     * Store read gets the default request timeout of this node (06-spot-address-messaging §5). A
-     * read that ends later finds the message ended.
+     * Ends a message that still waits when its limit passes, and only that message. A request with
+     * a deadline ends at its own deadline, also behind an earlier message. A message without one (a
+     * one-way send, or an Actor message whose header carries no deadline) gets the default request
+     * timeout of this node for its Store read (06-spot-address-messaging §5). A read that ends
+     * later finds the message ended.
      *
      * <p>Returns the {@link #nanoTime} deadline for a waiting request. Callers inspect it only when
      * {@code place != null && request}.
@@ -843,7 +844,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     static ZLinkFrameworkException waitDeadlineExceeded() {
         return new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                "the message could not enter the Spot queue in time");
+                "the message could not enter the queue in time");
     }
 
     boolean waitExpired(long deadlineNanos) {
@@ -8699,6 +8700,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         header.target().actor().actorId(),
                         header.boundSession() != null,
                         authority);
+        // Actor headers carry no deadline, so the Store read gets the default request timeout.
+        limitWait(place, authority, false, receivedMessages);
         try {
             var acceptance = place == null ? authority : place.accepted();
             acceptance
