@@ -1025,7 +1025,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                             if (_suppressLeaseClaim)
                             {
                                 _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
-                                    Task.Run(() => ReleaseSuppressedClaimAsync(claimed.Token).AsTask())
+                                    Task.Run(() =>
+                                        ReleaseSuppressedClaimAsync(claimed.Token).AsTask()
+                                    )
                                 );
                                 return;
                             }
