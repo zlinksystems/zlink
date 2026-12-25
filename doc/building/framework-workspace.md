@@ -136,6 +136,16 @@ With CMake itself, pass `-DZLINK_FRAMEWORK_CPP_BATCH_KB=256`. The value is the s
 - All test sources share one set of include paths, definitions and options, also those compiled apart. Only a build without batches shows that a test lacks one of its own.
 - A build that installs (`ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON`) cannot be batched.
 
+### Source scan gate before a PR
+
+Before opening a C++ PR, run the standalone source scan gate:
+
+```bash
+bash scripts/ci/framework-cpp-source-scan-gate.sh
+```
+
+It compiles and runs `test_cpp_framework_source_scan_gate.cpp` as a pure C++20 STL binary with `${CXX:-c++}` in a temporary directory, with no Conan, vcpkg, CMake, or Framework build required. It is not run in PR Verify; it runs daily in `framework-release.yml` when `target` is `cpp` or `all` (alongside the full CTest run in `framework-cpp.yml`).
+
 ## 5. WSL and Windows
 
 Commands are the same on WSL and Windows. The only differences are the script extension
