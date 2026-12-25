@@ -103,6 +103,14 @@ public final class ZLinkSerialExecutionQueue {
                         return queue.tryEnqueueRelocatableWire(record, operation);
                     }
 
+                    public boolean tryEnqueueRelocatableLazyRecord(
+                            ZLinkSerialExecutionQueue queue,
+                            Supplier<WireRecord> record,
+                            Supplier<CompletionStage<Void>> operation,
+                            Runnable relocationRelease) {
+                        return queue.tryEnqueueLazyRecord(record, operation, relocationRelease);
+                    }
+
                     public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(
                             ZLinkSerialExecutionQueue queue,
                             ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
@@ -1935,12 +1943,19 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public boolean tryEnqueue(Supplier<CompletionStage<Void>> operation, Runnable release) {
+        return tryEnqueueLazyRecord(null, operation, release);
+    }
+
+    private boolean tryEnqueueLazyRecord(
+            Supplier<WireRecord> record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release) {
         EnqueueResult result;
         synchronized (this) {
             if (admissionFailureLocked() != null) {
                 return false;
             }
-            result = enqueueAccepted(null, operation, release);
+            result = enqueueAcceptedRecord(null, record, operation, release, null, null, null);
         }
         scheduleDrainIfNeeded(result);
         return true;
