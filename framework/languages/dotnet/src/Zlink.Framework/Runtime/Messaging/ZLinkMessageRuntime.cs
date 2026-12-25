@@ -36,6 +36,22 @@ public sealed partial class ZLinkMessage
         _resolveSerializerByDeclaredType = resolveSerializerByDeclaredType;
     }
 
+    // Null once the message holds encoded bytes; encoding it again cannot fail.
+    internal Type? DeclaredType => _declaredType;
+
+    // The same encoding for a message the application sends: a failure is recorded.
+    internal EncodedZLinkMessage EncodeOutbound(
+        ZLinkMessageFlowTracer flow,
+        in ZLinkOutboundMessage outbound,
+        IZLinkMessageCodecRegistry codecs
+    ) =>
+        ZLinkOutboundEncoding.Encode(
+            flow,
+            outbound,
+            (message: this, codecs),
+            static state => state.message.Encode(state.codecs)
+        );
+
     internal EncodedZLinkMessage Encode(IZLinkMessageCodecRegistry codecs)
     {
         if (_declaredType is not null)

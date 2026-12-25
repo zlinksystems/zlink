@@ -349,6 +349,34 @@ public final class ZLinkServiceFrozenRecordCodec {
         return encode(header.setBody(body), payload);
     }
 
+    /** The same Spot or Actor operation, addressed to the generation its target has now. */
+    public static WireRecord withAuthorityOwnerGeneration(WireRecord record, long generation) {
+        var header = record.header().toBuilder();
+        var body = header.getBodyBuilder();
+        switch (body.getSelectedCaseCase()) {
+            case CASE_5 ->
+                    body.getCase5Builder()
+                            .getTargetSpotBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            case CASE_6 ->
+                    body.getCase6Builder()
+                            .getTargetSpotBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            case CASE_9 ->
+                    body.getCase9Builder()
+                            .getTargetActorBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            case CASE_10 ->
+                    body.getCase10Builder()
+                            .getTargetActorBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            default ->
+                    throw new IllegalArgumentException(
+                            "frozen record has no direct Spot or Actor target");
+        }
+        return new WireRecord(header.build(), record.payload());
+    }
+
     public static WireRecord withActorMessageFollowHopCount(WireRecord record, int hop) {
         if (!isActorRecord(record)) {
             throw new IllegalArgumentException("frozen record is not an Actor operation");
