@@ -56,7 +56,24 @@ internal sealed class ZLinkSessionActor : IZLinkSessionActor
     public ValueTask RelayAsync(ZLinkMessage payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        var raw = payload.ToRawMessage(Context.Runtime.Registration.Codecs);
+        var dispatched = Context.CurrentDispatchContext?.RuntimeState as ZlinkStreamHeader;
+        var raw = ZLinkOutboundEncoding.Encode(
+            Context.Runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.StreamSession,
+                dispatched?.RequestSeq is null
+                    ? ZLinkDispatchMessageKind.Send
+                    : ZLinkDispatchMessageKind.Request,
+                // The Actor receives the packet under the name it arrived with.
+                dispatched?.Name,
+                ActorId: ActorId,
+                SessionRid: SessionRid,
+                CorrelationId: dispatched?.CorrelationId,
+                MessageType: payload.DeclaredType
+            ),
+            (payload, Context.Runtime.Registration.Codecs),
+            static state => state.payload.ToRawMessage(state.Codecs)
+        );
         return Context
             .RelayActorRefAsync(this, raw, Context.Runtime.ShutdownToken)
             .EnsureAcceptedAsync("Session Actor relay", ZLinkFrameworkErrorKind.NotFound);

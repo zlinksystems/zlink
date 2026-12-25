@@ -76,8 +76,7 @@ public sealed partial class MessageFlowFailureTests
             Assert.Contains(field, error.Message);
             Assert.Contains(cause, error.Message);
             MessageFlowDeliveryTests.WaitForDelivery();
-            Assert.DoesNotContain(flow.Events, activity => Tag(activity, "phase") == "sent");
-            var failed = Assert.Single(flow.Events, IsFailure);
+            var failed = Assert.Single(flow.Events);
             AssertFailure(failed, "encode_error", "fail_caller");
             Assert.Equal(error.Message, Tag(failed, "error_message"));
 
@@ -85,18 +84,13 @@ public sealed partial class MessageFlowFailureTests
             Assert.Equal("valid", await delivered.Task.WaitAsync(TimeSpan.FromSeconds(10)));
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.Single(flow.Events, activity => Tag(activity, "phase") == "sent");
-            Assert.Single(flow.Events, IsFailure);
+            Assert.Single(flow.Events, activity => Tag(activity, "outcome") == "failed");
         }
         finally
         {
             await host.StopAsync();
         }
         stderr.AssertFailure("encode_error", "fail_caller", field);
-
-        // A request also records its own failed completion in zlink.message_flow.
-        bool IsFailure(Activity activity) =>
-            Tag(activity, "outcome") == "failed"
-            && (call == "send" || activity.OperationName == "zlink.dispatch_error");
     }
 
     [Theory]
@@ -271,6 +265,10 @@ public sealed partial class MessageFlowFailureTests
         private readonly ActivityListener _listener;
 
         public FlowObservation(string idTag, string id, string packet)
+            : this(activity => Tag(activity, idTag) == id && Tag(activity, "packet_name") == packet)
+        { }
+
+        public FlowObservation(Func<Activity, bool> matches)
         {
             _listener = new ActivityListener
             {
@@ -279,7 +277,7 @@ public sealed partial class MessageFlowFailureTests
                     ActivitySamplingResult.AllData,
                 ActivityStopped = activity =>
                 {
-                    if (Tag(activity, idTag) != id || Tag(activity, "packet_name") != packet)
+                    if (!matches(activity))
                         return;
                     Events.Enqueue(activity);
                     if (activity.OperationName == "zlink.dispatch_error")

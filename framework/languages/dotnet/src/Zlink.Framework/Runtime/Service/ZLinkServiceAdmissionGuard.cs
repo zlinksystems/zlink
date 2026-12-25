@@ -41,9 +41,9 @@ internal static class ZLinkServiceAdmissionGuard
             return Equals(incoming.Descriptor, existing.Descriptor)
                 ? ZLinkServiceAdmissionDecision.Idempotent
                 : ZLinkServiceAdmissionDecision.Reject;
-        if (command != WireCommand.Update)
-            return ZLinkServiceAdmissionDecision.Reject;
 
+        // The response to a late HELLO carries the sender's current descriptor
+        // and can arrive before the UPDATE of the same revision.
         return ImmutableFieldsMatch(existing, incoming)
             ? ZLinkServiceAdmissionDecision.Accept
             : ZLinkServiceAdmissionDecision.Reject;
