@@ -18,6 +18,7 @@ import {
 import { decodeRoutingId, encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import type { ZLinkAuthoritySnapshot } from '../locations/internal-location-contracts';
 import { decodeServiceClosingSpotAuthority } from './service-authority-payload-codec';
@@ -434,13 +435,25 @@ interface ServiceInstanceActivation {
   readonly route: ServiceInstanceRouteFence;
 }
 
-/** One message that waits for the activation of its Spot. */
+/** One message that waits for the activation or opening of its Spot. */
 interface InstanceActivationParticipant {
   /** A message to a Ready Spot names no type. Its route is checked when it is admitted. */
   readonly stableType?: string;
   readonly admit: (activation: ServiceInstanceActivation) => void;
+  /** Starts this message's own work after the previous one failed on a Ready Spot. */
+  readonly start?: (
+    open: (activation: ServiceInstanceActivation) => void,
+    markReady: () => void
+  ) => Promise<void>;
+  /** Admits or re-queues a Ready-Spot message after the previous one failed on a Ready Spot. */
+  readonly retry?: () => void;
   readonly resolve: () => void;
   readonly reject: (error: unknown) => void;
+}
+
+interface InstanceSpotQueue {
+  readonly participants: Map<string, InstanceActivationParticipant>;
+  nextSendId: number;
 }
 
 interface InstanceActivationDeadline {
@@ -629,6 +642,7 @@ export class ServiceStatefulRuntime {
     readonly owner: string;
   }) => void;
   private dispatchErrors?: ZLinkDispatchErrorReporter;
+  private defaultRequestTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS;
   private sessionOwnerDescriptors?: ServiceSessionOwnerDescriptors;
   private dispatchErrorMeshName?: string;
   readonly admittedUserSpotOperations = new Map<
@@ -641,13 +655,10 @@ export class ServiceStatefulRuntime {
     }
   >();
   /**
-   * Location runtime §7.1: the messages of each Spot that is being activated, in arrival order and
-   * by operation. Their queue opens for all of them in the turn that publishes the Spot.
+   * Location runtime §7.1: the messages of each Spot that is being activated or whose object is
+   * made again, in arrival order and by operation. Their queue opens for all of them in one turn.
    */
-  private readonly pendingInstanceActivations = new Map<
-    string,
-    Map<string, InstanceActivationParticipant>
-  >();
+  private readonly pendingInstanceActivations = new Map<string, InstanceSpotQueue>();
   private closed = false;
   private readonly creationShutdown = new AbortController();
 
@@ -730,6 +741,10 @@ export class ServiceStatefulRuntime {
   setDispatchErrorReporter(reporter: ZLinkDispatchErrorReporter, meshName: string): void {
     this.dispatchErrors = reporter;
     this.dispatchErrorMeshName = meshName;
+  }
+
+  setDefaultRequestTimeoutMs(timeoutMs: number): void {
+    this.defaultRequestTimeoutMs = timeoutMs;
   }
 
   createSpot(
@@ -2942,8 +2957,8 @@ export class ServiceStatefulRuntime {
   }
 
   /**
-   * A sender can read the Ready record before this node opens the Queue of the new Spot. Its
-   * message takes its place behind the messages that already wait for the activation.
+   * A message to a Ready Spot takes its place behind the messages that already wait for the queue
+   * of the Spot to open.
    */
   private joinPendingInstanceActivation(
     ingress: RawServiceIngressRecord,
@@ -2954,20 +2969,24 @@ export class ServiceStatefulRuntime {
   ): boolean {
     if (this.pendingInstanceActivations.size === 0) return false;
     const spotId = record.route.targetSpotId;
-    const participants = this.pendingInstanceActivations.get(spotId);
-    if (participants === undefined || this.instanceIntents.has(spotId)) return false;
+    const queue = this.pendingInstanceActivations.get(spotId);
+    if (queue === undefined) return false;
     this.validateInstanceIngress(ingress, record);
     // A one-way message to a Ready Spot has no operation of its own.
     const operation =
-      record.operationKind === 'request' ? instanceOperationKey(record) : `${participants.size}`;
-    if (participants.has(operation)) return true;
+      record.operationKind === 'request'
+        ? instanceOperationKey(record)
+        : `send:${++queue.nextSendId}`;
+    if (queue.participants.has(operation)) return true;
     const ownedIngress = { ...keepWaitingIngress(ingress), onAdmitted: undefined };
+    const admit = (): void => {
+      if (this.closed) return;
+      this.enqueueInstanceSpot(ownedIngress, record, payloadFrame, metadataFrame, localReply);
+    };
     void new Promise<void>((resolve, reject) => {
-      participants.set(operation, {
-        admit: () => {
-          if (this.closed) return;
-          this.enqueueInstanceSpot(ownedIngress, record, payloadFrame, metadataFrame, localReply);
-        },
+      queue.participants.set(operation, {
+        admit,
+        retry: admit,
         resolve,
         reject
       });
@@ -3134,42 +3153,39 @@ export class ServiceStatefulRuntime {
         throw new ServiceStaleGenerationError('spot', record.route.targetSpotId);
       }
       const { intent, route } = this.requireReadyInstanceApplicationRoute(ingress, record);
-      const applicationTarget = {
-        targetSpotId: record.route.targetSpotId,
-        stableType: intent.instanceType,
-        objectGeneration: route.objectGeneration
-      };
-      await this.instanceApplicationLifecycle?.materialize(
-        applicationTarget,
-        route.objectGeneration
+      const { targetSpotId } = record.route;
+      const stableType = intent.instanceType;
+      const operation =
+        record.operationKind === 'request' ? instanceOperationKey(record) : 'send:0';
+      await this.openInstanceSpot(
+        targetSpotId,
+        stableType,
+        operation,
+        ({ spot, route: opened }) => {
+          if (this.closed) return;
+          const target = this.instanceApplicationTarget({ ...record, route: opened });
+          const admitted = this.enqueueActivatedInstanceSpot(
+            ingress,
+            record,
+            payloadFrame,
+            spot,
+            localReply,
+            this.instanceApplicationTerminalCompletion(target),
+            metadataFrame,
+            target
+          );
+          if (admitted !== 'application') {
+            throw new Error('Rematerialized Instance message was not admitted to the local queue.');
+          }
+        },
+        async (open) => {
+          await this.instanceApplicationLifecycle?.materialize(
+            { targetSpotId, stableType },
+            route.objectGeneration
+          );
+          open(this.rematerializedInstance(ingress, record, stableType));
+        }
       );
-      if (this.closed) return;
-      const followed = ingress.command === M6bServiceWireCommand.instanceSpotFollow;
-      const latestRoute = followed
-        ? this.readyInstanceSendRoute(instanceRouteAsDirectRoute(record.route))
-        : this.instanceIntents.get(record.route.targetSpotId)?.route;
-      if (followed && latestRoute === undefined) {
-        throw instanceSpotFollowUnavailable(record.route.targetSpotId);
-      }
-      const refreshedRecord =
-        latestRoute !== undefined && sameInstanceApplicationOwner(latestRoute, record.route)
-          ? { ...record, route: latestRoute }
-          : record;
-      this.publishCommittedInstanceRoute(intent.instanceType, refreshedRecord.route);
-      const spot = this.requireInstanceActivation(ingress, refreshedRecord);
-      const admitted = this.enqueueActivatedInstanceSpot(
-        ingress,
-        record,
-        payloadFrame,
-        spot,
-        localReply,
-        this.instanceApplicationTerminalCompletion(this.instanceApplicationTarget(refreshedRecord)),
-        metadataFrame,
-        this.instanceApplicationTarget(refreshedRecord)
-      );
-      if (admitted !== 'application') {
-        throw new Error('Rematerialized Instance message was not admitted to the local queue.');
-      }
     } catch (error) {
       if (ingress.command === M6bServiceWireCommand.instanceSpotFollow) {
         this.reportInstanceSpotDrop(record, record.route.targetSpotId, error);
@@ -3178,6 +3194,26 @@ export class ServiceStatefulRuntime {
       if (record.operationKind === 'request')
         this.replyFailure(ingress, record.replyRouteId, error, localReply);
     }
+  }
+
+  private rematerializedInstance(
+    ingress: RawServiceIngressRecord,
+    record: ServiceReadyInstanceRecord,
+    stableType: string
+  ): ServiceInstanceActivation {
+    const followed = ingress.command === M6bServiceWireCommand.instanceSpotFollow;
+    const latest = followed
+      ? this.readyInstanceSendRoute(instanceRouteAsDirectRoute(record.route))
+      : this.instanceIntents.get(record.route.targetSpotId)?.route;
+    if (followed && latest === undefined) {
+      throw instanceSpotFollowUnavailable(record.route.targetSpotId);
+    }
+    const route =
+      latest !== undefined && sameInstanceApplicationOwner(latest, record.route)
+        ? latest
+        : record.route;
+    this.publishCommittedInstanceRoute(stableType, route);
+    return { spot: this.requireInstanceActivation(ingress, { ...record, route }), route };
   }
 
   instanceApplicationTerminalCompletion(
@@ -3502,30 +3538,134 @@ export class ServiceStatefulRuntime {
   ): Promise<void> {
     const { targetSpotId, targetMeshName, stableType } = record.target;
     const operation = instanceOperationKey(record);
-    const pending = this.pendingInstanceActivations.get(targetSpotId);
-    if (pending?.has(operation) === true) return Promise.resolve();
-    const participants = pending ?? new Map<string, InstanceActivationParticipant>();
-    const admitted = new Promise<void>((resolve, reject) => {
-      participants.set(operation, { stableType, admit, resolve, reject });
-    });
-    if (pending !== undefined) return admitted;
-    this.pendingInstanceActivations.set(targetSpotId, participants);
-    const metric = this.dispatchErrors?.metrics?.startInstanceSpotActivation(
-      targetMeshName,
-      stableType
-    );
-    const finish = (settle: (participant: InstanceActivationParticipant) => void): void => {
-      this.pendingInstanceActivations.delete(targetSpotId);
-      for (const participant of participants.values()) settle(participant);
+    const run = (
+      open: (activation: ServiceInstanceActivation) => void,
+      markReady: () => void
+    ): Promise<void> => {
+      const metric = this.dispatchErrors?.metrics?.startInstanceSpotActivation(
+        targetMeshName,
+        stableType
+      );
+      return this.runMissingInstanceActivation(
+        record,
+        (activation) => {
+          metric?.complete('ready');
+          open(activation);
+        },
+        markReady
+      ).catch((error: unknown) => {
+        metric?.complete(instanceActivationOutcome(error));
+        throw error;
+      });
     };
-    void this.runMissingInstanceActivation(record, (activation) => {
-      metric?.complete('ready');
-      finish((participant) => admitParticipant(participant, stableType, activation));
-    }).catch((error: unknown) => {
-      metric?.complete(instanceActivationOutcome(error));
-      finish(({ reject }) => reject(error));
+    const pending = this.pendingInstanceActivations.get(targetSpotId);
+    if (pending?.participants.has(operation) === true) return Promise.resolve();
+    if (pending !== undefined) {
+      return new Promise<void>((resolve, reject) => {
+        pending.participants.set(operation, { stableType, admit, start: run, resolve, reject });
+      });
+    }
+    return this.openInstanceSpot(targetSpotId, stableType, operation, admit, run);
+  }
+
+  /** Runs `run` for the first message of a Spot and lets later messages wait for the same queue. */
+  private openInstanceSpot(
+    spotId: string,
+    stableType: string,
+    operation: string,
+    admit: (activation: ServiceInstanceActivation) => void,
+    run: (
+      open: (activation: ServiceInstanceActivation) => void,
+      markReady: () => void
+    ) => Promise<void>
+  ): Promise<void> {
+    const queue: InstanceSpotQueue = { participants: new Map(), nextSendId: 0 };
+    let headKey = operation;
+    let ready = this.instanceIntents.has(spotId);
+    const markReady = (): void => {
+      ready = true;
+    };
+    const admitted = new Promise<void>((resolve, reject) => {
+      queue.participants.set(operation, { stableType, admit, resolve, reject });
     });
+    this.pendingInstanceActivations.set(spotId, queue);
+    const finish = (settle: (participant: InstanceActivationParticipant) => void): void => {
+      this.pendingInstanceActivations.delete(spotId);
+      for (const participant of queue.participants.values()) settle(participant);
+    };
+    const startHead = (
+      key: string,
+      headStableType: string | undefined,
+      work: (
+        open: (activation: ServiceInstanceActivation) => void,
+        markReady: () => void
+      ) => Promise<void>
+    ): void => {
+      headKey = key;
+      ready = this.instanceIntents.has(spotId);
+      void work((activation) => {
+        finish((participant) =>
+          admitParticipant(participant, headStableType ?? stableType, activation)
+        );
+      }, markReady).catch((error: unknown) => {
+        // One place decides §4.2 (shared failure while creating) vs §5 (only the head ends on a Ready Spot).
+        if (!ready && !this.instanceIntents.has(spotId)) {
+          finish(({ reject }) => reject(error));
+          return;
+        }
+        const failed = queue.participants.get(headKey);
+        queue.participants.delete(headKey);
+        failed?.reject(error);
+        advance();
+      });
+    };
+    const advance = (): void => {
+      while (queue.participants.size > 0) {
+        const [nextKey, next] = queue.participants.entries().next().value as [
+          string,
+          InstanceActivationParticipant
+        ];
+        if (next.start !== undefined) {
+          this.pendingInstanceActivations.set(spotId, queue);
+          startHead(nextKey, next.stableType, next.start);
+          return;
+        }
+        queue.participants.delete(nextKey);
+        this.pendingInstanceActivations.delete(spotId);
+        try {
+          next.retry?.();
+          next.resolve();
+        } catch (failure) {
+          next.reject(failure);
+        }
+        const opened = this.pendingInstanceActivations.get(spotId);
+        if (opened !== undefined && opened !== queue) {
+          for (const [restKey, rest] of queue.participants) {
+            const targetKey = restKey.startsWith('send:') ? `send:${++opened.nextSendId}` : restKey;
+            if (!opened.participants.has(targetKey)) opened.participants.set(targetKey, rest);
+          }
+          return;
+        }
+      }
+      this.pendingInstanceActivations.delete(spotId);
+    };
+    startHead(operation, stableType, run);
     return admitted;
+  }
+
+  private readInstanceAuthority(
+    requestDeadline: InstanceActivationDeadline | undefined,
+    read: () => Promise<ServiceInstanceAuthorityRead>
+  ): Promise<ServiceInstanceAuthorityRead> {
+    if (requestDeadline !== undefined) return read();
+    // Spec §5: a deadline-less one-way send bounds its Store read by the target's default request timeout.
+    const deadline = operationDeadline(BigInt(Date.now() + this.defaultRequestTimeoutMs));
+    return awaitWithAbort(read(), deadline.signal)
+      .catch((error: unknown) => {
+        if (isAbortError(error) && deadline.signal.aborted) throw deadline.signal.reason;
+        throw error;
+      })
+      .finally(() => deadline.close());
   }
 
   private async runWithOperationDeadline<T>(
@@ -3550,13 +3690,14 @@ export class ServiceStatefulRuntime {
       ServiceStatefulWireRecord,
       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
     >,
-    open: (activation: ServiceInstanceActivation) => void
+    open: (activation: ServiceInstanceActivation) => void,
+    markReady?: () => void
   ): Promise<void> {
     if (record.operationKind !== 'request') {
-      return await this.runMissingInstanceActivationCore(record, open);
+      return await this.runMissingInstanceActivationCore(record, open, undefined, markReady);
     }
     return await this.runWithOperationDeadline(record.deadlineUnixMs, (deadline) =>
-      this.runMissingInstanceActivationCore(record, open, deadline)
+      this.runMissingInstanceActivationCore(record, open, deadline, markReady)
     );
   }
 
@@ -3566,7 +3707,8 @@ export class ServiceStatefulRuntime {
       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
     >,
     admit: (activation: ServiceInstanceActivation) => void,
-    requestDeadline?: InstanceActivationDeadline
+    requestDeadline?: InstanceActivationDeadline,
+    markReady?: () => void
   ): Promise<void> {
     const target = record.target;
     const open = (activation: ServiceInstanceActivation): void => {
@@ -3585,10 +3727,8 @@ export class ServiceStatefulRuntime {
       throw new Error('Async Instance activation authority is not registered.');
     }
 
-    const current = await authority.read(
-      target,
-      true,
-      (route) => this.localReadyInstance(target, route) !== undefined
+    const current = await this.readInstanceAuthority(requestDeadline, () =>
+      authority.read(target, true, (route) => this.localReadyInstance(target, route) !== undefined)
     );
     const local = this.registry.spot(target.targetSpotId);
     if (
@@ -3642,9 +3782,17 @@ export class ServiceStatefulRuntime {
       if (current.route.targetNodeGeneration !== this.nodeGeneration) {
         throw new ServiceStaleGenerationError('spot', target.targetSpotId);
       }
+      // The Store already confirmed this node owns the Ready Spot, so §5 ends only this message on failure.
+      markReady?.();
       const readyLocal = this.localReadyInstance(target, current.route);
       if (readyLocal === undefined) {
-        await this.reconcileReadyInstanceProjection(target, current.route, authority, open);
+        await this.reconcileReadyInstanceProjection(
+          target,
+          current.route,
+          authority,
+          open,
+          requestDeadline
+        );
       } else {
         open({ spot: readyLocal, route: current.route });
       }
@@ -3754,7 +3902,8 @@ export class ServiceStatefulRuntime {
     target: ServiceInstanceActivationTarget,
     route: ServiceInstanceRouteFence,
     authority: ServiceAsyncInstanceActivationAuthority,
-    open: (activation: ServiceInstanceActivation) => void
+    open: (activation: ServiceInstanceActivation) => void,
+    requestDeadline?: InstanceActivationDeadline
   ): Promise<void> {
     await this.instanceApplicationLifecycle?.materialize(target, route.objectGeneration);
     const activation = this.activateInstanceSpot(
@@ -3767,7 +3916,9 @@ export class ServiceStatefulRuntime {
       if (activation.created) this.registry.closeSpot(activation.spot.ref);
       throw new ServiceStaleGenerationError('spot', target.targetSpotId);
     }
-    const confirmed = await authority.read(target);
+    const confirmed = await this.readInstanceAuthority(requestDeadline, () =>
+      authority.read(target)
+    );
     if (confirmed.kind !== 'ready' || !sameInstanceRoute(confirmed.route, route)) {
       if (confirmed.kind === 'ready' && confirmed.route.targetNodeRid !== this.nodeRid) {
         throw activationRefused();
@@ -4348,7 +4499,10 @@ export class ServiceStatefulRuntime {
           reporter.report({
             surface: ZLinkDispatchErrorSurface.SpotRoute,
             messageKind: ZLinkDispatchMessageKind.Send,
-            reason: ZLinkDispatchErrorReason.StaleTarget,
+            reason:
+              error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
+                ? dispatchReasonFromError(error)
+                : ZLinkDispatchErrorReason.StaleTarget,
             action: ZLinkDispatchErrorAction.Drop,
             meshName: this.dispatchErrorMeshName,
             sourceRid: ingress.sourceRoutingId,
@@ -4366,9 +4520,20 @@ export class ServiceStatefulRuntime {
     if (signal.aborted) return false;
     try {
       const pending = this.acceptRequestSource(ingress, signal, !spotSend);
-      return pending === undefined
-        ? true
-        : awaitWithAbort(pending, signal).then(() => true, reject);
+      if (pending === undefined) return true;
+      if (!spotSend) return awaitWithAbort(pending, signal).then(() => true, reject);
+      const deadline = operationDeadline(BigInt(Date.now() + this.defaultRequestTimeoutMs));
+      const readSignal = AbortSignal.any([signal, deadline.signal]);
+      return awaitWithAbort(pending, readSignal)
+        .then(
+          () => true,
+          (error: unknown) => {
+            if (isAbortError(error) && deadline.signal.aborted)
+              return reject(deadline.signal.reason);
+            return reject(error);
+          }
+        )
+        .finally(() => deadline.close());
     } catch (error) {
       return reject(error);
     }
