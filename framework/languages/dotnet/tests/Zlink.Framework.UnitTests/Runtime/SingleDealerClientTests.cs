@@ -1138,9 +1138,107 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    private sealed class StallWatch : IDisposable
+    {
+        private readonly long _start = Stopwatch.GetTimestamp();
+        private readonly ConcurrentQueue<string> _lines = new();
+        private readonly ManualResetEventSlim _stop = new(false);
+        private readonly Thread _thread;
+        private long _armed;
+        private long _poolLatency = -1;
+
+        internal StallWatch()
+        {
+            ThreadPool.GetMinThreads(out var workers, out _);
+            Mark($"start cpus={Environment.ProcessorCount} min={workers}");
+            _thread = new Thread(Sample) { IsBackground = true };
+            _thread.Start();
+        }
+
+        internal void Arm() => Interlocked.CompareExchange(ref _armed, Stopwatch.GetTimestamp(), 0);
+
+        internal void Mark(string text)
+        {
+            var thread = Thread.CurrentThread;
+            _lines.Enqueue(
+                $"{Stopwatch.GetElapsedTime(_start).TotalMilliseconds, 8:F0} t{thread.ManagedThreadId} pool={thread.IsThreadPoolThread} {text}"
+            );
+        }
+
+        private void Sample()
+        {
+            var dumped = false;
+            var pending = 0;
+            var queuedAt = 0L;
+            var last = Stopwatch.GetTimestamp();
+            while (!_stop.Wait(100))
+            {
+                var late = Stopwatch.GetElapsedTime(last).TotalMilliseconds - 100;
+                last = Stopwatch.GetTimestamp();
+                if (Volatile.Read(ref pending) == 0)
+                {
+                    Volatile.Write(ref pending, 1);
+                    queuedAt = Stopwatch.GetTimestamp();
+                    var at = queuedAt;
+                    ThreadPool.UnsafeQueueUserWorkItem(
+                        _ =>
+                        {
+                            Volatile.Write(ref _poolLatency, (long)Stopwatch.GetElapsedTime(at).TotalMilliseconds);
+                            Volatile.Write(ref pending, 0);
+                        },
+                        null
+                    );
+                }
+                var waiting = Volatile.Read(ref pending) == 0 ? 0 : Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds;
+                Mark(
+                    $"sample late={late:F0} threads={ThreadPool.ThreadCount} queue={ThreadPool.PendingWorkItemCount} done={ThreadPool.CompletedWorkItemCount} poolLast={Volatile.Read(ref _poolLatency)} poolWaiting={waiting:F0} gc={GC.CollectionCount(0)}/{GC.CollectionCount(2)}"
+                );
+                var armed = Volatile.Read(ref _armed);
+                if (dumped || armed == 0 || Stopwatch.GetElapsedTime(armed) < TimeSpan.FromSeconds(4))
+                    continue;
+                dumped = true;
+                var folder = Environment.GetEnvironmentVariable("STALL_DIR");
+                if (folder is null)
+                    continue;
+                Mark("dump");
+                try
+                {
+                    using var dump = Process.Start(
+                        new ProcessStartInfo(
+                            Environment.GetEnvironmentVariable("STALL_DUMP")!,
+                            $"collect -p {Environment.ProcessId} --type Full -o \"{Path.Combine(folder, $"stall-{Environment.ProcessId}.dmp")}\""
+                        )
+                        {
+                            UseShellExecute = false,
+                        }
+                    );
+                    dump!.WaitForExit(60000);
+                }
+                catch (Exception error)
+                {
+                    Mark($"dump failed {error.Message}");
+                }
+                Mark("dump-done");
+            }
+        }
+
+        public void Dispose()
+        {
+            Mark("end");
+            _stop.Set();
+            _thread.Join();
+            if (Environment.GetEnvironmentVariable("STALL_DIR") is { } folder)
+                File.WriteAllLines(
+                    Path.Combine(folder, $"watch-{Environment.ProcessId}-{Guid.NewGuid():N}.txt"),
+                    _lines
+                );
+        }
+    }
+
     [Fact]
     public async Task BlockedUserContinuation_DoesNotBlockOtherRepliesOnSameChannel()
     {
+        using var watch = new StallWatch();
         // Spec 01-submit-and-completion §11: a blocked user continuation attached to one
         // ClientServer reply must not block another reply on the same channel.
         var serverServices = new ServiceCollection();
@@ -1173,6 +1271,7 @@ public sealed class SingleDealerClientTests
             await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
             var route = client.GetRequiredService<IZLinkRouteClient>();
 
+            watch.Mark("ready");
             // Case 1: synchronous blocking inside an awaited continuation.
             var cont1Entered = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
@@ -1185,8 +1284,12 @@ public sealed class SingleDealerClientTests
                     .Timeout(TimeSpan.FromSeconds(5))
                     .Async<EchoRep>();
                 Assert.Equal("srv:first", rep.Value);
+                watch.Mark("cont1-entered");
+                watch.Arm();
                 cont1Entered.TrySetResult();
-                Assert.True(cont1Release.Wait(TimeSpan.FromSeconds(10)));
+                var released1 = cont1Release.Wait(TimeSpan.FromSeconds(10));
+                watch.Mark($"cont1-left released={released1}");
+                Assert.True(released1);
             });
 
             // Case 2: synchronous blocking inside ContinueWith(..., ExecuteSynchronously).
@@ -1203,8 +1306,11 @@ public sealed class SingleDealerClientTests
                     t =>
                     {
                         Assert.Equal("srv:second-sync", t.Result.Value);
+                        watch.Mark("cont2-entered");
                         cont2Entered.TrySetResult();
-                        Assert.True(cont2Release.Wait(TimeSpan.FromSeconds(10)));
+                        var released2 = cont2Release.Wait(TimeSpan.FromSeconds(10));
+                        watch.Mark($"cont2-left released={released2}");
+                        Assert.True(released2);
                     },
                     CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously,
@@ -1213,8 +1319,11 @@ public sealed class SingleDealerClientTests
 
             try
             {
+                watch.Mark("wait1");
                 await cont1Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                watch.Mark("wait1-done");
                 await cont2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                watch.Mark("wait2-done");
 
                 // While BOTH user continuations are synchronously blocked, another
                 // request on the exact same ClientServer channel must complete promptly.
@@ -1224,11 +1333,18 @@ public sealed class SingleDealerClientTests
                         .RequestToChannel("work", new EchoReq($"unblocked-{i}"))
                         .Timeout(TimeSpan.FromSeconds(3))
                         .Async<EchoRep>();
+                    watch.Mark($"reply-{i}");
                     Assert.Equal($"srv:unblocked-{i}", rep.Value);
                 }
             }
+            catch (Exception error)
+            {
+                watch.Mark($"body-failed {error.GetType().Name}: {error.Message}");
+                throw;
+            }
             finally
             {
+                watch.Mark("release");
                 cont1Release.Set();
                 cont2Release.Set();
                 await Task.WhenAll(req1Task, req2Task).WaitAsync(TimeSpan.FromSeconds(5));
