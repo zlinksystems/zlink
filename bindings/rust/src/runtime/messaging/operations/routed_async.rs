@@ -14,7 +14,7 @@ use crate::contracts::messaging::operations::{
 };
 use crate::internal::MessageParts;
 use crate::internal::{CompletionEntry, CompletionOwner, Slot};
-use crate::runtime::errors::native_errors::submit_error_from_rc;
+use crate::runtime::errors::native_errors::{ESHUTDOWN, submit_error_from_rc};
 use crate::runtime::native::ffi;
 
 use super::send_ops::{check_submit_result, is_writable_wait, submit_shared_message};
@@ -257,16 +257,17 @@ impl Future for RequestReplyFuture {
         let mut result = self.entry.poll_request(cx.waker());
         // Look after registering the Waker: a concurrent handoff is either
         // visible here or wakes this task.
-        if result.is_pending()
-            && let Some(handoff) = &self.handoff
-            && let Some(mut driver) = handoff.take()
-        {
-            if driver.poll(cx.waker()).is_pending() {
-                assert!(handoff.put(driver));
-                return Poll::Pending;
+        if result.is_pending() {
+            if let Some(handoff) = &self.handoff {
+                if let Some(mut driver) = handoff.take() {
+                    if driver.poll(cx.waker()).is_pending() {
+                        assert!(handoff.put(driver));
+                        return Poll::Pending;
+                    }
+                    self.handoff = None;
+                    result = self.entry.poll_request(cx.waker());
+                }
             }
-            self.handoff = None;
-            result = self.entry.poll_request(cx.waker());
         }
         if result.is_ready() {
             // A driver left behind by a failed wait has nothing more to do.
@@ -303,7 +304,7 @@ fn validate_request(operation: &RequestOpStorage) -> Result<(), SubmitError> {
             libc::EINVAL,
         ))
     } else if operation.routed.handle().is_null() {
-        Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN))
+        Err(SubmitError::new(SubmitResult::Terminated, ESHUTDOWN))
     } else {
         Ok(())
     }
@@ -322,7 +323,7 @@ fn submit_request_attempt(
     let mut completion_id = 0;
     let handle = operation.routed.handle();
     if handle.is_null() {
-        return Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN));
+        return Err(SubmitError::new(SubmitResult::Terminated, ESHUTDOWN));
     }
     let (rc, errno) = submit_shared_message(&mut operation.parts, |parts, count| unsafe {
         ffi::zlink_request(
