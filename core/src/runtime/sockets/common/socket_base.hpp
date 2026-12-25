@@ -533,6 +533,10 @@ class socket_base_t : public own_t,
     // NULL, and ends the record. Cannot fail.
     void recv_record_tail (zlink::msg_t *parts_out_, size_t part_count_,
                            zlink::socket_receive_record_scope_t &record_scope_);
+    // Drops the counted parts of a record that inspect_record_tail() refused
+    // with EPROTO, ends the record and ends the connection that sent it.
+    void reject_record_tail (size_t part_count_,
+                             zlink::socket_receive_record_scope_t &record_scope_);
     //  Borrowed predicate view. Do not dereference the result after another
     //  executor can process pipe termination.
     pipe_t *completion_pipe_for_transport_pair (uint64_t transport_pair_id_,
@@ -1091,7 +1095,8 @@ class socket_base_t : public own_t,
                               uint64_t *route_binding_token_out_ = NULL);
     // The pipe that holds the parts behind the last part received, or NULL when
     // the receive scheduler dropped it, and the end of that record in the
-    // scheduler. Only whole-record sockets (DEALER, ROUTER) implement them.
+    // scheduler. Only whole-record sockets (DEALER, ROUTER, XSUB) implement
+    // them.
     virtual zlink::pipe_t *xopen_record_source ();
     virtual void xend_record ();
     // Selects and retains the pipe owned by a RID termination. The public
