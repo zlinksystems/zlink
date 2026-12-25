@@ -100,6 +100,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -367,10 +368,20 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     /** Reads every local Actor with its membership in one lane turn. */
     public List<RelocationActorState> relocationActors() {
-        Set<String> teardowns = dispatches.runningTeardowns().keySet();
+        var closing = dispatches.destroyClosingState();
+        var pending = new HashSet<String>();
+        var teardowns = dispatches.runningTeardowns();
+        teardowns.forEach(
+                (actorId, future) -> {
+                    if (!closing.accepted().contains(actorId)) pending.add(actorId);
+                });
         return inStateLane(
                 () ->
                         actorRegistry.entries().stream()
+                                .filter(
+                                        entry ->
+                                                !closing.accepted()
+                                                        .contains(entry.context().actorId()))
                                 .map(
                                         entry -> {
                                             var context = entry.context();
@@ -382,17 +393,37 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                             context.meshName(),
                                                             context.joinedSpotId()),
                                                     entry.settled()
-                                                            && !teardowns.contains(
+                                                            && !pending.contains(
                                                                     context.actorId()));
                                         })
                                 .sorted(Comparator.comparing(state -> state.actor().actorId()))
                                 .toList());
     }
 
-    /** Ends when every Join, move and teardown that runs now has ended, whatever its result. */
+    /**
+     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
+     * destroy is registered.
+     */
+    public CompletionStage<Boolean> destroyClosingDecision(String actorId) {
+        return dispatches.closingDecision(actorId);
+    }
+
+    /**
+     * Re-reads Store authority for Actor destroys whose {@code Closing} CAS was uncertain, using
+     * the owner-lease heartbeat hook instead of a separate timer.
+     */
+    public CompletionStage<Void> reconcileUncertainDestroys() {
+        return dispatches.reconcileUncertainDestroys();
+    }
+
+    /**
+     * Ends when every Join, move, and in-flight {@code Closing} CAS has settled, without waiting
+     * for post-CAS teardown cleanup (Host relocation §12). Uncertain {@code Closing} destroys start
+     * or join their authority re-read.
+     */
     public CompletionStage<Void> awaitMembershipSettled() {
-        var running =
-                new ArrayList<CompletableFuture<Void>>(dispatches.runningTeardowns().values());
+        var running = new ArrayList<CompletableFuture<Void>>();
+        running.add(dispatches.awaitPendingDestroyDecisions().toCompletableFuture());
         actorRegistry.contexts().forEach(context -> running.add(context.membershipSettled()));
         return CompletableFuture.allOf(
                 running.stream()
@@ -2492,6 +2523,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                     entry.actorType(),
                                                     currentRef,
                                                     spotNode.localNodeGeneration()),
+                                    () ->
+                                            locations.resolveActorClosing(
+                                                    currentRef, spotNode.localNodeGeneration()),
                                     seal ->
                                             inStateLane(
                                                     () -> {
