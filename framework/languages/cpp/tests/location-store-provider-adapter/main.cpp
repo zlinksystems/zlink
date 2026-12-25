@@ -190,17 +190,15 @@ store_write_request_t write_request (const json &input)
               store_version_condition_t{{condition.at ("key").get<std::string> ()},
                                         {condition.at ("version").get<std::string> ()}});
         else if (kind == "value")
-            output.conditions.emplace_back (
-              store_value_condition_t{{condition.at ("key").get<std::string> ()},
-                                      bytes (condition.at ("bytesBase64"))});
+            output.conditions.emplace_back (store_value_condition_t{
+              {condition.at ("key").get<std::string> ()}, bytes (condition.at ("bytesBase64"))});
         else if (kind == "sumAtMost") {
             std::vector<store_key_t> keys;
             for (const auto &item : condition.at ("keys"))
                 keys.push_back ({item.get<std::string> ()});
-            output.conditions.emplace_back (
-              store_sum_at_most_condition_t{std::move (keys),
-                                            integer_decimal (condition.at ("delta")),
-                                            integer_decimal (condition.at ("limit"))});
+            output.conditions.emplace_back (store_sum_at_most_condition_t{
+              std::move (keys), integer_decimal (condition.at ("delta")),
+              integer_decimal (condition.at ("limit"))});
         } else
             throw std::runtime_error ("unknown condition kind");
     }

@@ -241,9 +241,7 @@ sealed class ProviderAdapter
                 .Select<JsonElement, ZLinkStoreCondition>(condition =>
                     String(condition, "kind") switch
                     {
-                        "missing" => new ZLinkStoreCondition.Missing(
-                            new(String(condition, "key"))
-                        ),
+                        "missing" => new ZLinkStoreCondition.Missing(new(String(condition, "key"))),
                         "version" => new ZLinkStoreCondition.Version(
                             new(String(condition, "key")),
                             new(String(condition, "version"))
@@ -256,12 +254,9 @@ sealed class ProviderAdapter
                             condition
                                 .GetProperty("keys")
                                 .EnumerateArray()
-                                .Select(item =>
-                                    new ZLinkStoreKey(
-                                        item.GetString()
-                                            ?? throw new FormatException("Expected key.")
-                                    )
-                                )
+                                .Select(item => new ZLinkStoreKey(
+                                    item.GetString() ?? throw new FormatException("Expected key.")
+                                ))
                                 .ToArray(),
                             Decimal(condition.GetProperty("delta")),
                             Decimal(condition.GetProperty("limit"))

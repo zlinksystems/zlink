@@ -199,8 +199,7 @@ public final class ProviderAdapter {
             mutations.add(
                     switch (text(mutation, "kind")) {
                         case "delete" -> new ZLinkStoreDelete(key);
-                        case "add" ->
-                                new ZLinkStoreAdd(key, decimal(mutation.required("delta")));
+                        case "add" -> new ZLinkStoreAdd(key, decimal(mutation.required("delta")));
                         case "put" ->
                                 new ZLinkStorePut(
                                         key,
