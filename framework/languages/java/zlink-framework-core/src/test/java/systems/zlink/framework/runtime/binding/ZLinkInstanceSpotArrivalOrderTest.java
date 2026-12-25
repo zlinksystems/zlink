@@ -11,6 +11,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
@@ -169,9 +171,16 @@ final class ZLinkInstanceSpotArrivalOrderTest {
             fixture.sendReady("spot", 1);
             fixture.sendReady("spot", 2);
             fixture.sendCold("spot", 3);
+            assertTrue(
+                    fixture.target.instanceActivationTerminals().toCompletableFuture().isDone(),
+                    "host stop must not wait for them");
             fixture.node.close();
             fixture.drain();
             assertEquals(3, fixture.failures.size());
+            for (var failure : fixture.failures)
+                assertEquals(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
             assertTrue(fixture.order().isEmpty());
             fixture.endRead(1, false);
             fixture.endRead(0, false);
@@ -259,6 +268,26 @@ final class ZLinkInstanceSpotArrivalOrderTest {
         }
     }
 
+    /** 01-execution/03-cancellation-and-shutdown §5. */
+    @Test
+    void requestThatExpiresBehindAnEarlierReadIsRefusedInItsTurn() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.sendCold("spot", 1);
+            fixture.runUntilEntered(1);
+            fixture.registered.get(3, TimeUnit.SECONDS);
+            fixture.holdAuthority = true;
+            fixture.sendReady("spot", 2);
+            fixture.sendCold("spot", 3);
+            fixture.expiry = new IllegalStateException("deadline");
+            fixture.sendReady("spot", 4);
+            fixture.endRead(1, false);
+            fixture.endRead(0, false);
+            fixture.runUntilEntered(3);
+            assertEquals(List.of(1L, 2L, 4L), fixture.entered);
+            assertEquals(List.of(fixture.expiry), fixture.failures);
+        }
+    }
+
     /** Without its own permit, a message that waited would queue behind later ones for another. */
     @Test
     void waitingMessageKeepsItsPermitUntilItEnters() throws Exception {
@@ -313,6 +342,7 @@ final class ZLinkInstanceSpotArrivalOrderTest {
         boolean holdAuthority;
         boolean holdSource;
         boolean refuseDispatch;
+        RuntimeException expiry;
 
         Fixture() {
             this(null);
@@ -448,6 +478,11 @@ final class ZLinkInstanceSpotArrivalOrderTest {
                     ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                     ZLinkBackendSpot spot) {
                 throw new AssertionError("the first message was not offered");
+            }
+
+            @Override
+            public RuntimeException expiryRefusal(boolean request, long deadlineUnixMs) {
+                return expiry;
             }
 
             @Override

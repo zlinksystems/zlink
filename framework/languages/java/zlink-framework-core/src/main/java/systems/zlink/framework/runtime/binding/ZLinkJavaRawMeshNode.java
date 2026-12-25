@@ -5892,7 +5892,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         });
                 actorIngressOrder.close(new IllegalStateException("MeshNode is closed"));
                 spotIngressOrder.close(new IllegalStateException("MeshNode is closed"));
-                instanceSpotIngressOrder.close(new IllegalStateException("MeshNode is closed"));
+                instanceSpotIngressOrder.close(
+                        ZLinkFrameworkErrorOrigin.framework(
+                                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "MeshNode is closed"));
                 operations.close();
                 // Stop receiving queue transitions before the service port closes its
                 // ROUTER. The controller waits for any in-flight apply on this socket.

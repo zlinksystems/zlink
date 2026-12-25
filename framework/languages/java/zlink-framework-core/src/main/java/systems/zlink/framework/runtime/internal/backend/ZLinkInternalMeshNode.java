@@ -770,8 +770,11 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                 ZLinkBackendSpot backendSpot);
 
-        /** Decides without waiting, because the arrival order is not fixed yet. */
-        default RuntimeException arrivalRefusal(ZLinkInstanceActivationRequest envelope) {
+        /**
+         * The failure of a request whose deadline passed, or null. Decides without waiting, because
+         * the messages behind this one wait for it.
+         */
+        default RuntimeException expiryRefusal(boolean request, long deadlineUnixMs) {
             return null;
         }
 

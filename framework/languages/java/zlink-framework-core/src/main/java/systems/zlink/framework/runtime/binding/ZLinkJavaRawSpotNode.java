@@ -3572,12 +3572,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             .receiveInstance(
                                     sourceNodeRid, header, metadata, parts, reply, contentType);
             received.retainActivationMessage(header);
-            var arrivalRefusal = instanceSpots.arrivalRefusal(envelope);
-            if (arrivalRefusal != null) {
-                received.close();
-                failure.accept(arrivalRefusal);
-                return true;
-            }
             dispatchInArrivalOrder(
                     cold.targetSpotId(),
                     NOTHING_TO_READ,
@@ -3701,22 +3695,24 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     /**
      * Claims the arrived message's place in the activation (06-spot-address-messaging §4.2). Only
-     * the message that starts the activation reads the Location Store.
+     * the message that starts the activation reads the Location Store. A request can expire while
+     * it waits behind the read of an earlier message, so its deadline is checked here.
      */
     private CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activateArrived(
             ZLinkServiceM6BWireCodec.InstanceColdActivation cold,
             ZLinkInstanceActivationRequest envelope,
             ZLinkBackendReceived received) {
         try {
+            var expired = instanceSpots.expiryRefusal(envelope);
+            if (expired != null) return CompletableFuture.failedFuture(expired);
             return instanceSpots.activate(
                     cold.targetSpotId(),
                     cold.stableType(),
                     cold.deadlineUnixMs(),
-                    () ->
-                            instanceActivationValidator
-                                    .apply(envelope)
-                                    .thenCompose(
-                                            authority -> instanceSpots.reserve(envelope, authority))
+                    () -> instanceActivationValidator.apply(envelope),
+                    authority ->
+                            instanceSpots
+                                    .reserve(envelope, authority)
                                     .thenApply(
                                             route -> {
                                                 reconcileInstanceSpotAuthority(
@@ -3818,9 +3814,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         });
                 return;
             }
-            // The Spot is not registered yet. The message enters its queue in the activation,
-            // before
-            // the queue opens, as the cold messages do.
+            // The Spot is not registered yet. As a cold message does, this one enters the queue in
+            // the activation, before the queue opens.
             if (received.activationMessage().isEmpty()) received.retainActivationMessage(header);
             activation =
                     instanceSpots.activate(
