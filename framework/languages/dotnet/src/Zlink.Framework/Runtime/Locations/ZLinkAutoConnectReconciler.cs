@@ -58,6 +58,7 @@ internal sealed class ZLinkAutoConnectReconciler
     private readonly bool _retainRemovedMembers;
     private ulong _localGeneration;
     private ulong _localRevision;
+    private string? _lastConfirmedOwnerId;
 
     // Status of the last local descriptor write; null until the current
     // local row is written. Stored means the row is published.
@@ -111,6 +112,7 @@ internal sealed class ZLinkAutoConnectReconciler
         _retainRemovedMembers = retainRemovedMembers;
         _localWriteStatus = initiallyPublished ? ZLinkLocationWriteStatus.Stored : null;
         _localGeneration = initialStoreGeneration;
+        _lastConfirmedOwnerId = initiallyPublished ? localRow?.OwnerId : null;
     }
 
     internal IReadOnlyCollection<ZLinkAutoConnectTarget> ActiveTargets =>
@@ -931,12 +933,20 @@ internal sealed class ZLinkAutoConnectReconciler
         await _reconcileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var row = await _lane
+            var (row, ownerChanged) = await _lane
                 .RunAsync(() =>
                 {
                     if (_localRow is null)
-                        return null;
-                    if (_localRow.LeaseGeneration != owner.LeaseGeneration)
+                        return ((ZLinkMeshNodeDescriptor?)null, false);
+                    var changedOwner = !string.Equals(
+                        _lastConfirmedOwnerId,
+                        owner.OwnerId,
+                        StringComparison.Ordinal
+                    );
+                    if (
+                        !string.Equals(_localRow.OwnerId, owner.OwnerId, StringComparison.Ordinal)
+                        || _localRow.LeaseGeneration != owner.LeaseGeneration
+                    )
                         _localRow = _localRow with
                         {
                             OwnerId = owner.OwnerId,
@@ -944,7 +954,7 @@ internal sealed class ZLinkAutoConnectReconciler
                             DescriptorRevision = ++_localRevision,
                         };
                     _localWriteStatus = null;
-                    return _localRow;
+                    return ((ZLinkMeshNodeDescriptor?)_localRow, changedOwner);
                 })
                 .ConfigureAwait(false);
             if (row is null)
@@ -952,17 +962,17 @@ internal sealed class ZLinkAutoConnectReconciler
                 _reconcileGate.Release();
                 return (null, Task.FromResult(true));
             }
+            // When OwnerId rotated (e.g., Store replacement or rollback), the new Store may be
+            // missing the row or hold our previous OwnerId with the same LifecycleGeneration.
+            // Use NewClaim so both cases succeed without waiting for the old lease release wait;
+            // same OwnerId uses Renew with bumped Revision and LeaseGeneration.
+            var intent = ownerChanged
+                ? ZLinkLocationWriteIntent.NewClaim
+                : ZLinkLocationWriteIntent.Renew;
             // Submission and confirmation are separate so object CAS operations can proceed now.
             return (
                 new ZLinkMeshNodeDescriptorKey(row.MeshName, row.Rid),
-                ConfirmAsync(
-                    row,
-                    _runtime.WriteDescriptorAsync(
-                        row,
-                        ZLinkLocationWriteIntent.Renew,
-                        cancellationToken
-                    )
-                )
+                ConfirmAsync(row, _runtime.WriteDescriptorAsync(row, intent, cancellationToken))
             );
         }
         catch
@@ -979,9 +989,12 @@ internal sealed class ZLinkAutoConnectReconciler
             try
             {
                 ZLinkLocationWriteStatus status;
+                ulong generation = 0;
                 try
                 {
-                    status = (await publication.ConfigureAwait(false)).Status;
+                    var result = await publication.ConfigureAwait(false);
+                    status = result.Status;
+                    generation = result.Generation;
                 }
                 catch (ZLinkDescriptorPublicationUnconfirmedException)
                 {
@@ -1003,7 +1016,18 @@ internal sealed class ZLinkAutoConnectReconciler
                         ? ZLinkLocationWriteStatus.Stored
                         : ZLinkLocationWriteStatus.IgnoredStale;
                 }
-                await _lane.RunAsync(() => _localWriteStatus = status).ConfigureAwait(false);
+                await _lane
+                    .RunAsync(() =>
+                    {
+                        _localWriteStatus = status;
+                        if (status == ZLinkLocationWriteStatus.Stored)
+                        {
+                            _lastConfirmedOwnerId = row.OwnerId;
+                            if (generation > 0)
+                                _localGeneration = generation;
+                        }
+                    })
+                    .ConfigureAwait(false);
                 return status == ZLinkLocationWriteStatus.Stored;
             }
             finally
@@ -1022,14 +1046,20 @@ internal sealed class ZLinkAutoConnectReconciler
                     _localRow is not { } row
                     || _localWriteStatus == ZLinkLocationWriteStatus.Stored
                 )
-                    return ((ZLinkMeshNodeDescriptor Row, ulong Generation)?)null;
-                return (Row: row, Generation: _localGeneration);
+                    return ((ZLinkMeshNodeDescriptor Row, ulong Generation, bool OwnerChanged)?)
+                        null;
+                var ownerChanged = !string.Equals(
+                    _lastConfirmedOwnerId,
+                    row.OwnerId,
+                    StringComparison.Ordinal
+                );
+                return (Row: row, Generation: _localGeneration, OwnerChanged: ownerChanged);
             })
             .ConfigureAwait(false);
         if (local is null)
             return true;
 
-        if (local.Value.Generation > 0)
+        if (local.Value.Generation > 0 && !local.Value.OwnerChanged)
         {
             var renewed = await _runtime
                 .WriteDescriptorAsync(
@@ -1038,7 +1068,14 @@ internal sealed class ZLinkAutoConnectReconciler
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            await _lane.RunAsync(() => _localWriteStatus = renewed.Status).ConfigureAwait(false);
+            await _lane
+                .RunAsync(() =>
+                {
+                    _localWriteStatus = renewed.Status;
+                    if (renewed.Status == ZLinkLocationWriteStatus.Stored)
+                        _lastConfirmedOwnerId = local.Value.Row.OwnerId;
+                })
+                .ConfigureAwait(false);
             return renewed.Status == ZLinkLocationWriteStatus.Stored;
         }
 
@@ -1058,6 +1095,7 @@ internal sealed class ZLinkAutoConnectReconciler
                 {
                     _localGeneration = claim.Generation;
                     _localWriteStatus = claim.Status;
+                    _lastConfirmedOwnerId = local.Value.Row.OwnerId;
                 })
                 .ConfigureAwait(false);
             return true;

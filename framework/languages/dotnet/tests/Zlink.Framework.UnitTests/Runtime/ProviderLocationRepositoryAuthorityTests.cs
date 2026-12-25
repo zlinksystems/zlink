@@ -2060,7 +2060,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             if (oneOwner)
             {
                 // No released member belonged to the owner of this node, so its wait starts here.
-                memberNodeAgain = memberNodeAgain with { LifecycleGeneration = 2 };
+                memberNodeAgain = memberNodeAgain with
+                {
+                    LifecycleGeneration = 2,
+                };
                 Assert.Equal(
                     ZLinkLocationWriteStatus.ReleaseWaitPending,
                     (
@@ -4468,7 +4471,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkLocationWriteStatus.ReleaseWaitPending,
             (
                 await repository.UpdateMeshNodeAsync(
-                    Descriptor("removed-descriptor", successor) with { LifecycleGeneration = 2 },
+                    Descriptor("removed-descriptor", successor) with
+                    {
+                        LifecycleGeneration = 2,
+                    },
                     ZLinkLocationWriteIntent.NewClaim
                 )
             ).Status
@@ -4486,7 +4492,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkLocationWriteStatus.Stored,
             (
                 await repository.UpdateMeshNodeAsync(
-                    Descriptor("removed-descriptor", successor) with { LifecycleGeneration = 2 },
+                    Descriptor("removed-descriptor", successor) with
+                    {
+                        LifecycleGeneration = 2,
+                    },
                     ZLinkLocationWriteIntent.FixedRidNewClaim
                 )
             ).Status
@@ -4620,7 +4629,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         Assert.True(successor.LeaseGeneration > expiredOwner.LeaseGeneration);
         var waiting = await repository.UpdateMeshNodeAsync(
-            Descriptor("source", successor) with { LifecycleGeneration = 2 },
+            Descriptor("source", successor) with
+            {
+                LifecycleGeneration = 2,
+            },
             ZLinkLocationWriteIntent.NewClaim
         );
         Assert.Equal(ZLinkLocationWriteStatus.ReleaseWaitPending, waiting.Status);
@@ -4634,7 +4646,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkLocationWriteStatus.Stored,
             (
                 await repository.UpdateMeshNodeAsync(
-                    Descriptor("source", successor) with { LifecycleGeneration = 2 },
+                    Descriptor("source", successor) with
+                    {
+                        LifecycleGeneration = 2,
+                    },
                     ZLinkLocationWriteIntent.NewClaim
                 )
             ).Status
@@ -4672,7 +4687,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkLocationWriteStatus.ReleaseWaitPending,
             (
                 await repository.UpdateMeshNodeAsync(
-                    Descriptor("restarted", successor) with { LifecycleGeneration = 2 },
+                    Descriptor("restarted", successor) with
+                    {
+                        LifecycleGeneration = 2,
+                    },
                     ZLinkLocationWriteIntent.NewClaim
                 )
             ).Status
@@ -4683,7 +4701,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkLocationWriteStatus.ReleaseWaitPending,
             (
                 await restartedRepository.UpdateMeshNodeAsync(
-                    Descriptor("restarted", successor) with { LifecycleGeneration = 2 },
+                    Descriptor("restarted", successor) with
+                    {
+                        LifecycleGeneration = 2,
+                    },
                     ZLinkLocationWriteIntent.NewClaim
                 )
             ).Status
@@ -4694,7 +4715,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkLocationWriteStatus.Stored,
             (
                 await restartedRepository.UpdateMeshNodeAsync(
-                    Descriptor("restarted", successor) with { LifecycleGeneration = 2 },
+                    Descriptor("restarted", successor) with
+                    {
+                        LifecycleGeneration = 2,
+                    },
                     ZLinkLocationWriteIntent.NewClaim
                 )
             ).Status
@@ -4784,6 +4808,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             // Rule 4 may have already woken the background heartbeat to renew concurrently.
             _ = await locationRuntime.RenewOwnerLeaseOnceAsync();
             await locationStore.DescriptorWritten.WaitAsync(TimeSpan.FromSeconds(5));
+            using (var waitDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                while (node.StartupState!.StoreGeneration == 0)
+                    await Task.Delay(10, waitDeadline.Token);
+            }
             Assert.True(node.StartupState!.StoreGeneration > 0);
             Assert.Equal(
                 locationRuntime.OwnerToken.OwnerId,

@@ -200,7 +200,8 @@ public sealed class StartupStoreStallTests
         try
         {
             await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
-            Assert.True(locations.IsOwnerAdmissionOpen);
+            Assert.True(locations.HasOwnerLease);
+            Assert.False(locations.IsOwnerAdmissionOpen);
             Assert.True(store.FaultedDescriptorWrites > 0);
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
             var repository = new ZLinkProviderLocationRepository(store.Inner);
@@ -212,6 +213,7 @@ public sealed class StartupStoreStallTests
             await foreach (var observed in host.ObserveAsync(hang.Token))
                 if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
                     break;
+            Assert.True(locations.IsOwnerAdmissionOpen);
             var descriptor = Assert.Single(
                 (await repository.ListMeshNodesAsync(MeshName, default)).Items
             );

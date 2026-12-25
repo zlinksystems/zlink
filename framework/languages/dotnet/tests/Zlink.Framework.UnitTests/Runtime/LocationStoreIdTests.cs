@@ -244,7 +244,7 @@ public sealed class LocationStoreIdTests
     }
 
     [Fact]
-    public async Task AHostWhoseStoreWasReplacedWritesNothingUntilItStartsAgain()
+    public async Task AHostWhoseStoreWasReplacedRejoinsWithANewOwnerId()
     {
         var store = NewStore();
         var repository = new ZLinkProviderLocationRepository(store, _clock);
@@ -254,15 +254,19 @@ public sealed class LocationStoreIdTests
             timeProvider: _clock
         );
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var previousOwnerId = runtime.OwnerId;
 
         store.Replace(_clock);
         Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
-        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.NotEqual(previousOwnerId, runtime.OwnerId);
         Assert.Empty(await KeysAsync(store));
 
-        await runtime.StartAsync(Systems.Zlink.RoutingId.From("node"));
-        Assert.Contains($"owner-lease\0{runtime.OwnerId}", await KeysAsync(store));
-        Assert.Contains(StoreIdKey.Value, await KeysAsync(store));
+        // Step 2 (§5.1): automatic rejoin uses the new OwnerId; the old OwnerId never writes.
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var keys = await KeysAsync(store);
+        Assert.DoesNotContain($"owner-lease\0{previousOwnerId}", keys);
+        Assert.Contains($"owner-lease\0{runtime.OwnerId}", keys);
+        Assert.Contains(StoreIdKey.Value, keys);
     }
 
     private ReplaceableStore NewStore() => new(new ZLinkInMemoryProviderLocationStore(_clock));

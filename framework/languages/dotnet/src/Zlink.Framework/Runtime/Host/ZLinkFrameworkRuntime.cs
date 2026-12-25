@@ -830,7 +830,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             return;
         var executionRight = locations.ExecutionRight;
         foreach (var spotNode in state.SpotNodes.Values)
-            if (spotNode.Node is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper)
+            if (
+                spotNode.Node
+                is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
+            )
             {
                 var meshNode = wrapper.NativeNode;
                 meshNode.PeerReadyCallback = executionRight.PeerReady;
@@ -845,9 +848,24 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         if (_state is not { } state)
             return;
-        foreach (var spotNode in state.SpotNodes.Values)
-            if (spotNode.Node is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper)
-                wrapper.NativeNode.SignalProbeConfirmation();
+        // Dispatch off the execution-right notification stack so peer admission
+        // holding one MeshNode's _socketGate cannot synchronously acquire another's.
+        using (ExecutionContext.SuppressFlow())
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(
+                static nodes =>
+                {
+                    foreach (var spotNode in nodes.SpotNodes.Values)
+                        if (
+                            spotNode.Node
+                            is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
+                        )
+                            wrapper.NativeNode.SignalProbeConfirmation();
+                },
+                state,
+                preferLocal: false
+            );
+        }
     }
 
     internal ZLinkObjectExecutionStatus GetLocationExecutionStatus(object execution) =>

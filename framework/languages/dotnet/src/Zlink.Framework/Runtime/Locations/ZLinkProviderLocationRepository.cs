@@ -282,23 +282,29 @@ internal sealed partial class ZLinkProviderLocationRepository(
     )
     {
         var key = OwnerKey(token.OwnerId);
-        var current = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
-        if (current is not ZLinkStoreReadResult.Found found)
-            return ZLinkOwnerLeaseReleaseResult.Stale;
-        if (DecodeOwner(found.Value.Bytes).LeaseGeneration != token.LeaseGeneration)
-            return ZLinkOwnerLeaseReleaseResult.Stale;
-        var result = await _provider
-            .WriteAsync(
-                new ZLinkStoreWriteRequest(
-                    [new ZLinkStoreCondition.Version(key, found.Value.Version)],
-                    [new ZLinkStoreMutation.Delete(key)]
-                ),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        return result is ZLinkStoreWriteResult.Applied
-            ? ZLinkOwnerLeaseReleaseResult.Released
-            : ZLinkOwnerLeaseReleaseResult.Stale;
+        while (true)
+        {
+            var current = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+            if (current is not ZLinkStoreReadResult.Found found)
+                return ZLinkOwnerLeaseReleaseResult.Stale;
+            if (DecodeOwner(found.Value.Bytes).LeaseGeneration != token.LeaseGeneration)
+                return ZLinkOwnerLeaseReleaseResult.Stale;
+            var result = await _provider
+                .WriteAsync(
+                    new ZLinkStoreWriteRequest(
+                        [new ZLinkStoreCondition.Version(key, found.Value.Version)],
+                        [new ZLinkStoreMutation.Delete(key)]
+                    ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (result is ZLinkStoreWriteResult.Applied)
+                return ZLinkOwnerLeaseReleaseResult.Released;
+            // A concurrent renewal of our own lease advances its version; retry so shutdown
+            // does not leave the lease live in the Store until TTL.
+            if (result is not ZLinkStoreWriteResult.Conflict)
+                return ZLinkOwnerLeaseReleaseResult.Stale;
+        }
     }
 
     public async ValueTask<ZLinkLocationWriteResult> UpdateMeshNodeAsync(
@@ -392,34 +398,41 @@ internal sealed partial class ZLinkProviderLocationRepository(
         CancellationToken cancellationToken = default
     )
     {
-        var items = new List<ZLinkMeshNodeDescriptor>();
-        ZLinkStoreScanCursor? cursor = null;
-        while (true)
+        for (var attempt = 0; attempt < 4; attempt++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var result = await _provider
-                .ScanAsync(
-                    new ZLinkStoreScanRequest(
-                        OpaqueRecordPrefix("mesh-node"),
-                        cursor,
-                        ZLinkPageRequestPolicy.MaximumPageSize
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (result is ZLinkStoreScanResult.Expired)
+            var items = new List<ZLinkMeshNodeDescriptor>();
+            ZLinkStoreScanCursor? cursor = null;
+            var expired = false;
+            while (true)
             {
-                items.Clear();
-                cursor = null;
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = await _provider
+                    .ScanAsync(
+                        new ZLinkStoreScanRequest(
+                            OpaqueRecordPrefix("mesh-node"),
+                            cursor,
+                            ZLinkPageRequestPolicy.MaximumPageSize
+                        ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (result is ZLinkStoreScanResult.Expired)
+                {
+                    expired = true;
+                    break;
+                }
+                var page = ((ZLinkStoreScanResult.Page)result).Value;
+                foreach (var (_, value) in page.Items)
+                    items.Add(DecodeDescriptor<ZLinkMeshNodeDescriptor>(value.Bytes).Descriptor);
+                cursor = page.NextCursor;
+                if (cursor is null)
+                    return items;
             }
-            var page = ((ZLinkStoreScanResult.Page)result).Value;
-            foreach (var (_, value) in page.Items)
-                items.Add(DecodeDescriptor<ZLinkMeshNodeDescriptor>(value.Bytes).Descriptor);
-            cursor = page.NextCursor;
-            if (cursor is null)
-                return items;
+            if (!expired)
+                break;
         }
+
+        throw new ZLinkLocationSnapshotExpiredException();
     }
 
     public ValueTask<ZLinkLocationWriteResult> UpdateClientServerAsync(
