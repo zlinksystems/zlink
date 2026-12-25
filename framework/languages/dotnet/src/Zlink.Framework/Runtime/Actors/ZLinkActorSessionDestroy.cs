@@ -42,6 +42,12 @@ internal sealed partial class ZLinkActorSessionManager
                     if (!ReferenceEquals(state.Actor, actor))
                         return null;
 
+                    if (LocationLifecycle is not null && state.Handoff.IsSourceMigrationInProgress)
+                        throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            $"Actor '{actor.Context.ActorId}' is sealed for relocation."
+                        );
+
                     if (state.Activation is not null)
                         throw new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.NotFound,
@@ -84,11 +90,13 @@ internal sealed partial class ZLinkActorSessionManager
                 transaction.Operation,
                 CallerTurnEnd(state, callerTurns)
             );
-        if (
-            transaction.Operation.Closing is { } closing
-            && await closing.WaitAsync(cancellationToken).ConfigureAwait(false) is { } failure
-        )
-            ExceptionDispatchInfo.Capture(failure).Throw();
+        if (transaction.Operation.Closing is { } closing)
+        {
+            if (await closing.WaitAsync(cancellationToken).ConfigureAwait(false) is { } failure)
+                ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+        else if (transaction.Operation.OwnsExecution)
+            runtime.NotifyRelocationWorkChanged();
     }
 
     /// <summary>
@@ -136,6 +144,8 @@ internal sealed partial class ZLinkActorSessionManager
                 CancellationToken.None
             )
             .ConfigureAwait(false);
+        if (failure is null)
+            runtime.NotifyRelocationWorkChanged();
         if (teardown is not null)
             await ObserveActorTeardownAsync(
                     state,
