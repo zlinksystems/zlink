@@ -1416,6 +1416,9 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     if (error != stateful::stateful_error_t::none)
         co_return false; // Existing ingress owns the exact rejection and reply mapping.
     header.target.owner_lease_generation = authority->target_owner_lease_generation;
+    if (authority->committed_target)
+        header.target.authority_owner_generation =
+          authority->committed_target->target.authority_owner_generation;
     // Configured before transport start; the lifecycle lane rejects later writes
     // while the host is running or closing.
     std::vector<zlink::message_t> parts;
@@ -1623,6 +1626,9 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
     if (validation != error_t::none)
         co_return validation;
     spot.target.owner_lease_generation = authority->target_owner_lease_generation;
+    if (authority->committed_target)
+        spot.target.authority_owner_generation =
+          authority->committed_target->target.authority_owner_generation;
     auto [gate, target] = co_await prepare_native_spot_application (
       *object, spot.target, _native_spot_target, _relocation_gate);
     if (!gate)

@@ -8,6 +8,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
+#include "runtime/execution/serial_application_record.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "../support/raw_stateful_dispatch_test_access.hpp"
@@ -742,5 +743,83 @@ TEST (RelocationTargetDelivery, RejectsPriorAttemptAfterReplacementRestore)
         EXPECT_EQ (admit_with_temporary (objects, staged, second_identity, 8).error,
                    sf::stateful_error_t::none);
     }
+}
+
+TEST (RelocationTargetDelivery, AdoptsCommittedAuthorityForNativeSpotDispatch)
+{
+    auto descriptor = framework_relocation_seal_fixture::test_descriptor ("target");
+    const auto source_rid = zlink::routing_id_t::from ("source").to_bytes ();
+    constexpr std::uint64_t source_gen = 1;
+    auto lease = std::make_shared<const fw::location_owner_token_t> (
+      fw::location_owner_token_t{"target-owner", 5});
+
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor,
+        .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+    target->configure_stateful_dispatch (
+      [] (const sf::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> { co_return std::nullopt; });
+
+    std::optional<std::uint64_t> observed_route_ag;
+    std::optional<std::uint64_t> observed_lease_gen;
+    target->configure_relocation_gate (
+      {},
+      [&] (const std::string &, std::optional<wire::spot_route_fence_t> route)
+        -> fw::task_t<std::shared_ptr<rt::serial_application_target_t>> {
+          if (route) {
+              observed_route_ag = route->authority_owner_generation;
+              observed_lease_gen = route->owner_lease_generation;
+          }
+          auto prepared = std::make_shared<rt::serial_application_target_t> ();
+          prepared->context = std::shared_ptr<void>{};
+          co_return prepared;
+      },
+      {});
+
+    const sf::object_ref_t source{sf::object_kind_t::user_spot, "room",  3, 4,
+                                  descriptor.mesh_name,         "source"};
+    auto staged = source;
+    staged.node_id = "target";
+    auto committed = staged;
+    committed.authority_owner_generation = 19;
+    const sf::relocation_restore_identity_t identity{"relocation/native-spot", 909};
+    auto &objects = target->objects ();
+    ASSERT_EQ (
+      objects.restore_relocation ({.owner = source, .stable_type = "room"}, staged, identity)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
+               sf::stateful_error_t::none);
+    ASSERT_EQ (objects.commit_relocation_restore (committed, identity), sf::stateful_error_t::none);
+
+    const auto prepare = make_prepare (descriptor, *lease, source_rid, source_gen);
+    host::public_host_runtime_test_access_t::stage_relay (*target, prepare, source, committed,
+                                                          identity);
+
+    const auto slot = publish_forwarded_record (
+      *target, sf::object_kind_t::user_spot, staged, descriptor.node_routing_id,
+      descriptor.lifecycle_generation, source_rid, source_gen,
+      static_cast<std::uint64_t> (lease->lease_generation), 2, false);
+    std::optional<std::uint64_t> dispatched_route_ag;
+    const auto dispatched =
+      host::public_host_runtime_test_access_t::dispatch_claim (
+        *target, slot.claim,
+        [&] (const host::ready_record_t &, const host::receive_record_t &record, auto,
+             auto permit) {
+            if (record.spot_route)
+                dispatched_route_ag = record.spot_route->authority_owner_generation;
+            rt::handler_entry_t terminal (record.before_application_handler, std::move (permit));
+        })
+        .result ()
+        .value ();
+    EXPECT_EQ (dispatched, 1u);
+    ASSERT_TRUE (observed_route_ag.has_value ());
+    EXPECT_EQ (*observed_route_ag, committed.authority_owner_generation);
+    ASSERT_TRUE (observed_lease_gen.has_value ());
+    EXPECT_EQ (*observed_lease_gen, static_cast<std::uint64_t> (lease->lease_generation));
+    ASSERT_TRUE (dispatched_route_ag.has_value ());
+    EXPECT_EQ (*dispatched_route_ag, committed.authority_owner_generation);
 }
 } // namespace
