@@ -190,6 +190,11 @@ class ZLinkOwnerAdmissionListenerFencingTest {
                     assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
                     assertEquals(Boolean.TRUE, first.poll(5, TimeUnit.SECONDS));
                     assertEquals(Boolean.TRUE, second.poll(5, TimeUnit.SECONDS));
+
+                    // The next change is also the next notification of both.
+                    ZLinkTimerAdmissionTestRuntime.stall(runtime, now);
+                    assertEquals(Boolean.FALSE, first.poll(5, TimeUnit.SECONDS));
+                    assertEquals(Boolean.FALSE, second.poll(5, TimeUnit.SECONDS));
                 }
             }
         }
