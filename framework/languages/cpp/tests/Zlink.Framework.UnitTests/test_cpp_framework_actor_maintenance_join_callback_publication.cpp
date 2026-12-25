@@ -190,9 +190,11 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     };
     if (fail_joined) {
         ASSERT_TRUE (evidence->joined_callback_failed.task ().result_for (wait_budget));
-        const auto pending_row = repository->read_authority (key).result ();
-        ASSERT_TRUE (pending_row);
-        const auto &pending = std::get<fw::authority_snapshot_t> (pending_row.value ());
+        // Read the snapshot captured synchronously at on_join_completed before dispatch_open
+        // triggers background normalization, avoiding a race with the test thread wakeup.
+        const auto callback = publication->at_callback.task ().result_for (wait_budget);
+        ASSERT_TRUE (callback && *callback);
+        const auto &pending = callback->value ();
         const auto finishing = fw::runtime::finishing_relocation (pending);
         ASSERT_TRUE (finishing);
         const auto native = native_node (target);
