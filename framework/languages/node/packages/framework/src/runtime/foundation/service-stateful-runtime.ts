@@ -7,7 +7,7 @@ import type { PendingOperation } from './operation-registry';
 import type { RequestRuntime } from './request-runtime';
 import { inspectRuntime } from '../internal-observation';
 import { awaitWithAbort, isAbortError } from '../abort';
-import { decodeChannelHeader } from '../channels/channel-envelope';
+import { decodeChannelHeader, decodeChannelHeaderRecord } from '../channels/channel-envelope';
 import { ZLinkBufferMessage } from '../backend/runtime-message';
 import { decodeStreamHeader } from '../streams/protocol';
 import { createInboundFlow } from '../diagnostics/flow-context';
@@ -249,6 +249,8 @@ export interface ServiceStatefulMailboxData {
   readonly isPending?: () => boolean;
   /** Carries the local operation deadline into the lifecycle dispatch lane. */
   readonly deadlineUnixMs?: bigint;
+  /** Valid ChannelHeader.deadline captured when a SpotRequest arrived. */
+  readonly sourceReadDeadlineUnixMs?: bigint;
   readonly activationRecord?: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>;
   readonly onTerminalCompletion?: () => void | Promise<void>;
   /** Optional command-28 application payload. */
@@ -4667,15 +4669,21 @@ export class ServiceStatefulRuntime {
     signal: AbortSignal
   ): boolean | Promise<boolean> {
     const spotSend = stateful.receiveKind === ReceiveKind.SpotSend;
+    const actorSend = stateful.receiveKind === ReceiveKind.ActorSend;
+    const oneWay = spotSend || actorSend;
     const reject = (error: unknown): false => {
       if (signal.aborted) return false;
       if (!(error instanceof ZLinkFrameworkException)) throw error;
-      if (spotSend) {
+      if (oneWay) {
         const reporter = this.dispatchErrors;
         if (reporter?.captureEnabled() === true) {
           reporter.report({
-            surface: ZLinkDispatchErrorSurface.SpotRoute,
-            messageKind: ZLinkDispatchMessageKind.Send,
+            surface: spotSend
+              ? ZLinkDispatchErrorSurface.SpotRoute
+              : ZLinkDispatchErrorSurface.SpotActor,
+            messageKind: spotSend
+              ? ZLinkDispatchMessageKind.Send
+              : ZLinkDispatchMessageKind.ActorSend,
             reason:
               error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
                 ? dispatchReasonFromError(error)
@@ -4683,7 +4691,9 @@ export class ServiceStatefulRuntime {
             action: ZLinkDispatchErrorAction.Drop,
             meshName: this.dispatchErrorMeshName,
             sourceRid: ingress.sourceRoutingId,
-            spotId: stateful.targetSpot?.spotId,
+            ...(spotSend
+              ? { spotId: stateful.targetSpot?.spotId }
+              : { actorId: stateful.targetActor?.actorId }),
             packetName: stateful.payloadDescriptor?.packetName,
             error
           });
@@ -4695,12 +4705,26 @@ export class ServiceStatefulRuntime {
       return false;
     };
     if (signal.aborted) return false;
+    if (ingress.requestSource !== undefined) return true;
+    const requestDeadlineUnixMs =
+      stateful.receiveKind === ReceiveKind.SpotRequest
+        ? stateful.sourceReadDeadlineUnixMs
+        : undefined;
+    if (requestDeadlineUnixMs !== undefined && requestDeadlineUnixMs <= BigInt(Date.now())) {
+      return reject(
+        createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+          'Operation deadline exceeded.'
+        )
+      );
+    }
+    const readStop = new AbortController();
     try {
-      const pending = this.acceptRequestSource(ingress, signal, !spotSend);
+      const pending = this.acceptRequestSource(ingress, readStop.signal, !oneWay);
       if (pending === undefined) return true;
-      if (!spotSend) return awaitWithAbort(pending, signal).then(() => true, reject);
-      const deadline = operationDeadline(BigInt(Date.now() + this.defaultRequestTimeoutMs));
-      const readStop = new AbortController();
+      const deadline = operationDeadline(
+        requestDeadlineUnixMs ?? BigInt(Date.now() + this.defaultRequestTimeoutMs)
+      );
       const abortOnSignal = () => readStop.abort(signal.reason);
       const abortOnDeadline = () => readStop.abort(deadline.signal.reason);
       signal.addEventListener('abort', abortOnSignal, { once: true });
@@ -4759,6 +4783,22 @@ export class ServiceStatefulRuntime {
     stateful: ServiceStatefulMailboxData
   ): RawServicePumpResult {
     const applicationJob = requireApplicationJobOwner(ingress).takeInitial(domain);
+    const payloadDescriptor = statefulIngressBody(ingress)
+      .payloadDescriptor as ServiceStatefulMailboxData['payloadDescriptor'];
+    const needsSourcePreparation =
+      domain === 'application' &&
+      stateful.spotTargetAdmission === undefined &&
+      this.requestSourceAcceptance !== undefined &&
+      (stateful.receiveKind === ReceiveKind.SpotSend ||
+        stateful.receiveKind === ReceiveKind.SpotRequest ||
+        stateful.receiveKind === ReceiveKind.ActorSend ||
+        stateful.receiveKind === ReceiveKind.ActorRequest);
+    const sourceReadDeadlineUnixMs =
+      needsSourcePreparation &&
+      ingress.requestSource === undefined &&
+      stateful.receiveKind === ReceiveKind.SpotRequest
+        ? readSpotRequestDeadlineUnixMs(payloadDescriptor, payloadFrame)
+        : undefined;
     const accepted = this.raw.mailbox.tryEnqueue({
       owner,
       domain,
@@ -4776,19 +4816,10 @@ export class ServiceStatefulRuntime {
       ...(stateful.correlation === undefined ? {} : { correlation: stateful.correlation }),
       stateful: {
         ...stateful,
-        payloadDescriptor: statefulIngressBody(ingress)
-          .payloadDescriptor as ServiceStatefulMailboxData['payloadDescriptor']
+        payloadDescriptor,
+        ...(sourceReadDeadlineUnixMs === undefined ? {} : { sourceReadDeadlineUnixMs })
       },
-      sourcePreparationOwner:
-        domain === 'application' &&
-        stateful.spotTargetAdmission === undefined &&
-        this.requestSourceAcceptance !== undefined &&
-        (stateful.receiveKind === ReceiveKind.SpotSend ||
-          stateful.receiveKind === ReceiveKind.SpotRequest ||
-          stateful.receiveKind === ReceiveKind.ActorSend ||
-          stateful.receiveKind === ReceiveKind.ActorRequest)
-          ? this
-          : undefined,
+      sourcePreparationOwner: needsSourcePreparation ? this : undefined,
       applicationJob
     });
     if (accepted) {
@@ -6966,6 +6997,26 @@ function instanceActivationOutcome(error: unknown): string {
     }
   }
   return 'rejected';
+}
+
+const RFC3339_DEADLINE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/i;
+
+function readSpotRequestDeadlineUnixMs(
+  payloadDescriptor: ServiceStatefulMailboxData['payloadDescriptor'],
+  payloadFrame: Buffer
+): bigint | undefined {
+  if (payloadDescriptor?.contentType !== SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE) return undefined;
+  try {
+    const headerBytes = decodeMultipartParts(payloadFrame, (part) => part).at(0);
+    if (headerBytes === undefined) return undefined;
+    const deadline = decodeChannelHeaderRecord(headerBytes).deadline;
+    if (typeof deadline !== 'string' || !RFC3339_DEADLINE.test(deadline)) return undefined;
+    const parsed = Date.parse(deadline);
+    if (!Number.isFinite(parsed) || parsed <= Date.now()) return undefined;
+    return BigInt(parsed);
+  } catch {
+    return undefined;
+  }
 }
 
 function operationDeadline(deadlineUnixMs: bigint): InstanceActivationDeadline & { close(): void } {

@@ -125,7 +125,8 @@ for (const complete of [false, true]) {
         }
         await pump.dispose();
         await f.backend.close();
-        assert.equal(signal?.aborted, true);
+        // Per-read stop signals detach when the read settles; only an in-flight read is aborted on dispose.
+        assert.equal(signal?.aborted, !complete);
         assert.equal(requestClosed, 1);
         assert.equal(f.runtime.applicationJobQueue.snapshot().permitsInUse, 0n);
         assert.equal(dispatched, complete ? 1 : 0);
