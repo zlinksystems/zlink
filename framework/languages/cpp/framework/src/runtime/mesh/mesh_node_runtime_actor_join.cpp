@@ -45,6 +45,13 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
   std::optional<zlink::routing_id_t> bound_session_rid)
 {
     spot_node_runtime_t spots (_state->spot_state);
+    if (const auto rejected = co_await _state->spot_state->lane.run_task (
+          [&] { return _state->spot_state->host_relocation_admission_rejection (); })) {
+        co_return result_t<actor_join_reply_t>::failure (
+          *rejected, *rejected == framework_error_kind_t::shutting_down
+                       ? "spot node is draining and rejects new actor joins"
+                       : "spot node is relocating and rejects new actor joins");
+    }
     const auto source = spots.actor_spot (actor);
     if (target.rid != _node->status ().routing_id ()) {
         if (!target.entry_spot_id || target.lifecycle_generation == 0

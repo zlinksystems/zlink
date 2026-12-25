@@ -274,17 +274,39 @@ bool public_host_runtime_t::normalize_relocation_target (const relocation_target
            && finish (representative);
 }
 
+bool public_host_runtime_t::can_retry_committed_relocation_target (
+  const relocation_target_attempt_t &attempt) const noexcept
+{
+    if (_options.mesh.shutdown_admission_seal
+        && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+        return false;
+    if (!_relocation_authority || attempt.sources.empty ())
+        return false;
+    const auto live =
+      _relocation_authority->owner_lease_live (relocation_target_fence (attempt).target_owner);
+    return !live || *live;
+}
+
 task_t<bool> public_host_runtime_t::finish_relocation_target (
   relocation_attempt_key_t key, const relocation_target_attempt_t &attempt, bool normalize)
 {
-    try {
-        if (normalize && !normalize_relocation_target (attempt))
-            co_return false;
-    }
-    catch (const framework_exception_t &error) {
-        if (!detail::is_transient_error (error.kind ()))
-            throw;
-        co_return false;
+    std::exception_ptr normalize_failure;
+    if (normalize) {
+        try {
+            if (!normalize_relocation_target (attempt))
+                throw framework_exception_t (
+                  framework_error_kind_t::invalid_operation,
+                  "Relocation target lost its authority publication fence");
+        }
+        catch (const framework_exception_t &error) {
+            if (detail::is_transient_error (error.kind ())
+                && can_retry_committed_relocation_target (attempt))
+                co_return false;
+            normalize_failure = std::current_exception ();
+        }
+        catch (...) {
+            normalize_failure = std::current_exception ();
+        }
     }
 
     for (const auto &object : attempt.wire_objects)
@@ -297,8 +319,23 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
             return std::shared_ptr<task_completion_source_t<void>>{};
         return found->second.terminal;
     });
-    if (!finalized)
+    if (!finalized) {
+        if (normalize_failure)
+            std::rethrow_exception (normalize_failure);
         co_return false;
+    }
+    if (normalize_failure) {
+        finalized->complete (result_t<void>::success ());
+        co_await _relocation_session_terminal_lane.run_task ([&] {
+            const auto found = _relocation_target_attempts.find (key);
+            if (found != _relocation_target_attempts.end ()
+                && found->second.terminal == finalized) {
+                found->second.replies.reset ();
+                found->second.authority_fence.reset ();
+            }
+        });
+        std::rethrow_exception (normalize_failure);
+    }
     /* Relocation flow §4.6: command 44 follows target dispatch opening.
      * A completion on another execution resource may run before this stack
      * returns (Submit and completion §11), so send completion cannot order

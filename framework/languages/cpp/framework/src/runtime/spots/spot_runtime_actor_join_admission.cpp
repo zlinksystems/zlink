@@ -246,18 +246,22 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
         std::uint64_t target_spot_authority_owner_generation) -> task_t<spot_actor_join_result_t> {
         auto state = self._state;
         auto [host_state, seal_state] = co_await state->lane.run_task ([&] {
-            return std::pair{std::pair{state->host_draining (), state->root_services},
-                             std::pair{state->native_node, state->drain_flag}};
+            return std::pair{
+              std::pair{state->host_relocation_admission_rejection (), state->root_services},
+              std::pair{state->native_node, state->drain_flag}};
         });
-        auto [draining, services] = std::move (host_state);
+        auto [rejected, services] = std::move (host_state);
         auto [native_node, bound_seal] = std::move (seal_state);
         const auto native = native_node.lock ();
         const auto admission_seal =
           native ? native->_options.mesh.shutdown_admission_seal : bound_seal;
-        if (draining || (admission_seal && admission_seal->load (std::memory_order_acquire)))
+        if (!rejected && admission_seal && admission_seal->load (std::memory_order_acquire))
+            rejected = framework_error_kind_t::shutting_down;
+        if (rejected)
             co_return result_t<spot_actor_join_result_t>::failure (
-              framework_error_kind_t::shutting_down,
-              "spot node is draining and rejects new actor admission");
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new actor admission"
+                           : "spot node is relocating and rejects new actor admission");
         if (transfer_id.empty () || actor_ref_access_t::empty (actor_ref))
             co_return result_t<spot_actor_join_result_t>::failure (
               framework_error_kind_t::protocol_error,

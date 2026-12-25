@@ -414,6 +414,36 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
 
 } // namespace detail
 
+namespace
+{
+thread_local bool g_leave_actor_already_admitted = false;
+
+struct leave_actor_scope_t
+{
+    std::shared_ptr<detail::spot_node_builder_state_t> node;
+    explicit leave_actor_scope_t (std::shared_ptr<detail::spot_node_builder_state_t> owner) :
+        node (std::move (owner))
+    {
+    }
+    ~leave_actor_scope_t ()
+    {
+        if (!node)
+            return;
+        std::vector<std::shared_ptr<task_completion_source_t<void>>> waiters;
+        node->lane
+          .run ([&] {
+              if (node->active_leave_actors > 0)
+                  --node->active_leave_actors;
+              if (node->active_leave_actors == 0)
+                  waiters = std::exchange (node->leave_actor_drain_waiters, {});
+          })
+          .get ();
+        for (auto &waiter : waiters)
+            waiter->complete (result_t<void>::success ());
+    }
+};
+} // namespace
+
 task_t<actor_ref_t> spot_context_t::leave_actor_erased (
   std::shared_ptr<detail::spot_context_state_t> state,
   actor_ref_t actor_ref,
@@ -422,6 +452,8 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
   void *actor,
   std::function<void (void *, const actor_ref_t &)> update_actor_ref)
 {
+    const bool already_admitted = std::exchange (g_leave_actor_already_admitted, false);
+    std::shared_ptr<leave_actor_scope_t> admitted_scope;
     report_spot_dispatch_trace (state ? state->node : nullptr, message_flow_outcome_t::received,
                                 dispatch_error_surface_t::spot_actor,
                                 dispatch_message_kind_t::actor_request, "actor_leave", {},
@@ -435,6 +467,21 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
         co_return result_t<actor_ref_t>::failure (framework_error_kind_t::not_found,
                                                   "actor ref is empty");
     }
+    if (!already_admitted) {
+        const auto rejected = co_await state->node->lane.run_task ([node = state->node] {
+            if (const auto reason = node->host_relocation_admission_rejection ())
+                return reason;
+            ++node->active_leave_actors;
+            return std::optional<framework_error_kind_t>{};
+        });
+        if (rejected) {
+            co_return result_t<actor_ref_t>::failure (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects actor leave"
+                           : "spot node is relocating and rejects actor leave");
+        }
+        admitted_scope = std::make_shared<leave_actor_scope_t> (state->node);
+    }
     if (state->is_current_callback_thread ()) {
         report_spot_dispatch_trace (state->node, message_flow_outcome_t::dispatched,
                                     dispatch_error_surface_t::spot_actor,
@@ -444,7 +491,8 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
         const auto posted = state->try_post_serial_after_current_turn (
           "spot-actor-leave-after-handler",
           [state, deferred_ref, actor_type, actor, &actor_context,
-           update_actor_ref = std::move (update_actor_ref)] () mutable {
+           update_actor_ref = std::move (update_actor_ref),
+           admitted_scope = std::move (admitted_scope)] () mutable {
               report_spot_dispatch_trace (state->node, message_flow_outcome_t::dispatched,
                                           dispatch_error_surface_t::spot_actor,
                                           dispatch_message_kind_t::actor_request,
@@ -455,13 +503,18 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                * while the remote membership commit is pending. */
               const auto submitted = detail::submit_blocking_call (
                 [state, deferred_ref, actor_type, actor, &actor_context,
-                 update_actor_ref = std::move (update_actor_ref)] () mutable {
+                 update_actor_ref = std::move (update_actor_ref),
+                 admitted_scope = std::move (admitted_scope)] () mutable {
                     try {
+                        g_leave_actor_already_admitted = true;
                         auto leaving =
                           leave_actor_erased (state, deferred_ref, actor_context, actor_type, actor,
                                               std::move (update_actor_ref));
+                        g_leave_actor_already_admitted = false;
                         detail::observe_task_completion (
-                          leaving, [state, deferred_ref] (const result_t<actor_ref_t> &completed) {
+                          leaving,
+                          [state, deferred_ref, admitted_scope = std::move (admitted_scope)] (
+                            const result_t<actor_ref_t> &completed) {
                               report_spot_dispatch_trace (
                                 state->node, message_flow_outcome_t::completed,
                                 dispatch_error_surface_t::spot_actor,
@@ -475,6 +528,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                           });
                     }
                     catch (...) {
+                        g_leave_actor_already_admitted = false;
                         report_spot_dispatch_trace (
                           state->node, message_flow_outcome_t::completed,
                           dispatch_error_surface_t::spot_actor,

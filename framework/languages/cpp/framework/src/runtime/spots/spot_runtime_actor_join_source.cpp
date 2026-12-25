@@ -493,6 +493,23 @@ spot_node_runtime_t::open_local_actor_handoff (actor_ref_t actor_ref,
                                              "local Actor handoff prefix was refused");
 }
 
+bool spot_node_runtime_t::actor_uses_spot_execution_gate (const actor_ref_t &actor_ref) const
+{
+    const auto key = actor_key (actor_ref);
+    return _state->lane
+      .run ([&] {
+          const auto membership = _state->actor_spot_ids.find (key);
+          if (membership == _state->actor_spot_ids.end ())
+              return false;
+          const auto context = _state->spot_contexts_by_id.find (std::string (membership->second));
+          if (context == _state->spot_contexts_by_id.end () || !context->second._state)
+              return false;
+          const auto executor = context->second._state->ensure_spot_serial_executor ();
+          return executor && executor->uses_spot_execution_gate ();
+      })
+      .get ();
+}
+
 task_t<result_t<void>>
 spot_node_runtime_t::deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                                     const actor_join_completion_t &completion,

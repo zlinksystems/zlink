@@ -177,7 +177,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             try {
                 if (!normalize_relocation_target (attempt))
                     throw framework_exception_t (
-                      framework_error_kind_t::unavailable,
+                      framework_error_kind_t::invalid_operation,
                       "Relocation target lost its authority publication fence");
             }
             catch (...) {
@@ -233,6 +233,20 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         commit_failure = std::current_exception ();
     }
     if (commit_failure) {
+        bool retryable = false;
+        try {
+            std::rethrow_exception (commit_failure);
+        }
+        catch (const framework_exception_t &error) {
+            retryable = detail::is_transient_error (error.kind ());
+        }
+        catch (...) {
+            retryable = false;
+        }
+        if (retryable && can_retry_committed_relocation_target (attempt)) {
+            _options.mesh.runtime_failures->report_diagnostic (commit_failure);
+            co_return false;
+        }
         co_await discard_attempt ();
         std::rethrow_exception (commit_failure);
     }

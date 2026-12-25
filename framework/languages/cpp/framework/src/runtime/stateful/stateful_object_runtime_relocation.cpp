@@ -681,6 +681,9 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
             if (!commit ({target}, before_actor_join_completion, actor_join_dispatch_open))
                 return stateful_error_t::conflict;
         }
+        catch (const framework_exception_t &) {
+            throw;
+        }
         catch (...) {
             return stateful_error_t::conflict;
         }
@@ -735,6 +738,9 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
         try {
             if (!commit (targets, {}, {}))
                 return stateful_error_t::conflict;
+        }
+        catch (const framework_exception_t &) {
+            throw;
         }
         catch (...) {
             return stateful_error_t::conflict;

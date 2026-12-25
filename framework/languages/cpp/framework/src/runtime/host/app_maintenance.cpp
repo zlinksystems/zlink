@@ -582,7 +582,15 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
       operation.options.mode, operation.result.effective_target_application_version,
       relocation_outcome_t::blocked, relocation_reason_t::relocation_failed};
     std::vector<std::string> readiness_meshes;
+    std::vector<std::string> sealed_meshes;
     std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> inventory;
+    auto release_inventory_seals = [&] () -> task_t<void> {
+        for (const auto &mesh : sealed_meshes) {
+            if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh))
+                co_await runtime->end_relocation_units ();
+        }
+        sealed_meshes.clear ();
+    };
     std::map<std::string, std::vector<spot_id_t>> relocated_ready_spots;
     std::size_t committed_units = 0;
 
@@ -660,16 +668,20 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
 
         readiness_meshes = begin_application_relocation_readiness (state);
         for (const auto &mesh : readiness_meshes) {
-            if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh))
-                inventory.emplace (mesh, co_await runtime->relocation_units ());
+            if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh)) {
+                inventory.emplace (mesh, co_await runtime->begin_relocation_units ());
+                sealed_meshes.push_back (mesh);
+            }
         }
         if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocating)) {
+            co_await release_inventory_seals ();
             terminal.reason = relocation_reason_t::store_unavailable;
             complete (terminal);
             co_return;
         }
         state.runtime_state.store (framework_runtime_state_t::relocating,
                                    std::memory_order_release);
+        co_await release_inventory_seals ();
 
         struct mesh_relocation_plan_t
         {
@@ -907,6 +919,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
     catch (...) {
         terminal.reason = relocation_reason_t::store_unavailable;
     }
+    co_await release_inventory_seals ();
     complete (terminal);
     co_return;
 }

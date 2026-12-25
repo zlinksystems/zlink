@@ -423,6 +423,10 @@ struct eligible_relocation_unit_t
         // This is valid only after an exact target failure and before a
         // Cutover enqueue.  It fences source admission restoration.
         std::function<bool ()> abort_target_before_cutover;
+        // Membership §4.2 / PR #1227: runs after source Preserve is confirmed
+        // and before retained source work resumes.
+        std::function<task_t<void> (const source_relocation_settlement_t &)>
+          before_source_preserved_resume;
         std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring;
         const ::zlink::framework::dispatch_options_t *dispatch = nullptr;
         std::string mesh_name;

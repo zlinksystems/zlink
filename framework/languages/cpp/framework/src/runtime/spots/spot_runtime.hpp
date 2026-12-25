@@ -210,6 +210,28 @@ class spot_node_builder_state_t
     {
         return drain_flag && drain_flag->load (std::memory_order_acquire);
     }
+    /* Host relocation §7.1 / §15: reject new create, Join (both directions), and
+     * leaveActor once Relocating admission closes or the host enters
+     * Relocating, Relocated, or Draining. */
+    bool relocation_admission_sealed = false;
+    std::size_t active_leave_actors = 0;
+    std::vector<std::shared_ptr<task_completion_source_t<void>>> leave_actor_drain_waiters;
+    std::optional<framework_error_kind_t> host_relocation_admission_rejection () const noexcept
+    {
+        if (host_draining () || stopping.load (std::memory_order_acquire))
+            return framework_error_kind_t::shutting_down;
+        if (host_lifecycle) {
+            const auto phase = host_lifecycle ().phase;
+            if (phase == framework_runtime_state_t::draining)
+                return framework_error_kind_t::shutting_down;
+            if (phase == framework_runtime_state_t::relocating
+                || phase == framework_runtime_state_t::relocated)
+                return framework_error_kind_t::unavailable;
+        }
+        if (relocation_admission_sealed)
+            return framework_error_kind_t::unavailable;
+        return std::nullopt;
+    }
     std::shared_ptr<monitoring_runtime_state_t> monitoring;
     std::chrono::milliseconds instance_spot_idle_timeout{0};
     std::unique_ptr<core_timer_drain_loop_t> instance_spot_idle_timer;
@@ -1375,6 +1397,8 @@ class spot_node_runtime_t
     task_t<bool> relocation_ready_async () const;
     task_t<relocation_units_t> read_relocation_units () const;
     task_t<relocation_units_t> relocation_units () const;
+    task_t<relocation_units_t> begin_relocation_units () const;
+    task_t<void> end_relocation_units () const;
     void begin_relocation_readiness ();
     task_t<void> begin_relocation_readiness_async ();
     void end_relocation_readiness (const std::vector<spot_id_t> &relocated_spots);
@@ -1624,6 +1648,7 @@ class spot_node_runtime_t
     deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                    const actor_join_completion_t &completion,
                                    const char *stop_deadline_message = nullptr);
+    bool actor_uses_spot_execution_gate (const actor_ref_t &actor_ref) const;
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     actor_application_queue (std::string_view actor_id) const;
     task_t<bool> notify_actor_application_ready (

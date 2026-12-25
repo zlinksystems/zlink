@@ -585,7 +585,8 @@ class mesh_node_runtime_t
     task_t<void>
     settle_remote_application_actor_join_source (std::shared_ptr<remote_actor_join_state_t> state,
                                                  runtime::stateful::relocation_result_t relocated,
-                                                 actor_ref_t target_actor);
+                                                 actor_ref_t target_actor,
+                                                 bool deliver_source_preserved = false);
     task_t<void>
     finalize_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state,
                                             actor_ref_t target_actor);

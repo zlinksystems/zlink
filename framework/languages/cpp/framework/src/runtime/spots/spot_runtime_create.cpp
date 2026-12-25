@@ -184,11 +184,13 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         bool entry_spot = false;
     };
     auto plan = co_await _state->lane.run_task ([&] {
-        /* graceful-drain-handoff §4-2: a draining node blocks new spot creation.
-         * Existing spots (and in-progress transfer commits) keep running. */
-        if (_state->host_draining () || _state->stopping.load (std::memory_order_acquire)) {
-            throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                         "spot node is draining and rejects new spot creation");
+        /* Host relocation §15: reject new Spot creation while Relocating,
+         * Relocated, or Draining. Existing spots keep serving until sealed. */
+        if (const auto rejected = _state->host_relocation_admission_rejection ()) {
+            throw framework_exception_t (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new spot creation"
+                           : "spot node is relocating and rejects new spot creation");
         }
         const auto found = _state->spot_factories.find (spot_name);
         if (found == _state->spot_factories.end ()) {

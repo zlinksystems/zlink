@@ -461,22 +461,38 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::read_reloca
     });
 }
 
-task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::relocation_units () const
+task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::begin_relocation_units () const
 {
     const auto state = _state;
+    // Host relocation §7.1 / §15:
+    // 1. Close admission for new create, Join (both directions), and leaveActor.
+    // 2. Wait for already-admitted leaveActor and Join operations to complete.
+    // 3. Snapshot inventory once to fix relocation targets.
+    auto leave_waiter = co_await state->lane.run_task ([state] {
+        state->relocation_admission_sealed = true;
+        if (state->active_leave_actors == 0)
+            return std::shared_ptr<task_completion_source_t<void>>{};
+        auto waiter = std::make_shared<task_completion_source_t<void>> ();
+        state->leave_actor_drain_waiters.push_back (waiter);
+        return waiter;
+    });
+    if (leave_waiter)
+        co_await leave_waiter->task ();
     const auto native =
       co_await state->lane.run_task ([state] { return state->native_node.lock (); });
-    if (!native)
+    if (!native) {
+        co_await state->lane.run_task ([state] { state->relocation_admission_sealed = false; });
         co_return relocation_units_t{};
-    auto inventory = co_await native->objects ().try_begin_maintenance_inventory (true);
-    if (!inventory)
-        throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                     "Actor maintenance inventory is already sealed");
-    relocation_units_t units;
+    }
+    std::optional<std::vector<runtime::stateful::object_inventory_t>> inventory;
     std::exception_ptr error;
     try {
-        units =
-          co_await state->lane.run_task ([state, inventory = std::move (*inventory)] () mutable {
+        inventory = co_await native->objects ().try_begin_maintenance_inventory (true);
+        if (!inventory)
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Actor maintenance inventory is already sealed");
+        co_return co_await state->lane.run_task (
+          [state, inventory = std::move (*inventory)] () mutable {
               filter_local_actor_inventory_on_lane (*state, inventory);
               return collect_relocation_units_on_lane (*state, inventory);
           });
@@ -484,7 +500,33 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::relocation_
     catch (...) {
         error = std::current_exception ();
     }
+    co_await end_relocation_units ();
+    std::rethrow_exception (error);
+}
+
+task_t<void> spot_node_runtime_t::end_relocation_units () const
+{
+    const auto state = _state;
+    const auto native = co_await state->lane.run_task ([state] {
+        state->relocation_admission_sealed = false;
+        return state->native_node.lock ();
+    });
+    if (!native)
+        co_return;
     co_await native->objects ().end_maintenance_inventory ();
+}
+
+task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::relocation_units () const
+{
+    relocation_units_t units;
+    std::exception_ptr error;
+    try {
+        units = co_await begin_relocation_units ();
+    }
+    catch (...) {
+        error = std::current_exception ();
+    }
+    co_await end_relocation_units ();
     if (error)
         std::rethrow_exception (error);
     co_return units;
