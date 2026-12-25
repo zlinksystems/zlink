@@ -63,22 +63,19 @@ final class ZLinkStreamSendFlagsTest {
     }
 
     @Test
-    void blockingSendToDisconnectedPeerStillEndsAsBackpressured() throws Exception {
+    void blockingSendToDisconnectedPeerIsNotConnected() throws Exception {
         try (var context = Zlink.createContext()) {
             var nativeSocket = context.createStreamSocket();
-            nativeSocket.options().sendTimeout(Duration.ofMillis(50));
+            nativeSocket.options().sendTimeout(Duration.ofSeconds(5));
             try (var stream = new ZLinkJavaStreamSocket(nativeSocket, null);
                     var body = Message.from("body")) {
                 var rid = connectAndDisconnect(stream);
                 assertAll(
-                        failsWith(
-                                SubmitResult.BACKPRESSURED,
+                        notConnected(
                                 "send header",
                                 () -> stream.send(rid, HEADER, List.of(body), SendFlags.NONE)),
-                        failsWith(
-                                SubmitResult.BACKPRESSURED,
-                                "bound push",
-                                () -> boundPush(stream, rid, body, SendFlags.NONE)));
+                        notConnected(
+                                "bound push", () -> boundPush(stream, rid, body, SendFlags.NONE)));
             }
         }
     }
