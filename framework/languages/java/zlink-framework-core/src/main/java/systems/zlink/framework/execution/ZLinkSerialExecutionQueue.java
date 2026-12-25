@@ -2234,6 +2234,13 @@ public final class ZLinkSerialExecutionQueue {
                 || !lifecyclePending.isEmpty();
     }
 
+    private ActivationPreparation<?> activePreparation(ZLinkSerialExecutionQueue owner) {
+        Entry lifecycle = suspendedLifecycle == null ? active : suspendedLifecycle;
+        return lifecycle != null && lifecycle.operation instanceof ActivationPreparation<?> owned
+                ? owned
+                : owner.activationPreparation;
+    }
+
     private boolean applicationStartAllowed(Entry candidate) {
         ZLinkSerialExecutionQueue owner = timerOwner == null ? this : timerOwner;
         if (owner.executionPolicy
@@ -2243,29 +2250,31 @@ public final class ZLinkSerialExecutionQueue {
                                 availability
                 && availability.paused()) return false;
         if (timerOwner != null && owner.relocation != null) return false;
-        Entry lifecycle = suspendedLifecycle == null ? active : suspendedLifecycle;
-        ActivationPreparation<?> preparation =
-                lifecycle != null && lifecycle.operation instanceof ActivationPreparation<?> owned
-                        ? owned
-                        : owner.activationPreparation;
+        ActivationPreparation<?> preparation = activePreparation(owner);
         if (preparation != null) {
             return candidate != null
                     && preparation.admission.getNow(null) == candidate.turnOrigin();
         }
+        Entry lifecycle = suspendedLifecycle == null ? active : suspendedLifecycle;
         return lifecycle == null || !(lifecycle.operation instanceof LifecycleTransition);
     }
 
     /** One selection rule shared by capacity preparation and dequeue commit. */
     private Entry nextCandidate() {
-        if (!lifecyclePending.isEmpty()
-                && lifecyclePending.peekFirst().relocationBoundary != null
-                && suspendedContinuations() != 0
-                && continuationPending.isEmpty()) return null;
         Entry application = applicationPending.peekFirst();
         boolean applicationBlocked =
                 !applicationStartAllowed(application)
                         || (application != null
                                 && !ZLinkConfirmedReplay.ready(application.operation));
+        ZLinkSerialExecutionQueue owner = timerOwner == null ? this : timerOwner;
+        // The first message admitted by ActivationPreparation completes the preparation that a
+        // queued relocation boundary waits for.
+        boolean activationFirstReady = !applicationBlocked && activePreparation(owner) != null;
+        if (!lifecyclePending.isEmpty()
+                && lifecyclePending.peekFirst().relocationBoundary != null
+                && suspendedContinuations() != 0
+                && continuationPending.isEmpty()
+                && !activationFirstReady) return null;
         if (timerOwner != null && applicationBlocked) return null;
         if (applicationBlocked) application = null;
         if (suspendedLifecycle != null) {
@@ -2301,7 +2310,7 @@ public final class ZLinkSerialExecutionQueue {
                                 instanceof ActivationPreparation<?>))
             return continuationReady
                     ? continuationPending.peekFirst()
-                    : lifecyclePending.peekFirst();
+                    : activationFirstReady ? application : lifecyclePending.peekFirst();
         if (lifecycleReady && (!applicationReady || lifecycleStreak < lifecycleBurstLimit))
             return lifecyclePending.peekFirst();
         if (continuationReady && isLifecycleTurn(continuationPending.peekFirst()))

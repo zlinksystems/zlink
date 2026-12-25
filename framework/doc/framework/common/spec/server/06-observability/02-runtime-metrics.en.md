@@ -201,7 +201,7 @@ aggregation.
 
 | Label | Value |
 |---|---|
-| `source` | `manual`, `redis`, `manual_and_redis` |
+| `source` | `manual`, `location_store`, `manual_and_location_store` |
 | Selection failure `reason` | `no_member`, `not_ready`, `draining` |
 | `surface` | `node`, `channel`, `spot`, `instance_spot`, `actor` |
 | Request `outcome` | `completed`, `timed_out`, `cancelled`, `shutdown`, `failed` |
@@ -416,14 +416,14 @@ registration information and object ownership with an
 
 | Instrument | Kind | Unit | Label | Meaning |
 |---|---|---|---|---|
-| `zlink.location.store.errors` | counter | `{error}` | `operation` | Accumulates Redis read/write/lease failure counts. |
+| `zlink.location.store.errors` | counter | `{error}` | `operation` | Accumulates Location Store read/write/lease failure counts. |
 | `zlink.location.owner_lease.renew.failures` | counter | `{failure}` | `scope_kind`, `scope_name` | Accumulates owner lease renew failure counts. |
 | `zlink.location.owner_lease.renew.lateness` | histogram | `s` | `scope_kind`, `scope_name` | Records how late an owner lease renew was relative to the scheduled time. |
 | `zlink.observability.events.overflow` | counter | `{event}` | `source` | Accumulates overflow counts of the internal telemetry queue delivering runtime status and trace. |
 
 `scope_kind` is `mesh|channel`. `scope_name` holds the corresponding
-MeshName or ChannelName. `operation` is limited to the following 7 values —
-`read|compare_exchange|relocation_put|relocation_get|relocation_delete|lease_renew|release`.
+MeshName or ChannelName. `operation` is limited to the following 4 values —
+`read|compare_exchange|lease_renew|release`.
 Logical Multicast and classic fanout publish aren't aggregated.
 
 ## 10. Label Cardinality

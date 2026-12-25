@@ -248,22 +248,10 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                         return selected != 0
                                 && selected != replaced
                                 && !source.port.routesSnapshot(source.router).isEmpty();
-                    });
-            for (int command :
-                    new int[] {
-                        ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
-                    }) {
-                source.port
-                        .send(
-                                source.router,
-                                targetRid,
-                                List.of(
-                                        new ZLinkServiceM6AWireCodec()
-                                                .encodeAdmission(command, sourceDescriptor())))
-                        .toCompletableFuture()
-                        .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-            }
-            source.await(() -> target.observePeerRoute(sourceRid).ready());
+                    },
+                    true);
+            source.sendAdmission(ServiceRecord.HELLO_FIELD_NUMBER);
+            source.await(() -> target.observePeerRoute(sourceRid).ready(), true);
             return source;
         }
 
@@ -392,14 +380,26 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
     private static final class SourceConnection implements AutoCloseable {
         private final RoutingId targetRid;
         private final ZLinkServiceM6BWireCodec wire;
+        private final ZLinkServiceM6AWireCodec admissionWire = new ZLinkServiceM6AWireCodec();
+        private final ZLinkServiceNodeDescriptor descriptor;
         private final ZLinkJavaRawServicePort port;
         private final RouterSocket router;
 
         SourceConnection(Fixture fixture) {
             targetRid = fixture.targetRid;
             wire = fixture.wire;
+            descriptor = fixture.sourceDescriptor();
             port = new ZLinkJavaRawServicePort(fixture.context);
             router = port.openRouter(fixture.sourceRid);
+        }
+
+        void sendAdmission(int command) throws Exception {
+            port.send(
+                            router,
+                            targetRid,
+                            List.of(admissionWire.encodeAdmission(command, descriptor)))
+                    .toCompletableFuture()
+                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
         }
 
         CompletableFuture<List<byte[]>> request(
@@ -425,13 +425,27 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
         }
 
         /** Receives for this connection until the condition holds. */
-        void await(BooleanSupplier condition) {
+        void await(BooleanSupplier condition) throws Exception {
+            await(condition, false);
+        }
+
+        /**
+         * Receives for this connection until the condition holds, optionally answering the target's
+         * HELLO with ADMIT so the target accepts this route's admission (MeshNode §7.1).
+         */
+        void await(BooleanSupplier condition, boolean answerHello) throws Exception {
             long deadline = System.nanoTime() + WAIT.toNanos();
             while (!condition.getAsBoolean()) {
                 assertTrue(System.nanoTime() < deadline, "condition did not converge");
                 if (port.waitForReadable(router, Duration.ofMillis(5))) {
                     try (var inbound = port.receiveNow(router)) {
-                        // Admission records and probes from the target need no answer here.
+                        if (answerHello
+                                && inbound.size() == 1
+                                && inbound.getFirst().length > 0
+                                && ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.getFirst())
+                                        == ServiceRecord.HELLO_FIELD_NUMBER) {
+                            sendAdmission(ServiceRecord.ADMIT_FIELD_NUMBER);
+                        }
                     }
                 }
             }

@@ -152,6 +152,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/dev/check-spdx-licenses.sh
 
+      - name: Fetch zlink-wire
+        if: ${{ !cancelled() }}
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Store specs against the provider test cases
+        if: ${{ !cancelled() }}
+        run: node scripts/etcd/validate-fixtures.mjs
+
       - name: Whitespace check
         if: ${{ !cancelled() }}
         env:

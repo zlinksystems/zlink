@@ -267,7 +267,11 @@ final class EtcdClient implements AutoCloseable {
         return result;
     }
 
-    private CompletableFuture<Void> authenticate(Operation operation) {
+    boolean hasCredentials() {
+        return credentials != null;
+    }
+
+    CompletableFuture<Void> authenticate(Operation operation) {
         return invoke(
                         AuthGrpc.getAuthenticateMethod(),
                         AuthenticateRequest.newBuilder()
@@ -280,7 +284,7 @@ final class EtcdClient implements AutoCloseable {
     }
 
     private <Q extends MessageLite, R> CompletableFuture<R> call(
-            MethodDescriptor<Q, R> method, Q request, Operation operation) {
+            MethodDescriptor<Q, R> method, Q request, Operation operation, boolean retryOnAuth) {
         CompletableFuture<Void> ready =
                 credentials != null && token == null
                         ? authenticate(operation)
@@ -292,7 +296,8 @@ final class EtcdClient implements AutoCloseable {
                                         (response, error) -> {
                                             if (error == null)
                                                 return CompletableFuture.completedFuture(response);
-                                            if (unwrap(error) instanceof CallFailure failure
+                                            if (retryOnAuth
+                                                    && unwrap(error) instanceof CallFailure failure
                                                     && failure.kind == ErrorKind.AUTH
                                                     && credentials != null)
                                                 return authenticate(operation)
@@ -307,11 +312,15 @@ final class EtcdClient implements AutoCloseable {
     }
 
     CompletableFuture<TxnResponse> txn(TxnRequest request, Operation operation) {
-        return call(KVGrpc.getTxnMethod(), request, operation);
+        return call(KVGrpc.getTxnMethod(), request, operation, true);
+    }
+
+    CompletableFuture<TxnResponse> txnWithoutAuthRetry(TxnRequest request, Operation operation) {
+        return call(KVGrpc.getTxnMethod(), request, operation, false);
     }
 
     CompletableFuture<RangeResponse> range(RangeRequest request, Operation operation) {
-        return call(KVGrpc.getRangeMethod(), request, operation);
+        return call(KVGrpc.getRangeMethod(), request, operation, true);
     }
 
     public void close() {

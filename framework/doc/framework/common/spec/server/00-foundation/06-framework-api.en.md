@@ -779,12 +779,10 @@ registered once on the root or connector instance, not per message.
 
 A host using a classic fanout publisher participating in automatic discovery, an endpoint-
 less fanout subscriber, or the Object Client/Server role explicitly registers a location
-store. The official production store is a Redis extension provided as a separate package.
-The application builds a Redis store instance and passes it to the root's general
-location-store registration API. A dedicated Redis registration function isn't provided.
-
-Redis connection and key prefix are configured when the store instance is built. The
-detailed contract is owned by [Redis Location Store](../05-location-relocation/02-location-store-redis.en.md). A
+store. The only official production store is the
+[etcd provider](../05-location-relocation/07-location-store-etcd.en.md), provided as a separate package.
+The application builds a store instance and passes it to the root's general location-store registration API. The addresses and
+the namespace are configured when the store instance is built. A
 process-local in-memory store can only be used in contract tests within one process.
 
 A host with object role `None` that only uses manual peer can configure a MeshNode without
@@ -794,11 +792,10 @@ is `DisableRelocation`, cross-node relocation is rejected before capture.
 
 If the location provider doesn't provide owner/relocation authority compare-exchange,
 generic placement reservation/aggregate commit, and store clock capability, it fails as a startup
-configuration error before socket bind. A dedicated API to register a Redis implementation directly
-isn't provided. The Store interface and per-operation usage conditions are owned by
+configuration error before socket bind. The Store interface and per-operation usage conditions are owned by
 [40 Location Runtime](../05-location-relocation/01-location-runtime.en.md).
 
-A per-Actor/Spot Store and a Redis-only registration operation aren't part of the public contract.
+A per-Actor/Spot Store isn't part of the public contract.
 
 ## 14. Classic Fanout Registration
 

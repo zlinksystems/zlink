@@ -15,11 +15,16 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 ### Changed
 
 - A SUB socket copies large messages less. In our benchmark, PUB/SUB over TCP received 65,536-byte messages 2.4 times as fast as before (#56).
+- The order in which Core closes a tcp, tls, ws, wss or ipc connection has changed. Core ends its sending side first and keeps the socket until the peer closes it too, throwing away what still arrives. Of the two connections between two ROUTER sockets, the one that carries the replies ends first. Core waits for the peer for the rest of the `ZLINK_OPT_LINGER` period and never longer than one second; with `ZLINK_OPT_LINGER` -1 it waits for up to one second, and with 0 it closes the connection at once, as before. `zlink_ctx_term()` includes this wait, so it can take up to one second longer. If the peer does not receive the last messages within that time, they can be lost. A connection whose handshake is not complete is closed at once, as before. `zlink_close()` and `zlink_disconnect_rid()` do not wait (#740).
 
 ### Fixed
 
+- `CONNECTION_READY` now reports changes to the ready connection count in order (#1034).
+- Improved DEALER waiting send and request handling when endpoints change (#1033).
+- Fixed inproc socket lifecycle handling (#1142).
 - One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
 - Library state that other threads can use stays valid until the process ends (#1060).
+- Reconnecting after a connection has ended is fixed for DEALER and ROUTER (#56).
 - A `zlink_request()` that waits for its peer to make room sleeps. Before, it could use a full CPU core until room came or `ZLINK_OPT_SNDTIMEO` passed, when no poller received the socket's completions. When the time is up it tries once more, like `zlink_reply()` (#56).
 - In a context with `ZLINK_IO_THREADS` 0, a waiting `zlink_send_rid()` ends as soon as another thread disconnects its peer with `zlink_disconnect_rid()`. Before, it ended after `ZLINK_OPT_SNDTIMEO` (#56).
 - A waiting `zlink_request()` ends with `ZLINK_SUBMIT_NOT_FOUND` as soon as another thread removes its target with `zlink_disconnect_rid()` or `zlink_disconnect()`, like a waiting send. Before, it could wait until `ZLINK_OPT_SNDTIMEO` passed or end with `ZLINK_SUBMIT_NOT_CONNECTED` (#56).

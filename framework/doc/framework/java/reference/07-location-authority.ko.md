@@ -2,28 +2,23 @@
 
 [레퍼런스 목차](README.ko.md)
 
-이 category는 Location·Relocation Store 등록, `ZLinkLocationOptions` 조정, `ZLinkLocationReadiness`와
+이 category는 Location Store 등록, `ZLinkLocationOptions` 조정, `ZLinkLocationReadiness`와
 `ZLinkLocationRuntimeQuery`가 제공하는 진입점을 다룬다. 정확한 signature는
-[Java Location·Relocation exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.ko.md)가
+[Java Location exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.ko.md)가
 소유한다.
 
 ---
 
-## Location·Relocation Store 등록 (구성 시점)
+## Location Store 등록 (구성 시점)
 
 분산 discovery, Instance Spot cold activation 또는 Actor·Spot relocation을 사용하는 host가 Store
 구현을 root에 등록한다.
 
 ```java
-options.addLocationStore(new ZLinkRedisLocationStore(
-    new ZLinkRedisLocationOptions()
-        .setConnectionString("redis-host:6379")
-        .setKeyPrefix("zlink:game:location")));
-
-options.addRelocationStore(new ZLinkRedisRelocationStore(
-    new ZLinkRedisRelocationOptions()
-        .setConnectionString("redis-host:6379")
-        .setKeyPrefix("zlink:game:relocation")));
+options.addLocationStore(new ZLinkEtcdLocationStore(
+    new ZLinkEtcdLocationOptions()
+        .setEndpoints(List.of("http://127.0.0.1:2379"))
+        .setNamespace("game"))); // 작은 opaque location record를 저장하는 provider를 등록한다
 ```
 
 **옵션.** 이 호출에는 다음 modifier가 붙는다.
@@ -31,17 +26,17 @@ options.addRelocationStore(new ZLinkRedisRelocationStore(
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.addLocationStore(ZLinkLocationStore)` | 없으면 분산 discovery·relocation 불가 | exact read, conditional atomic write(`write`), bounded prefix scan(`scan`)을 제공하는 Store 하나 |
-| `.addRelocationStore(ZLinkRelocationStore)` | `recreateOnRelocation()`/`preserveStateWith(...)` factory나 Instance Spot factory가 하나라도 있으면 필수 | Framework가 발급한 reference에 immutable relocation payload를 저장하는 Store 하나 |
-| `ZLinkRedisLocationOptions.keyPrefix` / `ZLinkRedisRelocationOptions.keyPrefix` | 유효한 구성에는 반드시 비어 있지 않은 값을 지정해야 한다(둘이 같은 Redis를 사용하면 서로 달라야 함) | Redis key namespace |
-| `.setConnectionString(value)` | 필수 | Redis 연결 설정 |
-| `.setOperationTimeout(value)` | 구현 기본값 | provider I/O 상한 |
+| `ZLinkEtcdLocationOptions.setEndpoints(value)` | 필수(하나 이상) | etcd client 주소 목록. 모두 `http://`이거나 모두 `https://` |
+| `.setNamespace(value)` | 필수 | 같은 저장소를 여러 서비스가 함께 쓸 때 record를 가르는 이름. UTF-8 1~64 bytes |
+| `.setTls(value)`, `.setCredentials(value)` | 없음 | 인증서와 etcd 사용자 인증 |
+| `.setOperationTimeout(value)` | 5초 | operation 하나의 시간 상한 |
 
-**완료 결과.** 반환값 없이 동기로 등록된다. 각 역할은 정확히 하나만 등록한다 — 같은 역할을 두 번
-등록하거나 필수 Store가 없으면 startup 검증에서 configuration error로 드러난다. `Store`가
+**완료 결과.** 반환값 없이 동기로 등록된다. Store는 정확히 하나만 등록한다 — 두 번
+등록하거나 필요한데 없으면 startup 검증에서 configuration error로 드러난다. `Store`가
 `AutoCloseable`을 구현하면 Framework가 dependent runtime을 먼저 종료한 뒤 정확히 한 번 닫는다.
 
 **선택 기준.** Manual peer만 사용하고 분산 location 기능이 필요 없는 node는 이 항목을 생략하고 시작할
-수 있다. 공식 Redis provider 외에 같은 `ZLinkLocationStore`/`ZLinkRelocationStore`(opt-in artifact
+수 있다. 공식 etcd provider 외에 같은 `ZLinkLocationStore`(opt-in artifact
 `zlink-framework-provider-abstractions`만 의존)를 구현하는 다른 provider도 등록할 수 있다. 등록
 뒤에는 application이 Store operation을 직접 호출하거나 Store를 교체하지 않는다.
 
@@ -160,5 +155,5 @@ ZLinkLocationPage<ZLinkLocationTopologyEntry> page = locationQuery
 ---
 
 전체 근거는
-[Java Location·Relocation exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.ko.md)를
+[Java Location exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.ko.md)를
 참고한다.

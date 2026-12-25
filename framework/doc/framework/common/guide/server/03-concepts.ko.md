@@ -243,7 +243,7 @@ store 없이 endpoint를 등록에 직접 지정하는 수동 연결도 지원�
 > | spot | 대국 한 판이 `TicTacToeGame` spot 하나 — 두 플레이어의 수가 이 안에서 직렬 처리된다 |
 > | actor | 플레이어가 actor이고, 재접속해도 같은 actor로 이어져 두던 판을 계속한다 |
 > | stream | client가 API 응답의 Play STREAM endpoint에 직접 연결해 수를 두고 push를 받는다 |
-> | location | Redis location store가 새 `TicTacToeGame` Spot을 만들 play node(Spot이 있는 node)를 자동으로 고른다 — API 코드에 특정 play node 주소가 없다 |
+> | location | Framework가 Location Store의 기록을 읽어 새 `TicTacToeGame` Spot을 만들 play node를 자동으로 고른다 — API 코드에 특정 play node 주소가 없다 |
 >
 > 각 개념이 어떤 문제를 푸는지는 위에서 봤고, **함께 놓이면 어떤 모양인지**는
 > 이 샘플이 보여 준다.

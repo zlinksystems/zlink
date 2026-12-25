@@ -539,9 +539,14 @@ before a message received after the Spot became `Ready`.
   later message for the same Spot waits. If the earlier message fails or expires, only that message ends,
   and the next one proceeds. Each message follows the acceptance conditions of this section and
   [§7](#7-close-and-the-generation-boundary) when it enters the queue.
-- **End of the wait:** A request uses its own deadline. The Store read for a one-way send, which has no
-  deadline, uses the target MeshNode's default request timeout. If the read doesn't finish within it, that
-  send ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
+- **End of the wait:** A request uses its own deadline. The source writes the UTC time at which the request's
+  timeout ends into `ChannelHeader.deadline` of the `spotRequest`, in the same format as
+  [ClientServer Channel §5.4](../02-channel-transport/03-client-server-channel.en.md#54-replies-waiting-for-room-to-send).
+  When the value is absent, cannot be read, or has already passed on receipt, the target treats the request
+  as having no deadline. When a deadline that was valid on receipt passes during the wait, the target ends
+  that request as expired and starts no new Store read for it. The Store read for a request without a deadline or for a one-way send uses the
+  target MeshNode's default request timeout. If the read doesn't finish within it, that
+  message ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
   takes to prepare the local Spot, which has no limit of its own.
 - **Other work isn't blocked:** This wait doesn't stop receiving on that connection. Messages for other
   Spots proceed on their own within the shared limits of

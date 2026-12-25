@@ -35,6 +35,7 @@
 namespace zlink
 {
 class ctx_t;
+struct inproc_accepted_t;
 class msg_t;
 class pipe_t;
 class io_thread_t;
@@ -227,12 +228,15 @@ struct accepted_transport_pair_identity_t
     accepted_transport_pair_identity_t () : pair_id (0), generation (0) {}
     accepted_transport_pair_identity_t (uint64_t pair_id_,
                                         uint64_t generation_) :
-        pair_id (pair_id_), generation (generation_)
+        pair_id (pair_id_),
+        generation (generation_),
+        lanes_end (std::make_shared<lane_set_end_t> ())
     {
     }
 
     uint64_t pair_id;
     uint64_t generation;
+    std::shared_ptr<lane_set_end_t> lanes_end;
 };
 
 //  Marks the calling thread as the owner of one socket's completion
@@ -629,6 +633,9 @@ class socket_base_t : public own_t,
       const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
       unsigned char lane_count_, uint64_t *pair_id_out_,
       uint64_t *generation_out_);
+    //  Shared by the two accepted connections of the set that lane_ belongs to,
+    //  or NULL when that set has already ended.
+    std::shared_ptr<lane_set_end_t> accepted_lane_set_end (const pipe_t *lane_);
     //  Ends the RID association of the set that lane_ belonged to. lane_ is the
     //  socket-side pipe of the ending lane, or NULL when it never had one.
     void release_accepted_transport_pair (const pipe_t *lane_,
@@ -743,7 +750,6 @@ class socket_base_t : public own_t,
 
     int monitor (const char *endpoint_,
                  uint64_t events_,
-                 int event_version_,
                  int type_,
                  uint64_t monitor_hwm_bytes_);
 
@@ -784,15 +790,20 @@ class socket_base_t : public own_t,
       transport_lane_t lane_,
       uint64_t pair_id_,
       uint64_t generation_);
-    void validate_inproc_connection (pipe_t *pipe_);
     void emit_inproc_connection_ready (pipe_t *pipe_);
+    void accept_pending_inproc_connection (
+      socket_base_t *connector_,
+      const options_t &connect_options_,
+      const options_t &bind_options_,
+      pipe_t *connect_pipe_,
+      pipe_t *bind_pipe_,
+      std::vector<socket_base_t *> *progress_peers_);
     int materialize_inproc_completion_lane (
       socket_base_t *bind_socket_,
       const options_t &bind_options_,
       const std::string &endpoint_uri_,
       uint64_t pair_id_,
       uint64_t pair_generation_,
-      bool bind_side_direct_,
       const std::shared_ptr<connection_attempt_result_t> &attempt_);
 
     //  Query the state of a specific peer. The default implementation
@@ -899,6 +910,10 @@ class socket_base_t : public own_t,
     }
 
     bool is_ctx_terminated () const;
+
+    //  For the connections that end with or without the socket.
+    int linger () const { return options.linger.load (); }
+    bool close_requested () const { return lifecycle_coordinator ().public_close_requested (); }
 
     //  CONNECT_ROUTING_ID (next-connect alias) binding. A routing socket
     //  snapshots the alias synchronously at zlink_connect(), keyed by the
@@ -1132,12 +1147,17 @@ class socket_base_t : public own_t,
     void finish_inproc_endpoint_termination (
       std::vector<pipe_t *> *terminating_pipes_,
       std::vector<socket_base_t *> *progress_peers_);
+    void progress_inproc_peers (
+      std::vector<socket_base_t *> *progress_peers_);
     int term_endpoint_internal (
       const char *endpoint_uri_, std::vector<pipe_t *> *terminating_pipes_,
       std::vector<socket_base_t *> *progress_peers_,
       std::vector<own_t *> *bound_children_,
       endpoint_type_t endpoint_filter_);
-    int bind_inproc_endpoint (const char *endpoint_uri_);
+    int bind_internal (const char *endpoint_uri_,
+                       std::vector<socket_base_t *> *progress_peers_);
+    int bind_inproc_endpoint (const char *endpoint_uri_,
+                              std::vector<socket_base_t *> *progress_peers_);
     int bind_transport_listener (const std::string &protocol_,
                                  const std::string &address_,
                                  io_thread_t *io_thread_);
@@ -1334,10 +1354,22 @@ class socket_base_t : public own_t,
                  transport_lane_t transport_lane_ = transport_lane_application,
                  uint64_t transport_pair_id_ = 0,
                  uint64_t transport_pair_generation_ = 0);
+    //  Queues the event of a state change. The caller holds monitor.sync since
+    //  before that change, so the queue keeps the order of the changes.
+    void commit_monitor_event_locked (
+      const endpoint_uri_pair_t &endpoint_uri_pair_,
+      const unsigned char *routing_id_,
+      size_t routing_id_size_,
+      const uint64_t values_[],
+      uint64_t values_count_,
+      uint64_t type_,
+      uint32_t internal_flags_,
+      transport_lane_t transport_lane_,
+      uint64_t transport_pair_id_,
+      uint64_t transport_pair_generation_);
     // Socket event data dispatch
     static void monitor_task_main (void *arg_);
     void pump_monitor_events ();
-    void enqueue_monitor_event (const monitor_event_record_t &record_);
     bool build_monitor_event_record (monitor_event_record_t *out_,
                                      uint64_t event_,
                                      const uint64_t values_[],
@@ -1508,8 +1540,11 @@ class socket_base_t : public own_t,
         return _test_received_source_pipe_pin_count.load (
           std::memory_order_acquire);
     }
+    uint32_t test_empty_target_blocking_send_waiter_count () const;
   private:
 #endif
+    bool has_dealer_candidate (const std::string &excluded_endpoint_,
+                               endpoint_type_t excluded_type_) const;
     void fail_all_blocking_send_waits (int terminal_errno_);
     int try_admit_send_parts_scoped (
       zlink_msg_t *parts_, size_t part_count_,
@@ -1554,6 +1589,12 @@ class socket_base_t : public own_t,
       const routed_send_target_key_t *committed_dealer_target_or_null_,
       const zlink_routing_id_t *transient_routed_target_or_null_,
       completion_submit_wait_context_t &wait_);
+    int wait_for_dealer_request_submit_admission (
+      zlink_msg_t *parts_, size_t part_count_,
+      pipe_write_observer_fn admission_observer_,
+      void *admission_observer_userdata_,
+      submit_timeout_budget_t &timeout_,
+      bool *owner_progress_held_);
     request_admission_fast_result_t try_request_admission_submit_fast (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
@@ -1585,6 +1626,7 @@ class socket_base_t : public own_t,
     //  Handlers for incoming commands.
     void process_stop () ZLINK_FINAL;
     void process_bind (zlink::pipe_t *pipe_) ZLINK_FINAL;
+    void process_inproc_accepted (zlink::inproc_accepted_t *accepted_) ZLINK_FINAL;
     void process_term (int linger_) ZLINK_FINAL;
     void process_term_endpoint (std::string *endpoint_, uint64_t intent_id_) ZLINK_FINAL;
     void process_transport_pair_owner_request (

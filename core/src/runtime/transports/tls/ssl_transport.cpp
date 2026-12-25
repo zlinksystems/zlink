@@ -7,6 +7,7 @@
 
 #include "engine/asio/asio_debug.hpp"
 #include "core/address.hpp"
+#include "transports/asio/asio_closing_connections.hpp"
 
 #include <openssl/ssl.h>
 
@@ -31,13 +32,13 @@ ssl_transport_t::ssl_transport_t (boost::asio::ssl::context &ssl_ctx) :
 
 ssl_transport_t::~ssl_transport_t ()
 {
-    close ();
+    close (connection_close_t ());
 }
 
 bool ssl_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
 {
     //  Close any existing stream
-    close ();
+    close (connection_close_t ());
 
     //  Create the underlying TCP socket
     boost::asio::ip::tcp::socket socket (io_context);
@@ -75,20 +76,14 @@ bool ssl_transport_t::is_open () const
     return _ssl_stream && _ssl_stream->lowest_layer ().is_open ();
 }
 
-void ssl_transport_t::close ()
+void ssl_transport_t::close (const connection_close_t &how_)
 {
     std::shared_ptr<ssl_stream_t> stream = _ssl_stream;
     _ssl_stream.reset ();
 
-    if (stream) {
-        boost::system::error_code ec;
-
-        stream->lowest_layer ().cancel (ec);
-
-        //  Avoid blocking SSL shutdown on close; just close the TCP layer.
-        stream->lowest_layer ().shutdown (boost::asio::ip::tcp::socket::shutdown_both, ec);
-        stream->lowest_layer ().close (ec);
-    }
+    //  Avoid blocking SSL shutdown on close; just close the TCP layer.
+    if (stream)
+        asio_closing_connections_t::close (std::move (stream->next_layer ()), how_);
 
     _handshake_complete = false;
 }
