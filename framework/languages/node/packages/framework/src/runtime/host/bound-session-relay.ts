@@ -80,7 +80,8 @@ export class ZLinkBoundSessionRelay {
     this.actorJoins = new ZLinkRemoteActorJoinReceiver({
       actorManager: options.actorManager,
       spotManager: options.spotManager,
-      authorityStore: options.authorityStore
+      authorityStore: options.authorityStore,
+      admission: options.admission
     });
   }
 
