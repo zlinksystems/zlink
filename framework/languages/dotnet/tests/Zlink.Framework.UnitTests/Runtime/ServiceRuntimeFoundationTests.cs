@@ -739,14 +739,14 @@ public sealed class ServiceRuntimeFoundationTests
         24UL,
         ZLinkFrameworkRuntimeState.Serving,
         false,
-        (byte)ZLinkServiceAdmissionDecision.Reject
+        (byte)ZLinkServiceAdmissionDecision.Accept
     )]
     [InlineData(
         (byte)WireCommand.Admit,
         24UL,
         ZLinkFrameworkRuntimeState.Serving,
         false,
-        (byte)ZLinkServiceAdmissionDecision.Reject
+        (byte)ZLinkServiceAdmissionDecision.Accept
     )]
     [InlineData(
         (byte)WireCommand.Update,
@@ -784,13 +784,20 @@ public sealed class ServiceRuntimeFoundationTests
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
     [InlineData(
+        (byte)WireCommand.Admit,
+        24UL,
+        ZLinkFrameworkRuntimeState.Serving,
+        true,
+        (byte)ZLinkServiceAdmissionDecision.Reject
+    )]
+    [InlineData(
         (byte)WireCommand.Update,
         24UL,
         ZLinkFrameworkRuntimeState.Serving,
         true,
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
-    public void AdmissionGuard_SameLifecycleRevisionIsUpdatedOnlyByUpdate(
+    public void AdmissionGuard_SameLifecycleNewerRevisionChangesOnlyMutableFields(
         byte command,
         ulong revision,
         ZLinkFrameworkRuntimeState runtimeState,
@@ -894,10 +901,11 @@ public sealed class ServiceRuntimeFoundationTests
         var securityOffset = FindSequence(immutableMutationBytes, "default"u8);
         "changed"u8.CopyTo(immutableMutationBytes.AsSpan(securityOffset));
         var immutableMutation = DecodeAdmission(immutableMutationBytes);
-        Assert.Equal(
-            ZLinkServiceAdmissionDecision.Reject,
-            ZLinkServiceAdmissionGuard.Evaluate(current, WireCommand.Update, immutableMutation)
-        );
+        foreach (var command in new[] { WireCommand.Hello, WireCommand.Admit, WireCommand.Update })
+            Assert.Equal(
+                ZLinkServiceAdmissionDecision.Reject,
+                ZLinkServiceAdmissionGuard.Evaluate(current, command, immutableMutation)
+            );
         Assert.True(
             ZLinkServiceAdmissionGuard.MatchesExpectedRoute(
                 "tcp://127.0.0.1:7070",
