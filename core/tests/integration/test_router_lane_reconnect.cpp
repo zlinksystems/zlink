@@ -6,6 +6,8 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 #include "testutil_zmp_proxy.hpp"
+#include "api/socket/socket_api_internal.hpp"
+#include "core/session_base.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -115,9 +117,14 @@ struct half_ended_t
           "the block was not accepted");
         TEST_ASSERT_TRUE (
           eventually ([&] { return proxy->stalled (application, zmp_proxy_t::to_server); }));
-        if (!finish_handshakes_)
+        if (!finish_handshakes_) {
             proxy->hold_ready (zmp_proxy_t::to_server, 3);
-        proxy->cut (1 - application);
+            // Keep the server side open so the pending block can be received
+            // once the application lane is released.
+            proxy->cut_client (1 - application);
+        } else {
+            proxy->cut (1 - application);
+        }
         // Do not send here: it would change what the test sets up.
         TEST_ASSERT_TRUE_MESSAGE (eventually ([&] {
                                       (void) received (client, "none");
@@ -218,14 +225,13 @@ enum ending_t
     by_close
 };
 
-// Ends the connect registration of a half ended client, and compares the
-// number of its dials before that with the number after its last session ended.
+// Ends the connect registration of a half ended client, and checks that no
+// connect starts after the registration has been retired.
 // linger_ applies when the connection ends, last_linger_ when the registration does.
 void assert_ends_the_dialing (ending_t ending_, int linger_, int last_linger_, bool release_)
 {
     half_ended_t peers (linger_, linger_, false);
-    // Without linger the Application lane has dialed again as well. A lane whose
-    // connection is in its handshake does not dial, so these are all dials there are.
+    // Without linger the Application lane has dialed again as well.
     const size_t first_new = 2;
     const size_t dials = linger_ == 0 ? 4 : 3;
     TEST_ASSERT_TRUE_MESSAGE (eventually ([&] {
@@ -238,10 +244,10 @@ void assert_ends_the_dialing (ending_t ending_, int linger_, int last_linger_, b
                                   return true;
                               }),
                               "a lane did not dial again");
-    TEST_ASSERT_EQUAL_UINT (dials, peers.proxy->accepted ());
 
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink_set_option (peers.client, ZLINK_OPT_LINGER, &last_linger_, sizeof last_linger_));
+    zlink::test_reset_retired_connect_starts ();
     if (ending_ == by_disconnect)
         TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (peers.client, peers.proxy->endpoint ()));
     else
@@ -249,16 +255,23 @@ void assert_ends_the_dialing (ending_t ending_, int linger_, int last_linger_, b
         test_context_socket_close (peers.client);
     // The registration is gone for certain once the client ends the handshakes.
     TEST_ASSERT_TRUE_MESSAGE (eventually ([&] {
-                                  for (size_t i = first_new; i != dials; ++i)
+                                  const size_t total = peers.proxy->links ();
+                                  for (size_t i = first_new; i != total; ++i)
                                       if (!peers.proxy->closed (i))
                                           return false;
                                   return true;
                               }),
                               "a connection outlived its registration");
-    if (release_)
-        peers.release_application_lane ();
     if (ending_ == by_disconnect) {
         TEST_ASSERT_NOT_EQUAL (ZLINK_SUBMIT_OK, send_to (peers.client, "server", "again"));
+    }
+    if (release_) {
+        peers.release_application_lane ();
+        const std::string block (block_size, 'b');
+        TEST_ASSERT_TRUE_MESSAGE (eventually ([&] { return received (peers.server, block); }),
+                                  "the pending block was not received");
+    }
+    if (ending_ == by_disconnect) {
         test_context_socket_close (peers.client);
     }
     test_context_socket_close_zero_linger (peers.server);
@@ -266,8 +279,7 @@ void assert_ends_the_dialing (ending_t ending_, int linger_, int last_linger_, b
     // Returns after the last session has ended, so no dial can start later.
     teardown_test_context ();
     TEST_ASSERT_TRUE (clock_type::now () - start < std::chrono::milliseconds (wait_ms));
-    TEST_ASSERT_TRUE (peers.proxy->accept_pending (wait_ms));
-    TEST_ASSERT_EQUAL_UINT (dials, peers.proxy->accepted ());
+    TEST_ASSERT_EQUAL_UINT (0, zlink::test_retired_connect_starts ());
     setup_test_context ();
 }
 

@@ -18,7 +18,6 @@
 #include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -38,7 +37,7 @@ class zmp_proxy_t
     };
 
     explicit zmp_proxy_t (int server_port_) :
-        _server_port (server_port_), _stop (false), _marker_port (-1), _accepted (0)
+        _server_port (server_port_), _stop (false), _accepted (0)
     {
         _hold_ready_lanes[0] = 0;
         _hold_ready_lanes[1] = 0;
@@ -78,33 +77,6 @@ class zmp_proxy_t
     // Connections taken from the listener, even if no server answered for them.
     size_t accepted () const { return _accepted; }
 
-    // Waits until every connection that reached the listener before this call
-    // counts in accepted (). The listener hands them out in order, so a
-    // connection made here, which does not count, comes after all of them.
-    bool accept_pending (int timeout_ms_)
-    {
-        const int marker = socket (AF_INET, SOCK_STREAM, 0);
-        sockaddr_in address = loopback (0);
-        socklen_t size = sizeof address;
-        (void) bind (marker, reinterpret_cast<sockaddr *> (&address), sizeof address);
-        (void) getsockname (marker, reinterpret_cast<sockaddr *> (&address), &size);
-        _marker_port = ntohs (address.sin_port);
-        timeval timeout;
-        timeout.tv_sec = timeout_ms_ / 1000;
-        timeout.tv_usec = (timeout_ms_ % 1000) * 1000;
-        (void) setsockopt (marker, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
-        size = sizeof address;
-        (void) getsockname (_listener, reinterpret_cast<sockaddr *> (&address), &size);
-        // The proxy closes the marker as soon as it has accepted it.
-        char byte;
-        const bool done =
-          connect (marker, reinterpret_cast<sockaddr *> (&address), sizeof address) == 0
-          && recv (marker, &byte, sizeof byte, 0) == 0;
-        ::close (marker);
-        _marker_port = -1;
-        return done;
-    }
-
     // Lane announced by the link's READY, or -1 before one was seen.
     int lane (size_t link_) { return at (link_)->lane; }
     int requests (size_t link_, direction_t direction_)
@@ -129,6 +101,8 @@ class zmp_proxy_t
     // Whether either end of the link is gone.
     bool closed (size_t link_) { return at (link_)->closed; }
     void cut (size_t link_) { at (link_)->cut = true; }
+    // Closes only the client end, keeping the server end open.
+    void cut_client (size_t link_) { at (link_)->cut_client = true; }
     void cut_all ()
     {
         std::lock_guard<std::mutex> lock (_sync);
@@ -139,23 +113,29 @@ class zmp_proxy_t
   private:
     struct stream_t
     {
-        stream_t () : requests (0), held (false), stalled (false) {}
+        stream_t () : requests (0), held (false), stalled (false), eof (false) {}
         std::vector<unsigned char> in;
         std::vector<unsigned char> out;
         std::atomic<int> requests;
         std::atomic<bool> held;
         std::atomic<bool> stalled;
+        bool eof;
     };
 
     struct link_t
     {
-        link_t () : lane (-1), stall_over (0), cut (false), closed (false) { fd[0] = fd[1] = -1; }
+        link_t () :
+            lane (-1), stall_over (0), cut (false), cut_client (false), closed (false)
+        {
+            fd[0] = fd[1] = -1;
+        }
         // stream[to_server] reads fd[0] (client) and writes fd[1] (server).
         int fd[2];
         stream_t stream[2];
         std::atomic<int> lane;
         std::atomic<size_t> stall_over;
         std::atomic<bool> cut;
+        std::atomic<bool> cut_client;
         std::atomic<bool> closed;
     };
 
@@ -180,7 +160,10 @@ class zmp_proxy_t
         if (link_.closed)
             return;
         for (int i = 0; i != 2; ++i)
-            ::close (link_.fd[i]);
+            if (link_.fd[i] >= 0) {
+                ::close (link_.fd[i]);
+                link_.fd[i] = -1;
+            }
         link_.closed = true;
     }
 
@@ -190,10 +173,8 @@ class zmp_proxy_t
         sockaddr_in peer = loopback (0);
         socklen_t peer_size = sizeof peer;
         link->fd[0] = accept (_listener, reinterpret_cast<sockaddr *> (&peer), &peer_size);
-        if (link->fd[0] >= 0 && ntohs (peer.sin_port) == _marker_port) {
-            ::close (link->fd[0]);
+        if (link->fd[0] < 0)
             return;
-        }
         ++_accepted;
         link->fd[1] = socket (AF_INET, SOCK_STREAM, 0);
         const sockaddr_in server = loopback (_server_port);
@@ -257,18 +238,20 @@ class zmp_proxy_t
         stream.in.erase (stream.in.begin (), stream.in.begin () + used);
     }
 
-    // Returns false when either end is gone.
+    // Returns false when either end is gone and its buffered output has drained.
     bool pump (link_t &link_, int direction_, short readable_)
     {
         stream_t &stream = link_.stream[direction_];
         // Unless the direction is held, in has only the start of one frame.
         const size_t waiting = stream.out.size () + (stream.held ? stream.in.size () : 0);
-        if (readable_ && !stream.stalled && waiting < 262144) {
+        if (readable_ && !stream.stalled && !stream.eof && waiting < 262144) {
             unsigned char buffer[16384];
             const ssize_t size = recv (link_.fd[direction_], buffer, sizeof buffer, 0);
-            if (size == 0 || (size < 0 && errno != EAGAIN && errno != EINTR))
+            if (size == 0)
+                stream.eof = true;
+            else if (size < 0 && errno != EAGAIN && errno != EINTR)
                 return false;
-            if (size > 0)
+            else if (size > 0)
                 stream.in.insert (stream.in.end (), buffer, buffer + size);
         }
         forward_frames (link_, direction_);
@@ -280,7 +263,7 @@ class zmp_proxy_t
             if (size > 0)
                 stream.out.erase (stream.out.begin (), stream.out.begin () + size);
         }
-        return true;
+        return !(stream.eof && stream.out.empty ());
     }
 
     void run ()
@@ -289,21 +272,40 @@ class zmp_proxy_t
             std::vector<pollfd> items (1);
             items[0].fd = _listener;
             items[0].events = POLLIN;
+            items[0].revents = 0;
             const size_t count = links ();
             for (size_t i = 0; i != count; ++i)
                 for (int side = 0; side != 2; ++side) {
-                    pollfd item = {-1, POLLIN, 0};
-                    if (!_links[i]->closed && !_links[i]->stream[side].stalled)
-                        item.fd = _links[i]->fd[side];
+                    pollfd item = {-1, 0, 0};
+                    if (!_links[i]->closed && !_links[i]->cut_client) {
+                        if (!_links[i]->stream[side].stalled && !_links[i]->stream[side].eof)
+                            item.events |= POLLIN;
+                        if (!_links[i]->stream[1 - side].out.empty ()
+                            && !_links[i]->stream[1 - side].stalled)
+                            item.events |= POLLOUT;
+                        if (item.events != 0)
+                            item.fd = _links[i]->fd[side];
+                    }
                     items.push_back (item);
                 }
-            (void) poll (&items[0], items.size (), 1);
+            if (poll (&items[0], items.size (), 1) < 0)
+                continue;
             for (size_t i = 0; i != count; ++i) {
                 link_t &link = *_links[i];
                 if (link.closed)
                     continue;
-                const bool alive = !link.cut && pump (link, 0, items[1 + 2 * i].revents)
-                                   && pump (link, 1, items[2 + 2 * i].revents);
+                if (link.cut_client && link.fd[0] >= 0) {
+                    ::close (link.fd[0]);
+                    link.fd[0] = -1;
+                }
+                if (link.cut) {
+                    close_link (link);
+                    continue;
+                }
+                if (link.cut_client)
+                    continue;
+                const bool alive = pump (link, 0, items[1 + 2 * i].revents & POLLIN)
+                                   && pump (link, 1, items[2 + 2 * i].revents & POLLIN);
                 if (!alive)
                     close_link (link);
             }
@@ -316,7 +318,6 @@ class zmp_proxy_t
     int _listener;
     std::string _endpoint;
     std::atomic<bool> _stop;
-    std::atomic<int> _marker_port;
     std::atomic<size_t> _accepted;
     std::atomic<unsigned> _hold_ready_lanes[2];
     std::mutex _sync;

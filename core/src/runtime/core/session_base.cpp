@@ -34,6 +34,7 @@ namespace
 {
 std::atomic<zlink::accepted_progress_test_hook_fn> accepted_progress_test_hook (
   NULL);
+std::atomic<size_t> retired_connect_starts (0);
 }
 
 void zlink::test_set_accepted_progress_hook (
@@ -49,6 +50,16 @@ void zlink::invoke_accepted_progress_test_hook (
       accepted_progress_test_hook.load (std::memory_order_acquire);
     if (hook)
         hook (stage_, socket_);
+}
+
+void zlink::test_reset_retired_connect_starts ()
+{
+    retired_connect_starts.store (0, std::memory_order_release);
+}
+
+size_t zlink::test_retired_connect_starts ()
+{
+    return retired_connect_starts.load (std::memory_order_acquire);
 }
 #endif
 
@@ -984,6 +995,10 @@ void zlink::session_base_t::start_connecting (bool wait_)
         _transport_pair_generation =
           options.transport_pair_state->current_generation ();
         options.transport_pair_generation = _transport_pair_generation;
+#ifdef ZLINK_BUILD_TESTS
+        if (!options.transport_pair_state->can_reconnect ())
+            retired_connect_starts.fetch_add (1, std::memory_order_acq_rel);
+#endif
     }
 
     //  Run the connecter on the I/O thread already selected for this session.
