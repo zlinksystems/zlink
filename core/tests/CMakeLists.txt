@@ -1239,7 +1239,7 @@ if(NOT WIN32)
   target_include_directories(test_router_lane_reconnect PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
   target_link_libraries(test_router_lane_reconnect PRIVATE testutil-common test-core)
   add_test(NAME test_router_lane_reconnect COMMAND test_router_lane_reconnect)
-  set_tests_properties(test_router_lane_reconnect PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+  set_tests_properties(test_router_lane_reconnect PROPERTIES LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
 endif()
 
 # Regression: closing a SUB (linger 0) while its engine is still receiving a
