@@ -319,7 +319,22 @@ ID별 counter(§8)와 수용 공간 counter key([§4.1](#41-수용-공간-counte
 Location Store를 공유하는 모든 node는 같은 형식을 쓴다 — v11 node를 모두 멈춘 뒤 v12 node를 시작하며, 두
 형식의 node가 같은 Store를 동시에 쓰지 않는다.
 
-전환 완료는 `zlink:v12:format` key(값 `converted`)가 있는 것으로 판정한다. 이 key가 없으면 v12 node는
+Node는 Location Store를 쓰는 초기화를 시작하기 전에 `zlink:v12:format` key를 읽고 그 값으로 정한다. 이 Store에
+무엇이든 쓰는 일은 모두 이 판정 뒤에 한다.
+
+| 값 | 할 일 |
+|---|---|
+| `single-store` | 그대로 시작한다. |
+| 없음 | 아래 전환 절차를 실행한 뒤 `single-store`를 쓴다. 빈 Store도 여기에 해당한다. |
+| `converted` | Framework 0.36 이하가 쓰던 Store다. 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
+| 그 밖의 값 | 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
+
+`converted`에서 멈출 때의 오류는 할 일을 말한다: `The Location Store was used by Framework 0.36 or earlier. Stop
+every server, empty the store, and start again.` 0.36이 쓰던 record에는 이 판이 읽지 않는 것이 있으므로
+([Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)) 옮기지 않고 비우게 한다. 0.36 이하의 node도 `single-store`를 모르는
+값으로 보고 멈추므로, 두 판이 같은 Store를 함께 쓰지 못한다.
+
+전환 완료는 `zlink:v12:format` key(값 `single-store`)가 있는 것으로 판정한다. 이 key가 없으면 v12 node는
 [MeshNode §6](../03-spot-actor/03-mesh-node.ko.md#6-등록과-startup-순서) 2단계에서 Location Store를 쓰는 초기화·복구
 (Entry Spot 발급, startup 반납, 예약·commit·반납)를 시작하기 전에 다음 절차를 실행한다. 절차의 모든 쓰기는
 [§4](#4-conditional-atomic-batch)의 conditional batch이고, 조건 하나라도 거짓이면 batch 전체가 적용되지 않는다.
@@ -333,7 +348,8 @@ Location Store를 공유하는 모든 node는 같은 형식을 쓴다 — v11 no
    lease가 아직 살아 있는 aggregate가 하나라도 있으면 v11 node가 아직 쓰고 있는 것으로 보고, 아무것도 바꾸지
    않은 채 startup configuration error로 멈춘다(그 lease가 만료된 뒤 다시 시작하면 진행된다).
 1. `zlink:v12:generation-floor`가 없으면 `zlink:v11:object-counter`와 `zlink:v11:authority-owner-counter` 중 큰
-   값(둘 다 없으면 `1`)을 `Missing` 조건으로 Put한다.
+   값(둘 다 없으면 `1`)을 `Missing` 조건으로 Put한다. `Conflict`나 응답 유실이면 다시 읽어, 값이 있으면 그 값을
+   쓰고 없으면 다시 시도한다.
 2. 남은 v11 MeshNode 수용 공간 record마다 batch 하나로 그 record의 active·pending 값을 §4.1 counter key에 Put하고
    옛 record를 Delete한다. 조건은 옛 record의 `Value`(읽은 bytes)와 대상 counter key 전부의 `Missing`이다.
    `Conflict`나 응답 유실이면 그 record와 counter key를 다시 읽고 다음 중 하나로 정한다. 옛 record가 없으면 이
@@ -345,7 +361,8 @@ Location Store를 공유하는 모든 node는 같은 형식을 쓴다 — v11 no
    `routingIdHex`로 옮긴다. 옛 record 값은 nested 형식과 flat 형식(`actorsActive` 등 차원·상태를 이름에 붙인
    필드)을 모두 읽는다. 일치가 둘 이상이거나 한 batch가 §4의 key 상한을 넘으면 옮기지
    않고 startup configuration error로 멈춘다.
-3. Scan해서 옛 수용 공간 record가 하나도 남지 않았으면 `zlink:v12:format`을 `Missing` 조건으로 Put한다.
+3. Scan해서 옛 수용 공간 record가 하나도 남지 않았으면 `zlink:v12:format`을 `Missing` 조건으로 Put한다. `Conflict`나
+   응답 유실이면 이 key를 다시 읽고 위 표로 정한다. 그사이 0.36 이하의 node가 `converted`를 썼으면 멈춘다.
 
 `zlink:v12:format`이 생기기 전에는 어떤 v12 node도 예약·commit·반납을 하지 않으므로, 전환 중인 record를 일반
 수용 공간 변경이 건드리지 않는다. 전환은 되돌리지 않는다. v11로 돌아가려면 새 Store를 쓴다.

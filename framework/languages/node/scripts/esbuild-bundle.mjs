@@ -9,7 +9,7 @@
 // Usage: node scripts/esbuild-bundle.mjs <entry> --bundle --format=<esm|cjs|iife>
 //        --platform=<browser|node> --target=<target> --outfile=<path>
 //        [--global-name=<identifier>] [--supported:<feature>=<true|false> ...]
-//        [--external:<name> ...]
+//        [--external:<name> ...] [--inject:<file> ...]
 //
 // --global-name is esbuild's `globalName` for `--format=iife`. The Unity WebGL
 // UPM adapter needs the package root as a plain identifier because an
@@ -41,20 +41,22 @@
 import { build } from 'esbuild';
 
 const args = process.argv.slice(2);
-const options = { entryPoints: [], external: [] };
+const options = { entryPoints: [], external: [], inject: [] };
 for (const arg of args) {
   if (arg === '--bundle') options.bundle = true;
   else if (arg.startsWith('--format=')) options.format = arg.slice('--format='.length);
   else if (arg.startsWith('--platform=')) options.platform = arg.slice('--platform='.length);
   else if (arg.startsWith('--target=')) options.target = arg.slice('--target='.length);
   else if (arg.startsWith('--outfile=')) options.outfile = arg.slice('--outfile='.length);
-  else if (arg.startsWith('--global-name=')) options.globalName = arg.slice('--global-name='.length);
+  else if (arg.startsWith('--global-name='))
+    options.globalName = arg.slice('--global-name='.length);
   else if (arg.startsWith('--supported:')) {
     const [feature, value] = arg.slice('--supported:'.length).split('=');
-    if (value !== 'true' && value !== 'false') throw new Error(`--supported:${feature} needs true or false`);
+    if (value !== 'true' && value !== 'false')
+      throw new Error(`--supported:${feature} needs true or false`);
     options.supported = { ...options.supported, [feature]: value === 'true' };
-  }
-  else if (arg.startsWith('--external:')) options.external.push(arg.slice('--external:'.length));
+  } else if (arg.startsWith('--external:')) options.external.push(arg.slice('--external:'.length));
+  else if (arg.startsWith('--inject:')) options.inject.push(arg.slice('--inject:'.length));
   else if (arg.startsWith('--')) throw new Error(`unsupported esbuild argument: ${arg}`);
   else options.entryPoints.push(arg);
 }
