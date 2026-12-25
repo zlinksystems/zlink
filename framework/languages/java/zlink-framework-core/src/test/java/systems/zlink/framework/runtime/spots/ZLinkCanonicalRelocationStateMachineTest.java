@@ -3634,7 +3634,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void publishCommittedTargetReleasesTargetOnAdvancePublishedFailure() {
+    void publishCommittedTargetReleasesTargetOnUnrecoverablePhaseFailure() {
         var released = new CopyOnWriteArrayList<ZLinkSpotRetireControl.Fence>();
         var endpoint =
                 new CountingEndpoint() {
