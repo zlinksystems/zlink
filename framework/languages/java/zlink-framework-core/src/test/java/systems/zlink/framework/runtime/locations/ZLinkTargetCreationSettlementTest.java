@@ -645,6 +645,45 @@ final class ZLinkTargetCreationSettlementTest {
     }
 
     @Test
+    void aWriteConfirmedAfterTheLeaseEndedIsNoAnswer() throws Exception {
+        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var repo = new ZLinkProviderLocationRepository(backing);
+        var owner = claim(repo, "owner-late");
+        var desc = descriptor(RoutingId.from("tgt-late"), owner, 1, 10);
+        repo.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        var op = new ZLinkCreationOperationIdentity(desc.rid(), 1, 97, 98);
+        var reservation =
+                assertInstanceOf(
+                                ZLinkObjectReserved.class,
+                                repo.reserve(
+                                                actorRequest("late-actor", owner, desc, op),
+                                                () -> false,
+                                                "res-late")
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS))
+                        .reservation();
+        var live = new AtomicBoolean(true);
+        var settled =
+                ZLinkTargetReservation.settle(
+                                repo,
+                                reservation,
+                                op,
+                                live::get,
+                                new CompletableFuture<Void>(),
+                                current -> {
+                                    live.set(false);
+                                    return CompletableFuture.completedFuture(
+                                            ZLinkObjectCommitResult.COMMITTED);
+                                },
+                                result -> result == ZLinkObjectCommitResult.COMMITTED)
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+        assertEquals(ZLinkTargetReservation.SettleOutcome.LEASE_ENDED, settled.outcome());
+    }
+
+    @Test
     void aReservationThatIsGoneHasEnded() throws Exception {
         var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
         var repo = new ZLinkProviderLocationRepository(backing);

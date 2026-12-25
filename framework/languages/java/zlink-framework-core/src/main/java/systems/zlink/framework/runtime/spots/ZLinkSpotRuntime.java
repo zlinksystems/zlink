@@ -2031,7 +2031,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     cause,
                                     deadline,
                                     userSpotLocationRuntime.ownerLeaseRenewTimeout(),
-                                    () -> locations.readCreationTerminal(operation, () -> false),
+                                    cancellation ->
+                                            locations.readCreationTerminal(operation, cancellation),
                                     envelope ->
                                             CompletableFuture.completedFuture(
                                                     decodeUserSpotTerminalResult(

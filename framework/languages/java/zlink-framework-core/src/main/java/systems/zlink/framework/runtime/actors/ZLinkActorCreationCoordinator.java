@@ -345,7 +345,9 @@ public final class ZLinkActorCreationCoordinator
                                             cause,
                                             deadline,
                                             actors.locations.ownerLeaseRenewTimeout(),
-                                            () -> locations.readCreationTerminal(operation, OPEN),
+                                            cancellation ->
+                                                    locations.readCreationTerminal(
+                                                            operation, cancellation),
                                             envelope ->
                                                     completedResult(
                                                             envelope,

@@ -38,6 +38,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResul
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -62,6 +63,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -234,7 +236,21 @@ final class ZLinkCreationSpec12ContractTest {
                 var source =
                         new FixtureHost(name + "-source", 0, target.endpoint(), backing, null)) {
             holdReplyAfterFinalWrite(target, stored, reservedGen);
-            var storedResultReads = countStoredResultReads(source);
+            var key =
+                    actor ? ZLinkAuthorityKeyCodec.actor(name) : ZLinkAuthorityKeyCodec.spot(name);
+            var storedResultReads = new AtomicInteger();
+            var placementReads = new AtomicInteger();
+            source.calls =
+                    (method, args, call) -> {
+                        if (stored.isDone()) {
+                            if (method.equals("readCreationTerminal"))
+                                storedResultReads.incrementAndGet();
+                            // Another attempt starts by reading the object's authority.
+                            if (method.equals("read") && key.equals(args[0]))
+                                placementReads.incrementAndGet();
+                        }
+                        return call.get();
+                    };
             awaitPeer(source.runtime, target.rid());
 
             var create = submitCreate(source, actor, name, WAIT);
@@ -261,8 +277,47 @@ final class ZLinkCreationSpec12ContractTest {
             }
             if (rejected) assertEquals("denied", reply.decode(String.class));
             assertEquals(1, storedResultReads.get());
+            assertEquals(0, placementReads.get(), "the request must not be sent again");
             assertEquals(
                     1, actor ? target.state.actorFactories.get() : target.state.spotCreates.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFullCandidateIsFollowedByTheNextOne(boolean actor) throws Exception {
+        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var name = "full-" + (actor ? "actor" : "spot");
+        var full = new AtomicReference<FixtureHost>();
+        try (var source = new FixtureHost(name + "-src", 0, null, backing, null);
+                var target1 = new FixtureHost(name + "-t1", 100, source.endpoint(), backing, null);
+                var target2 =
+                        new FixtureHost(name + "-t2", 100, source.endpoint(), backing, null)) {
+            for (var target : List.of(target1, target2)) {
+                target.calls =
+                        (method, args, call) ->
+                                method.equals("reserve")
+                                                && (full.compareAndSet(null, target)
+                                                        || full.get() == target)
+                                        ? CompletableFuture.completedFuture(
+                                                new ZLinkPlacementCapacityExhausted())
+                                        : call.get();
+                awaitPeer(source.runtime, target.rid());
+            }
+
+            var result =
+                    submitCreate(source, actor, name, WAIT).get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+            var other = full.get() == target1 ? target2 : target1;
+            var createdOn =
+                    result instanceof ZLinkSpotCreateResult spot
+                            ? spot.spot().nodeRid()
+                            : assertInstanceOf(ZLinkActorCreateResult.Created.class, result)
+                                    .actor()
+                                    .nodeRid();
+            assertEquals(other.rid(), createdOn);
+            assertEquals(0, full.get().state.actorFactories.get());
+            assertEquals(0, full.get().state.spotCreates.get());
         }
     }
 

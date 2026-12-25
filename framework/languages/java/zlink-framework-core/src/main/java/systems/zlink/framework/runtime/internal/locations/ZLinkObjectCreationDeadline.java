@@ -109,24 +109,33 @@ public final class ZLinkObjectCreationDeadline {
             Throwable failure,
             long deadlineUnixMs,
             Duration readWait,
-            Supplier<CompletionStage<ZLinkCreationTerminalReadResult>> read,
+            Function<ZLinkStoreCancellation, CompletionStage<ZLinkCreationTerminalReadResult>> read,
             Function<byte[], CompletionStage<T>> decode) {
-        if (caller.isDone()
-                || System.currentTimeMillis() >= deadlineUnixMs
-                || isKind(failure, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
+        if (isKind(failure, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
             return CompletableFuture.failedFuture(failure);
         }
         return operations
-                .submit(ZLinkServiceOperationIds.next(), readWait, read, ignored -> {})
+                .submit(
+                        ZLinkServiceOperationIds.next(),
+                        readWait,
+                        // The call can end while this read waits for its turn.
+                        () ->
+                                caller.isDone() || System.currentTimeMillis() >= deadlineUnixMs
+                                        ? CompletableFuture.failedFuture(failure)
+                                        : read.apply(caller::isDone),
+                        ignored -> {})
                 .handle(
                         (stored, readFailure) -> {
                             if (stored instanceof ZLinkCreationTerminalFound found) {
                                 return decodeStored(found.terminalEnvelope(), decode);
                             }
                             Throwable cause = unwrap(readFailure);
+                            if (isKind(cause, ZLinkFrameworkErrorKind.DATA_LOST)) {
+                                return CompletableFuture.<T>failedFuture(cause);
+                            }
                             return CompletableFuture.<T>failedFuture(
-                                    isKind(cause, ZLinkFrameworkErrorKind.DATA_LOST)
-                                            ? cause
+                                    System.currentTimeMillis() >= deadlineUnixMs
+                                            ? exceeded(failure)
                                             : failure);
                         })
                 .thenCompose(answer -> answer);

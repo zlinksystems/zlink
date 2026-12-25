@@ -507,7 +507,11 @@ public final class ZLinkTargetReservation {
         return attempt.handle(
                         (result, failure) -> {
                             if (failure == null && isApplied.test(result)) {
-                                return CompletableFuture.completedFuture(SettleResult.APPLIED);
+                                // §7: a write confirmed after the lease ended is no answer.
+                                return CompletableFuture.completedFuture(
+                                        ownsLive.getAsBoolean()
+                                                ? SettleResult.APPLIED
+                                                : SettleResult.LEASE_ENDED);
                             }
                             if (failure != null && !isUnanswered(unwrap(failure))) {
                                 return CompletableFuture.<SettleResult>failedFuture(

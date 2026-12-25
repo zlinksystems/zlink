@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalF
 import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
@@ -102,6 +103,23 @@ final class ZLinkStoredCreationResultTest {
         assertEquals(0, reads.get());
     }
 
+    /** The answer is lost while the deadline passes, before the call's own timer ends it. */
+    @Test
+    void aLossAtTheDeadlineIsTheDeadline() {
+        var result =
+                ZLinkObjectCreationDeadline.afterLostAnswer(
+                        operations,
+                        caller,
+                        lost,
+                        System.currentTimeMillis(),
+                        LONG,
+                        this::read,
+                        ZLinkStoredCreationResultTest::decode);
+
+        assertDeadline(result.toCompletableFuture());
+        assertEquals(0, reads.get());
+    }
+
     @ParameterizedTest
     @EnumSource(
             value = ZLinkFrameworkErrorKind.class,
@@ -168,7 +186,8 @@ final class ZLinkStoredCreationResultTest {
                 ignored -> {});
     }
 
-    private CompletionStage<ZLinkCreationTerminalReadResult> read() {
+    private CompletionStage<ZLinkCreationTerminalReadResult> read(
+            ZLinkStoreCancellation cancellation) {
         reads.incrementAndGet();
         readStarted.complete(null);
         return store;
