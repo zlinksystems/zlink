@@ -275,7 +275,8 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
                                                 kind,
                                                 key,
                                                 type,
-                                                systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(kind),
+                                                systems.zlink.framework.testing
+                                                        .ZLinkTestCreationOperations.forKind(kind),
                                                 new ZLinkMeshNodeDescriptorKey(
                                                         descriptor.meshName(), descriptor.rid()),
                                                 descriptor.lifecycleGeneration(),

@@ -192,7 +192,9 @@ final class ZLinkEndedInstanceIntentTest {
                                                         kind,
                                                         key,
                                                         "room",
-                                                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(kind),
+                                                        systems.zlink.framework.testing
+                                                                .ZLinkTestCreationOperations
+                                                                .forKind(kind),
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 MESH_NAME, rid),
                                                         1,

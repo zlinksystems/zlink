@@ -2,8 +2,6 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -293,7 +291,9 @@ final class ZLinkObjectCreationDeadlineTest {
             if (!writeStarted) return false;
 
             store.releaseReservationWrite.complete(null);
-            await(mesh.submitted).response().toCompletableFuture()
+            await(mesh.submitted)
+                    .response()
+                    .toCompletableFuture()
                     .handle((ignored, err) -> null)
                     .get(5, TimeUnit.SECONDS);
             assertInstanceOf(

@@ -412,7 +412,8 @@ final class ZLinkExecutionRightConnectionTest {
                                                     ZLinkPlacementObjectKind.USER_SPOT,
                                                     ZLinkAuthorityKeyCodec.spot(spotId),
                                                     "room",
-                                                    systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
+                                                    systems.zlink.framework.testing
+                                                            .ZLinkTestCreationOperations.next(),
                                                     new ZLinkMeshNodeDescriptorKey(MESH, RID),
                                                     1,
                                                     runtime.currentOwnerToken(),

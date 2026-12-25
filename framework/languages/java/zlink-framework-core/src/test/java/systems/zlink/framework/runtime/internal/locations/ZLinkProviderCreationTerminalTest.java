@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -502,7 +501,8 @@ final class ZLinkProviderCreationTerminalTest {
         assertInstanceOf(
                 ZLinkCreationTerminalMissing.class,
                 await(fixture.repository.readCreationTerminal(OPERATION, () -> false)));
-        var authority = await(fixture.repository.read(fixture.reservation.authorityKey(), () -> false));
+        var authority =
+                await(fixture.repository.read(fixture.reservation.authorityKey(), () -> false));
         if (state == ZLinkCreationTerminalState.CREATED) {
             assertInstanceOf(ZLinkAuthoritySnapshot.class, authority);
         } else {

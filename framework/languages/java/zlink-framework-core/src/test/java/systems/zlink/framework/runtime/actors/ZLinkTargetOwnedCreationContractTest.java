@@ -338,7 +338,9 @@ final class ZLinkTargetOwnedCreationContractTest {
         var readySnap =
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,
-                        store.read(key, () -> false).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                        store.read(key, () -> false)
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS));
         store.compareExchange(
                         key,
                         new ZLinkAuthorityExpectFound(readySnap.storeVersion()),
@@ -492,8 +494,7 @@ final class ZLinkTargetOwnedCreationContractTest {
         var future =
                 ZLinkTargetReservation.reserve(wrapper, tracker, req, expired::get, snap -> true)
                         .toCompletableFuture();
-        var failure =
-                assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
+        var failure = assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
         var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, framework.kind());
         assertEquals(1, submitted.get());
@@ -622,8 +623,7 @@ final class ZLinkTargetOwnedCreationContractTest {
         assertEquals(List.of("authority", "terminal"), readOrder);
         var decoded =
                 new ZLinkServiceM6BWireCodec()
-                        .decodeCreationOperationTerminal(
-                                result.terminalEnvelope(), MESH, TARGET_A);
+                        .decodeCreationOperationTerminal(result.terminalEnvelope(), MESH, TARGET_A);
         assertEquals(
                 ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED, decoded.creation().result());
     }
@@ -646,7 +646,8 @@ final class ZLinkTargetOwnedCreationContractTest {
                                         .toCompletableFuture()
                                         .get(5, TimeUnit.SECONDS))
                         .reservation();
-        byte[] envelope = createdEnvelope("actor-reserve-conflict", reserved.objectGeneration(), TARGET_A);
+        byte[] envelope =
+                createdEnvelope("actor-reserve-conflict", reserved.objectGeneration(), TARGET_A);
         var terminal =
                 new ZLinkCreationOperationTerminal(
                         op,
@@ -716,8 +717,7 @@ final class ZLinkTargetOwnedCreationContractTest {
         assertEquals(List.of("authority", "terminal"), readOrder);
         var decoded =
                 new ZLinkServiceM6BWireCodec()
-                        .decodeCreationOperationTerminal(
-                                result.terminalEnvelope(), MESH, TARGET_A);
+                        .decodeCreationOperationTerminal(result.terminalEnvelope(), MESH, TARGET_A);
         assertEquals(
                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED, decoded.creation().result());
     }
@@ -834,8 +834,12 @@ final class ZLinkTargetOwnedCreationContractTest {
         int authIdx = readOrder.indexOf("authority");
         int termIdx = readOrder.indexOf("terminal");
         int descIdx = readOrder.indexOf("descriptor");
-        assertTrue(authIdx >= 0 && termIdx > authIdx, "Must read authority before terminal: " + readOrder);
-        assertTrue(descIdx > termIdx, "Must re-read descriptor/capacity before resubmitting: " + readOrder);
+        assertTrue(
+                authIdx >= 0 && termIdx > authIdx,
+                "Must read authority before terminal: " + readOrder);
+        assertTrue(
+                descIdx > termIdx,
+                "Must re-read descriptor/capacity before resubmitting: " + readOrder);
         var snapshot =
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,
@@ -1251,16 +1255,7 @@ final class ZLinkTargetOwnedCreationContractTest {
                 IllegalArgumentException.class,
                 () ->
                         new ZLinkServiceM6BWireCodec.UserSpotCreate(
-                                1,
-                                2,
-                                3,
-                                SRC_RID,
-                                1,
-                                "s",
-                                SPOT_TYPE,
-                                TARGET_A,
-                                1,
-                                oversized,
+                                1, 2, 3, SRC_RID, 1, "s", SPOT_TYPE, TARGET_A, 1, oversized,
                                 9999L));
         var actorIntentErr =
                 assertThrows(

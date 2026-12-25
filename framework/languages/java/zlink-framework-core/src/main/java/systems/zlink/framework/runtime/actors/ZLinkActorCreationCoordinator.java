@@ -324,8 +324,7 @@ public final class ZLinkActorCreationCoordinator
                                                         deadline,
                                                         excludedTargets,
                                                         terminal));
-        return node.requestActorCreate(
-                        target.rid(), intent, remainingTimeout(deadline), terminal)
+        return node.requestActorCreate(target.rid(), intent, remainingTimeout(deadline), terminal)
                 .thenCompose(
                         response ->
                                 completedResult(
@@ -341,9 +340,7 @@ public final class ZLinkActorCreationCoordinator
                                             cause, locations.readCreationTerminal(operation, OPEN))
                                     .thenCompose(
                                             read ->
-                                                    read
-                                                                    instanceof
-                                                                    ZLinkCreationTerminalFound found
+                                                    read instanceof ZLinkCreationTerminalFound found
                                                             ? completedResult(
                                                                     found.terminalEnvelope(),
                                                                     target.meshName(),
@@ -420,9 +417,7 @@ public final class ZLinkActorCreationCoordinator
                         request.sourceNodeRid(), request.sourceNodeGeneration(),
                         request.operationHigh(), request.operationLow());
         if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
-            return response(
-                    failureEnvelope(
-                            request, ZLinkObjectCreationDeadline.exceeded(null)));
+            return response(failureEnvelope(request, ZLinkObjectCreationDeadline.exceeded(null)));
         }
         if (closed != null) {
             return response(routeNotConnectedEnvelope());
@@ -480,8 +475,7 @@ public final class ZLinkActorCreationCoordinator
             Creation creation) {
         var intent = request.intent();
         if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
-            return response(
-                    failureEnvelope(request, ZLinkObjectCreationDeadline.exceeded(null)));
+            return response(failureEnvelope(request, ZLinkObjectCreationDeadline.exceeded(null)));
         }
         ZLinkLocationOwnerToken owner = actors.locations.currentOwnerToken();
         Optional<String> entrySpotId = node.localEntrySpotId();
@@ -538,8 +532,7 @@ public final class ZLinkActorCreationCoordinator
                             }
                             if (result instanceof ZLinkObjectAlreadyExists
                                     || result instanceof ZLinkObjectConflict) {
-                                return response(
-                                        staleEnvelope("Actor authority already exists"));
+                                return response(staleEnvelope("Actor authority already exists"));
                             }
                             if (result instanceof ZLinkObjectTypeMismatch) {
                                 return response(
@@ -925,7 +918,8 @@ public final class ZLinkActorCreationCoordinator
                                                                 status
                                                                         != ZLinkObjectAbortResult
                                                                                 .STALE)
-                                                : locations.abort(reservation, OPEN)
+                                                : locations
+                                                        .abort(reservation, OPEN)
                                                         .thenApply(
                                                                 ignored ->
                                                                         ZLinkTargetReservation
@@ -994,7 +988,8 @@ public final class ZLinkActorCreationCoordinator
     }
 
     private boolean ownsLive(ZLinkObjectReservation reservation, Creation creation) {
-        if (node.status().lifecycleGeneration() != reservation.targetDescriptorLifecycleGeneration()) {
+        if (node.status().lifecycleGeneration()
+                != reservation.targetDescriptorLifecycleGeneration()) {
             return false;
         }
         return creation == null

@@ -234,7 +234,8 @@ final class ZLinkCapacityMetricPollingTest {
                                                 ZLinkPlacementObjectKind.USER_SPOT,
                                                 ZLinkAuthorityKeyCodec.spot(name),
                                                 "room",
-                                                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
+                                                systems.zlink.framework.testing
+                                                        .ZLinkTestCreationOperations.next(),
                                                 new ZLinkMeshNodeDescriptorKey(
                                                         descriptor.meshName(), descriptor.rid()),
                                                 descriptor.lifecycleGeneration(),

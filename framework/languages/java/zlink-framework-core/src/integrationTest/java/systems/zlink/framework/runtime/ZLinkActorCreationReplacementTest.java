@@ -26,7 +26,6 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -82,7 +81,8 @@ final class ZLinkActorCreationReplacementTest {
             // §7: result-recording batch retries on unanswered responses without a deadline until
             // the reservation settles or the owner lease/lifecycle ends.
             var created =
-                    assertInstanceOf(ZLinkActorCreateResult.Created.class, getOrCreate(replacement));
+                    assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class, getOrCreate(replacement));
             assertTrue(store.failActorWrites.isEmpty());
             String endpoint =
                     replacement.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();

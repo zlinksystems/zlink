@@ -27,9 +27,9 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPaylo
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
-import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace.UncertainClosingOutcome;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
@@ -45,7 +45,6 @@ import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -324,8 +323,7 @@ final class ZLinkUserSpotOperationHandler
                                         admission.reservation().objectGeneration(),
                                         createRequest,
                                         request.intent().deadlineUnixMs()))
-                .thenCompose(
-                        prepared -> finish(request, operation, creation, admission, prepared))
+                .thenCompose(prepared -> finish(request, operation, creation, admission, prepared))
                 .exceptionallyCompose(
                         failure -> {
                             var cause = unwrap(failure);
@@ -394,8 +392,7 @@ final class ZLinkUserSpotOperationHandler
                                             replayTerminal(request, settled.terminalEnvelope());
                                     case STALE ->
                                             CompletableFuture.failedFuture(
-                                                    createMoving(
-                                                            "User Spot reservation changed"));
+                                                    createMoving("User Spot reservation changed"));
                                 });
     }
 
@@ -1216,7 +1213,8 @@ final class ZLinkUserSpotOperationHandler
                 .thenCompose(
                         settled -> {
                             boolean confirmed =
-                                    settled.outcome() == ZLinkTargetReservation.SettleOutcome.APPLIED
+                                    settled.outcome()
+                                                    == ZLinkTargetReservation.SettleOutcome.APPLIED
                                             || (settled.outcome()
                                                             == ZLinkTargetReservation.SettleOutcome
                                                                     .TERMINAL_FOUND

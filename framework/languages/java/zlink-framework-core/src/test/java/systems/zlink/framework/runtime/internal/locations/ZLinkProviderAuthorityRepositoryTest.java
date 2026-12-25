@@ -606,7 +606,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             kind,
                             key,
                             "room",
-                            systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(kind),
+                            systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(
+                                    kind),
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             1,
                             owner,
@@ -6037,7 +6038,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                         kind,
                                                         key,
                                                         type,
-                                                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(kind),
+                                                        systems.zlink.framework.testing
+                                                                .ZLinkTestCreationOperations
+                                                                .forKind(kind),
                                                         sourceDescriptor,
                                                         source.lifecycleGeneration(),
                                                         sourceOwner,

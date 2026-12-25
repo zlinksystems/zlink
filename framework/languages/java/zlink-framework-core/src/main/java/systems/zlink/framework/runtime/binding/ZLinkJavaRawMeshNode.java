@@ -5098,8 +5098,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return requestDurable(
                 targetNodeRid,
                 () -> {
-                    if (localDescriptor == null
-                            || !intent.targetNodeRid().equals(targetNodeRid)) {
+                    if (localDescriptor == null || !intent.targetNodeRid().equals(targetNodeRid)) {
                         return null;
                     }
                     var command =

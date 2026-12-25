@@ -85,7 +85,8 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
                         valid.objectKind(),
                         valid.authorityKey(),
                         valid.stableType(),
-                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(valid.objectKind()),
+                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(
+                                valid.objectKind()),
                         valid.targetDescriptor(),
                         valid.targetDescriptorLifecycleGeneration(),
                         owner,

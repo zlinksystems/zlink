@@ -596,10 +596,7 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                             stableType,
                             new systems.zlink.framework.runtime.internal.locations
                                     .ZLinkCreationOperationIdentity(
-                                    targetDescriptorKey.rid(),
-                                    descriptorLifecycleGeneration,
-                                    1,
-                                    1),
+                                    targetDescriptorKey.rid(), descriptorLifecycleGeneration, 1, 1),
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),
@@ -723,10 +720,7 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                             stableType,
                             new systems.zlink.framework.runtime.internal.locations
                                     .ZLinkCreationOperationIdentity(
-                                    targetDescriptorKey.rid(),
-                                    descriptorLifecycleGeneration,
-                                    1,
-                                    2),
+                                    targetDescriptorKey.rid(), descriptorLifecycleGeneration, 1, 2),
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),

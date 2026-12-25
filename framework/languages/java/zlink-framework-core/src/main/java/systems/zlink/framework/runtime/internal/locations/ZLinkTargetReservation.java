@@ -139,7 +139,8 @@ public final class ZLinkTargetReservation {
             return CompletableFuture.completedFuture(originalConflict);
         }
         // §7: read authority first, then the creation terminal record.
-        return readAuthorityThenTerminal(locations, request.authorityKey(), request.creationOperation(), expired)
+        return readAuthorityThenTerminal(
+                        locations, request.authorityKey(), request.creationOperation(), expired)
                 .thenCompose(
                         observed -> {
                             if (observed.terminal() instanceof ZLinkCreationTerminalFound found) {
@@ -188,8 +189,7 @@ public final class ZLinkTargetReservation {
         }
         // Leave tracked until a renewal confirms cleanup or a later read settles it.
         if (expired.getAsBoolean()) {
-            return CompletableFuture.failedFuture(
-                    ZLinkObjectCreationDeadline.exceeded(failure));
+            return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(failure));
         }
         return recoverAfterUnanswered(
                 locations, tracked, request, reservationId, expired, ownsLive, failure);
@@ -208,7 +208,8 @@ public final class ZLinkTargetReservation {
                     ZLinkObjectCreationDeadline.exceeded(originalFailure));
         }
         // §7: read authority first, then the creation terminal record.
-        return readAuthorityThenTerminal(locations, request.authorityKey(), request.creationOperation(), expired)
+        return readAuthorityThenTerminal(
+                        locations, request.authorityKey(), request.creationOperation(), expired)
                 .thenCompose(
                         observed -> {
                             if (observed.terminal() instanceof ZLinkCreationTerminalFound found) {
@@ -365,12 +366,7 @@ public final class ZLinkTargetReservation {
                                 return CompletableFuture.<SettleResult>failedFuture(cause);
                             }
                             return recoverSettle(
-                                    locations,
-                                    reservation,
-                                    operation,
-                                    ownsLive,
-                                    submit,
-                                    isApplied);
+                                    locations, reservation, operation, ownsLive, submit, isApplied);
                         })
                 .thenCompose(stage -> stage);
     }
@@ -386,7 +382,8 @@ public final class ZLinkTargetReservation {
             return CompletableFuture.completedFuture(SettleResult.STALE);
         }
         // §7: read authority first, then the creation terminal record.
-        return readAuthorityThenTerminal(locations, reservation.authorityKey(), operation, () -> false)
+        return readAuthorityThenTerminal(
+                        locations, reservation.authorityKey(), operation, () -> false)
                 .handle(
                         (observed, readFailure) -> {
                             if (readFailure != null) {
@@ -413,11 +410,8 @@ public final class ZLinkTargetReservation {
                                                 live ->
                                                         live
                                                                 ? settleAttempt(
-                                                                        locations,
-                                                                        refreshed,
-                                                                        operation,
-                                                                        ownsLive,
-                                                                        submit,
+                                                                        locations, refreshed,
+                                                                        operation, ownsLive, submit,
                                                                         isApplied)
                                                                 : CompletableFuture.completedFuture(
                                                                         SettleResult.STALE));
@@ -487,7 +481,8 @@ public final class ZLinkTargetReservation {
                             if (abortFailure == null && aborted != ZLinkObjectAbortResult.STALE) {
                                 tracked.settled();
                             }
-                            return CompletableFuture.<ZLinkObjectReserveResult>failedFuture(failure);
+                            return CompletableFuture.<ZLinkObjectReserveResult>failedFuture(
+                                    failure);
                         })
                 .thenCompose(stage -> stage);
     }

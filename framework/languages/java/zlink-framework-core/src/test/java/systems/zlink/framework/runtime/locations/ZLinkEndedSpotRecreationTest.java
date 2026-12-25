@@ -875,7 +875,8 @@ final class ZLinkEndedSpotRecreationTest {
                         requestedKind,
                         fixture.key,
                         requestedType,
-                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(requestedKind),
+                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(
+                                requestedKind),
                         original.targetDescriptor(),
                         original.targetDescriptorLifecycleGeneration(),
                         original.targetOwner(),
@@ -1766,7 +1767,8 @@ final class ZLinkEndedSpotRecreationTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         ZLinkAuthorityKeyCodec.actor(id),
                                                         "player",
-                                                        systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
+                                                        systems.zlink.framework.testing
+                                                                .ZLinkTestCreationOperations.next(),
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh",
                                                                 fixture.newDescriptor.rid()),

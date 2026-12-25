@@ -165,7 +165,8 @@ final class ZLinkP4RuntimeRecoveryTest {
                                                             : ZLinkPlacementObjectKind.USER_SPOT,
                                                     key,
                                                     actor ? "player" : "room",
-                                                    systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
+                                                    systems.zlink.framework.testing
+                                                            .ZLinkTestCreationOperations.next(),
                                                     node,
                                                     1,
                                                     owner,

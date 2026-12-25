@@ -29,8 +29,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAbortResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
-import systems.zlink.framework.runtime.internal.locations.ZLinkPendingObjectCreation;
-import systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.UnconfirmedPublicationException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimResult;
@@ -41,11 +39,13 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseGenerat
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPendingObjectCreation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreFormatResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreId;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreNewsMesh;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreObserver;
+import systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 
@@ -464,7 +464,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             creations.remove(this);
         }
 
-        /** Returns whether this creation still holds its execution right under {@code reservedFor}. */
+        /**
+         * Returns whether this creation still holds its execution right under {@code reservedFor}.
+         */
         public boolean isHeld(ZLinkLocationOwnerToken reservedFor) {
             return right.check(term) != Admission.DISCARDED && right.holdsLease(reservedFor);
         }
@@ -480,8 +482,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
 
         /**
-         * Writes Ready. When the response is lost, the reservation is recorded so a renewal
-         * removes whatever the Store holds if the caller cannot finish confirming it (§7, §10).
+         * Writes Ready. When the response is lost, the reservation is recorded so a renewal removes
+         * whatever the Store holds if the caller cannot finish confirming it (§7, §10).
          */
         public CompletionStage<ZLinkObjectCommitResult> writeReady(
                 Supplier<CompletionStage<ZLinkObjectCommitResult>> write) {
@@ -2014,7 +2016,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                     result ->
                                                             result != ZLinkObjectAbortResult.STALE)
                                     : store.releaseEndedReservation(
-                                            entry.authorityKey, current.storeVersion(), () -> false);
+                                            entry.authorityKey,
+                                            current.storeVersion(),
+                                            () -> false);
                         })
                 .thenAccept(
                         done -> {

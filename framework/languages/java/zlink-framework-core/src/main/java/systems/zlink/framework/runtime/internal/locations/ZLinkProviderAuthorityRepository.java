@@ -1097,8 +1097,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                         key,
                                                                         exact,
                                                                         opaqueCancellation)
-                                                                .thenApply(
-                                                                        ZLinkObjectConflict::new)
+                                                                .thenApply(ZLinkObjectConflict::new)
                                                         : completed(
                                                                 current.allocation().state()
                                                                                 == ZLinkPlacementAllocationState
@@ -2140,7 +2139,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                                 ? completed(
                                                                                         CreationTransitionOutcome
                                                                                                 .APPLIED)
-                                                                                : writeFailure != null
+                                                                                : writeFailure
+                                                                                                        != null
                                                                                                 && !ZLinkTargetReservation
                                                                                                         .isUnanswered(
                                                                                                                 writeFailure)
@@ -2223,7 +2223,8 @@ final class ZLinkProviderAuthorityRepository {
                                                 reservationId)) {
                                             return completed(CreationTransitionOutcome.STALE);
                                         }
-                                        return requireLiveOwner(owner, new ArrayList<>(), cancellation)
+                                        return requireLiveOwner(
+                                                        owner, new ArrayList<>(), cancellation)
                                                 .thenCompose(
                                                         live -> {
                                                             if (!live
@@ -2241,7 +2242,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                                     .delayedExecutor(
                                                                                             ZLinkTargetReservation
                                                                                                     .RETRY_DELAY_MILLIS,
-                                                                                            java.util
+                                                                                            java
+                                                                                                    .util
                                                                                                     .concurrent
                                                                                                     .TimeUnit
                                                                                                     .MILLISECONDS))
@@ -2250,10 +2252,11 @@ final class ZLinkProviderAuthorityRepository {
                                                                                     keepGoing
                                                                                             ? writeCreationTransition(
                                                                                                     key,
-                                                                                                    exact.raw()
-                                                                                                            instanceof
-                                                                                                            ZLinkStoreReadFound
-                                                                                                                    found
+                                                                                                    exact
+                                                                                                                            .raw()
+                                                                                                                    instanceof
+                                                                                                                    ZLinkStoreReadFound
+                                                                                                                            found
                                                                                                             ? found
                                                                                                                     .value()
                                                                                                             : authority,

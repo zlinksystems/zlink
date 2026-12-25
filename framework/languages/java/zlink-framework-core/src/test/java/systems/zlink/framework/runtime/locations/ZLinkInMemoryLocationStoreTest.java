@@ -1609,8 +1609,8 @@ class ZLinkInMemoryLocationStoreTest {
     }
 
     private static void assertCreationRequest(
-            ZLinkLocationRepository store, String reservationId, boolean present) throws Exception {
-    }
+            ZLinkLocationRepository store, String reservationId, boolean present)
+            throws Exception {}
 
     private static ZLinkObjectReservationRequest actorRequest(
             String key,

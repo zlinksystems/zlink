@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
@@ -49,7 +48,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -135,7 +133,8 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                         ZLinkRegisteredLocationStores.fromUnified(repository),
                         new ZLinkLocationOptions());
         private final ZLinkActorRuntime actors;
-        private final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime locationRuntime;
+        private final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime
+                locationRuntime;
         private final systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle lifecycle;
         private final SocketMonitor disconnects;
 
@@ -175,7 +174,10 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
 
         /** Publishes the target owner lease and descriptor so the target can reserve on arrival. */
         ZLinkServiceM6BWireCodec.ActorCreate reserve() throws Exception {
-            locationRuntime.start(targetRid).toCompletableFuture().get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            locationRuntime
+                    .start(targetRid)
+                    .toCompletableFuture()
+                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
             var owner = locationRuntime.currentOwnerToken();
             var descriptor = descriptor(owner);
             assertEquals(
@@ -275,7 +277,8 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                     (systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot)
                             Proxy.newProxyInstance(
                                     systems.zlink.framework.runtime.internal.backend
-                                            .ZLinkBackendSpot.class.getClassLoader(),
+                                            .ZLinkBackendSpot.class
+                                            .getClassLoader(),
                                     new Class<?>[] {
                                         systems.zlink.framework.runtime.internal.backend
                                                 .ZLinkBackendSpot.class

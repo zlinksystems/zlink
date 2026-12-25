@@ -2,14 +2,10 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
-
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -20,7 +16,6 @@ import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
@@ -112,7 +107,9 @@ final class ZLinkUserSpotCreateCollisionTest {
                                                                 ZLinkPlacementObjectKind.USER_SPOT,
                                                                 key,
                                                                 "room",
-                                                                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
+                                                                systems.zlink.framework.testing
+                                                                        .ZLinkTestCreationOperations
+                                                                        .next(),
                                                                 new ZLinkMeshNodeDescriptorKey(
                                                                         target.meshName(),
                                                                         target.rid()),
