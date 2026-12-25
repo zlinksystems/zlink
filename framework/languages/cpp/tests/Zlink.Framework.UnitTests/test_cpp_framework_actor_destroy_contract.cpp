@@ -72,11 +72,9 @@ class actor_destroy_store_t final : public fw::location_store_t
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
         const auto authority = authority_key.load ();
-        // A Create reads the authority before it chooses a target (location runtime §6.1), at most
-        // once more to release an ended record, and once to reserve. The fourth read is a reread.
         const bool rereading = authority && key.value == authority->value
                                && authority_reads.load () >= 0
-                               && authority_reads.fetch_add (1) == 3;
+                               && authority_reads.fetch_add (1) == authority_reread_at.load ();
         auto read = inner->read (std::move (key));
         if (rereading) {
             fw::detail::observe_task_terminal (
@@ -174,6 +172,7 @@ class actor_destroy_store_t final : public fw::location_store_t
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
     locked_value_t<std::shared_ptr<const fw::store_key_t>> authority_key;
     std::atomic<int> authority_reads{-1};
+    std::atomic<int> authority_reread_at{1};
     std::atomic<bool> hold_authority_reread{false};
     const std::shared_ptr<fw::task_completion_source_t<bool>> reread_before_create_terminal =
       fw::detail::make_task_completion_source<bool> ();
@@ -424,6 +423,9 @@ class ActorDestroyContract : public testing::Test
 
     fw::task_t<fw::actor_create_result_t> contend_for_creation (fw::actor_create_call_t call)
     {
+        // A Create reads the authority before it chooses a target (location runtime §6.1), at most
+        // once more to release an ended record, and once to reserve. The fourth read is a reread.
+        store->authority_reread_at = 3;
         store->authority_reads = 0;
         auto creating = call.async ();
         fw::detail::observe_task_terminal (
