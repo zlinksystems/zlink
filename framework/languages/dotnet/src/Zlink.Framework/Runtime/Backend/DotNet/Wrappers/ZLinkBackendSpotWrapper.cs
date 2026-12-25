@@ -92,8 +92,10 @@ internal sealed class ZLinkBackendSpotWrapper
 
     internal ISpot NativeSpot => _spot;
 
-    internal void SetAuthorityOwnerGeneration(ulong authorityOwnerGeneration) =>
-        ((ZLinkManagedSpot)_spot).AuthorityOwnerGeneration = authorityOwnerGeneration;
+    internal void SetAuthorityOwnerGeneration(
+        ulong authorityOwnerGeneration,
+        ZLinkRelocatedOwner? relocatedOwner
+    ) => ((ZLinkManagedSpot)_spot).AdoptAuthority(authorityOwnerGeneration, relocatedOwner);
 
     internal void SetInstanceSpotFollowRoute(
         Func<ZLinkServiceWireCodec.StatefulRecord, ZLinkSpotMessageFollow?> lookup

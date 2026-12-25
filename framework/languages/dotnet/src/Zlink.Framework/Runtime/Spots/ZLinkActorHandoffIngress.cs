@@ -4,6 +4,13 @@ using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Spots;
 
+/// <summary>The target stage that decides about a message for an Actor it moves in.</summary>
+internal sealed record ZLinkActorTargetStage(
+    string HandoffId,
+    IZLinkBackendSpotNode Node,
+    Func<CancellationToken, Task<bool>> MatchesAuthorityAsync
+);
+
 internal static class ZLinkActorHandoffIngress
 {
     internal static bool CanAdmitStaleManagedIngress(
@@ -37,7 +44,6 @@ internal static class ZLinkActorHandoffIngress
             route,
             ingress.SourceNodeRid,
             ingress,
-            out _,
             out _
         );
     }
@@ -63,7 +69,6 @@ internal static class ZLinkActorHandoffIngress
                 headerPart.RouteContext,
                 headerPart.SourceNodeRid,
                 ingress,
-                out var target,
                 out var stage
             )
         )
@@ -101,7 +106,7 @@ internal static class ZLinkActorHandoffIngress
                 if (
                     frame.RequestSource is { } source
                     && state.Handoff.TryCaptureTargetIngress(
-                        stage.Envelope.AggregateId.ToString("N"),
+                        stage.HandoffId,
                         frame,
                         runtime,
                         out var authorization
@@ -109,10 +114,7 @@ internal static class ZLinkActorHandoffIngress
                 )
                 {
                     _ = ConfirmTargetIngressAsync(
-                        target!,
                         stage,
-                        frame.Actor,
-                        frame.RouteContext.AuthorityOwnerGeneration,
                         source,
                         admission,
                         authorization!,
@@ -195,15 +197,20 @@ internal static class ZLinkActorHandoffIngress
         ZLinkBackendActorRouteContext route,
         RoutingId sourceNodeRid,
         ActorMessageFollowIngress? ingress,
-        out ZLinkSpotRetireTargetRuntime? target,
-        out TargetStage? stage
+        out ZLinkActorTargetStage? stage
     )
     {
         var earlyAdmission = ingress?.EarlyAdmission;
-        target = earlyAdmission is null
-            ? null
-            : runtime.Services.GetService<ZLinkSpotRetireTargetRuntime>();
-        stage = ingress is { } candidate ? target?.FindActorAdmissionStage(state, candidate) : null;
+        stage =
+            ingress is { EarlyAdmission: not null } candidate
+                ? runtime
+                    .Services.GetService<ZLinkSpotRetireTargetRuntime>()
+                    ?.FindActorAdmissionStage(state, candidate)
+                    ?? runtime.StandaloneActorRelocationRuntime.FindActorAdmissionStage(
+                        state,
+                        candidate
+                    )
+                : null;
         if (stage is not null)
             return true;
         if (earlyAdmission is not null && sourceNodeRid == actor.NodeRid)
@@ -228,10 +235,7 @@ internal static class ZLinkActorHandoffIngress
         );
 
     private static async Task ConfirmTargetIngressAsync(
-        ZLinkSpotRetireTargetRuntime target,
-        TargetStage stage,
-        ZLinkBackendActorRef actor,
-        ulong authorityOwnerGeneration,
+        ZLinkActorTargetStage stage,
         ZLinkServiceWireCodec.RequestSourceFence source,
         EarlyActorIngressAdmission admission,
         TaskCompletionSource<bool> authorization,
@@ -242,19 +246,14 @@ internal static class ZLinkActorHandoffIngress
         try
         {
             accepted =
-                await target
-                    .MatchesAdmissionAuthorityAsync(
-                        stage,
-                        ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId),
-                        authorityOwnerGeneration,
-                        admission.CancellationToken
-                    )
+                await stage
+                    .MatchesAuthorityAsync(admission.CancellationToken)
                     .ConfigureAwait(false) || admission.IsCurrent();
             if (accepted)
                 accepted =
                     await ZLinkRequestSourceFenceResolver
                         .AcceptOrUnavailableAsync(
-                            stage.Node.Node,
+                            stage.Node,
                             source.NodeRid,
                             source.NodeGeneration,
                             admission.CancellationToken

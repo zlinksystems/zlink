@@ -2046,7 +2046,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         return authorities;
     }
 
-    internal TargetStage? FindActorAdmissionStage(
+    internal ZLinkActorTargetStage? FindActorAdmissionStage(
         ZLinkActorRuntimeState actor,
         ActorMessageFollowIngress ingress
     )
@@ -2072,7 +2072,17 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 && ingress.AuthorityOwnerGeneration > sourceAuthorityGeneration
                 && actor.Handoff.IsKnown(entry.Key.AggregateId.ToString("N"))
             )
-                return stage;
+                return new(
+                    entry.Key.AggregateId.ToString("N"),
+                    stage.Node.Node,
+                    cancellationToken =>
+                        MatchesAdmissionAuthorityAsync(
+                            stage,
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId),
+                            ingress.AuthorityOwnerGeneration,
+                            cancellationToken
+                        )
+                );
         }
         return null;
     }
@@ -2083,47 +2093,65 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(request.SpotId);
-        foreach (var candidate in _staged.Values)
+        foreach (var stage in SpotAdmissionStages(nodeRid, request))
         {
-            if (
-                candidate is TargetStage stage
-                && stage.SpotParticipant.ObjectKind == request.ObjectKind
-                && stage.SpotParticipant.AuthorityKey == key
-                && stage.SpotParticipant.ObjectGeneration == request.SpotGeneration
-                && stage.Node.Node.RoutingId == nodeRid
-                && stage.TargetNodeLifecycleGeneration == request.NodeGeneration
-                && stage.TargetOwnerLeaseGeneration == request.OwnerLeaseGeneration
-                && Volatile.Read(ref stage.AdmissionOpened) == 0
-            )
-            {
-                return request.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? ConfirmInstanceSpotAsync
-                    : ConfirmAuthorityAsync;
-
-                Task<bool> ConfirmAuthorityAsync() =>
-                    MatchesAdmissionAuthorityAsync(
-                        stage,
-                        key,
-                        request.AuthorityOwnerGeneration,
-                        cancellationToken
-                    );
-
-                async Task<bool> ConfirmInstanceSpotAsync()
+            // The sealed queue of this stage keeps what the source relays: it runs behind the
+            // restored work after the commit and ends with the stage otherwise.
+            if (stage.IsRelayedBySource(request))
+                return () =>
                 {
-                    if (!await ConfirmAuthorityAsync().ConfigureAwait(false))
-                        return false;
-
-                    // Connect ingress to the sealed execution queue before catalog publication.
                     stage.Spot.Activation.AttachNativeDispatch();
-                    return true;
-                }
+                    return Task.FromResult(true);
+                };
+            if (stage.TargetOwnerLeaseGeneration != request.OwnerLeaseGeneration)
+                continue;
+            return request.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+                ? ConfirmInstanceSpotAsync
+                : ConfirmAuthorityAsync;
+
+            Task<bool> ConfirmAuthorityAsync() =>
+                MatchesAdmissionAuthorityAsync(
+                    stage,
+                    stage.SpotParticipant.AuthorityKey,
+                    request.AuthorityOwnerGeneration,
+                    cancellationToken
+                );
+
+            async Task<bool> ConfirmInstanceSpotAsync()
+            {
+                if (!await ConfirmAuthorityAsync().ConfigureAwait(false))
+                    return false;
+
+                // Connect ingress to the sealed execution queue before catalog publication.
+                stage.Spot.Activation.AttachNativeDispatch();
+                return true;
             }
         }
         return null;
     }
 
-    internal async Task<bool> MatchesAdmissionAuthorityAsync(
+    internal bool IsRelayedBySource(RoutingId nodeRid, SpotRelocationIngress request) =>
+        SpotAdmissionStages(nodeRid, request).Any(stage => stage.IsRelayedBySource(request));
+
+    private IEnumerable<TargetStage> SpotAdmissionStages(
+        RoutingId nodeRid,
+        SpotRelocationIngress request
+    )
+    {
+        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(request.SpotId);
+        return _staged
+            .Values.OfType<TargetStage>()
+            .Where(stage =>
+                stage.SpotParticipant.ObjectKind == request.ObjectKind
+                && stage.SpotParticipant.AuthorityKey == key
+                && stage.SpotParticipant.ObjectGeneration == request.SpotGeneration
+                && stage.Node.Node.RoutingId == nodeRid
+                && stage.TargetNodeLifecycleGeneration == request.NodeGeneration
+                && Volatile.Read(ref stage.AdmissionOpened) == 0
+            );
+    }
+
+    private async Task<bool> MatchesAdmissionAuthorityAsync(
         TargetStage stage,
         ZLinkAuthorityKey key,
         ulong authorityOwnerGeneration,
@@ -2814,6 +2842,21 @@ internal sealed record TargetStage(
         init => _preparedActorAuthorityOwnerGenerations = value;
     }
 
+    internal TimeSpan MessageFollowDuration { get; init; }
+
+    internal bool IsRelayedBySource(SpotRelocationIngress request) =>
+        SourceAuthorityOwnerGeneration == request.AuthorityOwnerGeneration
+        && SourceNodeRid == request.SenderNodeRid
+        && SourceNodeLifecycleGeneration == request.SenderNodeGeneration;
+
+    internal ZLinkRelocatedOwner? RelocatedOwner(ulong sourceAuthorityOwnerGeneration) =>
+        ZLinkRelocatedOwner.Create(
+            SourceNodeRid,
+            SourceNodeLifecycleGeneration,
+            sourceAuthorityOwnerGeneration,
+            MessageFollowDuration
+        );
+
     internal void RememberAuthorityPublication(
         IEnumerable<KeyValuePair<ZLinkAuthorityKey, ZLinkAuthoritySnapshot>> publication
     )
@@ -2826,7 +2869,8 @@ internal sealed record TargetStage(
             var authority = GetPublishedActorAuthority(actor.RuntimeActorId);
             Node.Node.SetLocalActorAuthority(
                 actor.NativeActorRef!.Value,
-                authority.AuthorityOwnerGeneration
+                authority.AuthorityOwnerGeneration,
+                RelocatedOwner(ActorTargetAuthorityOwnerGenerations[actor.RuntimeActorId])
             );
         }
     }

@@ -1641,7 +1641,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
                         .Node.SetLocalActorAuthority(
                             committedActorRef,
-                            committed.AuthorityOwnerGeneration
+                            committed.AuthorityOwnerGeneration,
+                            ZLinkRelocatedOwner.Create(
+                                stage.SourceNodeRid,
+                                stage.Prepare.SourceNodeGeneration,
+                                stage.Participant.AuthorityOwnerGeneration,
+                                registration.Locations.Options.MessageFollowDuration
+                            )
                         );
                     MarkAuthorityPublished(stage, committed);
                     //  Spec 25 §5: target-local S2 (CAS confirmed) → S3 (dispatch
@@ -3060,6 +3066,64 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         stage.Terminal.TrySetResult();
         stage.Admission.Release();
         CloseTargetAttemptIfEmpty(key, slot);
+    }
+
+    internal ZLinkActorTargetStage? FindActorAdmissionStage(
+        ZLinkActorRuntimeState actor,
+        ActorMessageFollowIngress ingress
+    )
+    {
+        foreach (var (_, slot) in _targetAttempts)
+        {
+            if (
+                slot.Stage is not { } stage
+                || !ReferenceEquals(stage.ActorState, actor)
+                || stage.TargetAuthority.NodeRid != ingress.TargetActor.NodeRid
+                || stage.TargetAuthority.NodeGeneration != ingress.TargetNodeGeneration
+                || stage.TargetAuthority.OwnerLeaseGeneration != ingress.OwnerLeaseGeneration
+                || stage.Participant.ObjectGeneration != ingress.TargetActor.ObjectGeneration
+                || stage.Participant.AuthorityOwnerGeneration >= ingress.AuthorityOwnerGeneration
+            )
+                continue;
+            var handoffId = stage.Envelope.AggregateId.ToString("N");
+            if (!actor.Handoff.IsKnown(handoffId))
+                continue;
+            return new(
+                handoffId,
+                runtime.GetSpotNodeRuntime(stage.TargetAuthority.NodeRid).Node,
+                cancellationToken =>
+                    MatchesAdmissionAuthorityAsync(
+                        stage,
+                        ingress.AuthorityOwnerGeneration,
+                        cancellationToken
+                    )
+            );
+        }
+        return null;
+    }
+
+    private async Task<bool> MatchesAdmissionAuthorityAsync(
+        TargetStage stage,
+        ulong authorityOwnerGeneration,
+        CancellationToken cancellationToken
+    )
+    {
+        var store =
+            registration.Locations.ResolveStore()
+            ?? throw new ZLinkConfigurationException("Location Store is not registered.");
+        return await store
+                .ReadAuthorityAsync(stage.Participant.AuthorityKey, cancellationToken)
+                .ConfigureAwait(false)
+                is ZLinkAuthorityReadResult.Found found
+            && found.Snapshot.ObjectGeneration == stage.Participant.ObjectGeneration
+            && found.Snapshot.AuthorityOwnerGeneration == authorityOwnerGeneration
+            && ZLinkStandaloneActorRelocationTakeoverCoordinator.IsCurrentAttempt(
+                found.Snapshot,
+                stage.Envelope.AggregateId,
+                stage.Prepare.TargetAttemptGeneration,
+                stage.TargetAuthority
+            )
+            && IsTargetOwnerLeaseValid(stage.TargetAuthority);
     }
 
     internal async ValueTask<bool> HasFinishingActorTargetAsync(CancellationToken cancellationToken)

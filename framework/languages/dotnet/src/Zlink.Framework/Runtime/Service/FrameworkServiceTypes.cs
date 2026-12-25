@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Systems.Zlink;
 using Zlink.Framework.Runtime.Dispatch;
@@ -505,8 +506,47 @@ internal readonly record struct SpotRelocationIngress(
     ulong SpotGeneration,
     ulong NodeGeneration,
     ulong AuthorityOwnerGeneration,
-    ulong OwnerLeaseGeneration
+    ulong OwnerLeaseGeneration,
+    RoutingId SenderNodeRid,
+    ulong SenderNodeGeneration
 );
+
+/// <summary>
+/// The owner an object had before it moved here. That owner still names itself in the messages
+/// it relays before it reads the commit.
+/// </summary>
+internal sealed record ZLinkRelocatedOwner(
+    RoutingId NodeRid,
+    ulong NodeGeneration,
+    ulong AuthorityOwnerGeneration,
+    TimeSpan ExpiresAt
+)
+{
+    internal static ZLinkRelocatedOwner? Create(
+        RoutingId nodeRid,
+        ulong nodeGeneration,
+        ulong authorityOwnerGeneration,
+        TimeSpan messageFollowDuration
+    ) =>
+        messageFollowDuration > TimeSpan.Zero
+            ? new(
+                nodeRid,
+                nodeGeneration,
+                authorityOwnerGeneration,
+                Stopwatch.GetElapsedTime(0) + messageFollowDuration
+            )
+            : null;
+
+    internal bool Sent(
+        RoutingId senderNodeRid,
+        ulong senderNodeGeneration,
+        ulong authorityOwnerGeneration
+    ) =>
+        AuthorityOwnerGeneration == authorityOwnerGeneration
+        && NodeRid == senderNodeRid
+        && NodeGeneration == senderNodeGeneration
+        && ExpiresAt > Stopwatch.GetElapsedTime(0);
+}
 
 internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
@@ -529,6 +569,8 @@ internal interface ICanonicalRelocationTarget
         SpotRelocationIngress request,
         CancellationToken cancellationToken
     ) => null;
+
+    bool IsRelayedBySource(SpotRelocationIngress request) => false;
 
     ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
@@ -1148,7 +1190,11 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         IReadOnlyList<Message>? creationParts = null,
         TimeSpan timeout = default
     );
-    void SetActorAuthority(ActorRef actor, ulong authorityOwnerGeneration);
+    void SetActorAuthority(
+        ActorRef actor,
+        ulong authorityOwnerGeneration,
+        ZLinkRelocatedOwner? relocatedOwner = null
+    );
     bool ActorLookup(string actorId, out ActorLocation location);
     MeshOperationId DestroyActor(ActorRef actor, TimeSpan timeout = default);
     MeshOperationId JoinSpot(

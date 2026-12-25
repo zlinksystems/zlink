@@ -254,6 +254,8 @@ export type ServiceRelocationActorIngressRouter = (
 ) => boolean;
 
 export interface ServiceSpotTargetAdmission {
+  /** Restored work runs in this order before the messages that arrived for the staged Spot. */
+  readonly restoredIndex?: number;
   readonly activation: import('../spots/spot-activation-state').ZLinkSpotActivation;
   readonly confirmed: Promise<boolean>;
   readonly preparePermit?: (
@@ -261,12 +263,53 @@ export interface ServiceSpotTargetAdmission {
   ) => Promise<import('../application-jobs/contracts').ApplicationJobPermitPort>;
 }
 
-export type ServiceRelocationRequest =
+/** The node that the transport authenticated as the sender of one record. */
+type ServiceIngressSender = Pick<
+  RawServiceIngressRecord,
+  'sourceRoutingId' | 'sourceNodeGeneration'
+>;
+
+export type ServiceRelocationRequest = { readonly sender: ServiceIngressSender } & (
   | { readonly kind: 'actor'; readonly target: ServiceActorRouteFence }
-  | { readonly kind: 'spot' | 'instanceSpot'; readonly target: ServiceSpotRouteFence };
+  | { readonly kind: 'spot' | 'instanceSpot'; readonly target: ServiceSpotRouteFence }
+);
+
+/** The owner that one relocation replaced here, and the owner fence it gave the object. */
+export interface ServiceRelocatedOwner {
+  readonly kind: 'actor' | 'spot';
+  readonly id: string;
+  readonly objectGeneration: bigint;
+  readonly source: {
+    readonly nodeRid: string;
+    readonly nodeGeneration: bigint;
+    readonly authorityOwnerGeneration: bigint;
+  };
+  readonly authorityOwnerGeneration: bigint;
+  readonly ownerId: string;
+  readonly ownerLeaseGeneration: bigint;
+}
+
+/** Relocation flow §4.4: only the source of the relocation may name the owner before it. */
+export function namesRelocationSource(
+  source: ServiceRelocatedOwner['source'],
+  authorityOwnerGeneration: bigint,
+  sender: ServiceIngressSender
+): boolean {
+  return (
+    authorityOwnerGeneration === source.authorityOwnerGeneration &&
+    sender.sourceNodeGeneration === source.nodeGeneration &&
+    sender.sourceRoutingId === source.nodeRid
+  );
+}
+
+/**
+ * The committed owner generation of an accepted record. `sourceKeeps` ends the reservation without
+ * a reply: the relocation ended before its commit and its source still holds the record.
+ */
+export type ServiceRelocationConfirmation = bigint | 'stale' | 'sourceKeeps';
 
 type ServiceRelocationSpotAdmission = Pick<ServiceSpotTargetAdmission, 'activation'> & {
-  confirm(signal?: AbortSignal): Promise<boolean>;
+  confirm(signal?: AbortSignal): Promise<ServiceRelocationConfirmation>;
 };
 
 export type ServiceRelocationRequestAdmission =
@@ -274,6 +317,7 @@ export type ServiceRelocationRequestAdmission =
   | (ServiceRelocationSpotAdmission & { readonly kind: 'spot' })
   | (ServiceRelocationSpotAdmission & {
       readonly kind: 'instanceSpot';
+      readonly fromSource: boolean;
       readonly route: ServiceInstanceRouteFence;
       readonly target: ServiceInstanceApplicationTarget;
     });
@@ -560,6 +604,10 @@ export class ServiceStatefulRuntime {
   readonly registry: ServiceStatefulRegistry;
   private actorJoinIngressRouter?: ZLinkActorJoinIngressRouter;
   private relocationRequestAdmission?: ServiceRelocationRequestAdmissionResolver;
+  private readonly relocatedOwners = new Map<
+    string,
+    { readonly owner: ServiceRelocatedOwner; readonly expiresAtMs: number }
+  >();
   private actorMessageFollowResolver?: (fence: ServiceActorRouteFence) => boolean;
 
   readonly operations: ServiceTerminalOperationRegistry<
@@ -2578,6 +2626,7 @@ export class ServiceStatefulRuntime {
     this.actorRoutes.clear();
     this.spotRoutes.clear();
     this.directSpotRoutes.clear();
+    this.relocatedOwners.clear();
     for (const state of this.spotMessageFollow.values()) {
       while (state.queuedCount > 0) this.takeSpotMessageFollow(state);
     }
@@ -2596,7 +2645,7 @@ export class ServiceStatefulRuntime {
       return 'protocolError';
     }
     try {
-      const decoded = decodeStatefulHeader(record.wire);
+      const decoded = this.withRelocatedOwner(decodeStatefulHeader(record.wire), record);
       const payloadFrame = record.parts[1];
       const metadataFrame = statefulIngressMetadata(record);
       try {
@@ -2927,14 +2976,17 @@ export class ServiceStatefulRuntime {
       route === undefined
         ? this.relocationRequestAdmission?.({
             kind: 'instanceSpot',
-            target: 'targetSpotId' in target ? instanceRouteAsDirectRoute(target) : target
+            target: 'targetSpotId' in target ? instanceRouteAsDirectRoute(target) : target,
+            sender: ingress
           })
         : undefined;
     route ??= this.readyInstanceSendRoute(target);
     const staged =
       route === undefined &&
       admission?.kind === 'instanceSpot' &&
-      (record.kind === 'instanceSpotFollow' || record.route.ownerId === admission.route.ownerId)
+      (record.kind === 'instanceSpotFollow' ||
+        admission.fromSource ||
+        record.route.ownerId === admission.route.ownerId)
         ? admission
         : undefined;
     const localRoute = route ?? staged?.route;
@@ -2942,7 +2994,7 @@ export class ServiceStatefulRuntime {
 
     const message: ServiceReadyInstanceRecord =
       record.kind === 'instanceSpot'
-        ? record
+        ? { ...record, route: localRoute }
         : {
             kind: 'instanceSpot',
             activation: 'ready',
@@ -2957,11 +3009,14 @@ export class ServiceStatefulRuntime {
     if (staged === undefined) {
       return this.enqueueInstanceSpot(ingress, message, payloadFrame, metadataFrame);
     }
-    this.validateInstanceIngress(ingress, message);
+    if (!staged.fromSource) this.validateInstanceIngress(ingress, message);
     // The confirmation callback runs in a microtask after synchronous enqueue assigns queued.
     let queued: RawServicePumpResult | undefined;
     const confirmed = Promise.resolve().then(async () => {
-      if (queued !== 'application' || !(await staged.confirm())) return false;
+      if (queued !== 'application') return false;
+      const authorityOwnerGeneration = await staged.confirm();
+      if (typeof authorityOwnerGeneration !== 'bigint') return false;
+      Object.assign(message, { route: { ...message.route, authorityOwnerGeneration } });
       ingress.onAdmitted?.();
       return true;
     });
@@ -3629,6 +3684,7 @@ export class ServiceStatefulRuntime {
   ): void {
     // The raw MeshNode already validated the forwarding peer's current connection.
     if (ingress.command === M6bServiceWireCommand.instanceSpotFollow) return;
+    if (record.activation === 'ready' && this.relayedByRelocationSource(ingress, record)) return;
     const expectedSourceGeneration = this.ingressSourceGeneration(ingress);
     if (
       record.sourceNodeRid !== ingress.sourceRoutingId ||
@@ -5836,6 +5892,105 @@ export class ServiceStatefulRuntime {
     this.relocationRequestAdmission = resolve;
   }
 
+  /** Keeps the replaced owner of one object for its Message Follow duration. */
+  rememberRelocatedOwner(owner: ServiceRelocatedOwner, durationMs: number): void {
+    const now = performance.now();
+    for (const [key, current] of this.relocatedOwners)
+      if (current.expiresAtMs <= now) this.relocatedOwners.delete(key);
+    if (durationMs <= 0) return;
+    this.relocatedOwners.set(relocatedOwnerKey(owner.kind, owner.id), {
+      owner,
+      expiresAtMs: now + durationMs
+    });
+  }
+
+  private relocatedOwner(
+    kind: ServiceRelocatedOwner['kind'],
+    id: string,
+    objectGeneration: bigint,
+    authorityOwnerGeneration: bigint,
+    sender: ServiceIngressSender
+  ): ServiceRelocatedOwner | undefined {
+    const current = this.relocatedOwners.get(relocatedOwnerKey(kind, id));
+    return current !== undefined &&
+      current.owner.objectGeneration === objectGeneration &&
+      namesRelocationSource(current.owner.source, authorityOwnerGeneration, sender) &&
+      current.expiresAtMs > performance.now()
+      ? current.owner
+      : undefined;
+  }
+
+  /** A Ready Instance send keeps its requester while its relocation source relays it. */
+  private relayedByRelocationSource(
+    ingress: RawServiceIngressRecord,
+    { route }: ServiceReadyInstanceRecord
+  ): boolean {
+    if (this.relocatedOwners.size === 0) return false;
+    const current = this.relocatedOwners.get(relocatedOwnerKey('spot', route.targetSpotId))?.owner;
+    return (
+      current !== undefined &&
+      current.objectGeneration === route.objectGeneration &&
+      current.authorityOwnerGeneration === route.authorityOwnerGeneration &&
+      namesRelocationSource(current.source, current.source.authorityOwnerGeneration, ingress)
+    );
+  }
+
+  /** Names the owner of this node in a record that its relocation source still sent to the last one. */
+  private withRelocatedOwner(
+    record: ServiceStatefulWireRecord,
+    ingress: RawServiceIngressRecord
+  ): ServiceStatefulWireRecord {
+    if (this.relocatedOwners.size === 0) return record;
+    switch (record.kind) {
+      case 'actorSend':
+      case 'actorRequest':
+      case 'spotSend':
+      case 'spotRequest': {
+        const { target } = record;
+        const [kind, id, generation] =
+          'actor' in target
+            ? (['actor', target.actor.actorId, target.actor.generation] as const)
+            : (['spot', target.spot.spotId, target.spot.generation] as const);
+        const owner = this.relocatedOwner(
+          kind,
+          id,
+          generation,
+          target.authorityOwnerGeneration,
+          ingress
+        );
+        if (owner === undefined) return record;
+        const { authorityOwnerGeneration, ownerLeaseGeneration } = owner;
+        return {
+          ...record,
+          target: { ...target, authorityOwnerGeneration, ownerLeaseGeneration }
+        } as ServiceStatefulWireRecord;
+      }
+      case 'instanceSpot': {
+        if (record.activation !== 'ready' || record.operationKind !== 'send') return record;
+        const { route } = record;
+        const owner = this.relocatedOwner(
+          'spot',
+          route.targetSpotId,
+          route.objectGeneration,
+          route.authorityOwnerGeneration,
+          ingress
+        );
+        if (owner === undefined) return record;
+        return {
+          ...record,
+          route: {
+            ...route,
+            ownerId: owner.ownerId,
+            authorityOwnerGeneration: owner.authorityOwnerGeneration,
+            leaseGeneration: owner.ownerLeaseGeneration
+          }
+        };
+      }
+      default:
+        return record;
+    }
+  }
+
   validateActorMessageFence(fence: ServiceActorRouteFence): Pick<ServiceActorState, 'ref'>;
   validateActorMessageFence(
     fence: ServiceActorRouteFence,
@@ -5859,12 +6014,12 @@ export class ServiceStatefulRuntime {
     ) {
       throw new ServiceStaleGenerationError('actor', fence.actor.actorId);
     }
-    if (
-      record?.kind === 'actorRequest' &&
-      record.messageFollowHopCount === 0 &&
-      ingress !== undefined
-    ) {
-      const admission = this.relocationRequestAdmission?.({ kind: 'actor', target: fence });
+    if (record !== undefined && ingress !== undefined) {
+      const admission = this.relocationRequestAdmission?.({
+        kind: 'actor',
+        target: fence,
+        sender: ingress
+      });
       if (
         admission?.kind === 'actor' &&
         this.routeTemporaryActorMessage(
@@ -6003,7 +6158,10 @@ export class ServiceStatefulRuntime {
       ? (localReply ?? this.replyPort(retainedSource, record.correlation))
       : undefined;
     const reject = (error: unknown): void => {
-      if (reply === undefined) return;
+      if (reply === undefined) {
+        this.reportActorIngressRejection(retainedSource, record, payloadFrame, error);
+        return;
+      }
       const terminal = failure(error);
       reply(terminal.terminalResult, terminal.failureCode);
       if (
@@ -6058,10 +6216,11 @@ export class ServiceStatefulRuntime {
   ): RawServicePumpResult {
     const request = wire.kind === 'spotRequest';
     const reply = localReply ?? (request ? this.replyPort(ingress, wire.correlation) : undefined);
-    const admission =
-      request && wire.messageFollowHopCount === 0
-        ? this.relocationRequestAdmission?.({ kind: 'spot', target: wire.target })
-        : undefined;
+    const admission = this.relocationRequestAdmission?.({
+      kind: 'spot',
+      target: wire.target,
+      sender: ingress
+    });
     let resolveConfirmation!: (accepted: boolean) => void;
     const confirmation =
       admission?.kind === 'spot'
@@ -6112,12 +6271,15 @@ export class ServiceStatefulRuntime {
             ? internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.SpotGenerationStale)
             : internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.RequestTargetNotFound);
         reply?.(terminal.terminalResult, terminal.failureCode);
-        if (error !== undefined) this.reportRelocationAdmissionError(ingress, error);
+        if (error !== undefined || !request)
+          this.reportRelocationAdmissionError(ingress, error, undefined, request);
         return false;
       };
       void Promise.resolve()
         .then(async () => {
-          if (!(await admission.confirm(signal))) return reject();
+          const confirmed = await admission.confirm(signal);
+          if (confirmed === 'sourceKeeps') return false;
+          if (confirmed === 'stale') return reject();
           await this.acceptRequestSource(ingress, signal);
           signal?.throwIfAborted();
           ingress.onAdmitted?.();
@@ -6132,7 +6294,8 @@ export class ServiceStatefulRuntime {
   private reportRelocationAdmissionError(
     ingress: RawServiceIngressRecord,
     error: unknown,
-    actor?: { readonly id: string; readonly header?: Buffer }
+    actor?: { readonly id: string; readonly header?: Buffer },
+    request = true
   ): void {
     const reporter = this.dispatchErrors;
     if (reporter?.captureEnabled() !== true) return;
@@ -6145,12 +6308,13 @@ export class ServiceStatefulRuntime {
         actor === undefined
           ? ZLinkDispatchErrorSurface.SpotRoute
           : ZLinkDispatchErrorSurface.SpotActor,
-      messageKind:
-        actor === undefined
+      messageKind: !request
+        ? ZLinkDispatchMessageKind.Send
+        : actor === undefined
           ? ZLinkDispatchMessageKind.Request
           : ZLinkDispatchMessageKind.ActorRequest,
       reason: ZLinkDispatchErrorReason.StaleTarget,
-      action: ZLinkDispatchErrorAction.ReplyError,
+      action: request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
       sourceRid: ingress.sourceRoutingId,
       meshName: this.dispatchErrorMeshName,
       actorId: actor?.id,
@@ -6965,6 +7129,10 @@ function spotKey(spot: ServiceSpotRef): string {
 
 function directSpotKey(spotId: string): string {
   return spotId;
+}
+
+function relocatedOwnerKey(kind: ServiceRelocatedOwner['kind'], id: string): string {
+  return `${kind}\0${id}`;
 }
 
 function sameActorRef(left: ServiceActorRef, right: ServiceActorRef): boolean {
