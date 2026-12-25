@@ -1066,6 +1066,55 @@ final class ZLinkClientServerReplyQueueTest {
     }
 
     @Test
+    void aStopWhileTheErrorReplyIsMadeSubmitsNothingMore() {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.maxMessageSize = 1024;
+            fixture.onFailed = () -> onAnotherThread(fixture.queue::abandon);
+
+            assertFalse(fixture.submit(client, "large", null, LARGE));
+
+            assertEquals(1, fixture.router.submits.get());
+            assertEquals(List.of(), client.delivered);
+            assertEquals(
+                    List.of("large:reply_path_missing:reply_error", "large:shutdown:drop"),
+                    fixture.outcomes());
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
+    void aStopWhileAnExpiredReplyIsReplacedMidPassSubmitsNothingMore() {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.blocked = true;
+            fixture.submit(client, "head");
+            fixture.submit(client, "expired", fixture.deadlineIn(Duration.ofMillis(10)), 16);
+            client.blocked = false;
+            fixture.elapse(Duration.ofMillis(2000));
+            int before = fixture.router.submits.get();
+            fixture.router.duringSubmit = () -> fixture.elapse(Duration.ofMillis(20));
+            fixture.onFailed = () -> onAnotherThread(fixture.queue::abandon);
+
+            fixture.pass();
+
+            assertEquals(before + 1, fixture.router.submits.get());
+            assertEquals(List.of("head"), client.delivered);
+            assertEquals(
+                    List.of(
+                            "head:sent",
+                            "expired:backpressure:reply_error",
+                            "expired:shutdown:drop"),
+                    fixture.outcomes());
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
     void stopDuringAcceptedReplacementSubmitKeepsSentResult() throws Exception {
         try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
             var client = fixture.client("client");

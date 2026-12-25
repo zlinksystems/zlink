@@ -430,9 +430,10 @@ final class ZLinkClientServerReplyQueue {
                     return sent;
                 }
                 left--;
-                if (!tryReplaceIfExpired(current)) {
+                if (!tryReplaceIfExpired(current) || isStopped()) {
+                    // A stopped queue drops it. Otherwise it waits for the next interval, because
+                    // send space does not help a reply that could not be made.
                     keep = true;
-                    // Send space does not help this reply, so it waits for the next interval.
                     sent = false;
                     continue;
                 }
@@ -523,6 +524,8 @@ final class ZLinkClientServerReplyQueue {
                                 : "server reply could not be sent",
                         ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
                         refusal);
+                // The queue can have stopped while the error reply was made.
+                if (isStopped()) return End.STOPPED;
                 refusal = submitAgain(reply);
                 if (refusal == null) return End.SENT;
             }
