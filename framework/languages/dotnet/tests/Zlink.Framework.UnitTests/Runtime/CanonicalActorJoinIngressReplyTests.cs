@@ -4,6 +4,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.UnitTests.Runtime;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 

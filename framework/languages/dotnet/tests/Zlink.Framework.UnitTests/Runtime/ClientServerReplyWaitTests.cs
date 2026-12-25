@@ -10,9 +10,11 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.UnitTests.Runtime;
@@ -288,6 +290,199 @@ public sealed class ClientServerReplyWaitTests
         Assert.Single(waiting.Log.Stalled);
     }
 
+    [Fact]
+    public async Task Waiting_replies_that_fill_job_memory_pause_receiving_and_resume_when_the_client_reads()
+    {
+        var limit = ZLinkApplicationJobQueueLease.MemoryBytesForPayload(ReplyBytes);
+        var probe = new AskProbe(ReplyCount);
+        var log = new ClientServerReplyRecordLog();
+        await using var server = CreateServer(probe, log, jobMemoryLimitBytes: limit);
+        var runtime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+        var bundle = state.ClientServerServerBundles[ChannelKey];
+        var endpoint = bundle.ClientServerServer!.AdvertisedEndpoint;
+        var jobs = runtime.ApplicationJobQueue!;
+        await using var reader = await PausedReader.StartAsync(endpoint, ReplyCount, null);
+        await using var otherClient = CreateClient(endpoint);
+        await otherClient
+            .GetRequiredService<ZLinkFrameworkRuntime>()
+            .StartAsync(CancellationToken.None);
+
+        await probe.AllEntered.WaitAsync(Guard);
+        var replyQueue = bundle.ReplyGate.Replies!;
+        await reader.PauseAsync();
+        probe.Release();
+
+        await WaitUntilAsync(() =>
+            CountReplied(log) + replyQueue.WaitingReplies == ReplyCount && !replyQueue.WantsWritable
+        );
+        Assert.InRange(replyQueue.WaitingReplies, 1, ReplyCount);
+        Assert.True(jobs.JobMemoryBytes >= jobs.JobMemoryLimitBytes);
+
+        var localWaiter = jobs.AcquireLocalAsync(0, CancellationToken.None).AsTask();
+        var nextRequest = AskAsync(otherClient, -1);
+        Assert.False(localWaiter.IsCompleted);
+        Assert.False(nextRequest.IsCompleted);
+
+        reader.Resume();
+        await reader.Done.WaitAsync(Guard);
+        Assert.Equal(-1, (await nextRequest.WaitAsync(Guard)).Id);
+        (await localWaiter.WaitAsync(Guard)).Dispose();
+
+        Assert.Equal(probe.Order.Select(static id => $"{id}"), reader.Replies);
+        Assert.Equal(0, replyQueue.WaitingReplies);
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        Assert.Empty(log.Errors);
+    }
+
+    [Fact]
+    public async Task Two_hosts_that_call_each_other_both_resume_after_waiting_replies_fill_job_memory()
+    {
+        const string channelA = "work-a";
+        const string channelB = "work-b";
+        var keyA = ZLinkChannelName.FromBoundary(channelA, nameof(channelA));
+        var keyB = ZLinkChannelName.FromBoundary(channelB, nameof(channelB));
+        var limit = ZLinkApplicationJobQueueLease.MemoryBytesForPayload(ReplyBytes);
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var probeA = new AskProbe(ReplyCount);
+        var probeB = new AskProbe(ReplyCount);
+        var logA = new ClientServerReplyRecordLog();
+        var logB = new ClientServerReplyRecordLog();
+
+        var hostA = CreatePeerHost(store, probeA, logA, channelA, channelB, limit);
+        var hostB = CreatePeerHost(store, probeB, logB, channelB, channelA, limit);
+        await using var releaseA = new HostRelease(hostA);
+        await using var releaseB = new HostRelease(hostB);
+        await hostA.StartAsync().WaitAsync(Guard);
+        await hostB.StartAsync().WaitAsync(Guard);
+
+        var runtimeA = hostA.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        var runtimeB = hostB.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        var bundleA = (
+            await runtimeA.EnsureStartedStateAsync(CancellationToken.None)
+        ).ClientServerServerBundles[keyA];
+        var bundleB = (
+            await runtimeB.EnsureStartedStateAsync(CancellationToken.None)
+        ).ClientServerServerBundles[keyB];
+        var jobsA = runtimeA.ApplicationJobQueue!;
+        var jobsB = runtimeB.ApplicationJobQueue!;
+
+        await using var readerA = await PausedReader.StartAsync(
+            bundleA.ClientServerServer!.AdvertisedEndpoint,
+            ReplyCount,
+            null,
+            channelA
+        );
+        await using var readerB = await PausedReader.StartAsync(
+            bundleB.ClientServerServer!.AdvertisedEndpoint,
+            ReplyCount,
+            null,
+            channelB
+        );
+
+        await Task.WhenAll(probeA.AllEntered, probeB.AllEntered).WaitAsync(Guard);
+        var repliesA = bundleA.ReplyGate.Replies!;
+        var repliesB = bundleB.ReplyGate.Replies!;
+        await Task.WhenAll(readerA.PauseAsync(), readerB.PauseAsync()).WaitAsync(Guard);
+        probeA.Release();
+        probeB.Release();
+
+        await WaitUntilAsync(() =>
+            CountReplied(logA) + repliesA.WaitingReplies == ReplyCount
+            && !repliesA.WantsWritable
+            && CountReplied(logB) + repliesB.WaitingReplies == ReplyCount
+            && !repliesB.WantsWritable
+        );
+        Assert.InRange(repliesA.WaitingReplies, 1, ReplyCount);
+        Assert.InRange(repliesB.WaitingReplies, 1, ReplyCount);
+        Assert.True(jobsA.JobMemoryBytes >= jobsA.JobMemoryLimitBytes);
+        Assert.True(jobsB.JobMemoryBytes >= jobsB.JobMemoryLimitBytes);
+
+        var localA = jobsA.AcquireLocalAsync(0, CancellationToken.None).AsTask();
+        var localB = jobsB.AcquireLocalAsync(0, CancellationToken.None).AsTask();
+        var aToB = AskAsync(hostA.Services, -1, channelB);
+        var bToA = AskAsync(hostB.Services, -1, channelA);
+        Assert.False(localA.IsCompleted);
+        Assert.False(localB.IsCompleted);
+
+        readerA.Resume();
+        readerB.Resume();
+        await Task.WhenAll(readerA.Done, readerB.Done).WaitAsync(Guard);
+        Assert.Equal(-1, (await aToB.WaitAsync(Guard)).Id);
+        Assert.Equal(-1, (await bToA.WaitAsync(Guard)).Id);
+        (await localA.WaitAsync(Guard)).Dispose();
+        (await localB.WaitAsync(Guard)).Dispose();
+
+        Assert.Equal(probeA.Order.Select(static id => $"{id}"), readerA.Replies);
+        Assert.Equal(probeB.Order.Select(static id => $"{id}"), readerB.Replies);
+        Assert.Equal(0, repliesA.WaitingReplies);
+        Assert.Equal(0, repliesB.WaitingReplies);
+        Assert.Equal(0UL, jobsA.JobMemoryBytes);
+        Assert.Equal(0UL, jobsB.JobMemoryBytes);
+        Assert.Empty(logA.Errors);
+        Assert.Empty(logB.Errors);
+    }
+
+    [Fact]
+    public async Task Handler_that_finishes_after_job_memory_hits_the_limit_still_delivers_its_reply()
+    {
+        var limit = ZLinkApplicationJobQueueLease.MemoryBytesForPayload(ReplyBytes);
+        var probe = new AskProbe(ReplyCount);
+        var log = new ClientServerReplyRecordLog();
+        await using var server = CreateServer(probe, log, jobMemoryLimitBytes: limit);
+        var runtime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+        var bundle = state.ClientServerServerBundles[ChannelKey];
+        var jobs = runtime.ApplicationJobQueue!;
+        await using var reader = await PausedReader.StartAsync(
+            bundle.ClientServerServer!.AdvertisedEndpoint,
+            ReplyCount,
+            null
+        );
+
+        await probe.AllEntered.WaitAsync(Guard);
+        var replyQueue = bundle.ReplyGate.Replies!;
+        await reader.PauseAsync();
+        probe.ReleaseExceptLast();
+
+        await WaitUntilAsync(() =>
+            CountReplied(log) + replyQueue.WaitingReplies == ReplyCount - 1
+            && !replyQueue.WantsWritable
+        );
+        var waitingBeforeLate = replyQueue.WaitingReplies;
+        var memoryBeforeLate = jobs.JobMemoryBytes;
+        Assert.InRange(waitingBeforeLate, 1, ReplyCount - 1);
+        Assert.True(memoryBeforeLate >= jobs.JobMemoryLimitBytes);
+
+        var localWaiter = jobs.AcquireLocalAsync(0, CancellationToken.None).AsTask();
+        Assert.False(localWaiter.IsCompleted);
+
+        probe.ReleaseLast();
+        await WaitUntilAsync(() =>
+            CountReplied(log) + replyQueue.WaitingReplies == ReplyCount && !replyQueue.WantsWritable
+        );
+        Assert.Equal(waitingBeforeLate + 1, replyQueue.WaitingReplies);
+        Assert.True(jobs.JobMemoryBytes > memoryBeforeLate);
+        Assert.False(localWaiter.IsCompleted);
+        Assert.Empty(log.Errors);
+
+        reader.Resume();
+        await reader.Done.WaitAsync(Guard);
+        (await localWaiter.WaitAsync(Guard)).Dispose();
+
+        Assert.Equal(probe.Order.Select(static id => $"{id}"), reader.Replies);
+        Assert.Equal(0, replyQueue.WaitingReplies);
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        Assert.Empty(log.Errors);
+    }
+
+    private static int CountReplied(ClientServerReplyRecordLog log) =>
+        log.Flows.Count(static flow =>
+            flow.StartsWith("replied:" + AskCorrelation, StringComparison.Ordinal)
+        );
+
     private sealed record Ask(int Id);
 
     private sealed record Answer(int Id, string? Body = null);
@@ -331,6 +526,26 @@ public sealed class ClientServerReplyWaitTests
             }
             foreach (var answer in answers)
                 answer.TrySetResult();
+        }
+
+        internal void ReleaseExceptLast()
+        {
+            TaskCompletionSource[] answers;
+            lock (_gate)
+                answers = _answers.Count > 1 ? [.. _answers.Take(_answers.Count - 1)] : [];
+            foreach (var answer in answers)
+                answer.TrySetResult();
+        }
+
+        internal void ReleaseLast()
+        {
+            TaskCompletionSource? last;
+            lock (_gate)
+            {
+                _released = true;
+                last = _answers.Count > 0 ? _answers[^1] : null;
+            }
+            last?.TrySetResult();
         }
 
         internal async ValueTask<Answer> AnswerAsync(Ask request)
@@ -532,15 +747,17 @@ public sealed class ClientServerReplyWaitTests
         );
         private readonly DateTimeOffset? _deadline;
         private readonly string _endpoint;
+        private readonly string _channelName;
         private volatile bool _closing;
         private volatile bool _pausing;
         private bool _expired;
         private int _connections;
         private Task _reading = Task.CompletedTask;
 
-        private PausedReader(string endpoint, DateTimeOffset? deadline)
+        private PausedReader(string endpoint, DateTimeOffset? deadline, string channelName)
         {
             _deadline = deadline;
+            _channelName = channelName;
             var context = Systems.Zlink.Zlink.CreateContext();
             _context = context;
             _dealer = context.CreateDealerSocket();
@@ -555,10 +772,11 @@ public sealed class ClientServerReplyWaitTests
         internal static async Task<PausedReader> StartAsync(
             string endpoint,
             int count,
-            DateTimeOffset? deadline
+            DateTimeOffset? deadline,
+            string channelName = ChannelNameText
         )
         {
-            var reader = new PausedReader(endpoint, deadline);
+            var reader = new PausedReader(endpoint, deadline, channelName);
             try
             {
                 await reader.WaitForConnectionAsync();
@@ -643,7 +861,7 @@ public sealed class ClientServerReplyWaitTests
             var parts = ZLinkEnvelopeCodec.EncodeChannelRecord(
                 new ZLinkEnvelopeHeader(
                     ZLinkMessageKind.Request,
-                    ChannelNameText,
+                    _channelName,
                     nameof(Ask),
                     ZLinkEnvelopeCodec.DefaultContentType,
                     $"{AskCorrelation}{id}",
@@ -771,10 +989,14 @@ public sealed class ClientServerReplyWaitTests
         public async ValueTask DisposeAsync() => await Task.Run(host.Dispose).WaitAsync(Guard);
     }
 
-    private static Task<Answer> AskAsync(ServiceProvider client, int id) =>
+    private static Task<Answer> AskAsync(
+        IServiceProvider client,
+        int id,
+        string channelName = ChannelNameText
+    ) =>
         client
             .GetRequiredService<IZLinkRouteClient>()
-            .RequestToChannel(ChannelNameText, new Ask(id))
+            .RequestToChannel(channelName, new Ask(id))
             .Timeout(Guard)
             .Async<Answer>()
             .AsTask();
@@ -802,13 +1024,19 @@ public sealed class ClientServerReplyWaitTests
         );
     }
 
-    private static ServiceProvider CreateServer(AskProbe probe, ClientServerReplyRecordLog log)
+    private static ServiceProvider CreateServer(
+        AskProbe probe,
+        ClientServerReplyRecordLog log,
+        ulong? jobMemoryLimitBytes = null
+    )
     {
         var services = new ServiceCollection();
         services.AddSingleton(probe);
         services.AddLogging(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(log));
         services.AddZLinkFramework(options =>
         {
+            if (jobMemoryLimitBytes is { } limit)
+                options.ConfigureInboundDispatch().CoreHwmMemoryLimitBytes = checked(20UL * limit);
             options
                 .AddClientServerChannel(ChannelNameText)
                 .Server()
@@ -820,6 +1048,41 @@ public sealed class ClientServerReplyWaitTests
             .GetRequiredService<ZLinkFrameworkRegistration>()
             .DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
         return provider;
+    }
+
+    private static IHost CreatePeerHost(
+        ZLinkInMemoryProviderLocationStore store,
+        AskProbe probe,
+        ClientServerReplyRecordLog log,
+        string serverChannel,
+        string clientChannel,
+        ulong jobMemoryLimitBytes
+    )
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton(probe);
+        builder.Logging.SetMinimumLevel(LogLevel.Trace);
+        builder.Logging.AddProvider(log);
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.AddLocationStore(store);
+            options.ConfigureInboundDispatch().CoreHwmMemoryLimitBytes = checked(
+                20UL * jobMemoryLimitBytes
+            );
+            options
+                .AddClientServerChannel(serverChannel)
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetAdvertiseHost("127.0.0.1")
+                .AddRequestHandler<AskHandler, Ask, Answer>();
+            options.AddClientServerChannel(clientChannel).Client();
+        });
+        var host = builder.Build();
+        host.Services.GetRequiredService<ZLinkFrameworkRegistration>()
+            .DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        return host;
     }
 
     private static ServiceProvider CreateClient(string endpoint)
