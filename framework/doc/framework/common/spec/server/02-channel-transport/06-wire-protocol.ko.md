@@ -555,8 +555,8 @@ Operation identity가 다른 Instance intent는
 
 `actorJoin`(28)은 `[request]`로 보내며, 그 결과는 command 20 reply — 이 request의 `[reply]`
 leg — 로만 돌아온다. `actorJoin`(28)의 요청 body — correlation, actor route fence, `entry` bool 필드와 target spot
-route fence — 는 이 operation의 완전한 cross-language 계약이다. 이 body 외에 wire로 전달되는
-필드는 없다. 특히 runtime이 진행 중인 이동을 내부에서 추적하기 위해 사용하는 transfer 단위
+route fence — 는 이 operation의 완전한 cross-language 계약이다. 이 body와 아래에서 정하는
+application request 외에 wire로 전달되는 것은 없다. 특히 runtime이 진행 중인 이동을 내부에서 추적하기 위해 사용하는 transfer 단위
 bookkeeping identifier(예: transfer id)는 language-internal일 뿐 이 body에 나타나지 않는다.
 이런 id가 필요한 runtime은 local에서 생성하고 유지하며 wire에 싣지 않는다. Command 28을
 request/reply pair가 아니라 one-way record로 보내거나 받는 것은 이 operation의 계약 밖이며,
@@ -565,6 +565,11 @@ dispatch 전에 protocol error로 거부한다.
 [15. Spot과 Actor 모델 §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)에
 설명한 기존 준비 뒤에서 대기하는 동작과 later-attempt-wins 규칙을 포함한 수신 측 admission
 semantics는 language-internal id가 아니라 이 body에 실린 actor identity를 key로 삼는다.
+
+Join에 application request가 있으면 source는 그 bytes를 이 record의 payload로 싣고
+[`payload_descriptor`](#2-record-framing과-decode)를 채운다. Packet name은 언제나 `ZLinkFrameworkActorJoinRequest`이고, content type은 그
+request를 encode한 codec의 것이다. Target은 이 content type으로 codec을 골라 request를 decode한다. Source는 content type을 고정값으로
+바꾸지 않는다. 바꾸면 target이 다른 codec으로 읽는다. Application request가 없으면 payload를 싣지 않는다.
 
 Join 수락 reply에 application reply가 있으면 target은 그것을
 [Framework multipart application profile](#framework-multipart-application-profile)로 감싸
