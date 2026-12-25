@@ -462,20 +462,35 @@ public_host_runtime_t::cutover_relocation_remote (const zlink::routing_id_t &tar
     co_return co_await _transport->send_relocation_control (target_node.to_bytes (), cutover);
 }
 
+task_t<void>
+public_host_runtime_t::clear_session_journal_terminal (protocol::relocation_id_t relocation,
+                                                       std::string actor_id)
+{
+    const session_relocation_key_t key{relocation.high, relocation.low, std::move (actor_id)};
+    co_await _relocation_session_terminal_lane.run_task (
+      [&] { _session_journal_terminals.erase (key); });
+}
+
 task_t<bool>
 public_host_runtime_t::route_session_remote (const zlink::routing_id_t &session_owner_node,
                                              protocol::session_relocation_route_t route)
 {
-    const auto abort_key =
-      route.route.action == protocol::session_relocation_route_action_t::abort
-        ? std::optional<session_relocation_key_t>{session_relocation_key (route)}
-        : std::nullopt;
-    const bool sent =
-      co_await _transport->send_session_relocation_route (session_owner_node.to_bytes (), route);
-    if (abort_key) {
-        co_await _relocation_session_terminal_lane.run_task (
-          [&] { _session_journal_terminals.erase (*abort_key); });
+    const bool is_abort = route.route.action == protocol::session_relocation_route_action_t::abort;
+    const auto abort_relocation = route.relocation;
+    const auto abort_actor_id = is_abort ? route.actor.actor_id : std::string{};
+    bool sent = false;
+    std::exception_ptr failure;
+    try {
+        sent = co_await _transport->send_session_relocation_route (session_owner_node.to_bytes (),
+                                                                   route);
     }
+    catch (...) {
+        failure = std::current_exception ();
+    }
+    if (is_abort)
+        co_await clear_session_journal_terminal (abort_relocation, abort_actor_id);
+    if (failure)
+        std::rethrow_exception (failure);
     co_return sent;
 }
 

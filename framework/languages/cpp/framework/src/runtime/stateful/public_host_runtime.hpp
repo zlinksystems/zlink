@@ -840,6 +840,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                             protocol::relocation_cutover_t cutover);
     task_t<bool> route_session_remote (const zlink::routing_id_t &session_owner_node,
                                        protocol::session_relocation_route_t route);
+    task_t<void> clear_session_journal_terminal (protocol::relocation_id_t relocation,
+                                                 std::string actor_id);
     // Host start: releases what ended hosts left Creating and finishes this host's Closing.
     task_t<std::size_t> release_ended_instance_spots ();
     task_t<bool> create_user_spot_remote (const zlink::routing_id_t &target_node,

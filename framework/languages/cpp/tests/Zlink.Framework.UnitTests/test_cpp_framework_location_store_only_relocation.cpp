@@ -28,6 +28,45 @@
 #include <zlink/json.hpp>
 #include <zlink/stream_connector.hpp>
 
+namespace zlink::framework::detail
+{
+struct mesh_node_runtime_session_relocation_test_access_t
+{
+    static mesh_node_runtime_t::session_relocation_checkpoint_t
+    make_checkpoint (const runtime::stateful::object_ref_t &source,
+                     const bound_session_relocation_route_t &session,
+                     const runtime::host::session_relocation_seal_result_t &seal)
+    {
+        return {source, session, seal};
+    }
+
+    static runtime::protocol::session_relocation_route_t
+    make_abort_route (const mesh_node_runtime_t &mesh,
+                      const mesh_node_runtime_t::session_relocation_checkpoint_t &checkpoint)
+    {
+        return mesh.make_session_relocation_abort (checkpoint);
+    }
+
+    static bool abort_relocation_session_routes_with (
+      mesh_node_runtime_t &mesh,
+      std::vector<mesh_node_runtime_t::session_relocation_checkpoint_t> checkpoints,
+      std::function<task_t<bool> (const zlink::routing_id_t &,
+                                  const runtime::protocol::session_relocation_route_t &)>
+        send_route)
+    {
+        mesh_node_runtime_t::session_relocation_seal_outcome_t outcome;
+        outcome.completed = true;
+        outcome.checkpoints = std::move (checkpoints);
+        auto pending = std::exchange (outcome.checkpoints, {});
+        if (!mesh.abort_bound_sessions_with (std::move (pending), std::move (send_route))
+               .result ()
+               .value ())
+            outcome.recovery_required = true;
+        return outcome.recovery_required;
+    }
+};
+} // namespace zlink::framework::detail
+
 namespace
 {
 namespace fw = zlink::framework;
@@ -701,8 +740,10 @@ TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorWithoutRelocationStore)
 TEST (LocationStoreOnlyRelocation, TargetRejectionAfterSessionSealRestoresSourceAndClearsTerminals)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto rejected = std::make_shared<std::atomic_bool> (false);
     auto target_restore = std::make_shared<restore_hook_t> ();
-    target_restore->on_restore = [] (std::stop_token) {
+    target_restore->on_restore = [rejected] (std::stop_token) {
+        rejected->store (true, std::memory_order_release);
         throw std::runtime_error ("target rejected restore");
     };
     host_t source, target, gateway;
@@ -728,6 +769,7 @@ TEST (LocationStoreOnlyRelocation, TargetRejectionAfterSessionSealRestoresSource
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
         .result ();
     ASSERT_TRUE (moved);
+    EXPECT_TRUE (rejected->load (std::memory_order_acquire));
     EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
     EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
     EXPECT_EQ (session_journal_terminals (source), 0u);
@@ -795,5 +837,172 @@ TEST (LocationStoreOnlyRelocation, TargetShutdownAfterSessionSealRestoresSourceA
     EXPECT_EQ (still_on_source.value ().node, source_rid);
     EXPECT_EQ (still_on_source.value ().state, state_text);
     (void) client.close ();
+}
+
+fw::task_t<bool> record_abort_route (std::shared_ptr<std::vector<std::string>> attempted,
+                                     bool fail_first,
+                                     bool throw_first,
+                                     const zlink::routing_id_t &,
+                                     const fw::runtime::protocol::session_relocation_route_t &route)
+{
+    const bool first = attempted->empty ();
+    attempted->push_back (route.actor.actor_id);
+    if (first && throw_first)
+        throw std::runtime_error ("abort send threw");
+    co_return !(first && fail_first);
+}
+
+auto seed_checkpoint (fw::runtime::host::public_host_runtime_t &native,
+                      const std::string &actor_id,
+                      std::uint64_t reloc_low,
+                      const zlink::routing_id_t &owner_rid)
+{
+    const auto status = native.status ();
+    const fw::runtime::protocol::relocation_id_t relocation{71, reloc_low};
+    const fw::runtime::protocol::relocation_coordinator_fence_t coordinator{
+      "source-owner", 7, status.routing_id ().to_bytes (), status.lifecycle_generation (),
+      "store-v1"};
+    const fw::runtime::protocol::actor_route_fence_t actor_fence{
+      actor_id, 1, status.routing_id ().to_bytes (), status.lifecycle_generation (), 2, 7};
+    const auto session_rid = zlink::routing_id_t::from ("session-" + actor_id);
+    const fw::runtime::protocol::session_relocation_seal_t seal{
+      relocation,
+      coordinator,
+      fw::runtime::protocol::pb::RELOCATION_ROLE_SOURCE,
+      actor_fence,
+      owner_rid.to_bytes (),
+      1,
+      "session-owner",
+      19,
+      session_rid.to_bytes (),
+      1,
+      zlink::routing_id_t::from (target_rid).to_bytes (),
+      1};
+    const fw::runtime::protocol::session_relocation_sealed_t sealed{
+      relocation,  coordinator,
+      actor_fence, owner_rid.to_bytes (),
+      1,           "session-owner",
+      19,          session_rid.to_bytes (),
+      1,           fw::runtime::protocol::pb::SESSION_SEAL_RESULT_SEALED};
+    const fw::runtime::host::session_relocation_seal_result_t result{sealed};
+    fw::runtime::host::public_host_runtime_test_access_t::seed_session_journal_terminal (
+      native, seal, result);
+    const fw::runtime::stateful::object_ref_t source_ref{
+      fw::runtime::stateful::object_kind_t::actor, actor_id, 1, 2, mesh_name, source_rid};
+    const fw::detail::bound_session_relocation_route_t route{
+      owner_rid, 1, {"session-owner", 19}, session_rid, 1};
+    return fw::detail::mesh_node_runtime_session_relocation_test_access_t::make_checkpoint (
+      source_ref, route, result);
+}
+
+TEST (LocationStoreOnlyRelocation,
+      MultiSessionAbortContinuesAndClearsTerminalsWhenFirstSendReturnsFalse)
+{
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t source;
+    configure_location_only_server (source, source_rid, locations);
+    ASSERT_TRUE (source.start ());
+
+    const auto mesh =
+      fw::detail::mesh_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    const auto spot_runtime =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (mesh);
+    ASSERT_TRUE (spot_runtime);
+    const auto native = spot_runtime->native_node ();
+    ASSERT_TRUE (native);
+    const auto owner_rid = native->status ().routing_id ();
+
+    const auto first = seed_checkpoint (*native, "actor-1", 101, owner_rid);
+    const auto second = seed_checkpoint (*native, "actor-2", 102, owner_rid);
+    ASSERT_EQ (session_journal_terminals (source), 2u);
+
+    auto attempted = std::make_shared<std::vector<std::string>> ();
+    const bool recovery_required = fw::detail::mesh_node_runtime_session_relocation_test_access_t::
+      abort_relocation_session_routes_with (
+        *mesh, {first, second},
+        [attempted] (const zlink::routing_id_t &owner,
+                     const fw::runtime::protocol::session_relocation_route_t &route) {
+            return record_abort_route (attempted, true, false, owner, route);
+        });
+
+    EXPECT_TRUE (recovery_required);
+    EXPECT_EQ (*attempted, (std::vector<std::string>{"actor-1", "actor-2"}));
+    EXPECT_EQ (session_journal_terminals (source), 0u);
+}
+
+TEST (LocationStoreOnlyRelocation, MultiSessionAbortContinuesAndClearsTerminalsWhenFirstSendThrows)
+{
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t source;
+    configure_location_only_server (source, source_rid, locations);
+    ASSERT_TRUE (source.start ());
+
+    const auto mesh =
+      fw::detail::mesh_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    const auto spot_runtime =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (mesh);
+    ASSERT_TRUE (spot_runtime);
+    const auto native = spot_runtime->native_node ();
+    ASSERT_TRUE (native);
+    const auto owner_rid = native->status ().routing_id ();
+
+    const auto first = seed_checkpoint (*native, "actor-1", 201, owner_rid);
+    const auto second = seed_checkpoint (*native, "actor-2", 202, owner_rid);
+    ASSERT_EQ (session_journal_terminals (source), 2u);
+
+    auto attempted = std::make_shared<std::vector<std::string>> ();
+    const bool recovery_required = fw::detail::mesh_node_runtime_session_relocation_test_access_t::
+      abort_relocation_session_routes_with (
+        *mesh, {first, second},
+        [attempted] (const zlink::routing_id_t &owner,
+                     const fw::runtime::protocol::session_relocation_route_t &route) {
+            return record_abort_route (attempted, false, true, owner, route);
+        });
+
+    EXPECT_TRUE (recovery_required);
+    EXPECT_EQ (*attempted, (std::vector<std::string>{"actor-1", "actor-2"}));
+    EXPECT_EQ (session_journal_terminals (source), 0u);
+}
+
+TEST (LocationStoreOnlyRelocation, RouteSessionRemoteClearsAbortTerminalWhenSendFailsOrThrows)
+{
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t source;
+    configure_location_only_server (source, source_rid, locations);
+    ASSERT_TRUE (source.start ());
+
+    const auto mesh =
+      fw::detail::mesh_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    const auto spot_runtime =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (mesh);
+    ASSERT_TRUE (spot_runtime);
+    const auto native = spot_runtime->native_node ();
+    ASSERT_TRUE (native);
+    const auto owner_rid = native->status ().routing_id ();
+
+    const auto first = seed_checkpoint (*native, "actor-1", 301, owner_rid);
+    const auto second = seed_checkpoint (*native, "actor-2", 302, owner_rid);
+    ASSERT_EQ (session_journal_terminals (source), 2u);
+
+    const auto abort_first =
+      fw::detail::mesh_node_runtime_session_relocation_test_access_t::make_abort_route (*mesh,
+                                                                                        first);
+    EXPECT_FALSE (
+      native
+        ->route_session_remote (zlink::routing_id_t::from ("missing-session-owner"), abort_first)
+        .result ()
+        .value ());
+    EXPECT_EQ (session_journal_terminals (source), 1u);
+
+    auto abort_second =
+      fw::detail::mesh_node_runtime_session_relocation_test_access_t::make_abort_route (*mesh,
+                                                                                        second);
+    abort_second.sender_role = fw::runtime::protocol::pb::RELOCATION_ROLE_TARGET;
+    EXPECT_THROW ((void) native->route_session_remote (owner_rid, abort_second).result ().value (),
+                  std::exception);
+    EXPECT_EQ (session_journal_terminals (source), 0u);
 }
 } // namespace
