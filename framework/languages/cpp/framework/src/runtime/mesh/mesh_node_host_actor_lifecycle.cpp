@@ -4,8 +4,10 @@
 
 #include "runtime/actors/actor_manager_access.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/timers/async_delay.hpp"
@@ -121,14 +123,17 @@ task_t<void> mesh_node_host_service_t::update_actor_destroy_authority (
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor destroy authority belongs to another owner");
     auto payload = read_actor_authority_payload (snapshot->payload, actor.actor_id ().value ());
-    const auto expected =
-      closing ? actor_authority_state_t::ready : actor_authority_state_t::closing;
-    if (payload.state != expected || payload.has_relocation_state || snapshot->aggregate
+    const bool closed = payload.state == actor_authority_state_t::closing;
+    const bool can_close = closing && payload.state == actor_authority_state_t::ready;
+    if ((!closed && !can_close) || payload.has_relocation_state || snapshot->aggregate
         || snapshot->allocation.state != placement_allocation_state_t::active)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor authority cannot advance destroy");
 
     if (closing) {
+        // An earlier destroy can have stored Closing and still have received a failure.
+        if (closed)
+            co_return;
         payload.state = actor_authority_state_t::closing;
         const auto changed = co_await _location_store->compare_exchange_authority (
           key, snapshot->store_version, authority_put_t{encode_actor_authority_payload (payload)});
@@ -192,20 +197,31 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
             co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
                                                "Actor creation or transfer is in progress");
         }
-        if (payload.state == actor_authority_state_t::closing) {
-            const auto released =
-              co_await _location_store->release_ended_reservation (key, snapshot->store_version);
-            if (released)
-                co_return true;
-        }
         const auto &target = snapshot->allocation.target;
         const auto node = co_await find_local_actor_node_async (target.node_rid);
+        const auto local_actor = [&] {
+            return detail::actor_ref_access_t::make (target.node_rid,
+                                                     snapshot->allocation.stable_type,
+                                                     std::string (actor.actor_id ().value ()),
+                                                     actor.object_generation (), target.mesh_name);
+        };
+        if (payload.state == actor_authority_state_t::closing) {
+            // Releases only a record whose owner lease ended (Location runtime §6.1). The
+            // destroy is accepted already, so a failed release does not change this result.
+            const auto released = co_await await_result (
+              _location_store->release_ended_reservation (key, snapshot->store_version));
+            if (!released)
+                _runtime_failures->report_diagnostic (released.exception ());
+            if (!node || (released && released.value ()))
+                co_return true;
+        }
         if (node)
             co_return co_await node->destroy_application_actor (
-              detail::actor_ref_access_t::make (target.node_rid, snapshot->allocation.stable_type,
-                                                std::string (actor.actor_id ().value ()),
-                                                actor.object_generation (), target.mesh_name),
-              snapshot->store_version);
+              local_actor (), snapshot->store_version,
+              payload.state == actor_authority_state_t::closing);
+        if (!co_await live_location_reader_t (*_location_store).owner_available (snapshot->owner))
+            co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
+                                               "Actor owner lease is not valid");
 
         const auto source = std::find_if (_nodes.begin (), _nodes.end (), [&] (const auto &entry) {
             return entry && entry->mesh_name () == target.mesh_name;
@@ -218,8 +234,7 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
             co_return result_t<bool>::failure (framework_error_kind_t::deadline_exceeded,
                                                "Actor destroy deadline elapsed");
         const auto target_rid = zlink::routing_id_t::from (std::string (target.node_rid.value ()));
-        if (target.owner.lease_generation <= 0
-            || !(*source)->has_admitted_peer (target_rid, target.node_lifecycle_generation))
+        if (!(*source)->has_admitted_peer (target_rid, target.node_lifecycle_generation))
             co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
                                                "Actor owner is not RouteMesh-admitted");
         protocol::actor_destroy_command_t command{
@@ -240,18 +255,10 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
             const auto *current = std::get_if<authority_snapshot_t> (&observed);
             if (!current || current->object_generation > actor.object_generation ())
                 co_return true;
-            // Location runtime 6.1: an observer reclaims a Closing record whose
-            // owner lease ended, with the same CAS the owner-side reclaim uses.
-            if (current->object_generation == actor.object_generation ()) {
-                const auto observed_payload =
-                  read_actor_authority_payload (current->payload, actor.actor_id ().value ());
-                if (observed_payload.state == actor_authority_state_t::closing) {
-                    const auto released = co_await _location_store->release_ended_reservation (
-                      key, current->store_version, cancellation);
-                    if (released)
-                        co_return true;
-                }
-            }
+            if (current->object_generation == actor.object_generation ()
+                && read_actor_authority_payload (current->payload, actor.actor_id ().value ()).state
+                     == actor_authority_state_t::closing)
+                co_return true;
             co_await detail::delay (_services->get_required<detail::delay_owner_t> (),
                                     std::chrono::milliseconds (1));
         }

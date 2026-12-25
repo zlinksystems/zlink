@@ -776,7 +776,8 @@ Owner lease 갱신 한 번이 host 전체의 실행권을 갱신한다. 객체�
 
 - 이미 local queue가 받은 미시작 작업과 이미 queue에 들어간 timer tick은 보류한다. Gate가 다시 열리면 한 번 실행하며
   재생성하거나 재전송하지 않는다.
-- 닫혀 있는 동안 새로 들어온 operation은 queue에 받지 않고 `ShuttingDown`으로 끝낸다.
+- 닫혀 있는 동안 새로 들어온 operation은 queue에 받지 않고 `ShuttingDown`으로 끝낸다. 이때 이 host가 위치를 모르는 대상을 새로
+  찾거나 객체를 새로 만들려고 하면 그것도 `ShuttingDown`으로 끝난다. 위 표의 `Unavailable`은 상태가 열림일 때의 결과다.
 - Timer의 아직 queue에 넣지 않은 tick은 넣지 않고 보존하며, 다시 열린 뒤
   [Spot timer](../03-spot-actor/10-spot-timer.ko.md) 규칙에 따라 전달한다.
 - 보류는 operation의 deadline과 취소를 연장하지 않는다. 보류 중 deadline이 지나거나 취소되면 그 결과로
@@ -2170,8 +2171,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - `2^63-1` 다음 세대 발급은 항상 `GenerationExhausted`이며 Store를 변경하지 않는다.
 - 모든 Location host가 startup에서 §5의 시간 관계를 검사하며, 위반하면 startup error다.
 - Store를 10분 멈춰도 실행 중이던 Actor·Spot은 message와 timer를 계속 처리하고, 돌아온 뒤 같은 incarnation과 같은 token으로
-  이어진다. 그동안 새 객체 생성과 위치를 모르는 대상 찾기는 `Unavailable`이고 돌아온 뒤 성공한다. Store에 닿는 응답이 없는 경우와
-  연결이 거절되는 경우 모두 같다.
+  이어진다. 그동안 상태가 열림이면 새 객체 생성과 위치를 모르는 대상 찾기는 `Unavailable`이고 돌아온 뒤 성공한다. Store에 닿는
+  응답이 없는 경우와 연결이 거절되는 경우 모두 같다.
 - Store가 멈춘 지 `RouteCacheMaxAge`보다 오래 지나도, 멈추기 전에 위치를 읽은 다른 host의 Actor·Spot으로 보내는 message가 성공한다.
   그동안 Store 읽기는 renew interval마다 한 번을 넘지 않는다.
 - Host 하나만 Store에 닿지 못하고 다른 host와 이어져 있으면, 만료 뒤의 Store 시각이 실린 `livenessAck`를 받은 뒤 새 turn을 시작하지
@@ -2182,7 +2183,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 객체를 만들 수 있는 다른 host가 마지막 목록에 없으면 Store에 닿지 못해도 닫거나 폐기하지 않는다. 다른 MeshName에 그런 host가 있으면
   이 예외를 적용하지 않는다. 목록 읽기가 실패해도 앞의 목록을 비우지 않는다.
 - Store가 멈춘 뒤 owner isolation timeout이 지나 상대가 모두 끊겼다가 15초 안에 새 소식이 오면 객체를 폐기하지 않고, 그동안 새 작업만
-  `ShuttingDown`이다. 15초를 넘기면 폐기한다. 소식 없이 연결만 돌아온 peer는 상대로 세지 않는다.
+  `ShuttingDown`이다. 새 객체 생성과 위치를 모르는 대상 찾기도 여기에 든다. 15초를 넘기면 폐기한다.
+  소식 없이 연결만 돌아온 peer는 상대로 세지 않는다.
 - 마지막 성공 갱신의 요청 시작부터 10초에 시작해 응답을 잃은 갱신은 만료를 늦춰 본다. 10초를 넘겨 시작한 갱신은 늦춰 보지 않는다.
 - Process를 8초 넘게 멈췄다 깨우면 갱신 timer가 새 turn보다 먼저 돌든 나중에 돌든, 규칙 4의 확인이 끝날 때까지 새 turn을 시작하지 않는다.
   확인은 갱신의 결과가 나오고 적은 상대마다 새 ID의 ACK가 오거나 연결이 끊긴 때에 끝나고, 늦어도 처음 닫은 뒤 15초에 끝난다. 멈추기 전에 보낸

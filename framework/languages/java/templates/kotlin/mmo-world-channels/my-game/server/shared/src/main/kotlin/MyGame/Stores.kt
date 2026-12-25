@@ -3,7 +3,7 @@ package MyGame
 import java.io.File
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 
 @Configuration(proxyBeanMethods = false)
 class Stores {
@@ -13,17 +13,9 @@ class Stores {
 
     @Bean(destroyMethod = "close")
     fun locations(config: NodeConfig) =
-        ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(requireNotNull(config.redisEndpoint))
-                .setKeyPrefix(requireNotNull(config.keyPrefix) + "locations:")
-        )
-
-    @Bean(destroyMethod = "close")
-    fun relocations(config: NodeConfig) =
-        ZLinkRedisRelocationStore(
-            ZLinkRedisRelocationOptions()
-                .setConnectionString(requireNotNull(config.redisEndpoint))
-                .setKeyPrefix(requireNotNull(config.keyPrefix) + "relocation:")
+        ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(requireNotNull(config.locationEndpoint)))
+                .setNamespace(requireNotNull(config.locationNamespace))
         )
 }

@@ -878,6 +878,8 @@ every new callback.
 - Unstarted work already accepted into the local queue, and timer ticks already in the queue, are held.
   When the gate opens again they run once and are not recreated or resent.
 - An operation that arrives while closed is not accepted into the queue and ends with `ShuttingDown`.
+  While closed, if this host starts to find a target whose location is unknown or to create an object, that
+  also ends with `ShuttingDown`. `Unavailable` in the table above is the result while open.
 - A timer tick not yet queued is not queued. It is kept and delivered after the gate opens again, under
   the [Spot timer](../03-spot-actor/10-spot-timer.en.md) rules.
 - Holding does not extend an operation's deadline or delay its cancellation. If the deadline passes or the
@@ -2527,9 +2529,9 @@ store record golden fixture. Each item maps to one test.
   error.
 - When the Store is stopped for 10 minutes, Actors and Spots that were running keep processing messages and
   timers, and after the Store returns they continue with the same incarnation and the same token. In the
-  meantime, creating a new object and finding a target whose location is unknown end with `Unavailable`, and
-  they succeed after the Store returns. The result is the same whether the Store gives no response or refuses
-  the connection.
+  meantime, while the state is open, creating a new object and finding a target whose location is unknown end
+  with `Unavailable`, and they succeed after the Store returns. The result is the same whether the
+  Store gives no response or refuses the connection.
 - Even when the Store has been stopped longer than `RouteCacheMaxAge`, a message to an Actor or Spot on another
   host whose location was read before the stop succeeds. In the meantime, Store reads do not exceed one per
   renew interval.
@@ -2545,9 +2547,9 @@ store record golden fixture. Each item maps to one test.
   can't reach the Store. If another MeshName has such a host, this exception does not apply. A failed list read
   does not empty the previous list.
 - If the Store stops, the owner isolation timeout passes, every contact drops, and new Store news arrives within
-  15 seconds, objects are not discarded, and only new work in the meantime ends with `ShuttingDown`. Past 15
-  seconds, the objects are discarded. A peer whose connection returned without Store news does not count as a
-  contact.
+  15 seconds, objects are not discarded, and only new work in the meantime ends with `ShuttingDown`. This
+  includes creating a new object and finding a target whose location is unknown. Past 15 seconds,
+  the objects are discarded. A peer whose connection returned without Store news does not count as a contact.
 - A renewal that started 10 seconds after the request start of the last successful renewal and lost its response
   postpones the expiry. A renewal that started more than 10 seconds after it does not.
 - When a process is paused for more than 8 seconds and resumed, it starts no new turn until the confirmation of rule 4

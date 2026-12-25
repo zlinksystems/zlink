@@ -30,20 +30,39 @@ public final class Program {
         var scenarios = new ArrayList<>(selected);
         var logs = RunLogs.create(root);
         int passed = 0;
-        try (var nodes = new Nodes(root, logs)) {
-            if (!scenarios.isEmpty()) {
-                if (attach) nodes.attach(state);
-                else nodes.start();
-                for (int i = 0; i < scenarios.size(); i++) {
-                    var scenario = scenarios.get(i);
-                    RunLogs.heading(scenario.id(), i + 1, scenarios.size());
-                    try {
-                        Scenarios.run(scenario, nodes, attach);
-                        passed++;
-                        System.out.println("✓ " + scenario.id());
-                    } catch (Exception error) {
-                        RunLogs.failure(logs, scenario.id(), error);
+        try {
+            var nodes = new Nodes(root, logs);
+            var shutdown =
+                    new Thread(
+                            () -> {
+                                try {
+                                    nodes.close();
+                                } catch (Exception failure) {
+                                    failure.printStackTrace(System.err);
+                                }
+                            },
+                            "e2e-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdown);
+            try (nodes) {
+                if (!scenarios.isEmpty()) {
+                    if (attach) nodes.attach(state);
+                    else nodes.start();
+                    for (int i = 0; i < scenarios.size(); i++) {
+                        var scenario = scenarios.get(i);
+                        RunLogs.heading(scenario.id(), i + 1, scenarios.size());
+                        try {
+                            Scenarios.run(scenario, nodes, attach);
+                            passed++;
+                            System.out.println("✓ " + scenario.id());
+                        } catch (Exception error) {
+                            RunLogs.failure(logs, scenario.id(), error);
+                        }
                     }
+                }
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdown);
+                } catch (IllegalStateException ignored) {
                 }
             }
         } catch (Exception error) {

@@ -24,8 +24,7 @@ does not have the expected shape, `use-local-packages.py` fails immediately.
 - Manual run: `source` (public|local), `framework_version` (required for local), `languages`,
   `templates` (comma lists, empty means all). local builds the Framework packages of the checked-out
   commit at `framework_version` with the release workflow commands (not committed).
-- C++ jobs use the runner in `vars.ZLINK_CPP_LINUX_RUNNER` only for manual runs; pull requests always
-  run on GitHub-hosted runners.
+- C++ jobs always run on GitHub-hosted `ubuntu-24.04` runners.
 
 Linking one copy locally:
 

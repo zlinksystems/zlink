@@ -13,7 +13,7 @@ flowchart LR
   players[Players] -->|STREAM| session["Session node"]
   session -->|relay| matchA
   matchA <--> matchB
-  lobby -->|Find room| location[(Redis Location Store)]
+  lobby -->|Find room| location[(Location server)]
   matchA -->|Location / lease| location
   players -->|HTTP| lobby["API node (matchmaking)"]
   lobby -->|RouteMesh room preparation| matchA
@@ -40,7 +40,7 @@ PowerShell:
 
 ## Local server
 
-Install JDK 25 and keep Docker with Compose v2 running for Redis. Run the command from this project directory.
+Install JDK 25 and keep Docker with Compose v2 running for the Location server. Run the command from this project directory.
 
 ```sh
 ./run-server.sh
@@ -52,7 +52,7 @@ On Windows, install PowerShell 7 and run the CMD wrapper.
 .\run-server.cmd
 ```
 
-The server builds the Java distributions, starts the nodes and Redis, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and Redis. A second server invocation is refused.
+The server builds the Java distributions, starts the nodes and the Location server, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and the Location server. A second server invocation is refused.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to use the running server. The runner detects `.logs/server.json` and prints `Using the running server`. With the server stopped, the default runner starts an isolated Docker stack. Attached runs skip `update` because it drains and replaces a play node. They also skip `lobby` because it restarts the API node.
 
@@ -62,7 +62,7 @@ Each run keeps effective node settings, node stdout and stderr, Framework messag
 
 ### Endpoint and first packet
 
-Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Redis endpoints are not client endpoints. The API node default in `server/config/lobby.json` is `http://127.0.0.1:0`; use its `READY` JSON `httpEndpoint` plus `/match` for matchmaking.
+Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Location server endpoints are not client endpoints. The API node default in `server/config/lobby.json` is `http://127.0.0.1:0`; use its `READY` JSON `httpEndpoint` plus `/match` for matchmaking.
 
 The default WebSocket endpoint uses the root path (`/`) and supports browsers, Unity WebGL and Cocos Creator web. An HTTPS page needs a reachable `wss://` endpoint. Loopback is reachable only from the same host/network namespace. The Docker e2e runner owns and removes its temporary deployment. For an external client, keep a deployment running, bind a reachable interface and port, expose the container port, and use the server's reachable host.
 
@@ -159,7 +159,7 @@ PowerShell:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner validates `zlink.structure.json`, creates its own Redis Compose project with an OS-assigned loopback port, and starts Match, Session and the API node processes. Each scenario uses a fresh cluster, unique Redis prefix and `.logs/run-<id>/` directory. Cleanup errors fail the run. The e2e configuration limits each play node (match) to one Room so the replacement has capacity for the new Room; deployment configuration sets `roomCapacity` independently. `./gradlew --no-daemon --max-workers=4 :server:match:test :server:lobby:test` runs the 46 RoomState domain boundaries, 19 lobby domain boundaries and application-state serialization checks.
+The runner validates `zlink.structure.json`, starts its own Location server, and starts Match, Session and the API node processes. Each scenario uses a fresh cluster, its own Location server and `.logs/run-<id>/` directory. Cleanup errors fail the run. The e2e configuration limits each play node (match) to one Room so the replacement has capacity for the new Room; deployment configuration sets `roomCapacity` independently. `./gradlew --no-daemon --max-workers=4 :server:match:test :server:lobby:test` runs the 46 RoomState domain boundaries, 19 lobby domain boundaries and application-state serialization checks.
 
 | Scenario | Checks |
 | --- | --- |
@@ -196,7 +196,7 @@ Hit detection uses current server state. There is no lag compensation, projectil
 
 ## Deployment sequence
 
-Start Redis, then both play nodes (match) using `server/config/match-a.json` and `match-b.json`. Start the session node using `session.json`. Read its `READY` stream endpoint, write that value into the API node configuration's `sessionEndpoint`, then start the API node using `lobby.json`. Each installed application accepts its configuration path as its only argument. Configuration IDs match structure node IDs; endpoint port zero requests an OS-assigned port.
+Start the Location server, then both play nodes (match) using `server/config/match-a.json` and `match-b.json`. Start the session node using `session.json`. Read its `READY` stream endpoint, write that value into the API node configuration's `sessionEndpoint`, then start the API node using `lobby.json`. Each installed application accepts its configuration path as its only argument. Configuration IDs match structure node IDs; endpoint port zero requests an OS-assigned port.
 
 The match configuration `roomCapacity` sets the positive per-node Room stable-type limit. Deployment configurations allow multiple Rooms; the e2e runner uses one so the surviving host is full after relocation and the replacement must handle the next Room.
 
