@@ -374,7 +374,7 @@ jobs:
         if: always() && env.ZLINK_TEST_ETCD_CONTAINER != ''
         shell: bash
         run: |
-          kill "${ZLINK_TEST_ETCD_CLOCK_PID}" || true
+          if [[ -n "${ZLINK_TEST_ETCD_CLOCK_PID}" ]]; then kill "${ZLINK_TEST_ETCD_CLOCK_PID}" || true; fi
           docker rm -f "${ZLINK_TEST_ETCD_CONTAINER}"
 
   framework-java-compare:

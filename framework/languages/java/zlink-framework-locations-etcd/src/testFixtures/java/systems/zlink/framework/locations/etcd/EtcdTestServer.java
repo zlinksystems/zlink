@@ -33,6 +33,8 @@ public final class EtcdTestServer implements AutoCloseable {
     // Real etcd defaults configured by scripts/etcd/constants.mjs and the Location server.
     static final int MAX_TXN_OPS = 4096;
     static final int MAX_REQUEST_BYTES = 16 * 1024 * 1024;
+    // etcd receives this much more, and rejects a request over MAX_REQUEST_BYTES itself.
+    private static final int GRPC_OVERHEAD_BYTES = 512 * 1024;
     // Older revisions are compacted, as in a real cluster, while the clock keeps writing.
     private static final int RUNNING_HISTORY = 2000;
 
@@ -58,7 +60,9 @@ public final class EtcdTestServer implements AutoCloseable {
     }
 
     EtcdTestServer(io.grpc.netty.shaded.io.netty.handler.ssl.SslContext tls) throws Exception {
-        var builder = NettyServerBuilder.forPort(0).maxInboundMessageSize(MAX_REQUEST_BYTES);
+        var builder =
+                NettyServerBuilder.forPort(0)
+                        .maxInboundMessageSize(MAX_REQUEST_BYTES + GRPC_OVERHEAD_BYTES);
         if (tls != null) builder.sslContext(tls);
         server =
                 builder.addService(
@@ -237,6 +241,11 @@ public final class EtcdTestServer implements AutoCloseable {
                     || request.getFailureCount() > MAX_TXN_OPS) {
                 throw Status.INVALID_ARGUMENT
                         .withDescription("etcdserver: too many operations in txn request")
+                        .asRuntimeException();
+            }
+            if (request.getSerializedSize() > MAX_REQUEST_BYTES) {
+                throw Status.INVALID_ARGUMENT
+                        .withDescription("etcdserver: request is too large")
                         .asRuntimeException();
             }
             boolean succeeded = request.getCompareList().stream().allMatch(this::compare);

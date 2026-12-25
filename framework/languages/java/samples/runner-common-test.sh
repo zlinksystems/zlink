@@ -260,7 +260,7 @@ case "$1" in
     fi
     echo "$2"
     ;;
-  logs) [[ "${FAKE_DOCKER_MODE}" == *-ready ]] || echo '{"version":"0","listen":"0.0.0.0:2379"}' ;;
+  logs) [[ "${FAKE_DOCKER_MODE}" == *-ready && ! -e "${state}/ready" ]] || echo '{"version":"0","listen":"0.0.0.0:2379"}' ;;
   inspect)
     case "$*" in
       *StartedAt*) echo 2026-01-01T00:00:00Z ;;
@@ -284,13 +284,17 @@ location_run() {
     zlink_sample_configure_port_pool java
     zlink_sample_reserve_ports_in_range() { :; }
     PATH="${LOCATION_BIN}:${PATH}"
+    pids=()
+    runner="$(exec sh -c 'echo "${PPID}"')"
+    printf '%s\n' "${runner}" >"${FAKE_DOCKER_STATE}/runner"
+    # As the samples do.
+    trap 'cleanup 2>/dev/null' EXIT
     zlink_sample_start_location zlink-location-java-sample-test 2>/dev/null || exit 1
     printf '%s\n' "${location_endpoint}" "${location_namespace}" >"${FAKE_DOCKER_STATE}/result"
     cat "${FAKE_DOCKER_STATE}/${location_container_id}/location.json" \
       >"${FAKE_DOCKER_STATE}/config"
-    pids=()
-    status=1
-    (exit "${status}")
+    trap - EXIT
+    (exit 1)
     cleanup 2>/dev/null
     exit 0
   )
@@ -327,22 +331,34 @@ check 'a missing image fails before any container is created' '1 0' \
   "$? $(wc -l <"${TEST_ROOT}/location-no-image/created" | tr -d ' ')"
 
 # Job control gives the runner its own process group, as a terminal does.
-set -m
-location_run waiting-ready &
-runner_pid=$!
-set +m
-for _ in $(seq 1 100); do
-  [[ "$(location_left waiting-ready 2>/dev/null)" == 1 ]] && break
-  sleep 0.1
-done
-check 'a server that is not ready yet keeps the run waiting' '1' "$(location_left waiting-ready)"
-kill -TERM -- "-${runner_pid}"
-wait "${runner_pid}" 2>/dev/null
-for _ in $(seq 1 100); do
-  [[ "$(location_left waiting-ready)" == 0 ]] && break
-  sleep 0.1
-done
-check 'an interrupted wait removes the container' '0' "$(location_left waiting-ready)"
+location_interrupt() {
+  local mode="$1" runner_pid
+  set -m
+  location_run "${mode}" &
+  runner_pid=$!
+  set +m
+  for _ in $(seq 1 100); do
+    [[ "$(location_left "${mode}" 2>/dev/null)" == 1 ]] && break
+    sleep 0.1
+  done
+  check "${mode}: a server that is not ready yet keeps the run waiting" '1' \
+    "$(location_left "${mode}")"
+  if [[ "${mode}" == runner-* ]]; then
+    kill -TERM "$(cat "${TEST_ROOT}/location-${mode}/runner")"
+    touch "${TEST_ROOT}/location-${mode}/ready"
+  else
+    kill -TERM -- "-${runner_pid}"
+  fi
+  wait "${runner_pid}" 2>/dev/null
+  for _ in $(seq 1 100); do
+    [[ "$(location_left "${mode}")" == 0 ]] && break
+    sleep 0.1
+  done
+  check "${mode}: an interrupted start leaves no container" '0' "$(location_left "${mode}")"
+}
+location_interrupt group-ready
+# Only the runner gets the signal, and the server becomes ready after it.
+location_interrupt runner-ready
 
 if ((FAILED > 0)); then
   printf '%d check(s) failed\n' "${FAILED}" >&2

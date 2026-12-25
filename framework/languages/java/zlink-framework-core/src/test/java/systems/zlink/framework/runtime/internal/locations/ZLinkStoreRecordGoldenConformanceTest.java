@@ -12,9 +12,15 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreMutation;
+import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -714,6 +720,53 @@ final class ZLinkStoreRecordGoldenConformanceTest {
                         descriptor.meshName(),
                         descriptor.rid(),
                         generation);
+    }
+
+    @Test
+    void everyOpaqueRecordVectorIsStoredReadAndDeletedUnchanged() throws Exception {
+        try (var etcd = EtcdTestServer.running();
+                var store = new ZLinkEtcdLocationStore(etcd.options())) {
+            for (JsonNode vector :
+                    readTree(sharedFixturePath())
+                            .path("valueVectors")
+                            .path("genericOpaqueRecord")) {
+                if (vector.path("tombstone").asBoolean()) {
+                    continue;
+                }
+                String name = vector.path("name").asText();
+                var key =
+                        new ZLinkStoreKey(
+                                vector.path("originalKey").asText().replace("\\u0000", "\0"));
+                byte[] bytes = HexFormat.of().parseHex(vector.path("jsonBytesHex").asText());
+                var written =
+                        assertInstanceOf(
+                                ZLinkStoreWriteApplied.class,
+                                write(store, new ZLinkStorePut(key, bytes, null)),
+                                name);
+                assertTrue(written.putVersions().containsKey(key), name);
+                var found =
+                        assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                store.read(key, () -> false).toCompletableFuture().get(),
+                                name);
+                assertArrayEquals(bytes, found.value().bytes(), name);
+                assertInstanceOf(
+                        ZLinkStoreWriteApplied.class,
+                        write(store, new ZLinkStoreDelete(key)),
+                        name);
+                assertInstanceOf(
+                        ZLinkStoreReadMissing.class,
+                        store.read(key, () -> false).toCompletableFuture().get(),
+                        name);
+            }
+        }
+    }
+
+    private static ZLinkStoreWriteResult write(
+            ZLinkEtcdLocationStore store, ZLinkStoreMutation mutation) throws Exception {
+        return store.write(new ZLinkStoreWriteRequest(List.of(), List.of(mutation)), () -> false)
+                .toCompletableFuture()
+                .get();
     }
 
     private static JsonNode keyDerivationVector(JsonNode fixture, String record) {

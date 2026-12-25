@@ -18,8 +18,9 @@ zlink_location_is_bind_conflict() {
   grep -Eqi 'address already in use|port is already allocated|failed to bind host port' <<<"$1"
 }
 
+# Takes the id, or the "<id> <port>" of zlink_location_start_scoped.
 zlink_location_remove_by_id() {
-  local container_id="$1"
+  local container_id="${1%% *}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
   timeout -k 2s "${ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker rm -fv \
@@ -175,8 +176,9 @@ zlink_location_start_scoped() {
     fi
 
     rm -f "${server_config}"
+    # The caller may be gone. Then this write ends the subshell, and its trap removes the container.
+    printf '%s %s\n' "${attempt_id}" "${host_port}" || return 1
     trap - EXIT
-    printf '%s %s\n' "${attempt_id}" "${host_port}"
     return 0
   done
 
@@ -191,11 +193,12 @@ zlink_location_start_scoped() {
 # configuration files of the roles.
 zlink_sample_start_location() {
   local scope="$1"
-  local started
   location_namespace="${scope#zlink-location-}-$$-${RANDOM}"
-  started="$(zlink_location_start_scoped "${scope}" "${location_namespace}")" || return 1
-  location_container_id="${started% *}"
-  location_endpoint="http://127.0.0.1:${started#* }"
+  # One assignment, so that cleanup knows the container as soon as this shell does.
+  location_container_id="$(zlink_location_start_scoped "${scope}" "${location_namespace}")" \
+    || return 1
+  location_endpoint="http://127.0.0.1:${location_container_id#* }"
+  location_container_id="${location_container_id% *}"
   printf 'location_started container=%s endpoint=%s namespace=%s\n' \
     "${location_container_id}" "${location_endpoint}" "${location_namespace}" >&2
 }
