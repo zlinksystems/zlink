@@ -15,8 +15,6 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.configureDispatch
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
 import systems.zlink.samples.kotlin.shoppingmall.server.configuration.CommerceStore
@@ -40,14 +38,6 @@ class OrderWorkflowApplication {
         return ZLinkFrameworkConfigurer { configurer ->
             configurer.configureLocations()
             configurer.addLocationStore(SampleLocationStore.create(topology))
-            val location = topology.location()
-            configurer.addRelocationStore(
-                ZLinkRedisRelocationStore(
-                    ZLinkRedisRelocationOptions()
-                        .setConnectionString(location.redisEndpoint)
-                        .setKeyPrefix("${location.redisKeyPrefix}relocation:")
-                )
-            )
             configurer.useCoroutineHandlers(Dispatchers.Default)
             configurer.configureDispatch { messageFlow(ZLinkMessageFlowLogMode.NORMAL) }
             // #895: configuration package scanning has no Kotlin form in the spec.

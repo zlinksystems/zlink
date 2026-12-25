@@ -8,7 +8,7 @@ Run the complete sample from the TicTacToe project root:
 ./run_sample.sh
 ```
 
-The runner creates the endpoint and Redis configuration for the server roles,
+The runner creates the endpoint and Location server configuration for the server roles,
 starts them, runs this client, checks the result, and removes the resources it
 created. There is no checked-in `application.properties` for an independent
 role launch.

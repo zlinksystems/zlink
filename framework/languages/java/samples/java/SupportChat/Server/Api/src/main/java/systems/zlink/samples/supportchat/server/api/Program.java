@@ -14,7 +14,7 @@ import org.springframework.core.env.StandardEnvironment;
 
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -62,7 +62,7 @@ public final class Program {
 
     @Bean
     ZLinkFrameworkConfigurer apiFramework(
-            SampleTopology topology, ZLinkRedisLocationStore locations) {
+            SampleTopology topology, ZLinkEtcdLocationStore locations) {
         SampleTopology.Api api = topology.api();
         URI channelEndpoint = URI.create(api.channelEndpoint());
         return options -> {
@@ -94,7 +94,7 @@ public final class Program {
     }
 
     @Bean
-    ZLinkRedisLocationStore locationStore(SampleTopology topology) {
+    ZLinkEtcdLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }
 

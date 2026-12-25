@@ -9,19 +9,22 @@ readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
 ZLINK_SAMPLES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${ZLINK_SAMPLES_ROOT}/gradle/zlink-jvm-runtime.sh"
 zlink_jvm_require_toolchain_runtime || return 1
+source "${ZLINK_SAMPLES_ROOT}/location-common.sh"
 
+# The Location server takes its host port from the LOCATION range, and so does the Redis of a
+# sample that keeps its own data there.
 zlink_sample_configure_port_pool() {
   local language="$1"
   case "${language}" in
     java)
-      ZLINK_SAMPLE_REDIS_PORT_MIN=24000
-      ZLINK_SAMPLE_REDIS_PORT_MAX=24099
+      ZLINK_SAMPLE_LOCATION_PORT_MIN=24000
+      ZLINK_SAMPLE_LOCATION_PORT_MAX=24099
       ZLINK_SAMPLE_APP_PORT_MIN=24100
       ZLINK_SAMPLE_APP_PORT_MAX=25999
       ;;
     kotlin)
-      ZLINK_SAMPLE_REDIS_PORT_MIN=26000
-      ZLINK_SAMPLE_REDIS_PORT_MAX=26099
+      ZLINK_SAMPLE_LOCATION_PORT_MIN=26000
+      ZLINK_SAMPLE_LOCATION_PORT_MAX=26099
       ZLINK_SAMPLE_APP_PORT_MIN=26100
       ZLINK_SAMPLE_APP_PORT_MAX=27999
       ;;
@@ -33,8 +36,8 @@ zlink_sample_configure_port_pool() {
 }
 
 zlink_sample_require_port_pool() {
-  if [[ -z "${ZLINK_SAMPLE_REDIS_PORT_MIN:-}" \
-      || -z "${ZLINK_SAMPLE_REDIS_PORT_MAX:-}" \
+  if [[ -z "${ZLINK_SAMPLE_LOCATION_PORT_MIN:-}" \
+      || -z "${ZLINK_SAMPLE_LOCATION_PORT_MAX:-}" \
       || -z "${ZLINK_SAMPLE_APP_PORT_MIN:-}" \
       || -z "${ZLINK_SAMPLE_APP_PORT_MAX:-}" ]]; then
     echo 'JVM sample port pool is not configured.' >&2
@@ -359,6 +362,9 @@ cleanup() {
   if [[ "${status}" != "0" || "${cleanup_status}" != "0" ]]; then
     zlink_sample_preserve_logs "${zlink_sample_log_dir}"
   fi
+  if [[ -n "${location_container_id:-}" ]]; then
+    zlink_location_remove_by_id "${location_container_id}" || true
+  fi
   if [[ -n "${redis_container_id:-}" ]]; then
     zlink_redis_remove_by_id "${redis_container_id}" || true
   elif [[ -n "${REDIS_CONTAINER:-}" ]]; then
@@ -634,14 +640,14 @@ zlink_redis_start_scoped() {
   local run_id="${ZLINK_REDIS_RUN_ID:-$$}"
   zlink_sample_require_port_pool || return 1
 
-  local range_size=$((ZLINK_SAMPLE_REDIS_PORT_MAX - ZLINK_SAMPLE_REDIS_PORT_MIN + 1))
+  local range_size=$((ZLINK_SAMPLE_LOCATION_PORT_MAX - ZLINK_SAMPLE_LOCATION_PORT_MIN + 1))
   local start_offset=$((RANDOM % range_size))
   local offset host_port name create_output create_status container_id shell_pid
   local start_output start_status running published_port
   # The PID of this subshell; `$$` is the script's PID in every subshell.
   shell_pid="$(exec sh -c 'echo "${PPID}"')"
   for ((offset=0; offset<range_size; offset++)); do
-    host_port=$((ZLINK_SAMPLE_REDIS_PORT_MIN + (start_offset + offset) % range_size))
+    host_port=$((ZLINK_SAMPLE_LOCATION_PORT_MIN + (start_offset + offset) % range_size))
     if ! zlink_sample_reserve_ports_in_range 1 "${host_port}" "${host_port}" \
         >/dev/null 2>&1; then
       continue
@@ -700,7 +706,7 @@ zlink_redis_start_scoped() {
   done
 
   printf 'No bindable Redis host port remained in %s-%s for %s.\n' \
-    "${ZLINK_SAMPLE_REDIS_PORT_MIN}" "${ZLINK_SAMPLE_REDIS_PORT_MAX}" "${scope}" >&2
+    "${ZLINK_SAMPLE_LOCATION_PORT_MIN}" "${ZLINK_SAMPLE_LOCATION_PORT_MAX}" "${scope}" >&2
   return 1
 }
 

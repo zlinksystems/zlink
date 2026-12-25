@@ -8,6 +8,7 @@ zlink_sample_configure_port_pool java
 
 RUN_DIR=""
 LOG_DIR=""
+location_container_id=""
 REDIS_CONTAINER=""
 pids=()
 declare -A role_pids=()
@@ -55,6 +56,7 @@ mission_b_http="http://127.0.0.1:${mission_b_http_port}"
 mission_a_router="tcp://127.0.0.1:${mission_a_router_port}"
 mission_b_router="tcp://127.0.0.1:${mission_b_router_port}"
 
+zlink_sample_start_location "zlink-location-java-sample-gamequest"
 zlink_redis_start_scoped_assign REDIS_CONTAINER REDIS_PORT \
   "zlink-redis-java-sample-gamequest" "redis:7.2-alpine"
 redis_endpoint="127.0.0.1:${REDIS_PORT}"
@@ -71,6 +73,8 @@ sample.instanceName=${instance}
 sample.logDirectory=${LOG_DIR}
 sample.${endpoint_key}=${endpoint}
 sample.httpEndpoint=${http_endpoint}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.redisEndpoint=${redis_endpoint}
 sample.redisKeyPrefix=${redis_key_prefix}
 EOF
@@ -148,7 +152,7 @@ fi
     --no-daemon --no-parallel --max-workers=1 \
     :zlink-framework-core:jar \
     :zlink-framework-spring-boot-starter:jar \
-    :zlink-framework-locations-redis:jar \
+    :zlink-framework-locations-etcd:jar \
     :zlink-stream-connector:jar --quiet
 )
 gradle_run :Server:GameApi:installDist :Server:QuestMission:installDist :Client:installDist >"$BUILD_LOG" 2>&1

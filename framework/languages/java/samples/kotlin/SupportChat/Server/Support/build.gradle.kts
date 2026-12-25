@@ -9,7 +9,7 @@ dependencies {
     implementation(project("${path.substringBefore(":Server")}:Server:Configuration"))
     implementation(zlinkLibs.zlink.framework.core)
     implementation(zlinkLibs.zlink.framework.kotlin)
-    implementation(zlinkLibs.zlink.framework.locations.redis)
+    implementation(zlinkLibs.zlink.framework.locations.etcd)
     implementation(zlinkLibs.zlink.framework.spring.boot.starter)
     implementation("org.springframework.boot:spring-boot-starter:3.5.14")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")

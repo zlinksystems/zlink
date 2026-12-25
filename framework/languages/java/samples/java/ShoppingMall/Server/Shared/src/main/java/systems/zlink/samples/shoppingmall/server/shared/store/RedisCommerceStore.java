@@ -32,12 +32,12 @@ public final class RedisCommerceStore implements AutoCloseable {
     private final String lockKey;
 
     public RedisCommerceStore(SampleTopology topology) {
-        SampleTopology.Location location = topology.location();
-        client = RedisClient.create(redisUri(location.redisEndpoint()));
+        SampleTopology.Redis settings = topology.redis();
+        client = RedisClient.create(redisUri(settings.endpoint()));
         connection = client.connect();
         redis = connection.sync();
-        stateKey = location.redisKeyPrefix() + "shoppingmall:commerce-state";
-        lockKey = location.redisKeyPrefix() + "shoppingmall:commerce-state:lock";
+        stateKey = settings.keyPrefix() + "shoppingmall:commerce-state";
+        lockKey = settings.keyPrefix() + "shoppingmall:commerce-state:lock";
     }
 
     public void seedDefaults() {

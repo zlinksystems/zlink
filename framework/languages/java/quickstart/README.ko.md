@@ -27,7 +27,7 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 - JDK 25 이상. 이 project의 toolchain은 25로 고정되어 있다.
 - 이 디렉터리에 포함된 Gradle wrapper. 첫 빌드에서 Gradle과 package를 Maven Central에서
   내려받는다.
-- Redis나 다른 외부 service는 필요하지 않다.
+- Location 서버나 다른 외부 service는 필요하지 않다.
 
 ## 내려받기와 설치
 
@@ -228,5 +228,5 @@ Server를 먼저, Client를 다음으로 실행한다. Java main class는
   process의 `setKeepAlive(true)`를 담은 Server `ZLinkFrameworkConfigurer` 블록.
 - `channelName(...).client()`, `peerConnections().connect(...)`,
   `ZLinkRouteClient` 호출부를 담은 Client 블록.
-- 실제 서비스에서는 수동 peer connection 대신 Redis와 같은 Location Store를 주로 사용한다.
+- 실제 서비스에서는 수동 peer connection 대신 Location 서버를 쓰는 Location Store를 주로 사용한다.
   이 quickstart는 해당 서비스 의존성을 사용하지 않는다.
