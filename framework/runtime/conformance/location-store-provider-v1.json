@@ -7,7 +7,7 @@
     "cases": [
       {
         "id": "exact fixture case id",
-        "status": "passed|failed|skipped|unverified",
+        "status": "passed|failed|skipped|unverified|not-applicable",
         "pairs": [
           {
             "writer": "registered language ID",
@@ -15,7 +15,7 @@
             "status": "passed|failed|skipped"
           }
         ],
-        "reason": "required for unverified"
+        "reason": "required for unverified and not-applicable"
       }
     ]
   },
@@ -184,6 +184,47 @@
       "level": "contract",
       "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process"],
       "requiresStoreManager": true
+    },
+    {
+      "id": "etcd.concurrent-counter-limit",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md",
+        "section": "12"
+      },
+      "expectedObservation": "Provider 여러 개가 같은 counter에 상한보다 많은 `SumAtMost`·`Add` batch를 동시에 걸면, 저장된 값은 `Applied`를 받은 batch의 합과 같고 상한을 넘지 않는다. `Conflict`를 받은 batch의 `Put`은 저장되지 않는다. 결과 유실과 제한 시간이 없는 실행에서 확인한다.",
+      "level": "contract",
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "etcd.concurrent-corrupt-counter-isolation",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md",
+        "section": "12"
+      },
+      "expectedObservation": "같은 instance에 동시에 들어온 batch 중 하나가 canonical decimal이 아닌 counter를 가리키면 그 batch만 `Corrupt`이고, 다른 counter를 쓰는 batch는 `Applied`다.",
+      "level": "contract",
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "etcd.concurrent-cancel-isolation",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md",
+        "section": "12"
+      },
+      "expectedObservation": "공개 SPI로 batch 하나를 취소할 수 있는 언어에서는, 같은 instance에 동시에 들어온 batch 중 하나를 취소해도 나머지는 취소되지 않고 각자의 결과로 끝난다.",
+      "level": "contract",
+      "infrastructure": [
+        "etcd-cluster",
+        "provider-adapter",
+        "raw-kv",
+        "hold-proxy"
+      ],
+      "requiresStoreManager": false,
+      "notApplicableByLanguage": {
+        "cpp": "공개 SPI에 batch 하나의 취소 token이 없다."
+      }
     },
     {
       "id": "etcd.clock-updates-during-commit",

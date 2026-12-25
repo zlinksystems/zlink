@@ -21,6 +21,12 @@ export const hostClockIds = new Set([
   "etcd.manager-wall-clock-jumps",
   "spi.snapshot-clock",
 ]);
+export function isNotApplicable(item, language) {
+  return Boolean(
+    item?.notApplicableByLanguage &&
+      Object.hasOwn(item.notApplicableByLanguage, language),
+  );
+}
 export function checkExecutors(fixture, executors) {
   const failures = [];
   for (const { id } of fixture.cases)
@@ -68,24 +74,29 @@ export function checkCoverage(
       if (seen.has(result.id))
         failures.push(`${language}: duplicate id ${result.id}`);
       seen.add(result.id);
+      const caseItem = fixture.cases.find((c) => c.id === result.id);
       const permittedUnverified =
         allowUnverified &&
         hostClockIds.has(result.id) &&
         result.status === "unverified" &&
         typeof result.reason === "string" &&
         result.reason.length > 0;
+      const permittedNotApplicable =
+        isNotApplicable(caseItem, language) &&
+        result.status === "not-applicable" &&
+        typeof result.reason === "string" &&
+        result.reason.length > 0;
       if (
-        (!permittedUnverified && result.status !== "passed") ||
+        (!permittedUnverified &&
+          !permittedNotApplicable &&
+          result.status !== "passed") ||
         result.skip === true ||
         result.skipped === true
       )
         failures.push(
           `${language}: ${result.id}: ${result.status} (skip/failure is not coverage)`,
         );
-      if (
-        fixture.cases.find((c) => c.id === result.id)?.level ===
-        "cross-language"
-      ) {
+      if (caseItem?.level === "cross-language") {
         const seenPairs = new Set();
         for (const pair of result.pairs || []) {
           const key = `${pair.writer}×${pair.reader}`;
@@ -135,7 +146,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
       (n, r) => n + r.cases.filter((c) => c.status === "unverified").length,
       0,
     );
+    const notApplicable = reports.reduce(
+      (n, r) => n + r.cases.filter((c) => c.status === "not-applicable").length,
+      0,
+    );
     console.log(
-      `location store conformance coverage: PASS (${fixture.cases.length} IDs per language; ${unverified} unverified)`,
+      `location store conformance coverage: PASS (${fixture.cases.length} IDs per language; ${unverified} unverified; ${notApplicable} not-applicable)`,
     );
   });

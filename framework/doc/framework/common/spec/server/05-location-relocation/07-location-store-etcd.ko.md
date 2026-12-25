@@ -503,6 +503,10 @@ bytes와 Location 서버의 실행·중지 — 만으로 다음을 확인한다.
 - 읽기 때는 만료되지 않았던 key가 적용 전에 Store 시각 갱신으로 만료되면, 그 key에 건 `Version` 조건은 `Conflict`가 된다.
 - Condition key가 읽기와 적용 사이에 바뀌면 결과는 다시 판정한 condition에 따라 `Applied` 또는 `Conflict`이며, `Conflict`이면 mutation은 0이다.
 - 2,048 unique key와 encoded 4 MiB인 batch가 §9.2 설정과 Location 서버 세 대가 정상 갱신하는 상태에서 하나의 commit으로 적용되고, 그동안 다른 provider의 owner lease 갱신이 3초 안에 끝난다.
+- Provider 여러 개가 같은 counter에 상한보다 많은 `SumAtMost`·`Add` batch를 동시에 걸면, 저장된 값은 `Applied`를 받은 batch의 합과 같고 상한을 넘지 않는다. `Conflict`를 받은 batch의 `Put`은 저장되지 않는다. 결과 유실과 제한 시간이 없는 실행에서 확인한다.
+- 같은 instance에 동시에 들어온 batch 중 하나가 canonical decimal이 아닌 counter를 가리키면 그 batch만 `Corrupt`이고, 다른 counter를 쓰는 batch는 `Applied`다.
+- 공개 SPI로 batch 하나를 취소할 수 있는 언어에서는, 같은 instance에 동시에 들어온 batch 중 하나를 취소해도 나머지는
+  취소되지 않고 각자의 결과로 끝난다.
 - 읽기와 적용 사이에 Store 시각이 여러 번 갱신돼도, condition key가 그대로이고 만료되지 않았으면 commit은 `Applied`이며 반환된 `StoreNow`는 읽기 때의 Store 시각이다.
 
 **장애**

@@ -97,6 +97,16 @@ export async function validateEtcdFixtures(
     assert.match(item.id, /^(etcd|spi)\.[a-z][a-z0-9-]+$/);
     assert.ok(['unit', 'contract', 'cross-language', 'fault-injection'].includes(item.level));
     assert.equal(item.requiresStoreManager, item.infrastructure.includes('store-manager-process'));
+    if (item.notApplicableByLanguage !== undefined) {
+      assert.equal(typeof item.notApplicableByLanguage, 'object');
+      assert.ok(item.notApplicableByLanguage && !Array.isArray(item.notApplicableByLanguage));
+      const entries = Object.entries(item.notApplicableByLanguage);
+      assert.ok(entries.length > 0 && entries.length < fixture.languages.length, `${item.id}: invalid notApplicableByLanguage`);
+      for (const [language, reason] of entries) {
+        assert.ok(fixture.languages.includes(language), `${item.id}: unknown not-applicable language: ${language}`);
+        assert.ok(typeof reason === 'string' && reason.length > 0, `${item.id}: ${language} needs not-applicable reason`);
+      }
+    }
   }
   const requirements = [...fixture.cases, ...fixture.excludedRequirements];
   const specSections = new Map();
