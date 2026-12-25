@@ -42,7 +42,7 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
 | 버전 동기화 | `scripts/local-package/sync-version.py --write` 또는 `build-wsl.sh --sync-versions` / `--verify-versions` | 각 릴리스 job이 태그·`VERSION`·manifest 일치를 검증 | — |
 | 통합 게이트 | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([설명](../../scripts/gate/README.md)) | CI 워크플로우는 이 가운데 일부만 플랫폼 matrix로 수행. C++의 언어 사이 시험(`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), 예제 프로젝트 안의 시험, .NET `SampleRegressionTests`는 로컬 게이트에만 있다 | `zlink-work/gates/<tag>/` |
 | 성능 측정 | `scripts/perf/perf-ticket.sh submit …` (티켓 큐, `perf-queue-runner.sh`) | CI에서는 하지 않음 | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py`(Windows와 macOS의 Core 시험. 제외 목록은 `core/tests/ci-exclusions.txt`) | 워크플로우가 호출 | — |
+| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py`(Linux, Windows, macOS의 Core 시험. 제외 목록은 `core/tests/ci-exclusions.txt`) | 워크플로우가 호출 | — |
 | 워크플로우 | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. 배포 순서
