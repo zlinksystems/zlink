@@ -24,7 +24,6 @@ import systems.zlink.framework.spots.*;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
-import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -123,7 +122,6 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
             String rid, ZLinkInMemoryLocationStore locations, boolean mixedFactories) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh =
                 options.addRouteMesh("game")

@@ -214,8 +214,8 @@ adapter captures/restores application state as an opaque `byte[]` with no
 relocation-adapter-specific size cap. The framework splits the payload
 into chunks no larger than `relocationPayloadChunkLimitBytes` and transfers
 them directly over the source–target ordered mesh connection. Source
-memory is the restore origin, and the handoff payload isn't stored in the
-Relocation Store. The adapter doesn't use `TState`, `stateContractId`,
+memory is the restore origin, and the handoff payload isn't stored in a
+store. The adapter doesn't use `TState`, `stateContractId`,
 state class, or `ZLinkMessage`. Array ownership and lifetime follow [common membership §6](../../../03-spot-actor/05-spot-actor-membership.en.md#6-relocation-policy-shared-by-every-move-path). A zero-length array is also valid application state — it
 isn't interpreted as omitting Restore or as `recreateOnRelocation`. In a
 whole User Spot relocation, the Spot adapter is used for the Spot itself,

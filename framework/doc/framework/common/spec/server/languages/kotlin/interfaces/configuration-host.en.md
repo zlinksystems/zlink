@@ -21,10 +21,9 @@ direct handler can't be registered. Specifying an Object Client RID as
 a Node direct target ends as not-found without switching to a different
 RID.
 
-`ZLinkFrameworkOptions.addLocationStore(...)` uses the Java public member unchanged. No factory needs a
-Relocation Store registration ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+`ZLinkFrameworkOptions.addLocationStore(...)` uses the Java public member unchanged.
 A missing or duplicate Location Store registration is a configuration error before socket bind. A
-Redis-specific registration helper isn't provided. The application state/queue/timer handoff payload of a
+registration helper for one provider isn't provided. The application state/queue/timer handoff payload of a
 cross-node Actor/[Spot](../../../00-foundation/02-glossary.en.md#spot) move isn't
 stored. The source keeps the payload in memory
 and transfers it as chunks directly over the source–target ordered mesh
@@ -77,8 +76,8 @@ public interface systems.zlink.framework.locations.ZLinkLocationOptions {
  public abstract void setOwnerLeaseRenewInterval(java.time.Duration);
  public abstract java.time.Duration ownerLeaseTtl();
  public abstract void setOwnerLeaseTtl(java.time.Duration);
- public abstract boolean storeOutageRetention();
- public abstract void setStoreOutageRetention(boolean);
+ public abstract java.util.Optional<java.time.Duration> ownerIsolationTimeout();
+ public abstract void setOwnerIsolationTimeout(java.time.Duration);
  public abstract java.time.Duration pollingInterval();
  public abstract void setPollingInterval(java.time.Duration);
  public abstract java.time.Duration storeFailureGrace();
@@ -124,9 +123,12 @@ public interface systems.zlink.framework.configuration.ZLinkStreamSocketConfig {
 }
 ```
 
-`ownerLeaseTtl` defaults to 30 seconds. `storeOutageRetention` is a startup-only bool option, default `false`.
-Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
+`ownerLeaseTtl` defaults to 30 seconds.
+`ownerIsolationTimeout` is the time until a host that can't reach the
+Location Store and isn't connected to any other host closes new work. It is set only at startup. If
+omitted, it is the owner lease TTL plus 30 seconds.
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+defines the allowed range and the condition that hosts in the same namespace must meet together.
 
 Core HWM and application-job-queue configuration is obtained directly
 from `options.configureInboundDispatch()`, which returns
@@ -283,9 +285,7 @@ the caller. If `stableTypeLimit(...)` is omitted, it shares the node
 limit, and an explicit value must be 1..`Int.MAX_VALUE`. 0 and a
 negative value are a configuration error during callback execution.
 
-An Object Server needs a Location Store registration. It needs no Relocation Store registration, also with a relocation
-policy or an Instance Spot factory
-([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+An Object Server needs a Location Store registration.
 
 ## Generated JVM Signature
 

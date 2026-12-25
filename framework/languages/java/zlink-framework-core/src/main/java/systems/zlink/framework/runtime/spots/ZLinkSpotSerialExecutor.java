@@ -666,7 +666,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             Supplier<CompletionStage<Void>> operation,
             java.util.function.BooleanSupplier committed) {
         CompletionStage<Void> close =
-                spotQueue.enqueueLifecycleTransition(
+                spotQueue.enqueueCloseTransition(
                         operation,
                         ignored -> CompletableFuture.completedFuture(null),
                         committed,
@@ -706,8 +706,12 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.admitIngress(admission);
     }
 
-    boolean tryEnqueueSpot(Supplier<CompletionStage<Void>> operation, Runnable release) {
-        return spotQueue.tryEnqueue(operation, release);
+    boolean tryEnqueueSpotLazyRecord(
+            Supplier<WireRecord> record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release) {
+        return ZLinkSpotCloseCallAccess.tryEnqueueRelocatableLazyRecord(
+                spotQueue, record, operation, release);
     }
 
     CompletionStage<Boolean> abortRelocation(ZLinkQueuedWireRecord.Seal seal) {

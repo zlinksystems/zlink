@@ -110,7 +110,6 @@ final class ZLinkActorCreationDescriptorConflictTest {
         var store = new DescriptorRepublishStore();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var node = options.addRouteMesh("1304-java");
         node.listen("inproc://1304-java-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("1304-java"));
@@ -158,7 +157,6 @@ final class ZLinkActorCreationDescriptorConflictTest {
         var store = new InvalidRequestStore(invalid);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var rid = RoutingId.from("invalid-request");
         var mesh = options.addRouteMesh("invalid-request");
         mesh.listen("inproc://invalid-request-" + System.nanoTime()).setRoutingId(rid);
@@ -209,7 +207,6 @@ final class ZLinkActorCreationDescriptorConflictTest {
         var store = new InvalidRequestStore(null);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var rid = RoutingId.from("throwing-create");
         var mesh = options.addRouteMesh("throwing-create");
         mesh.listen("inproc://throwing-create-" + System.nanoTime()).setRoutingId(rid);
@@ -407,7 +404,6 @@ final class ZLinkActorCreationDescriptorConflictTest {
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var mesh = options.addRouteMesh("creation-results");
         mesh.listen("inproc://creation-results-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("creation-results"));

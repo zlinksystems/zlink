@@ -15,8 +15,11 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.testing.ZLinkEndedLifecycleFixture;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -25,6 +28,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 final class ZLinkUnansweredDescriptorPublicationTest {
     @ParameterizedTest
@@ -32,24 +36,26 @@ final class ZLinkUnansweredDescriptorPublicationTest {
     void unansweredPublicationEndsPreparingAtRenewTimeoutAndRetries(
             Phase phase, boolean lateSuccess) throws Exception {
         var descriptorClock = new AtomicLong();
-        var store = new PendingStore(phase);
+        var releaseWait = Duration.ofSeconds(35);
+        var store = new PendingStore(phase, descriptorClock::get);
+        ZLinkEndedLifecycleFixture.leaveDescriptor(
+                store.inner, "game", RoutingId.from("unanswered"));
         var renewTimeout = Duration.ofSeconds(3);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setOwnerLeaseTtl(Duration.ofHours(1));
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(10));
         options.configureLocations().setOwnerLeaseRenewTimeout(renewTimeout);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        options.configureLocations().setOwnerIsolationTimeout(Duration.ofHours(2));
         options.addRouteMesh("game")
                 .listen("inproc://unanswered-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("unanswered"));
         var scheduler = new PublicationScheduler(renewTimeout, store);
         var clock = new AtomicLong(System.nanoTime());
-        Duration fencingMargin = Duration.ofNanos(1);
         var locations =
                 ZLinkRegisteredLocationStores.fromUnified(
                         new ZLinkProviderLocationRepository(
-                                store, descriptorClock::get, fencingMargin));
+                                store, descriptorClock::get, releaseWait));
         var runtime =
                 new ZLinkLocationRuntime(
                         locations,
@@ -57,7 +63,6 @@ final class ZLinkUnansweredDescriptorPublicationTest {
                         Duration.ofHours(1),
                         Duration.ofMinutes(10),
                         renewTimeout,
-                        fencingMargin,
                         clock::get,
                         scheduler,
                         new ZLinkStateLane());
@@ -89,7 +94,7 @@ final class ZLinkUnansweredDescriptorPublicationTest {
                 assertEquals(ZLinkFrameworkRuntimeState.PREPARING, host.status().state());
                 assertFalse(host.isReady());
                 store.blocking = true;
-                descriptorClock.set(fencingMargin.multipliedBy(3).toNanos());
+                descriptorClock.set(releaseWait.toNanos());
                 var pendingPublication = runtime.renewOwnerLeaseOnce().toCompletableFuture();
                 ZLinkLocationFirstHeartbeatTest.ScheduledTask<?> deadline;
                 try {
@@ -120,7 +125,12 @@ final class ZLinkUnansweredDescriptorPublicationTest {
                 assertEquals(renewTimeout.toNanos(), deadline.getDelay(TimeUnit.NANOSECONDS));
                 assertEquals(ZLinkFrameworkRuntimeState.PREPARING, host.status().state());
                 assertFalse(host.isReady());
-                assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+                // §5.1: READ stops the Serving publication, after the Preparing one named the
+                // lease.
+                assertEquals(
+                        phase == Phase.READ,
+                        ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host),
+                        "a confirmed descriptor that names the lease opens the host");
                 assertFalse(store.pending.isDone(), "timeout must preserve the Store operation");
                 assertFalse(store.cancellation.isCancellationRequested());
 
@@ -187,7 +197,7 @@ final class ZLinkUnansweredDescriptorPublicationTest {
     }
 
     private static final class PendingStore implements ZLinkLocationStore {
-        final ZLinkInMemoryProviderLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        final ZLinkInMemoryProviderLocationStore inner;
         final CompletableFuture<ZLinkStoreWriteResult> claim = new CompletableFuture<>();
         final CompletableFuture<Void> claimRequested = new CompletableFuture<>();
         final CompletableFuture<Void> descriptorReadObserved = new CompletableFuture<>();
@@ -207,8 +217,12 @@ final class ZLinkUnansweredDescriptorPublicationTest {
         int descriptorReads;
         int descriptorWrites;
 
-        PendingStore(Phase phase) {
+        PendingStore(Phase phase, LongSupplier storeNanos) {
             this.phase = phase;
+            inner =
+                    new ZLinkInMemoryProviderLocationStore(
+                            new ZLinkMonotonicClock(
+                                    Instant.parse("2026-11-06T00:00:00Z"), storeNanos));
         }
 
         @Override

@@ -68,7 +68,6 @@ final class ZLinkLocationRecoveryShutdownTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         timeout,
-                        Duration.ZERO,
                         clock::get,
                         scheduler,
                         new ZLinkStateLane(Runnable::run))) {
@@ -78,7 +77,9 @@ final class ZLinkLocationRecoveryShutdownTest {
                             publications.incrementAndGet() == 1
                                     ? runtime.writeDescriptor(() -> storeWrite)
                                     : CompletableFuture.completedFuture(null));
-            var scheduled = scheduler.nextTask();
+            var scheduled =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) == timeout.toNanos());
             var publication = runtime.publishWithStartupOwnerLease();
             // A terminal observer may immediately submit the next operation. The lane remains
             // available while this observer waits for that operation's completion.
@@ -110,7 +111,6 @@ final class ZLinkLocationRecoveryShutdownTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofMillis(500),
-                        Duration.ZERO,
                         () -> 0L,
                         new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
                         new ZLinkStateLane(Runnable::run))) {
@@ -181,7 +181,6 @@ final class ZLinkLocationRecoveryShutdownTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofMillis(500),
-                        Duration.ZERO,
                         () -> 0L,
                         new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
                         lane);

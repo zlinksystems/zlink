@@ -320,7 +320,7 @@ the config start/complete lines.
 On failure, `FAIL (<seconds>s, attempt <n>)` is printed at the same
 spot. A failure that's a retry target, like a bind conflict, prints one
 retry-notice line and then reruns the same config. Diagnostic output
-like Redis startup logs, the log directory, and individual server
+like Location server startup logs, the log directory, and individual server
 stdout/stderr can appear between these summary lines.
 
 Each config runner must stream client scenario progress to the
@@ -331,8 +331,8 @@ output and file storage together, like `tee`.
 
 `Ctrl-C`, `TERM`, and normal exit all use the same cleanup path. On
 exit, the aggregate runner only cleans up the current config's
-sub-processes it started. Redis is cleaned up only for the container
-id an individual config runner created itself. The cleanup function
+sub-processes it started. An individual config runner cleans up only
+the Location server container id it created itself. The cleanup function
 must be safe to call multiple times. On interruption, print one line
 announcing cleanup in progress, like below, then exit.
 
@@ -434,11 +434,9 @@ endpoints a client calls are also decided from this viewpoint.
 - `Program.cs` keeps only the run entry point. Host configuration, DI
   registration, and framework setup go into `*HostFactory.cs`.
 - Write `AddZLinkFramework` configuration and Store registration so
-  they're directly visible in `*HostFactory.cs`. Register Location
-  capability with `AddLocationStore(instance)`, and Relocation
-  capability with `AddRelocationStore(instance)`, each separately.
-  Don't use a Redis-only registration function or one that bundles both
-  capabilities
+  they're directly visible in `*HostFactory.cs`. Register the Location
+  Store with `AddLocationStore(instance)`. Don't use a registration
+  function dedicated to one particular store
   ([Framework API — Location Store Registration](../spec/server/00-foundation/06-framework-api.en.md#13-location-store-registration)).
   Don't hide framework configuration behind a thin wrapper/extension
   method.
@@ -534,7 +532,7 @@ Each config runner generates a per-run role configuration file and
 passes only the configuration file path to the framework host. A
 standalone client that isn't a framework host receives the endpoint it
 connects to directly, the request timeout, and the scenario selector
-as explicit CLI options, validated once at startup. Endpoint, Redis,
+as explicit CLI options, validated once at startup. Endpoint, Location Store,
 routing id, timeout, log and evidence paths aren't passed via
 environment variables or JVM system properties, and there are zero
 environment variables directly usable by server and client application
@@ -556,19 +554,21 @@ recorded in the feature-map as a configuration gap.
 ### 2.7 `run_e2e.*` Execution Contract
 
 Every language's run script must have the same usage meaning and the
-same Redis launch method.
+same Location server launch method.
 
-**Mandatory isolation rule:** every E2E run that needs Redis must
-create a fresh dedicated Docker Redis container used only by that run.
-Don't share or fall back to an already-running container, a host
-Redis, or a Redis endpoint another E2E or sample made. Specifying only
-a different key prefix doesn't permit instance sharing either. This
+**Mandatory isolation rule:** every E2E run that needs a Location Store
+must create a fresh dedicated Location server container used only by that
+run. Don't share or fall back to an already-running container, a Location
+server running on the host, or an endpoint another E2E or sample made. Specifying only
+a different namespace doesn't permit instance sharing either. This
 rule's purpose is to keep pause, stop, restart, delay injection, and
 cleanup from affecting a different run.
 
-Every Redis-backed run uses a separate container and key prefix instead
-of sharing one instance per language; separate Redis database numbers
-do not count as isolation. A standalone config runner and every config
+Every run that needs a Location Store uses a separate container and
+namespace instead of sharing one instance per language. One Location
+server manages exactly one namespace, so a config that uses a new
+namespace per scenario also creates a new Location server container per
+scenario. A standalone config runner and every config
 runner invoked by an aggregate run share a language-wide whole-run
 lock, so only one config E2E process runs in that language at a time.
 The aggregate runner doesn't hold that lock itself. It invokes config
@@ -578,13 +578,13 @@ inherit the lock already held by the top-level run. Two aggregate runs
 may therefore alternate at config boundaries, but actual config E2E
 processes in one language never overlap.
 
-The same E2E can run concurrently in different languages. Redis
+The same E2E can run concurrently in different languages. Location server
 endpoints, application listeners, temporary configuration, log
 directories, and cleanup targets are separated per run, so identical
 Mesh, Channel, Actor, and Spot names don't discover processes from
 another language run.
 
-| Language | Redis host port | Application listener port |
+| Language | Location server host port | Application listener port |
 |----------|-----------------|---------------------------|
 | C++ | `30000-30099` | `30100-31999` |
 | .NET | `32000-32099` | `32100-33999` |
@@ -592,14 +592,14 @@ another language run.
 | Kotlin | `36000-36099` | `36100-37999` |
 | Node.js | `38000-38099` | `38100-39999` |
 
-Redis and application ports selected in advance by the runner come
+Location server and application ports selected in advance by the runner come
 only from its language's ranges and are checked with an OS bind. A
 runtime may bind a socket atomically with port `0` and report the
 actual endpoint, because that form has no gap between the availability
-check and the real bind. The runner publishes the selected Redis host
+check and the real bind. The runner publishes the selected Location server host
 port explicitly and verifies after startup that the inspected value is
 identical. On a bind conflict, it removes only the container created by
-that attempt and selects again within the same Redis range. Java and
+that attempt and selects again within the same range. Java and
 Kotlin share some source and Gradle output, so a build-only lock shared
 by sample and E2E runners serializes Gradle execution and is released
 before server processes start. The lock is shared within one runner
@@ -610,7 +610,8 @@ different operating-system lock namespaces.
 The reference templates live under this directory's
 `runner-templates/`.
 
-- `runner-templates/redis-common.template.sh`: Redis helper reference
+- `runner-templates/location-common.template.sh`: Location server helper
+  reference
 - `runner-templates/run_e2e.template.sh`: per-config e2e runner
   reference
 - `runner-templates/run_e2e_all.template.sh`: aggregate e2e runner
@@ -627,16 +628,15 @@ The reference templates live under this directory's
 - The script is responsible for the order: build → create log
   directory → start server → confirm readiness → run client → stop
   server.
-- Each language keeps a Redis helper shared by its e2e runners. The
-  helper provides common functions for per-run Redis container create,
+- Each language keeps a Location server helper shared by its e2e runners. The
+  helper provides common functions for per-run container create,
   start, verification, and cleanup by the exact container ID created by
   that run. Individual config scripts don't reassemble these lifecycle
   commands. A fault-injection scenario may directly run `pause`,
-  `unpause`, `stop`, `start`, or a short `redis-cli` query only against
-  the exact container ID returned by the helper. These control commands
-  also use a short timeout. A long-running `monitor` may run in the
-  background without that timeout, but the runner records its PID and
-  cleans it up on exit.
+  `unpause`, `stop`, or `start` only against the exact container ID
+  returned by the helper. These control commands also use a short
+  timeout. After `start`, confirm with the helper's readiness wait
+  function that the server is ready again.
 - Readiness isn't judged by a fixed sleep alone. Confirm via each role
   server's `/health`, port open, or an explicit marker.
 - On failure, print `log_dir=...` and leave each role server's and
@@ -647,35 +647,42 @@ The reference templates live under this directory's
   outage — are handled by the script or client support process
   manager. The framework request/send/publish itself is only performed
   inside the actual role server endpoint.
-- A config's individual `run_e2e.*` that needs a Redis location store
-  starts a fresh dedicated Docker Redis container per run. Don't reuse
-  an already-up Redis container or a host Redis endpoint. Even with a
-  different Redis key prefix, fault injection, pause/stop/restart,
-  flush, cleanup, and latency injection can affect a different run. On
+- A config's individual `run_e2e.*` that needs a Location Store
+  starts a fresh dedicated Location server container per run. Don't reuse
+  an already-running container or a Location server running on the host.
+  Even with a different namespace, fault injection, pause/stop/restart,
+  cleanup, and latency injection can affect a different run. On
   exit, clean up only the container id it created itself. An
-  individual script must not remove a different Redis container with
-  the same prefix.
-- If Docker Redis can't be created, the runner fails immediately.
-  Don't auto-fall-back to a host Redis or another run's endpoint and
-  treat it as success.
-- Redis container startup uses the same order in every language.
-  Select a bindable `<redis-port>` from the language-specific Redis
-  range, create the container with `docker create --name <scoped-name>
-  --tmpfs /data -p 127.0.0.1:<redis-port>:6379
-  <pinned-redis-image>`, and start it with `docker start
-  <container-id>`. Then verify with `docker inspect` that the container
+  individual script must not remove a different Location server container
+  with the same prefix.
+- If the Location server container can't be created, the runner fails
+  immediately. Don't auto-fall-back to a Location server on the host or
+  another run's endpoint and treat it as success.
+- The image is `ghcr.io/zlinksystems/zlink-location:<version>`. Its name
+  and version are written in one file per language
+  (`framework/languages/<language>/location-server-image.txt`), and that
+  language's sample and e2e runners both read it. Kotlin reads Java's
+  file. For a version that isn't published, build an image with the same
+  name from the repository's `scripts/location-server/Dockerfile`.
+- Location server container startup uses the same order in every language.
+  Select a bindable `<location-port>` from the language-specific Location
+  server range and create the container with `docker create --name
+  <scoped-name> -p 127.0.0.1:<location-port>:2379 <image>`. Put the server
+  configuration file holding the per-run namespace at the image's default
+  configuration path, `/etc/zlink-location/location.json`, with `docker
+  cp`, and start the container with `docker start <container-id>`. After
+  the server is ready, verify with `docker inspect` that the container
   is running and the published host port equals the selected value.
   Don't rely on `docker run -d` output to handle container id and port
   at once.
-- E2E Redis data is only needed during the run, so don't create a
-  Docker volume. Override the `/data` volume the Redis image declares
-  with `--tmpfs /data`, and use `docker rm -fv` for container cleanup.
-  This keeps an anonymous volume from being left behind after repeated
-  runs.
-- A Redis container name is unique to its run and identifies the
+- Keep E2E location records in `/data` inside the container, and don't
+  attach a Docker volume or tmpfs. The records must remain in a scenario
+  that stops the container and starts it again, and they must disappear
+  together with the container when `docker rm -fv` removes it.
+- A Location server container name is unique to its run and identifies the
   language and config scope when practical. Cleanup uses the exact
   container ID returned by the helper, never a search by name prefix.
-- The aggregate e2e runner doesn't clean up another run's Redis and
+- The aggregate e2e runner doesn't clean up another run's Location server and
   calls each config's individual `run_e2e.*` in sequence. Configs
   aren't run in parallel within one aggregate run. The aggregate
   runner doesn't acquire the language-wide lock directly; each config
@@ -691,38 +698,38 @@ The reference templates live under this directory's
   `./run_e2e_all.sh RegistrationCodec:RC-B2,RC-B4` or
   `./run_e2e_all.sh ResilienceLifecycle:RL-A4,RL-C3 PubSub:PS-A1`.
   The aggregate runner only interprets this selection info; actual
-  readiness, Redis endpoint creation, server startup, and client
+  readiness, Location server container creation, server startup, and client
   scenario execution are delegated to that config's individual
   `run_e2e.*`.
 - The aggregate e2e runner doesn't reimplement per-config internal
   behavior. It calls the selected individual `run_e2e.*` and only
-  manages retry and final result. Redis endpoint creation, readiness,
+  manages retry and final result. Location server container creation, readiness,
   log location, and scenario-execution detail are owned by the
   individual config script and common helpers.
-- The Redis host port is selected per run from the language-specific
-  Redis range. The runner passes it explicitly to Docker, verifies
+- The Location server host port is selected per run from the language-specific
+  Location server range. The runner passes it explicitly to Docker, verifies
   that the inspected result equals the selected value, and then passes
-  it to each role server and client. Redis key prefix, routing id, and
+  it to each role server and client. Namespace, routing id, and
   log directory must also be unique per run.
-- Even if a different sample/e2e is using Redis on the same host, its
-  endpoint isn't borrowed. A new Docker Redis container and per-run
-  key prefix use that language's Redis range to prevent test
-  interference.
-- Wrap Redis lifecycle commands and short fault-injection or query
-  Docker commands with a timeout, and confirm Redis readiness separately
-  with a port/readiness wait function. A background `redis-cli monitor`
-  is a long-running scenario-control process whose PID and exit cleanup
-  belong to the runner, so it is exempt from this timeout rule. Don't
-  handle a slow Redis start and an unresponsive Docker CLI with the same
+- Even if a different sample/e2e is using a Location server on the same
+  host, its endpoint isn't borrowed. A new Location server container and
+  per-run namespace use that language's Location server range to prevent
+  test interference.
+- Wrap container lifecycle commands and fault-injection Docker commands
+  with a timeout, and confirm Location server readiness separately with a
+  wait function. When the server can accept requests, it writes one JSON
+  line with its version and listen address to stdout. The wait function
+  waits for this line written after the container's current start. Don't
+  handle a slow server start and an unresponsive Docker CLI with the same
   sleep.
-- If the Redis helper fails, the individual runner must also fail
+- If the Location server helper fails, the individual runner must also fail
   immediately. In a shell runner, don't receive the container id by
   reading a process-substitution result like
-  `read ... < <(redis_start_function)`. This approach can let `read`
+  `read ... < <(location_start_function)`. This approach can let `read`
   itself succeed even if the helper fails, leading to the wrong
-  outcome of starting the server without Redis. Provide the helper as
+  outcome of starting a role server without the Location server. Provide the helper as
   a function that assigns a value into the caller's variable, like
-  `zlink_redis_start_scoped_assign`, so the function's failure directly
+  `zlink_location_start_scoped_assign`, so the function's failure directly
   becomes the runner's failure.
 - The aggregate e2e runner may retry only a limited set of transient
   bind failures (`Address already in use`, `EADDRINUSE`,
@@ -777,19 +784,19 @@ verifies detailed behavior — messaging, connection, spot, codec, etc.
 | Config | Server configuration | What it covers |
 |--------|-----------|-----------|
 | [Config 1 — Location messaging](config-1-location-messaging.en.md) | Location Store + 2 Channel providers + 2 Object Servers + 2 Object Clients | Public RouteMesh status, automatic/manual topology, Channel provider selection, request/send, timeout/backpressure, and global object identity conflict |
-| [Config 2 — Spot service](config-2-spot-service.en.md) | Location Store + Relocation Store + 2 Play nodes + 2 Session gateways | Entry/User Spot, Actor create/Join, direct/Channel/multicast message, Session bind/relay/push, timer/close, crash and scale-out |
+| [Config 2 — Spot service](config-2-spot-service.en.md) | Location Store + 2 Play nodes + 2 Session gateways | Entry/User Spot, Actor create/Join, direct/Channel/multicast message, Session bind/relay/push, timer/close, crash and scale-out |
 | [Config 3 — Pub/Sub events](config-3-pubsub.en.md) | Publisher + 3 subscribers + Location Store | Publisher discovery, topic filter, fanout, late subscriber, restart/Store failure, and publish semantics that don't replay |
 | [Config 4 — Registration/codec](config-4-registration-codec.en.md) | Channel caller/provider | Per-language handler registration method, startup validation, DI lifecycle, default typed JSON and root codec extension |
 | [Config 5 — Resilience/lifecycle](config-5-resilience-lifecycle.en.md) | Multiple nodes + Location Store | Restart/replacement/disconnect, terminal-once, hidden-replay prohibition, Relocate/Shutdown, capacity and lifecycle contention |
-| [Config 6 — Store failure/recovery](config-6-store-failure-recovery.en.md) | Location/Relocation Store + 2 providers + consumer | Public failure during store failure, owner invalidation and recovery, relocation result, user-observed result of capacity reservation |
+| [Config 6 — Store failure/recovery](config-6-store-failure-recovery.en.md) | Location Store + 2 providers + consumer | Public failure during store failure, owner invalidation and recovery, relocation result, user-observed result of capacity reservation |
 | [Config 7 — Monitoring](config-7-monitoring.en.md) | Location Store + 2 services | Public RouteMesh/host status, topology change, store-failure reflection, slow-observer isolation, and bounded snapshot |
 | [Config 8 — Execution turn](config-8-execution-turn.en.md) | 2 Play nodes + 2 worker services + gateway | Spot/Actor serial execution, Yield/worker, deferred operation, common timeout/shutdown, and cancellation in supporting languages |
 | [Config 9 — To-actor messaging](config-9-to-actor-messaging.en.md) | 2 Actor nodes + 2 Session gateways + caller | Actor-ID send/request independent of binding, Actor recreation, public result of stale location and route failure |
-| [Config 10 — Spot actor join/relocation](config-10-spot-actor-relocation.en.md) | Location/Relocation Store + 2 Actor nodes + 2 Session gateways + caller | Local/remote Join, state and message order during a move, Session-binding route refresh, Message Follow, PerActor/SpotWide relocation |
-| [Config 11 — Observability/operational deployment](config-11-observability-ops.en.md) | Session + 2 Play + 2 workflow + Stores | Public flow correlation/metrics, maintenance Relocate/Shutdown, client/application result of patch and drain |
+| [Config 10 — Spot actor join/relocation](config-10-spot-actor-relocation.en.md) | Location Store + 2 Actor nodes + 2 Session gateways + caller | Local/remote Join, state and message order during a move, Session-binding route refresh, Message Follow, PerActor/SpotWide relocation |
+| [Config 11 — Observability/operational deployment](config-11-observability-ops.en.md) | Session + 2 Play + 2 workflow + Location Store | Public flow correlation/metrics, maintenance Relocate/Shutdown, client/application result of patch and drain |
 | [Config 12 — Channel egress routing](config-12-channel-egress-routing.en.md) | Session/Play/API + 2 ClientServer services | ChannelName routing, local-egress selection, weight/shutdown/restart, and request/send terminal |
 | [Config 13 — One-way submit admission](config-13-submit-admission.en.md) | RouteMesh/ClientServer/Spot/Actor/Stream targets | One-way admission completion, send wait with no time limit, route removal/shutdown, Logical Multicast cancellation before commit, zero target, ordering, and hidden-retry prohibition |
-| [Config 14 — Instance Spot activation](config-14-instance-spot.en.md) | Location/Relocation Store + 2 callers + 2 owners + User Spot owner | Cold activation, concurrent first call, first-message ordering, crash/deadline/capacity/relocation, and cross-language result |
+| [Config 14 — Instance Spot activation](config-14-instance-spot.en.md) | Location Store + 2 callers + 2 owners + User Spot owner | Cold activation, concurrent first call, first-message ordering, crash/deadline/capacity/relocation, and cross-language result |
 
 ## 3.1 Configuration Axes — Variations That Run Across Configs
 
@@ -890,15 +897,14 @@ and multi-peer variants are applied as `P1`.
 - A test uses an independent temporary working directory and log
   directory.
 - A server process starts per the role the config declares. A config
-  needing a shared location store either prepares the store (Redis,
-  etc.) before running or starts it as a separate process, and cleans
-  up the store process or container it created afterward. A
-  multi-process config's shared store defaults to the official Redis
-  extension. If a single-process smoke needs location lookup, a
+  needing a shared location store starts a Location server container
+  before running and cleans up the container it created afterward. A
+  multi-process config's shared store is the Location server, connected
+  through the official etcd extension. If a single-process smoke needs location lookup, a
   process-local `IZLinkLocationStore` implementation can be registered
   with `AddLocationStore(instance)`.
-- Port, routing id, Redis key prefix, and store path are isolated per
-  run. A runner using Docker Redis creates the container with a
+- Port, routing id, Location Store namespace, and store path are isolated per
+  run. A runner using a Location server container creates it with a
   language/e2e-scope prefix and cleans up only the container id it
   created itself. The aggregate runner doesn't remove a different
   run's container with the same prefix either.

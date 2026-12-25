@@ -424,7 +424,7 @@ final class ZLinkShutdownTerminationReasonTest {
     private static void configureQuietLease(DefaultZLinkFrameworkOptions options) {
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(30));
         options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(60));
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(2));
     }
 
     private static ExecutorService failChannelCleanup(

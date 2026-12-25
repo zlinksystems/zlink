@@ -914,15 +914,15 @@ test('ZLinkSpotManager converges to a newer Instance generation observed during 
   await manager.close('test.mesh', spotId);
 });
 
-test('ZLinkSpotManager waits for Instance application quiescence before rematerializing', async () => {
-  const releaseQuiescence = createDeferred();
+test('ZLinkSpotManager waits for the Close of an Instance before rematerializing', async () => {
+  const releaseClosing = createDeferred();
   let initialized = 0;
   class ReusableInstanceSpot {
     async onInitialize() {
       initialized++;
     }
   }
-  const spotId = zlink.RoutingId.from('quiescence-instance');
+  const spotId = zlink.RoutingId.from('closing-instance');
   const manager = new framework.DefaultZLinkSpotManager({
     detachedTaskRunner: detachedTaskRunner,
     spotFactories: [],
@@ -930,7 +930,11 @@ test('ZLinkSpotManager waits for Instance application quiescence before remateri
       'test.mesh',
       new Map([['reusable', ReusableInstanceSpot]])
     ]]),
-    instanceSpotApplicationQuiescenceProvider: () => releaseQuiescence.promise
+    async beginInstanceClosingAuthority(_meshName, _spotId, onCommitted) {
+      await releaseClosing.promise;
+      onCommitted();
+      return { release: async () => undefined };
+    }
   });
 
   await manager.materializeInstance('test.mesh', 'reusable', spotId, 1n);
@@ -939,7 +943,7 @@ test('ZLinkSpotManager waits for Instance application quiescence before remateri
 
   await Promise.resolve();
   assert.equal(initialized, 1);
-  releaseQuiescence.resolve();
+  releaseClosing.resolve();
   assert.equal(await close, true);
   await rematerialize;
 
@@ -1102,8 +1106,8 @@ test('Host Instance Close without Reincarnate releases the closed generation thr
 });
 
 test('Instance context close returns after activation completion', async () => {
-  const quiescenceEntered = createDeferred();
-  const releaseQuiescence = createDeferred();
+  const closingEntered = createDeferred();
+  const releaseClosing = createDeferred();
   const events = [];
   let durableCloseCalls = 0;
   class DeferredCloseInstanceSpot {}
@@ -1114,12 +1118,9 @@ test('Instance context close returns after activation completion', async () => {
     instanceSpotFactories: new Map([
       ['test.mesh', new Map([['deferred', DeferredCloseInstanceSpot]])]
     ]),
-    instanceSpotApplicationQuiescenceProvider: async () => {
-      events.push('wait-for-terminal');
-      quiescenceEntered.resolve();
-      await releaseQuiescence.promise;
-    },
     async beginInstanceClosingAuthority(_meshName, _spotId, onCommitted) {
+      closingEntered.resolve();
+      await releaseClosing.promise;
       onCommitted();
       durableCloseCalls++;
       events.push('durable-closing');
@@ -1148,10 +1149,10 @@ test('Instance context close returns after activation completion', async () => {
       throw error;
     }
   );
-  await quiescenceEntered.promise;
+  await closingEntered.promise;
   assert.equal(closeResultSettled, false);
   assert.equal(durableCloseCalls, 0);
-  assert.deepEqual(events, ['close-returned', 'wait-for-terminal']);
+  assert.deepEqual(events, ['close-returned']);
 
   const activation = manager.resolveRelocationActivation('test.mesh', spotId);
   const laterLifecycle = activation.serial.executeLifecycleOperation(() => {
@@ -1164,12 +1165,12 @@ test('Instance context close returns after activation completion', async () => {
   await Promise.resolve();
   assert.equal(events.includes('later-lifecycle'), false);
 
-  releaseQuiescence.resolve();
+  releaseClosing.resolve();
   assert.equal(await closeSettlement, true);
   await laterLifecycleRejected;
   await waitFor(() => durableCloseCalls === 1);
   assert.equal(await manager.find('test.mesh', spotId), null);
-  assert.deepEqual(events, ['close-returned', 'wait-for-terminal', 'durable-closing']);
+  assert.deepEqual(events, ['close-returned', 'durable-closing']);
 });
 
 test('Spot Close retains its lifecycle item until a failed authority decision settles', async () => {
@@ -1668,9 +1669,9 @@ test('ZLinkSpotManager cancels idle eviction when the durable Closing fence lose
 });
 
 test('ZLinkSpotManager cancels idle eviction before CAS when local occupancy appears', async () => {
-  let actorCount = 0;
   let authorityCalls = 0;
-  let quiescenceCalls = 0;
+  let activation;
+  let occupied = false;
   const idleTimeouts = new Map([['test.mesh', 5]]);
   class OccupiedIdleInstanceSpot {}
   const spotId = zlink.RoutingId.from('idle-instance-occupied');
@@ -1682,13 +1683,12 @@ test('ZLinkSpotManager cancels idle eviction before CAS when local occupancy app
       new Map([['idle', OccupiedIdleInstanceSpot]])
     ]]),
     instanceSpotIdleTimeoutMs: idleTimeouts,
-    actorCountProvider: () => actorCount,
-    instanceSpotApplicationQuiescenceProvider: async () => {
-      quiescenceCalls++;
-      if (quiescenceCalls === 1) {
-        actorCount = 1;
-        idleTimeouts.set('test.mesh', 0);
-      }
+    actorCountProvider: () => {
+      // An Actor arrives after the sweep chose the empty Spot.
+      if (activation?.isIdleEvicting !== true) return 0;
+      occupied = true;
+      idleTimeouts.set('test.mesh', 0);
+      return 1;
     },
     async beginInstanceIdleClosingAuthority() {
       authorityCalls++;
@@ -1697,13 +1697,12 @@ test('ZLinkSpotManager cancels idle eviction before CAS when local occupancy app
   });
 
   await manager.materializeInstance('test.mesh', 'idle', spotId, 1n);
-  await waitFor(() => quiescenceCalls === 1, 1000);
-  await Promise.resolve();
+  activation = manager.resolveRelocationActivation('test.mesh', spotId);
+  await waitFor(() => occupied, 1000);
+  await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(authorityCalls, 0);
-  assert.equal(quiescenceCalls, 1);
   assert.notEqual(await manager.find('test.mesh', spotId), null);
-  actorCount = 0;
   assert.equal(await manager.close('test.mesh', spotId), true);
   assert.equal(await manager.find('test.mesh', spotId), null);
 });

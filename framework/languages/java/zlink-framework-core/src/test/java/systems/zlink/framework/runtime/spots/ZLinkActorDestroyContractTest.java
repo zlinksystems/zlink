@@ -835,7 +835,6 @@ final class ZLinkActorDestroyContractTest {
             ZLinkBackendAdapterProvider backend,
             DefaultZLinkFrameworkOptions options)
             throws Exception {
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
         options.addRelocationStore(new InMemoryRelocationStore());
         var node = options.addRouteMesh(MESH).setActorCapacity(1);

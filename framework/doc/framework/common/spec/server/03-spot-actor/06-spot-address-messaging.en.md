@@ -204,10 +204,8 @@ specified Mesh doesn't exist, `NotFound`. The framework checks role,
 stable-type capability, and active/pending capacity first, then selects
 among the remaining candidates by node-wide placement weight.
 
-An encoded creation request is at most 1 MiB. The framework records an
-unchangeable content reference and hash into the creation intent before
-reservation, and keeps it until the Spot becomes
-[Ready](../00-foundation/02-glossary.en.md#ready) or a failed creation is cleaned up. Only
+An encoded creation request is at most 1 MiB. The source sends it to the
+target, and it isn't stored in the Location Store. Only
 the target that obtained creation authority delivers the request to the
 [factory](../00-foundation/02-glossary.en.md#factory). **Since the factory can run more
 than once per `(SpotId, ObjectGeneration, creation attempt)` — where
@@ -254,31 +252,22 @@ The reply is the opaque framework message the create callback returned.
 
 ### 3.3 Remote User Spot Creation — Commands 47 and 20
 
-If the owner is a different MeshNode, the source builds a generic
-reservation in the [Location Store](../00-foundation/02-glossary.en.md#location-store),
-then sends command 47 `userSpotCreate` to the selected target. This command
-includes the following values.
+If the target that creates the Spot is a different MeshNode, the source sends command 47 `userSpotCreate` to it. The
+source reserves nothing. This command includes the following values.
 
 - A correlation linking the reply to the original request
 - An operation ID ensuring the terminal result is only built once
-- Source node RID and lifecycle generation
+- Source node RID and [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation)
+- Target node RID and lifecycle generation
 - The global Spot ID and stable type
-- A provider-issued reservation fence
 - One deadline applying across the whole create
+- The creation request, carried as the application payload
 
-The [reservation fence](../00-foundation/02-glossary.en.md#reservation-fence) includes the
-expected `StoreVersion`, `ObjectGeneration`,
-[`AuthorityOwnerGeneration`](../00-foundation/02-glossary.en.md#authority-owner-generation) — the
-value that marks the order in which the authority owner changed for the same
-object incarnation — target node RID and
-[lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation), target
-owner lease, and pending capacity delta. Creation request bytes aren't
-resent as command payload. The target only runs factory and initialize
-after reading reference, hash, and encoded size directly from the
-Location Store's Pending creation projection and confirming the creation
-content is unchanged.
+The target runs factory and initialize with the creation request it received only after it made the reservation with
+itself as owner. What it answers when it couldn't create the Spot, and what the source does with that answer, are defined
+in [Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
 
-The target returns the result of committing the same reservation exactly
+The target returns the result of committing that reservation exactly
 once via command 20 `reply`. The reply's `correlation`, `terminalResult`,
 `failureCode`, and operation-specific tail order don't change. The success
 tail includes `Existing`/`Created`/`Rejected` and the `SpotRef`.
@@ -528,6 +517,34 @@ any particular value.
 - **Resubmission after timeout, cancellation, or disconnect follows
   [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).**
 
+<a id="ready-spot-arrival-order"></a>
+**Messages for the same Spot enter that Spot's queue in the order the target received them.** The order is
+set when the target MeshNode first receives the message, before it reads the Location Store or prepares the
+local Spot. The same rule applies to User Spots and Instance Spots, to messages from different sources and
+connections, and to messages sent on the same host. A message that joined an activation in §4.2 enters
+before a message received after the Spot became `Ready`.
+
+- **Waiting:** While the Store read or the local Spot preparation of an earlier message isn't finished, a
+  later message for the same Spot waits. If the earlier message fails or expires, only that message ends,
+  and the next one proceeds. Each message follows the acceptance conditions of this section and
+  [§7](#7-close-and-the-generation-boundary) when it enters the queue.
+- **End of the wait:** A request uses its own deadline. The source writes the UTC time at which the request's
+  timeout ends into `ChannelHeader.deadline` of the `spotRequest`, in the same format as
+  [ClientServer Channel §5.4](../02-channel-transport/03-client-server-channel.en.md#54-replies-waiting-for-room-to-send).
+  When the value is absent, cannot be read, or has already passed on receipt, the target treats the request
+  as having no deadline. When a deadline that was valid on receipt passes during the wait, the target ends
+  that request as expired and starts no new Store read for it. The Store read for a request without a deadline or for a one-way send uses the
+  target MeshNode's default request timeout. If the read doesn't finish within it, that
+  message ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
+  takes to prepare the local Spot, which has no limit of its own.
+- **Other work isn't blocked:** This wait doesn't stop receiving on that connection. Messages for other
+  Spots proceed on their own within the shared limits of
+  [Application job queue and backpressure](../01-execution/04-application-job-queue-and-backpressure.en.md).
+- **Orders that aren't defined:** The order in which a source submitted messages before and after a
+  reconnect isn't guaranteed. The order of messages the source holds during a relocation follows
+  [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
+  The times at which the two nodes received messages aren't compared.
+
 A one-way call only waits up to local outbound admission. Even if cold
 activation is needed, it doesn't wait for application handler execution.
 Here, outbound admission is the moment the activation envelope is accepted
@@ -628,6 +645,13 @@ becomes Ready, so waiting inside it could never complete. If a new User Spot cre
 activation, or a `Reincarnate` is rejected or fails before Ready, there is no incarnation to close and that Close ends with idempotent
 `false`. Relocation target initialization runs after the authority CAS, so it is outside this rule; its failure follows
 the [relocation rules](../05-location-relocation/04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work).
+
+<a id="self-close-wait"></a>
+**A handler or timer callback can request the Close of its own Spot but doesn't wait for it to complete.** The Close
+proceeds only after the handlers and timer callbacks that have already started end. Waiting inside one of them makes the
+handler and the Close wait for each other, and neither ends. The same happens when another asynchronous operation that the
+handler started waits for the Close and the handler waits for that operation. The application requests the Close and lets
+the handler end. The runtime can't know at call time whether the caller will wait, so it doesn't reject the call.
 
 A message placed after the Close work item that has no Instance intent ends with the result of
 [§9](#9-failure-and-observability). If that incarnation no longer exists, idempotent `false`; if a
@@ -765,8 +789,8 @@ item maps to one contract test.
 - The Spot manager doesn't provide Instance Spot create/get-or-create.
 - Concurrent create converges to one authority attempt and factory
   execution.
-- Remote User Spot create fixes provider reservation and target lifecycle
-  in command 47, reads Pending creation content directly from the store, and
+- Remote User Spot create carries the creation request and the target lifecycle in
+  command 47. The target reserves with itself as owner, creates the Spot, and
   returns the terminal result exactly once via command 20.
 - `SpotRef` preserves the public generation but isn't used as a
   messaging target.
@@ -786,6 +810,10 @@ item maps to one contract test.
 - Only the target that obtained creation authority records itself as owner
   and runs the factory, and the first message of cold activation is
   always processed first among the messages that Spot handles.
+- Over one connection, send one-way messages A and B to the same `Ready` Spot and then C to another Spot,
+  and hold the Store read for A. With no close or relocation and with room to accept messages, C runs
+  meanwhile and B doesn't start. If the read for A succeeds in time, the handlers of A and B start in that
+  order. If it fails or times out, only the handler of B starts. The read for B succeeds.
 - A message isn't delivered to a local instance that doesn't match the
   Store's current authority. A target that didn't obtain creation
   authority doesn't create a separate instance.

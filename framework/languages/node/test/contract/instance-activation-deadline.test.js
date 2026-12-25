@@ -140,7 +140,10 @@ test('one-way send to an already Ready owner via missing activation reaches hand
   });
 
   try {
-    const activated = await runtime.runMissingInstanceActivation(record, Buffer.alloc(0));
+    let activated;
+    await runtime.runMissingInstanceActivation(record, (activation) => {
+      activated = activation;
+    });
     assert.equal(activated.spot.ref.spotId, SPOT_ID);
     assert.equal(reserveCalls, 0);
 
@@ -180,8 +183,7 @@ test('one-way send to a cold (missing) owner via missing activation fails with D
 
   runtime.registerAsyncInstanceActivationAuthority({
     read: async () => ({ kind: 'missing' }),
-    reserve: async (_request, signal) => {
-      signal?.throwIfAborted();
+    reserve: async () => {
       throw new Error('reserve must not proceed past expired deadline');
     },
     commit: async () => {
@@ -192,7 +194,7 @@ test('one-way send to a cold (missing) owner via missing activation fails with D
 
   try {
     await assert.rejects(
-      () => runtime.runMissingInstanceActivation(record, Buffer.alloc(0)),
+      () => runtime.runMissingInstanceActivation(record, () => assert.fail('nothing is admitted')),
       (error) => error?.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
     );
   } finally {
@@ -223,7 +225,7 @@ test('request to an already Ready owner via missing activation fails with Deadli
 
   try {
     await assert.rejects(
-      () => runtime.runMissingInstanceActivation(record, Buffer.alloc(0)),
+      () => runtime.runMissingInstanceActivation(record, () => assert.fail('nothing is admitted')),
       (error) => error?.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
     );
     assert.equal(readCalls, 0);

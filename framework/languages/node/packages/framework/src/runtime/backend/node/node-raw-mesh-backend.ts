@@ -60,7 +60,6 @@ import {
   type RawServiceRequestObserver,
   type RawServiceRequestResult
 } from '../../foundation/raw-service-mesh-runtime';
-import type { ServiceInstanceActivationRecoveryEnvelope } from '../../foundation/service-instance-activation-recovery-codec';
 import type {
   ServiceMailboxClaim,
   ServiceMailboxDomain,
@@ -102,7 +101,6 @@ import {
   statefulMailboxData,
   type ServiceAsyncInstanceActivationAuthority,
   type ServiceInstanceApplicationLifecycle,
-  type ServicePendingInstanceActivation,
   type ServiceSessionOwnerDescriptors,
   type ServiceSpotMessageFollowSeal,
   type ServiceStatefulMailboxData,
@@ -114,7 +112,6 @@ import {
 import type {
   ServiceActorCreateRecord,
   ServiceDirectSpotRouteFence,
-  ServiceInstanceActivationTarget,
   ServiceInstanceColdActivationTarget,
   ServiceInstanceRouteFence,
   ServiceRetiredBoundSessionRouteFence,
@@ -257,6 +254,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     record: import('../../foundation/service-stateful-wire-codec').ServiceMessageFollowRecord
   ) => void;
   private dispatchErrors?: ZLinkDispatchErrorReporter;
+  private defaultRequestTimeoutMs?: number;
   private requestSourceAcceptance?: import('../contracts').ZLinkBackendRequestSourceAcceptance;
   private sessionOwnerDescriptors?: ServiceSessionOwnerDescriptors;
   private readonly peerDisconnectedHandlers = new Set<(endpoint: string) => void>();
@@ -333,6 +331,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   setDispatchErrorReporter(reporter: ZLinkDispatchErrorReporter): void {
     this.dispatchErrors = reporter;
     this.stateful?.setDispatchErrorReporter(reporter, this.meshName);
+  }
+
+  setDefaultRequestTimeoutMs(timeoutMs: number): void {
+    this.defaultRequestTimeoutMs = timeoutMs;
+    this.stateful?.setDefaultRequestTimeoutMs(timeoutMs);
   }
 
   setSessionOwnerDescriptors(source: ServiceSessionOwnerDescriptors): void {
@@ -505,6 +508,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
     if (this.dispatchErrors !== undefined) {
       this.stateful.setDispatchErrorReporter(this.dispatchErrors, this.meshName);
+    }
+    if (this.defaultRequestTimeoutMs !== undefined) {
+      this.stateful.setDefaultRequestTimeoutMs(this.defaultRequestTimeoutMs);
     }
     if (this.sessionOwnerDescriptors !== undefined) {
       this.stateful.setSessionOwnerDescriptors(this.sessionOwnerDescriptors);
@@ -1376,11 +1382,6 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return this.requireStateful().instanceSpotApplicationTarget(spotId);
   }
 
-  waitForInstanceApplicationQuiescence(spotId: string, signal?: AbortSignal): Promise<void> {
-    // Closing the stateful owner terminalizes its operations and clears these waiters.
-    return this.stateful?.waitForInstanceApplicationQuiescence(spotId, signal) ?? Promise.resolve();
-  }
-
   restoreUserSpotAuthority(
     spotId: string,
     stableType: string,
@@ -1451,6 +1452,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     });
   }
 
+  rememberRelocatedOwner(
+    owner: import('../../foundation/service-stateful-runtime').ServiceRelocatedOwner,
+    durationMs: number
+  ): void {
+    this.requireStateful().rememberRelocatedOwner(owner, durationMs);
+  }
+
   setActorJoinIngressRouter(
     route: import('../../foundation/service-stateful-runtime').ZLinkActorJoinIngressRouter
   ): void {
@@ -1498,12 +1506,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
   }
 
-  registerInstanceIntent(
-    instanceType: string,
-    route: ServiceInstanceRouteFence,
-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
-  ): void {
-    this.requireStateful().registerInstanceIntent(instanceType, route, expectedCurrentRoute);
+  registerInstanceIntent(instanceType: string, route: ServiceInstanceRouteFence): void {
+    this.requireStateful().registerInstanceIntent(instanceType, route);
   }
 
   registerAsyncInstanceActivationAuthority(
@@ -1544,38 +1548,6 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return this.requireStateful().requestActorCreate(targetNodeRid, request, timeoutMs);
   }
 
-  recoverInstanceActivation(
-    envelope: ServiceInstanceActivationRecoveryEnvelope,
-    route: ServiceInstanceRouteFence,
-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
-  ): Promise<boolean> {
-    return this.requireStateful().recoverInstanceActivation(envelope, route, expectedCurrentRoute);
-  }
-
-  recoverPendingInstanceActivation(
-    envelope: ServiceInstanceActivationRecoveryEnvelope,
-    pending: ServicePendingInstanceActivation,
-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
-  ): Promise<boolean> {
-    return this.requireStateful().recoverPendingInstanceActivation(
-      envelope,
-      pending,
-      expectedCurrentRoute
-    );
-  }
-
-  completeRecoveredInstanceActivation(
-    target: ServiceInstanceActivationTarget,
-    route: ServiceInstanceRouteFence,
-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
-  ): Promise<ServiceInstanceRouteFence | undefined> {
-    return this.requireStateful().completeRecoveredInstanceActivation(
-      target,
-      route,
-      expectedCurrentRoute
-    );
-  }
-
   forgetInstanceIntent(
     spotId: string,
     objectGeneration: bigint,
@@ -1594,11 +1566,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.stateful?.completeClosedInstance(spotId, objectGeneration);
   }
 
-  rememberSpotRoute(
-    route: ServiceDirectSpotRouteFence,
-    expectedCurrentRoute?: ServiceDirectSpotRouteFence | null
-  ): void {
-    this.requireStateful().rememberSpotRoute(route, expectedCurrentRoute);
+  rememberSpotRoute(route: ServiceDirectSpotRouteFence): void {
+    this.requireStateful().rememberSpotRoute(route);
   }
 
   entrySpotRouteFence(
@@ -2853,6 +2822,8 @@ class MailboxClaim implements RawClaim {
         decoded = decodeMultipartRecord(this.runtime, record);
       } catch (error) {
         record.applicationJob?.close();
+        // A publish that ends here is no longer the Spot's work, so no relocation takes it over.
+        (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
         if (error instanceof ServiceWireProtocolError) {
           this.runtime.mailbox.releaseClaimedPayload(record);
           continue;
@@ -2863,6 +2834,7 @@ class MailboxClaim implements RawClaim {
         // Earlier records therefore still belong to this failed batch.
         for (const decoded of records) {
           for (const part of decoded.parts) part.close();
+          decoded.publishTurn?.take();
           decoded.releaseRetainedIngress?.();
         }
         throw error;
@@ -3053,31 +3025,41 @@ function replyActorJoinNotSupported(): SubmitResultValue {
   return SubmitResult.NotSupported;
 }
 
-export function decodeRelocatedInstanceSpotRecord(
+export function decodeRelocatedSpotRecord(
   frozen: import('../../foundation/service-stateful-wire-codec').ServiceWireFrozenRecord,
+  spotId: string,
   reply: NonNullable<ServiceStatefulMailboxData['reply']>,
   spotTargetAdmission: NonNullable<ServiceStatefulMailboxData['spotTargetAdmission']>
 ): ReceiveRecord {
-  const record = frozen.instanceSpot!;
+  const { instanceSpot, publish, replyRouteId } = frozen;
   const payload = frozen.applicationPayload!;
   const mailbox: ServiceMailboxRecord = {
-    owner: `spot:${record.route.targetSpotId}`,
+    owner: `spot:${spotId}`,
     domain: 'application',
     parts: [],
     sourceRoutingId: frozen.source.nodeRid,
-    correlation: record.replyRouteId
+    correlation: replyRouteId
   };
+  const request = replyRouteId !== undefined;
   return {
     ...decodeStatefulRecord(
       mailbox,
       {
-        receiveKind: ReceiveKind.InstanceSpotActivation,
+        receiveKind:
+          instanceSpot !== undefined
+            ? ReceiveKind.InstanceSpotActivation
+            : publish !== undefined
+              ? ReceiveKind.SpotMulticast
+              : request
+                ? ReceiveKind.SpotRequest
+                : ReceiveKind.SpotSend,
         operationKind: frozen.operationKind,
-        sourceSpotId: record.sourceSpotId,
-        activationRecord: record,
+        sourceSpotId: frozen.sourceSpotId,
+        ...publish,
+        activationRecord: instanceSpot,
         spotTargetAdmission,
         applicationMetadata: frozen.metadataFrame,
-        ...(record.replyRouteId === undefined ? {} : { reply })
+        ...(request ? { reply } : {})
       },
       {
         packetName: payload.packetName,
@@ -3125,6 +3107,7 @@ function decodeStatefulRecord(
       : {
           spotTargetAdmission: stateful.spotTargetAdmission
         }),
+    ...(stateful.publishTurn === undefined ? {} : { publishTurn: stateful.publishTurn }),
     statefulMailboxRecord: record,
     commandId: record.ingress?.command,
     domain: readyDomain(record.domain),
@@ -3164,9 +3147,6 @@ function decodeStatefulRecord(
     ...(stateful.onTerminalCompletion === undefined
       ? {}
       : { onTerminalCompletion: stateful.onTerminalCompletion }),
-    ...(stateful.onHandlerTurnStarted === undefined
-      ? {}
-      : { onHandlerTurnStarted: stateful.onHandlerTurnStarted }),
     reply(parts) {
       if (stateful.reply === undefined) return SubmitResult.InvalidState;
       return stateful.reply(RequestResult.Ok, 0, encodeMultipart(parts))

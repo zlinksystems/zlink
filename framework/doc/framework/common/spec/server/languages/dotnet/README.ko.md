@@ -13,7 +13,7 @@
 | [Configuration과 host](interfaces/02-configuration-host.ko.md) | ASP.NET Core 등록 방법, package 경계, DI와 startup 계약을 정의한다. |
 | [Topology configuration](interfaces/03-configuration-topology.ko.md) | RouteMesh, ClientServer와 fanout builder 및 runtime option을 정의한다. |
 | [Location 설정과 운영](interfaces/08-location-maintenance.ko.md) | Application용 Location option, readiness와 운영 query를 정의한다. |
-| [Location·Relocation provider](interfaces/08-authority-relocation.ko.md) | Generic atomic Location Store와 immutable Relocation Store SPI를 정의한다. |
+| [Location Store provider](interfaces/08-authority-relocation.ko.md) | Generic atomic Location Store SPI를 정의한다. |
 | [Host monitoring](interfaces/10-topology-monitoring.ko.md) | Host state, Relocate·Shutdown result와 운영 status를 정의한다. |
 
 Stream connector client는 별도 package이며

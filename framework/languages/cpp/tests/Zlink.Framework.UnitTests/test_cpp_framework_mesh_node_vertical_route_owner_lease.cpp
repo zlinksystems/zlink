@@ -42,9 +42,9 @@ using namespace std::chrono_literals;
 
 namespace
 {
-zlink::message_t make_route_multicast_frame (std::string_view packet_name,
-                                             std::string_view topic,
-                                             std::string_view payload)
+std::vector<zlink::message_t> make_route_multicast_parts (std::string_view packet_name,
+                                                          std::string_view topic,
+                                                          std::string_view payload)
 {
     namespace messaging = zlink::framework::runtime::messaging;
     messaging::envelope_header_t header;
@@ -54,16 +54,8 @@ zlink::message_t make_route_multicast_frame (std::string_view packet_name,
     header.content_type = messaging::envelope_codec_t::default_content_type;
     header.topic = std::string (topic);
     header.source = header.channel_name;
-    const auto header_bytes = messaging::envelope_codec_t{}.encode_header (header).to_bytes ();
-    std::vector<std::uint8_t> frame{'Z', 'L', 'F', 'E'};
-    const auto header_size = static_cast<std::uint32_t> (header_bytes.size ());
-    frame.push_back (static_cast<std::uint8_t> (header_size >> 24));
-    frame.push_back (static_cast<std::uint8_t> (header_size >> 16));
-    frame.push_back (static_cast<std::uint8_t> (header_size >> 8));
-    frame.push_back (static_cast<std::uint8_t> (header_size));
-    frame.insert (frame.end (), header_bytes.begin (), header_bytes.end ());
-    frame.insert (frame.end (), payload.begin (), payload.end ());
-    return zlink::message_t::from (std::move (frame));
+    return {messaging::envelope_codec_t{}.encode_header (header),
+            zlink::message_t::from (std::string (payload))};
 }
 
 struct owner_lease_node_send_message_t
@@ -144,7 +136,8 @@ void verify_route_internal_packets_precede_application_dispatch ()
     auto application_jobs = std::make_shared<runtime::application_job_queue_t> (
       runtime::application_job_queue_configuration_t{application_job_queue_profile_t::balanced,
                                                      std::uint32_t{1}, 1, 1});
-    auto ingress_supply = application_jobs->try_reserve_supply ();
+    auto ingress_supply = application_jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (ingress_supply);
     auto ingress_entered = std::make_shared<std::latch> (1);
     auto multicast_received = std::make_shared<std::promise<std::string>> ();
@@ -243,7 +236,7 @@ void verify_route_internal_packets_precede_application_dispatch ()
     auto ingress_permit =
       std::make_shared<runtime::application_job_queue_t::permit_t> (std::move (*ingress_supply));
     ingress_supply.reset ();
-    ingress_permit->mark_queued ();
+    ingress_permit->mark_queued (0);
     auto before_multicast_handler = [permit = std::move (ingress_permit), ingress_entered] {
         permit->release_for_handler_entry ();
         ingress_entered->count_down ();
@@ -254,8 +247,8 @@ void verify_route_internal_packets_precede_application_dispatch ()
     assert (queued_ingress.permits_in_use == 1);
     auto multicast_frames = runtime::mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
       "work", "rel-358-topic", "source-spot",
-      runtime::protocol::application_payload_t::from_parts ({make_route_multicast_frame (
-        "Rel358MulticastPayload", "rel-358-topic", "multicast-through-host")}),
+      runtime::protocol::application_payload_t::from_parts (make_route_multicast_parts (
+        "Rel358MulticastPayload", "rel-358-topic", "multicast-through-host")),
       multicast_metadata);
     std::vector<zlink::message_t> multicast_parts;
     multicast_parts.push_back (std::move (multicast_frames));

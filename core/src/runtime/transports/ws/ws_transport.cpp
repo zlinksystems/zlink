@@ -6,6 +6,7 @@
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO && defined ZLINK_HAVE_ASIO_WS
 
 #include "engine/asio/asio_debug.hpp"
+#include "transports/asio/asio_closing_connections.hpp"
 
 //  Debug logging for WebSocket transport
 #define ASIO_DBG_WS(...) ASIO_DBG_THIS ("WS", __VA_ARGS__)
@@ -20,13 +21,13 @@ ws_transport_t::ws_transport_t (const std::string &path, const std::string &host
 
 ws_transport_t::~ws_transport_t ()
 {
-    close ();
+    close (connection_close_t ());
 }
 
 bool ws_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
 {
     //  Close any existing stream
-    close ();
+    close (connection_close_t ());
 
     //  Create the underlying TCP socket
     ws_transport_common_internal::socket_t socket (io_context);
@@ -68,22 +69,15 @@ bool ws_transport_t::is_open () const
     return _connection && _connection->stream.next_layer ().is_open ();
 }
 
-void ws_transport_t::close ()
+void ws_transport_t::close (const connection_close_t &how_)
 {
     std::shared_ptr<connection_generation_t> connection =
       std::move (_connection);
 
     if (connection) {
-        boost::system::error_code ec;
-
-        //  Close the underlying socket first - this cancels all pending async ops
-        //  The socket close will cause pending async_read/async_write to complete
-        //  with operation_aborted error
-        if (connection->stream.next_layer ().is_open ()) {
-            connection->stream.next_layer ().shutdown (
-              boost::asio::ip::tcp::socket::shutdown_both, ec);
-            connection->stream.next_layer ().close (ec);
-        }
+        //  Avoid blocking WebSocket shutdown; just close the TCP layer.
+        asio_closing_connections_t::close (std::move (connection->stream.next_layer ()),
+                                           how_);
         connection->read_message_state.reset ();
     }
 }

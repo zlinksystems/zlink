@@ -45,6 +45,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBoundSessionSequence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
@@ -745,7 +746,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             observed,
                             new ZLinkStandaloneActorRelocationStagingOwner(targetBackend),
                             targetJoin,
-                            (ignored, generations) -> CompletableFuture.completedFuture(null));
+                            request -> new ZLinkMovingSessions(null, request));
             link.endpoint.set(endpoint);
 
             var sourceRepository =
@@ -1828,7 +1829,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             InMemoryRelocationStore relocations,
             Duration sourceRetention) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (currentScenario == Scenario.NEXT_DEFERRED_JOIN)
             options.configureInboundDispatch().setMaxQueuedApplicationJobs(1);
         options.addLocationStore(locations);
@@ -2914,7 +2914,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 ZLinkServiceM6BWireCodec.ActorRouteFence actorRoute,
-                ZLinkServiceM6BWireCodec.SessionOwnerFence session) {
+                ZLinkServiceM6BWireCodec.SessionOwnerFence session,
+                ZLinkBoundSessionSequence sequence) {
             var prepared = (ZLinkActorRuntime.PreparedTransferredActor) actor;
             return actorRuntime
                     .bindNativeSession(

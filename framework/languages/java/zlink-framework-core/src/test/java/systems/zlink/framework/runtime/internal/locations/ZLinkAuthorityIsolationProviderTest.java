@@ -107,6 +107,10 @@ final class ZLinkAuthorityIsolationProviderTest {
                                         .claimOwnerLease(
                                                 id,
                                                 Duration.ofMinutes(1),
+                                                repository
+                                                        .readOrCreateStoreId(() -> false)
+                                                        .toCompletableFuture()
+                                                        .join(),
                                                 isolated -> {
                                                     assertEquals(Set.of(authority), isolated);
                                                     return CompletableFuture.completedFuture(null);
@@ -129,17 +133,17 @@ final class ZLinkAuthorityIsolationProviderTest {
                         .get("brokenRawVersion")
                         .textValue());
         // The unit tests control the Store clock. Here the CAS must work on native provider
-        // versions.
-        assertTrue(
-                repository
-                        .cleanupIsolation(authority, Duration.ZERO, () -> false)
-                        .toCompletableFuture()
-                        .join());
+        // versions. The first pass may only read the leases that begin the wait.
+        if (!cleanup(repository, authority)) assertTrue(cleanup(repository, authority));
         for (var key : List.of(row, marker, ack))
             assertInstanceOf(
                     ZLinkStoreReadMissing.class,
                     store.read(key, () -> false).toCompletableFuture().join());
         repository.releaseOwnerLease(token).toCompletableFuture().join();
+    }
+
+    private static boolean cleanup(ZLinkProviderLocationRepository repository, String authority) {
+        return repository.cleanupIsolation(authority, () -> false).toCompletableFuture().join();
     }
 
     private static ZLinkStoreValue found(ZLinkLocationStore store, ZLinkStoreKey key) {

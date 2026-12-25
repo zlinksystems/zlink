@@ -89,10 +89,7 @@ export class ZLinkBoundActorRelaySender {
       return await operation();
     }
     const held = await this.routes.acceptOneWay(actor.actorId, actor.bindingToken, () => {
-      let heldMessage: Message | undefined = encodeFrameworkPayloadMessage(
-        payload,
-        this.options.messageSerializers
-      );
+      let heldMessage: Message | undefined = this.encodePayload(actor, header, payload);
       return {
         deliver: async () => {
           try {
@@ -228,8 +225,7 @@ export class ZLinkBoundActorRelaySender {
           };
     const held = requestAdmission?.beginSubmission();
     if (held !== undefined) await held;
-    const payloadMessage =
-      acceptedPayload ?? encodeFrameworkPayloadMessage(payload, this.options.messageSerializers);
+    const payloadMessage = acceptedPayload ?? this.encodePayload(actor, header, payload);
     try {
       const { stream } = (await this.routes.requireRoute(actor.actorId)).context;
       if (this.options.relay !== undefined) {
@@ -255,6 +251,31 @@ export class ZLinkBoundActorRelaySender {
       }
     } finally {
       if (acceptedPayload === undefined) payloadMessage.close();
+    }
+  }
+
+  private encodePayload(
+    actor: DefaultZLinkSessionActor,
+    header: ZLinkStreamFrameHeader,
+    payload: ZLinkMessage
+  ): Message {
+    try {
+      return encodeFrameworkPayloadMessage(payload, this.options.messageSerializers);
+    } catch (error) {
+      this.options.dispatchErrors?.reportEncodeFailure(error, payload, header.name, {
+        surface: ZLinkDispatchErrorSurface.StreamSession,
+        messageKind:
+          header.kind === ZLinkStreamMessageKind.Request
+            ? ZLinkDispatchMessageKind.Request
+            : ZLinkDispatchMessageKind.Send,
+        meshName: actor.ref.meshName,
+        targetRid: String(actor.ref.nodeRid),
+        actorId: actor.actorId,
+        flowId: header.flowId,
+        flowOrigin: header.flowOrigin,
+        correlationId: header.correlationId
+      });
+      throw error;
     }
   }
 

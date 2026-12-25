@@ -344,7 +344,6 @@ final class ZLinkLocalActorCutoverAdmissionTest {
 
     private static DefaultZLinkFrameworkOptions options() {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(java.time.Duration.ofNanos(1));
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRelocationStore(new InMemoryRelocationStore());
         var node = options.addRouteMesh("local-cutover");

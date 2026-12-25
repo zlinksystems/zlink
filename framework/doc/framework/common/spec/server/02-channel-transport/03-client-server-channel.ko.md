@@ -581,7 +581,7 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
    끝나고 기다리는 reply도 없으면 deadline을 기다리지 않고 닫는다. Deadline이 지나거나 강제로 종료하면 먼저 새 제출을 막고, 진행 중인
    제출의 결과를 반영한 뒤 남은 reply를 버린다. 그 뒤에 끝난 handler의 reply도 대기열에 넣지 않고 버린다.
    제출했지만 아직 송신되지 않은 reply는 남은 deadline까지 송신하고, deadline이 지나면 버린다.
-   Listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
+   ClientServer Server의 `ROUTER` listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
    없으면 0으로 둔다. 정지 호출에 deadline이 없으면 Shutdown 기본 deadline을 쓴다.
 
 - **Weight `0`이 Client에 닿기 직전에 request가 제출될 수 있다.** Server가 이
@@ -617,10 +617,9 @@ Location Store를 사용할 수 없게 되면 Client는 마지막으로 성공�
   Discovery 갱신이 멈춘 것과 이미 확인한 transport 연결의 유효성은 별개이기
   때문이다.
 
-Server가 owner lease를 갱신하지 못한 상태에서 허용된 시간이 지나면 새로운 업무
-message를 받지 않는다. 이 마지막 시점을
-[`fencing deadline`](../00-foundation/02-glossary.ko.md#fencing-deadline)이라 한다. Server는 이때 `ROUTER` socket의 weight를
-`0`으로 바꾸고, 새 valid lease를 확인하면 설정한 weight로 되돌린다. 그 사이에 이미 떠난 request가 도착하면 drain과
+Server는 Store에 닿지 못하는 동안에도 업무 message를 계속 받는다. Host의
+[실행권](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)이 잠시 닫히거나 owner lease를 잃은 것을
+확인했을 때만 `ROUTER` socket의 weight를 `0`으로 바꾸고, 다시 열리거나 새 lease의 descriptor 게시를 확인하면 설정한 weight로 되돌린다. 그 사이에 이미 떠난 request가 도착하면 drain과
 같이 `Rejected`로 끝내고, one-way send는 버리고 한 번 기록한다. Store가 복구되면
 최신 descriptor revision과 lifecycle generation을 기준으로 target 목록을 다시
 맞춘다.

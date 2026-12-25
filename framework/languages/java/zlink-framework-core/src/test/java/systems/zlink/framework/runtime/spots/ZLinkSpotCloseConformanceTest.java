@@ -268,7 +268,6 @@ final class ZLinkSpotCloseConformanceTest {
     private static DefaultZLinkFrameworkOptions routeCacheOptions(
             FaultStore store, String nodeId, boolean hostSpot) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
@@ -319,7 +318,6 @@ final class ZLinkSpotCloseConformanceTest {
         String spotId = "join-failure-" + UUID.randomUUID();
         FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         var node = options.addRouteMesh("close-mesh");
         node.listen("inproc://" + spotId).setRoutingId(RoutingId.from(spotId));
@@ -558,7 +556,6 @@ final class ZLinkSpotCloseConformanceTest {
         resetStatics();
         String spotId = "version-close-" + UUID.randomUUID();
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var original = (ZLinkLocationRepository) new ZLinkInMemoryLocationStore();
         options.addLocationStore((ZLinkLocationStore) original);
         options.addRouteMesh("close-mesh")
@@ -753,7 +750,6 @@ final class ZLinkSpotCloseConformanceTest {
         resetStatics();
         String spotId = "empty-close-" + UUID.randomUUID();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
@@ -796,7 +792,6 @@ final class ZLinkSpotCloseConformanceTest {
         String spotId = "close-race-" + UUID.randomUUID();
         FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         var node = options.addRouteMesh("close-mesh");
         node.listen("inproc://spot-close-" + UUID.randomUUID())
@@ -831,7 +826,6 @@ final class ZLinkSpotCloseConformanceTest {
         resetStatics();
         String spotId = "deadline-" + UUID.randomUUID();
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.setDefaultRequestTimeout(Duration.ofSeconds(7));
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh("close-mesh")
@@ -861,7 +855,6 @@ final class ZLinkSpotCloseConformanceTest {
         String spotId = "draining-" + UUID.randomUUID();
         FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         var node = options.addRouteMesh("close-mesh");
         node.listen("inproc://spot-close-" + UUID.randomUUID())
@@ -908,7 +901,6 @@ final class ZLinkSpotCloseConformanceTest {
         handlerBlock = new CompletableFuture<>();
         String spotId = "draining-error-" + UUID.randomUUID();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         var node = options.addRouteMesh("close-mesh");
         node.listen("inproc://spot-close-" + UUID.randomUUID())
@@ -1034,7 +1026,6 @@ final class ZLinkSpotCloseConformanceTest {
         String spotId = "close-" + UUID.randomUUID();
         FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         String meshName = "close-mesh";
         var node = options.addRouteMesh(meshName);

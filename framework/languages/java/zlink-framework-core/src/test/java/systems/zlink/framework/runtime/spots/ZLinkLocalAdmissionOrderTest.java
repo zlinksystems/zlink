@@ -56,7 +56,6 @@ final class ZLinkLocalAdmissionOrderTest {
         logger.addHandler(log);
         logger.setLevel(java.util.logging.Level.ALL);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(java.time.Duration.ofNanos(1));
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.registration().inboundDispatch().setMaxQueuedApplicationJobs(1);
@@ -247,7 +246,6 @@ final class ZLinkLocalAdmissionOrderTest {
 
     private static DefaultZLinkFrameworkOptions hostOptions(ZLinkInMemoryLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(java.time.Duration.ofNanos(1));
         options.addLocationStore(locations);
         return options;
     }

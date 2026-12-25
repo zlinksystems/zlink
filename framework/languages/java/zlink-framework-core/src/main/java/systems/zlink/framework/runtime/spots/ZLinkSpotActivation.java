@@ -7,6 +7,7 @@ import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
@@ -50,6 +51,14 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     @Override
     public ZLinkUserSpotRelocationBarrier relocationBarrier(ZLinkActorSessionCoordinator actors) {
         return context.relocationBarrier(actors);
+    }
+
+    @Override
+    public boolean matchesAuthorityFence(
+            systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot snapshot) {
+        return snapshot.objectGeneration() == context.objectGeneration()
+                && snapshot.allocation().objectKind()
+                        == systems.zlink.framework.locations.ZLinkPlacementObjectKind.USER_SPOT;
     }
 
     @Override
@@ -266,46 +275,20 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
             message.parts().forEach(Message::close);
             return false;
         }
-        var ownership =
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
-                        .transferToQueuedJob();
-        TopicJob job = new TopicJob(message, ownership);
+        Runnable release = () -> message.parts().forEach(Message::close);
         boolean accepted;
         try {
-            accepted = context.tryEnqueueSpot(job, job);
+            accepted =
+                    context.tryEnqueueSpotLazyRecord(
+                            () -> backendSpot.acceptedPublishRecord(message),
+                            () -> dispatchSpotSubscription(message),
+                            release);
         } catch (RuntimeException | Error failure) {
-            job.run();
+            release.run();
             throw failure;
         }
-        if (!accepted) job.run();
+        if (!accepted) release.run();
         return accepted;
-    }
-
-    private final class TopicJob implements Supplier<CompletionStage<Void>>, Runnable {
-        private final ZLinkBackendTopicMessage message;
-        private final systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
-                        .QueuedOwnership
-                ownership;
-
-        private TopicJob(
-                ZLinkBackendTopicMessage message,
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
-                                .QueuedOwnership
-                        ownership) {
-            this.message = message;
-            this.ownership = ownership;
-        }
-
-        @Override
-        public CompletionStage<Void> get() {
-            return host.runQueuedApplicationJob(ownership, () -> dispatchSpotSubscription(message));
-        }
-
-        @Override
-        public void run() {
-            ownership.close();
-            message.parts().forEach(Message::close);
-        }
     }
 
     CompletionStage<ZLinkSpotActorJoinResult> admitActorJoin(
@@ -532,13 +515,18 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                                                 spot)
                                                                                                         .onActorJoin(
                                                                                                                 actorId,
-                                                                                                                ZLinkMessage
-                                                                                                                        .fromEncoded(
-                                                                                                                                ZLinkEncodedPayloadAccess
-                                                                                                                                        .fromOwned(
-                                                                                                                                                payload),
-                                                                                                                                host
-                                                                                                                                        .serializerForSpot()))))));
+                                                                                                                joinMessage(
+                                                                                                                        canonicalJoin,
+                                                                                                                        payload))))));
+    }
+
+    private ZLinkMessage joinMessage(ServiceWireV1.ActorJoin canonicalJoin, byte[] payload) {
+        return ZLinkReceivedPayload.fromEncoded(
+                ZLinkEncodedPayloadAccess.fromOwned(payload),
+                host.serializerForSpot(),
+                canonicalJoin.hasPayloadDescriptor()
+                        ? canonicalJoin.getPayloadDescriptor().getContentType()
+                        : null);
     }
 
     CompletionStage<Void> closeAsync() {

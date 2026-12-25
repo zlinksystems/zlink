@@ -163,6 +163,7 @@ struct contract_zmp_transport_state_t
         encrypted (encrypted_),
         hold_writes (false),
         sync_write_attempts (0),
+        close_linger (0),
         read_buffer (NULL),
         read_capacity (0)
     {
@@ -170,6 +171,8 @@ struct contract_zmp_transport_state_t
     boost::asio::io_context *io;
     bool opened, messages, encrypted, hold_writes;
     size_t sync_write_attempts;
+    //  The linger that the engine closed the open transport with.
+    int close_linger;
     unsigned char *read_buffer;
     size_t read_capacity;
     zlink::i_asio_transport::completion_handler_t read_handler;
@@ -262,8 +265,10 @@ class contract_zmp_transport_t : public zlink::i_asio_transport
         return true;
     }
     bool is_open () const ZLINK_OVERRIDE { return state->opened; }
-    void close () ZLINK_OVERRIDE
+    void close (const zlink::connection_close_t &how_) ZLINK_OVERRIDE
     {
+        if (state->opened)
+            state->close_linger = how_.linger;
         state->opened = false;
         state->read_handler = completion_handler_t ();
         state->writes.clear ();

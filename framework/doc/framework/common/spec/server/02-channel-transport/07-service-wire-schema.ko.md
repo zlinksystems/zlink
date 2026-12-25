@@ -177,7 +177,7 @@ service wire는 host 사이의 내부 wire이며 버전이 `hello`에서 같음�
 
 - **`authority-payload-v1`(`ZLAU`)만 envelope를 쓴다.** magic 4 byte, formatVersion 1 byte, flags 2 byte(big-endian), body 길이 4 byte(big-endian), body, 그리고 magic부터
   body까지를 덮는 CRC-32C(Castagnoli) 4 byte(big-endian)다. 정의한 flag bit는 없으므로 flags가 0이 아니면 거부한다. 이 값은 Location Store authority record의 `payload`이며 객체가 사는 동안 남는다.
-  formatVersion `1`과 지금 body 배치를 그대로 쓰며, 형식은 [Location runtime §3.4](../05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)의 authority record `payload`와 공용 golden이 소유한다.
+  formatVersion `1`과 지금 body 배치를 그대로 쓰며, 형식은 [Location runtime §3.4](../05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법)의 authority record `payload`와 공용 golden이 소유한다.
 - **Store 값이 싣는 application payload는 body 안에 있다.** Store 값은 wire record가 아니어서 head 뒤 payload가 없으므로 `creation-operation-terminal-v2` body의 `payload` bytes 필드가 payload를 싣고,
   packet name과 content type은 같은 body의 `payload_descriptor`가 싣는다.
 - **`creation-operation-terminal-v2`는 envelope 없이 protobuf message bytes 그대로다.** 옛 v1 bytes는 첫 byte가 version `1`이라 protobuf에서 필드 번호 0의

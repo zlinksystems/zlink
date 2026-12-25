@@ -8,6 +8,7 @@ import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
@@ -47,6 +48,26 @@ final class ZLinkStreamSessionDeclaredTypeCodecTest {
         } finally {
             send.payload().close();
             reply.payload().close();
+        }
+    }
+
+    @Test
+    void sessionForwardUsesTheContentTypeOfTheReceivedBytes() {
+        var codecs = new ZLinkCodecRegistration();
+        codecs.addSerializer(
+                "application/x-ticket", new MarkerSerializer("TICKET"), String.class::equals);
+        codecs.addStreamCodec("application/x-ticket", ZLinkStreamCodec.MESSAGE_PACK);
+        codecs.freeze();
+        var serializer = codecs.serializerWithFallback(new ZLinkJsonMessageSerializer());
+        var client =
+                new ZLinkStreamSessionClient(null, serializer, ZLinkStreamCodec.JSON, null, null);
+        var received =
+                ZLinkReceivedPayload.fromEncoded(
+                        ZLinkEncodedPayload.from(new byte[0]), serializer, "application/x-ticket");
+        var send = (ZLinkStreamSessionSendCall) client.send(received);
+        try (var parts = send.payload()) {
+            assertEquals(ZLinkStreamCodec.MESSAGE_PACK, send.codec());
+            assertEquals(0, parts.getFirst().size());
         }
     }
 

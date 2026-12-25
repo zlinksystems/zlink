@@ -11,7 +11,9 @@
 
 namespace
 {
-const int xsub_transport_read_batch_size = 128 * 1024;
+//  The largest transport read. The decoder reads less while it receives large
+//  messages (decoder_base_t::get_buffer).
+const int xsub_transport_max_read_batch_size = 128 * 1024;
 
 unsigned int resolve_non_matching_skip_budget ()
 {
@@ -55,7 +57,7 @@ zlink::xsub_t::xsub_t (class ctx_t *parent_, uint32_t tid_, int sid_) :
     _has_empty_subscription (false)
 {
     options.type = ZLINK_CORE_SOCKET_XSUB;
-    options.in_batch_size = xsub_transport_read_batch_size;
+    options.in_batch_size = xsub_transport_max_read_batch_size;
 
     //  When socket is being closed down we don't want to wait till pending
     //  subscription commands are sent to the wire.
@@ -336,6 +338,18 @@ int zlink::xsub_t::xrecv (msg_t *msg_)
             return -1;
         }
     }
+}
+
+zlink::pipe_t *zlink::xsub_t::xopen_record_source ()
+{
+    return _more_recv ? _fq.open_record_source () : NULL;
+}
+
+void zlink::xsub_t::xend_record ()
+{
+    _fq.end_record ();
+    _more_recv = false;
+    _recv_part_index = 0;
 }
 
 bool zlink::xsub_t::xhas_in ()

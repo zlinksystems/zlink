@@ -2,6 +2,8 @@
 #pragma once
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include <zlink/Contracts/Eventing/monitor.hpp>
+#include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -24,6 +26,11 @@ struct raw_mesh_node_owner_test_access_t
     }
 
     static auto lease (raw_mesh_node_owner_t &node) { return node.lease_receive_port (); }
+
+    static zlink::socket_monitor_t monitor (raw_mesh_node_owner_t &owner)
+    {
+        return owner._router->monitor_open (zlink::monitor_event::connection_ready);
+    }
 
     static std::uint64_t next_reply_route_id (raw_mesh_node_owner_t &owner)
     {

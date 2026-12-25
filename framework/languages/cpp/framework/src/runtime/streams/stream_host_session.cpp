@@ -604,7 +604,7 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
               }
           });
         if (!transition) {
-            return result_t<void>::failure (transition.error_kind (),
+            return result_t<void>::failure (detail::failure_kind (transition),
                                             transition.error ()
                                               ? transition.error ()->what ()
                                               : "bound Session route registration failed");

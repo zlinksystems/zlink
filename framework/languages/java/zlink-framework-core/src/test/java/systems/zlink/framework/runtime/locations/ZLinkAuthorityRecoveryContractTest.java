@@ -16,10 +16,10 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicLong;
 
 final class ZLinkAuthorityRecoveryContractTest {
-    private static final Duration MARGIN = Duration.ofNanos(10);
+    // The monotonic clock stands still, so no cleanup here can depend on this wait.
+    private static final Duration RELEASE_WAIT = Duration.ofNanos(30);
 
     private static final class MutableClock extends Clock {
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
@@ -100,7 +100,6 @@ final class ZLinkAuthorityRecoveryContractTest {
 
     private static final class Fixture {
         final MutableClock clock = new MutableClock();
-        final AtomicLong nanos = new AtomicLong();
         final ZLinkInMemoryProviderLocationStore raw =
                 new ZLinkInMemoryProviderLocationStore(clock);
         final ProbeStore probe = new ProbeStore(raw);
@@ -112,8 +111,8 @@ final class ZLinkAuthorityRecoveryContractTest {
         Fixture(boolean provider) {
             repository =
                     provider
-                            ? new ZLinkProviderLocationRepository(probe, nanos::get, MARGIN)
-                            : new ZLinkInMemoryLocationStore(clock, nanos::get, MARGIN);
+                            ? new ZLinkProviderLocationRepository(probe, () -> 0L, RELEASE_WAIT)
+                            : new ZLinkInMemoryLocationStore(clock, () -> 0L, RELEASE_WAIT);
             owner =
                     assertInstanceOf(
                                     ZLinkOwnerLeaseClaimed.class,
@@ -261,15 +260,6 @@ final class ZLinkAuthorityRecoveryContractTest {
             return read(key);
         }
 
-        ZLinkAuthorityWriteResult preserve(String key, ZLinkAuthoritySnapshot before) {
-            return await(
-                    repository.compareExchange(
-                            key,
-                            new ZLinkAuthorityExpectFound(before.storeVersion()),
-                            ZLinkAuthorityPut.preserve(before, owner),
-                            () -> false));
-        }
-
         boolean cleanup(String key, ZLinkAuthoritySnapshot before) {
             return await(repository.cleanupDiscarded(key, before, owner, () -> false));
         }
@@ -283,47 +273,24 @@ final class ZLinkAuthorityRecoveryContractTest {
     }
 
     @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
-    void preserveAndCleanupUseIdenticalInputsForBothRepositories() {
+    void discardedMembersAreCleanedBeforeTheirSpotWithoutAWait() {
         assertAll(
-                () -> preserveAndCleanupUseIdenticalInputsForBothRepositories(false),
-                () -> preserveAndCleanupUseIdenticalInputsForBothRepositories(true));
+                () -> discardedMembersAreCleanedBeforeTheirSpotWithoutAWait(false),
+                () -> discardedMembersAreCleanedBeforeTheirSpotWithoutAWait(true));
     }
 
-    private void preserveAndCleanupUseIdenticalInputsForBothRepositories(boolean provider) {
+    private void discardedMembersAreCleanedBeforeTheirSpotWithoutAWait(boolean provider) {
         var f = new Fixture(provider);
         String spot = ZLinkAuthorityKeyCodec.spot("room");
         var before = f.spot("room");
         var actor = f.actor("a", "room", before.objectGeneration());
         var other = f.actor("b", "room", before.objectGeneration());
-        var capacity = f.capacity();
         f.expireAndClaim();
-        // Descriptor publication may still be unconfirmed when Preserve is submitted.
-        assertInstanceOf(ZLinkAuthorityStored.class, f.preserve(spot, before));
-        assertInstanceOf(
-                ZLinkAuthorityStored.class, f.preserve(ZLinkAuthorityKeyCodec.actor("a"), actor));
-        var after = f.read(spot);
-        assertEquals(before.objectGeneration(), after.objectGeneration());
-        assertEquals(before.authorityOwnerGeneration(), after.authorityOwnerGeneration());
-        assertEquals(before.allocation(), after.allocation());
-        assertNotEquals(before.storeVersion(), after.storeVersion());
-        assertEquals(f.owner.leaseGeneration(), after.ownerLeaseGeneration());
-        assertEquals(
-                f.owner.leaseGeneration(),
-                new ZLinkServiceAuthorityPayloadCodec()
-                        .decode(after.payload())
-                        .orElseThrow()
-                        .ownerLeaseGeneration());
-        assertEquals(capacity, f.capacity());
-        assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(spot, before));
         assertFalse(f.cleanup(spot, before));
         assertTrue(f.cleanup(ZLinkAuthorityKeyCodec.actor("a"), actor));
         assertEquals(
                 other.storeVersion(), f.read(ZLinkAuthorityKeyCodec.actor("b")).storeVersion());
         assertFalse(f.cleanup(spot, before));
-        assertFalse(f.cleanup(ZLinkAuthorityKeyCodec.actor("b"), other));
-        f.nanos.set(29);
-        assertFalse(f.cleanup(ZLinkAuthorityKeyCodec.actor("b"), other));
-        f.nanos.set(30);
         assertTrue(f.cleanup(ZLinkAuthorityKeyCodec.actor("b"), other));
         assertTrue(f.cleanup(spot, before));
         assertTrue(f.cleanup(spot, before));
@@ -332,36 +299,30 @@ final class ZLinkAuthorityRecoveryContractTest {
     }
 
     @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
-    void preserveRejectsWrongIdentityVersionLifecycleAndReservedWithoutChangingRows() {
+    void discardedCleanupLeavesAnotherIncarnationAndAReservationUnchanged() {
         assertAll(
-                () ->
-                        preserveRejectsWrongIdentityVersionLifecycleAndReservedWithoutChangingRows(
-                                false),
-                () ->
-                        preserveRejectsWrongIdentityVersionLifecycleAndReservedWithoutChangingRows(
-                                true));
+                () -> discardedCleanupLeavesAnotherIncarnationAndAReservationUnchanged(false),
+                () -> discardedCleanupLeavesAnotherIncarnationAndAReservationUnchanged(true));
     }
 
-    private void preserveRejectsWrongIdentityVersionLifecycleAndReservedWithoutChangingRows(
+    private void discardedCleanupLeavesAnotherIncarnationAndAReservationUnchanged(
             boolean provider) {
         var f = new Fixture(provider);
         String key = ZLinkAuthorityKeyCodec.spot("room");
         var before = f.spot("room");
-        // A live old token is not an expired-token recovery transition.
-        assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(key, before));
         f.expireAndClaim();
         var capacity = f.capacity();
-        for (int mismatch = 0; mismatch < 6; mismatch++) {
+        for (int mismatch = 0; mismatch < 4; mismatch++) {
             var a = before.allocation();
-            var fake =
+            var another =
                     authoritySnapshot(
-                            mismatch == 0 ? "wrong" : before.storeVersion(),
+                            before.storeVersion(),
                             before.payload(),
-                            before.objectGeneration() + (mismatch == 1 ? 1 : 0),
-                            before.authorityOwnerGeneration() + (mismatch == 2 ? 1 : 0),
-                            mismatch == 3 ? "other" : before.ownerId(),
-                            before.ownerLeaseGeneration() + (mismatch == 4 ? 1 : 0),
-                            mismatch == 5
+                            before.objectGeneration() + (mismatch == 0 ? 1 : 0),
+                            before.authorityOwnerGeneration() + (mismatch == 1 ? 1 : 0),
+                            mismatch == 2 ? "other" : before.ownerId(),
+                            before.ownerLeaseGeneration(),
+                            mismatch == 3
                                     ? new ZLinkPlacementAllocation(
                                             a.state(),
                                             a.objectKind(),
@@ -371,54 +332,10 @@ final class ZLinkAuthorityRecoveryContractTest {
                                             a.capacityBundle())
                                     : a,
                             before.storeNow());
-            assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(key, fake));
+            assertTrue(f.cleanup(key, another), "the discarded incarnation is already gone");
             assertEquals(before.storeVersion(), f.read(key).storeVersion());
+            assertEquals(capacity, f.capacity());
         }
-        var foreign =
-                assertInstanceOf(
-                                ZLinkOwnerLeaseClaimed.class,
-                                await(f.repository.claimOwnerLease("foreign", Duration.ofHours(1))))
-                        .token();
-        assertInstanceOf(
-                ZLinkAuthorityConflict.class,
-                await(
-                        f.repository.compareExchange(
-                                key,
-                                new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                ZLinkAuthorityPut.preserve(before, foreign),
-                                () -> false)));
-        assertTrue(
-                await(
-                        f.repository.cleanupDiscarded(
-                                key,
-                                authoritySnapshot(
-                                        before.storeVersion(),
-                                        before.payload(),
-                                        before.objectGeneration() + 1,
-                                        before.authorityOwnerGeneration(),
-                                        before.ownerId(),
-                                        before.ownerLeaseGeneration(),
-                                        before.allocation(),
-                                        before.storeNow()),
-                                f.owner,
-                                () -> false)));
-        assertTrue(
-                await(
-                        f.repository.cleanupDiscarded(
-                                key,
-                                authoritySnapshot(
-                                        before.storeVersion(),
-                                        before.payload(),
-                                        before.objectGeneration(),
-                                        before.authorityOwnerGeneration(),
-                                        foreign.ownerId(),
-                                        foreign.leaseGeneration(),
-                                        before.allocation(),
-                                        before.storeNow()),
-                                foreign,
-                                () -> false)));
-        assertEquals(before.storeVersion(), f.read(key).storeVersion());
-        assertEquals(capacity, f.capacity());
         f.publish(1);
         String reserved = ZLinkAuthorityKeyCodec.spot("reserved");
         f.reserve(
@@ -435,13 +352,12 @@ final class ZLinkAuthorityRecoveryContractTest {
                                 f.node.rid(),
                                 f.publishedLifecycle));
         var reservation = f.read(reserved);
-        assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(reserved, reservation));
         assertFalse(f.cleanup(reserved, reservation));
         assertEquals(reservation.storeVersion(), f.read(reserved).storeVersion());
     }
 
     @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
-    void invalidTokenCleanupWaitsAndDeleteNeverBypassesTheLease() {
+    void onlyTheDiscardedCleanupRemovesARecordOfAnEndedLease() {
         assertAll(() -> invalidCleanup(false), () -> invalidCleanup(true));
     }
 
@@ -458,11 +374,7 @@ final class ZLinkAuthorityRecoveryContractTest {
                                 new ZLinkAuthorityExpectFound(before.storeVersion()),
                                 new ZLinkAuthorityDelete(),
                                 () -> false)));
-        assertFalse(f.cleanup(key, before));
-        f.nanos.set(29);
-        assertFalse(f.cleanup(key, before));
         assertEquals(before.storeVersion(), f.read(key).storeVersion());
-        f.nanos.set(30);
         assertTrue(f.cleanup(key, before));
         assertInstanceOf(ZLinkAuthorityMissing.class, await(f.repository.read(key, () -> false)));
         assertEquals(0, f.capacity().spots().active());
@@ -524,32 +436,6 @@ final class ZLinkAuthorityRecoveryContractTest {
         }
     }
 
-    @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
-    void preserveRacesCleanupOnTheSameStoreVersionWithoutCapacityLoss() {
-        for (boolean preserveWins : List.of(false, true)) {
-            var f = new Fixture(true);
-            String key = ZLinkAuthorityKeyCodec.spot("room");
-            var before = f.spot("room");
-            f.expireAndClaim();
-            assertFalse(f.cleanup(key, before));
-            f.nanos.set(30);
-            if (preserveWins) {
-                f.probe.beforeWrite =
-                        () -> assertInstanceOf(ZLinkAuthorityStored.class, f.preserve(key, before));
-                assertFalse(f.cleanup(key, before));
-                assertEquals(f.owner.leaseGeneration(), f.read(key).ownerLeaseGeneration());
-                assertEquals(1, f.capacity().spots().active());
-                assertTrue(f.cleanup(key, before));
-            } else {
-                assertTrue(f.cleanup(key, before));
-                assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(key, before));
-            }
-            assertEquals(0, f.capacity().spots().active());
-            assertInstanceOf(
-                    ZLinkAuthorityMissing.class, await(f.repository.read(key, () -> false)));
-        }
-    }
-
     @Test
     void spotMembershipSnapshotReadsOnlyActorAuthorities() {
         var f = new Fixture(true);
@@ -587,11 +473,11 @@ final class ZLinkAuthorityRecoveryContractTest {
     }
 
     @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
-    void closingAndChangedNodeLifecycleCannotBePreserved() {
-        assertAll(() -> rejectedLifecycle(false), () -> rejectedLifecycle(true));
+    void anUnreadableAuthorityIsRetainedAndAClosingOneIsCleaned() {
+        assertAll(() -> unreadableAndClosing(false), () -> unreadableAndClosing(true));
     }
 
-    private void rejectedLifecycle(boolean provider) throws ReflectiveOperationException {
+    private void unreadableAndClosing(boolean provider) {
         var invalid = new Fixture(provider);
         var invalidSpot = invalid.spot("invalid");
         var member = invalid.actor("member", "invalid", invalidSpot.objectGeneration());
@@ -699,45 +585,9 @@ final class ZLinkAuthorityRecoveryContractTest {
                                 () -> false)));
         var closed = f.read(key);
         f.expireAndClaim();
-        assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(key, closed));
-        assertEquals(closed.storeVersion(), f.read(key).storeVersion());
-        f.publish(1);
-        var other = f.spot("other");
-        f.expireAndClaim();
-        f.publish(2);
-        assertInstanceOf(
-                ZLinkAuthorityConflict.class,
-                f.preserve(ZLinkAuthorityKeyCodec.spot("other"), other));
-        assertEquals(
-                other.storeVersion(), f.read(ZLinkAuthorityKeyCodec.spot("other")).storeVersion());
-    }
-
-    @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
-    void preserveRebuildsOnlyWhileItsOriginalVersionAndReplacementLeaseRemainEligible() {
-        var f = new Fixture(true);
-        String key = ZLinkAuthorityKeyCodec.spot("room");
-        var before = f.spot("room");
-        f.expireAndClaim();
-        f.probe.beforeWrite = () -> f.publish(1);
-        assertInstanceOf(ZLinkAuthorityStored.class, f.preserve(key, before));
-        assertEquals(before.objectGeneration(), f.read(key).objectGeneration());
-        assertEquals(before.authorityOwnerGeneration(), f.read(key).authorityOwnerGeneration());
-        assertEquals(f.owner.leaseGeneration(), f.read(key).ownerLeaseGeneration());
-        assertEquals(1, f.capacity().spots().active());
-
-        var changed = new Fixture(true);
-        var changedBefore = changed.spot("room");
-        changed.expireAndClaim();
-        changed.probe.beforeWrite =
-                () -> {
-                    assertFalse(changed.cleanup(key, changedBefore));
-                    changed.nanos.set(30);
-                    assertTrue(changed.cleanup(key, changedBefore));
-                };
-        assertInstanceOf(ZLinkAuthorityConflict.class, changed.preserve(key, changedBefore));
-        assertInstanceOf(
-                ZLinkAuthorityMissing.class, await(changed.repository.read(key, () -> false)));
-        assertEquals(0, changed.capacity().spots().active());
+        assertTrue(f.cleanup(key, closed));
+        assertInstanceOf(ZLinkAuthorityMissing.class, await(f.repository.read(key, () -> false)));
+        assertEquals(0, f.capacity().spots().active());
     }
 
     @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
@@ -748,7 +598,7 @@ final class ZLinkAuthorityRecoveryContractTest {
     }
 
     private void repositoryOperationsLeaveTheFrameworkLaneAvailable(boolean provider) {
-        for (int operation = 0; operation < 5; operation++) {
+        for (int operation = 0; operation < 3; operation++) {
             var f = new Fixture(provider);
             String key = ZLinkAuthorityKeyCodec.spot("lane");
             var before = f.spot("lane");
@@ -800,36 +650,9 @@ final class ZLinkAuthorityRecoveryContractTest {
         String key = ZLinkAuthorityKeyCodec.spot("room");
         var before = f.spot("room");
         f.expireAndClaim();
-        assertFalse(f.cleanup(key, before));
-        f.nanos.set(30);
         f.probe.beforeWrite = () -> f.publish(1);
         assertTrue(f.cleanup(key, before));
         assertInstanceOf(ZLinkAuthorityMissing.class, await(f.repository.read(key, () -> false)));
         assertEquals(0, f.capacity().spots().active());
-    }
-
-    @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
-    void preserveRejectsAnExpiredReplacementLeaseWithoutChangingTheAuthority() {
-        assertAll(() -> expiredReplacement(false), () -> expiredReplacement(true));
-    }
-
-    private void expiredReplacement(boolean provider) {
-        var f = new Fixture(provider);
-        String key = ZLinkAuthorityKeyCodec.spot("room");
-        var before = f.spot("room");
-        f.expireAndClaim();
-        var expired = f.owner;
-        f.expireAndClaim();
-        assertInstanceOf(
-                ZLinkAuthorityConflict.class,
-                await(
-                        f.repository.compareExchange(
-                                key,
-                                new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                ZLinkAuthorityPut.preserve(before, expired),
-                                () -> false)));
-        assertEquals(before.storeVersion(), f.read(key).storeVersion());
-        assertInstanceOf(ZLinkAuthorityStored.class, f.preserve(key, before));
-        assertEquals(1, f.capacity().spots().active());
     }
 }

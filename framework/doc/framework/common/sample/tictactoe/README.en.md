@@ -19,8 +19,8 @@ The Framework creates User Spots, finds the current owner of a global RoomId, an
 lifecycle and stream binding. When a Player Actor joins a Room Spot on another Play, the Framework
 moves it to the new owner while preserving its application state. It also delivers milestones with
 Logical Multicast. The preserved state is transferred directly from the source to the new owner
-node. The Location Store records current owners, while the Relocation Store holds the recovery
-record of a pending request that completes after relocation. The Application owns level admission, board,
+node. The Location Store records current owners and the completion result of a request that finished
+after relocation. The Application owns level admission, board,
 turn, win/draw judgment, and the actor-destroy policy.
 
 The scope starts with room creation. It ends after the host and guest complete a game, the observer
@@ -37,9 +37,8 @@ that the destroy of both Actors was accepted at their Entry Spots. The following
 This exclusion doesn't include Actor relocation required by a remote Room join. When the Player
 Actor and Room Spot have different owners, the Framework moves the Player Actor within the join
 operation. The Player Actor factory uses `PreserveStateWith` and a relocation adapter to preserve
-application state. The Room Spot factory uses `DisableRelocation`. The Play runtime registers the
-one Relocation Store the relocatable factory requires. The state-handoff payload doesn't pass
-through the store — it's transferred directly from source to target. The relocation adapter isn't
+application state. The Room Spot factory uses `DisableRelocation`. The state-handoff payload
+isn't stored in the Location Store — it's transferred directly from source to target. The relocation adapter isn't
 called when the Actor and Room Spot are on the same node.
 
 The manual endpoint isn't a value that decides object placement. The API doesn't choose a specific
@@ -89,7 +88,7 @@ Both samples gather game state in a Spot, but the connection boundary differs.
 | Axis | TicTacToe | Bingo |
 |---|---|---|
 | Client edge | The client directly chooses API HTTP and Play STREAM | A single Session STREAM |
-| Topology | Manual endpoint RouteMesh and Redis Location/Relocation Stores | Location-Store-based automatic discovery |
+| Topology | Manual endpoint RouteMesh and Location Store | Location-Store-based automatic discovery |
 | Handler registration | Every language registers explicitly through public builders and handler registries | Managed languages register automatically; C++ registers explicitly |
 | Server separation | Play owns the stream and room together | Session, API, Matchmaking, and Play separated |
 | Event usage | Logical Multicast milestone | A room-state and reward observer |
@@ -98,7 +97,7 @@ Both samples gather game state in a Spot, but the connection boundary differs.
 ## 3. System Composition And Topology
 
 The basic topology shows only the structural connections of the Client and server components. The
-Redis Location Store and Relocation Store are explained in the resource table, and the time order
+Location Store is explained in the resource table, and the time order
 of HTTP, stream, join, and publish is placed in the §7 sequence diagrams.
 
 <iframe class="zlink-diagram" src="/common/diagrams/sample-tictactoe-topology-en.html" title="System composition and topology" style="width:100%;border:0"></iframe>
@@ -116,14 +115,12 @@ of HTTP, stream, join, and publish is placed in the §7 sequence diagrams.
 - The Location Store records the current owner of the RoomId and ActorId. The Application doesn't
   put a NodeRid, ActorRef, or private route into an API response.
 - When a Player Actor joins a Room Spot on another node, the application state and Framework
-  restoration payload are transferred directly from the source to the new owner. The Relocation
-  Store holds only the recovery record of a pending request that completes after relocation, and
-  doesn't provide room-state persistence or crash failover.
+  restoration payload are transferred directly from the source to the new owner. The Location
+  Store doesn't keep room state or provide crash failover.
 
 | Resource | Responsibility | Preparation |
 |---|---|---|
-| Redis Location Store | Peer descriptors and global RoomId/ActorId authority | per-run Redis and location key namespace |
-| Redis Relocation Store | Operation recovery records for Player Actor relocation | a separate relocation key namespace in the same Redis |
+| Location Store | Peer descriptors and global RoomId/ActorId authority | per-run Location server container and namespace |
 | Fake user source | Access token, PlayerInfo, and Wins | Api application seed |
 | Room state | Board, turn, player membership | room Spot domain |
 | Milestone topic | Observer subscription and publish target | Play Entry Spot |
@@ -139,7 +136,6 @@ of HTTP, stream, join, and publish is placed in the §7 sequence diagrams.
 | Entry Spot | 1 per Play | Player Actor admission and the observer milestone handler | Provides the actor's initial logical location. |
 | Room Spot | 1 per RoomId | PlayerInfo admission, board, turn, win/draw | The single owner of game state. |
 | Location Store | 1 logical | Peer discovery and global object authority | Hides physical owner selection. |
-| Relocation Store | 1 logical | Holds post-relocation pending-request recovery records. | Doesn't decide object authority. |
 
 The observer isn't a room member. The observer's local Entry Spot handler subscribes to the
 milestone topic and sends `WinMilestoneNotify` to the current observer session. No separate
@@ -152,7 +148,7 @@ observer Spot type is added.
 | Build the object route with a manual peer. | RouteMesh manual endpoint | Shows a topology distinct from automatic discovery. [Channel Topology](../../spec/server/02-channel-transport/01-channel-topology.en.md) |
 | Create a new room. | The User Spot manager's Create | The Framework issues the global RoomId and chooses the owner. [Interaction Model §2.1](../../spec/server/00-foundation/04-interaction-model.en.md#2-the-public-interface-that-starts-an-interaction) |
 | Join a remote room. | A global Spot/Actor message | The caller specifies the RoomId/ActorId, and the Framework resolves the current owner. [Spot Address Messaging](../../spec/server/03-spot-actor/06-spot-address-messaging.en.md) |
-| Join a Player Actor to a room on another node. | `PreserveStateWith`, an Actor relocation adapter, and the Relocation Store | The Framework preserves Actor state while moving it to the room owner. [Relocation Policy §5](../../spec/server/03-spot-actor/05-spot-actor-membership.en.md#6-relocation-policy-shared-by-every-move-path), [Store Registration §10](../../spec/server/00-foundation/06-framework-api.en.md#13-location-store-registration) |
+| Join a Player Actor to a room on another node. | `PreserveStateWith` and an Actor relocation adapter | The Framework preserves Actor state while moving it to the room owner. [Relocation Policy §5](../../spec/server/03-spot-actor/05-spot-actor-membership.en.md#6-relocation-policy-shared-by-every-move-path), [Store Registration §10](../../spec/server/00-foundation/06-framework-api.en.md#13-location-store-registration) |
 | Connect the client connection to an actor. | STREAM session binding | Sends a server push to the current session. [STREAM Session](../../spec/server/04-session/01-stream-session.en.md) |
 | Notify multiple Play ingresses of a milestone. | Logical Multicast | The publisher doesn't manage a subscriber node list. [Interaction Model §5](../../spec/server/00-foundation/04-interaction-model.en.md#5-spot-logical-multicast) |
 | Clean up the actor after the game ends. | Public leave and Entry Spot destroy | Separates disconnect cleanup from explicit destroy. [Spot/Actor Membership §3](../../spec/server/03-spot-actor/05-spot-actor-membership.en.md#3-actor-membership-for-entry-spot-and-user-spot) |
@@ -364,8 +360,8 @@ member.
 
 ### 7.1 Room Creation And Authentication/Entry
 
-The starting state is Api A/B and Play A/B having completed manual peer readiness, with the Redis
-Location Store and Relocation Store ready. When the client sends `CreateGameHttpReq`, the Api asks
+The starting state is Api A/B and Play A/B having completed manual peer readiness, with the
+Location Store ready. When the client sends `CreateGameHttpReq`, the Api asks
 the Framework Spot manager to create a Room Spot. The Spot manager issues the RoomId and chooses
 the owner. The Api returns RoomId, RequiredLevel, PlayEndpoints, PlayNodes, and GameName in
 `CreateGameHttpRes`. The room owner doesn't change based on the Play ingress the client uses.
@@ -443,15 +439,15 @@ in per-language samples.
 | `HandlerRegistration` | Explicitly registers every handler through the Api/Play public builders and Session/Spot handler registries. | Doesn't delegate registration to assembly scanning or annotation, attribute, or decorator discovery. |
 | `Server/Api/Application` | Coordinates the business result of room creation and player authentication. | Doesn't change board, turn, or room membership. |
 | `Server/Api/Infrastructure` | Wires the HTTP handler, User Source, and Spot Manager adapter. | Doesn't choose a Play endpoint as the room owner. |
-| `Server/Play/Domain` | Computes board, turn, player membership, and win/draw rules. | Doesn't reference ZLink types, the stream connector, or a Redis client. |
+| `Server/Play/Domain` | Computes board, turn, player membership, and win/draw rules. | Doesn't reference ZLink types, the stream connector, or the Location Store provider. |
 | `Server/Play/Application` | Coordinates the order of join, mark, leave, and milestone publish. | Doesn't own HTTP lifecycle or the user source. |
-| `Server/Play/Infrastructure` | Wires STREAM, Entry Spot, Player Actor, Room Spot, the relocation adapter, both Stores, and Logical Multicast. | Doesn't use raw frames, private runtime APIs, or a separate codec registry. |
+| `Server/Play/Infrastructure` | Wires STREAM, Entry Spot, Player Actor, Room Spot, the relocation adapter, the Location Store, and Logical Multicast. | Doesn't use raw frames, private runtime APIs, or a separate codec registry. |
 
 The client scenario builds a connector with the Play endpoint received from the HTTP response,
 without pre-loading a Play endpoint into a configuration file. Domain judges board and winner and
 doesn't depend on ZLink types or transport. Infrastructure owns the stream, actor, Spot, timer, and
-Logical Multicast adapter. It also owns the Player Actor relocation adapter and Store wiring. Redis
-access stays inside the Location Store and Relocation Store providers.
+Logical Multicast adapter. It also owns the Player Actor relocation adapter and the Location Store
+provider registration.
 
 A per-language implementation doesn't merge Api and Play into one process module, or duplicate
 board/turn state into the Client or Api. The same logical component can be placed in one file, but
@@ -526,14 +522,14 @@ TicTacToe, just like the other languages.
 
 ## 10. Running The Smoke Test
 
-1. Prepare a per-run Docker Redis and key prefixes separating the Location and Relocation Stores.
+1. Prepare a per-run Location server container and namespace.
 2. Start Api A/B and Play A/B with manual endpoint configuration.
 3. Confirm each process's public readiness and RouteMesh peer readiness.
 4. Have the client create the room and authenticate three connections. It then joins, makes moves,
    and verifies the milestone. After disconnecting, it reconnects and checks the current game
    state, then makes each player leave and verifies both destroy results.
 5. Confirm the server evidence and completion marker.
-6. Clean up the Redis and process resources this run created, on both success and failure.
+6. Clean up the Location server container and process resources this run created, on both success and failure.
 
 ```text
 tictactoe=completed
@@ -618,10 +614,9 @@ does not print this marker.
 - It uses manual RouteMesh endpoints rather than automatic discovery. Each Play's independent
   `tictactoe.api` channel selects either Api A or Api B for an authentication request.
 - The basic topology shows only the Client, server components, and their structural connections.
-- The Redis Location Store manages the current owner of the RoomId and ActorId.
+- The Location Store manages the current owner of the RoomId and ActorId.
 - The Player Actor uses `PreserveStateWith` and a relocation adapter, and the restoration payload
-  for a cross-node join is transferred directly from source to target. The Redis Relocation Store
-  holds relocation operation recovery records. The Room Spot uses `DisableRelocation`.
+  for a cross-node join is transferred directly from source to target. The Room Spot uses `DisableRelocation`.
 - The client uses endpoints from the API response to connect the host to Play A and the guest and
   observer to Play B, without receiving the owner NodeRid.
 - The room Spot judges level admission, board, turn, win, and draw as a single state owner.

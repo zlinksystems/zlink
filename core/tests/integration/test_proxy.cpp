@@ -257,6 +257,15 @@ static void client_task (void *db_)
                                 sizeof (linger)) == 0,
               "set client linger"))
             return false;
+        // Match endpoint sockets so loaded runs do not hit the 1s default send timeout.
+        const int client_send_timeout = 10000;
+        if (!CHECK_THREAD (
+              databag,
+              zlink_set_option (client, ZLINK_OPT_SNDTIMEO,
+                                &client_send_timeout,
+                                sizeof (client_send_timeout)) == 0,
+              "set client send timeout"))
+            return false;
         if (!CHECK_THREAD (databag, zlink_connect (client, my_endpoint) == 0,
                            "connect client socket"))
             return false;
@@ -524,6 +533,15 @@ static void server_worker (void *db_)
               zlink_set_option (worker, ZLINK_OPT_LINGER, &linger,
                                 sizeof (linger)) == 0,
               "set worker linger"))
+            return false;
+        // Match endpoint sockets so loaded runs do not hit the 1s default send timeout.
+        const int worker_send_timeout = 10000;
+        if (!CHECK_THREAD (
+              thread,
+              zlink_set_option (worker, ZLINK_OPT_SNDTIMEO,
+                                &worker_send_timeout,
+                                sizeof (worker_send_timeout)) == 0,
+              "set worker send timeout"))
             return false;
         if (!CHECK_THREAD (thread, zlink_connect (worker, "inproc://backend") == 0,
                            "connect worker socket"))

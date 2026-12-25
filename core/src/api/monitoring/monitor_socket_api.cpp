@@ -12,7 +12,6 @@ namespace
 {
 void *open_socket_monitor_pull_internal (void *s_,
                                          zlink_socket_monitor_event_mask_t events_,
-                                         int event_version_,
                                          uint64_t requested_monitor_hwm_bytes_)
 {
     socket_handle_t handle = as_socket_handle (s_);
@@ -32,7 +31,7 @@ void *open_socket_monitor_pull_internal (void *s_,
               static_cast<void *> (s_), rand_id);
 
     const int monitor_rc =
-      handle.socket->monitor (endpoint, events_, event_version_,
+      handle.socket->monitor (endpoint, events_,
                               ZLINK_CORE_SOCKET_PAIR, monitor_hwm_bytes);
     if (monitor_rc != 0)
         return NULL;
@@ -40,7 +39,7 @@ void *open_socket_monitor_pull_internal (void *s_,
     zlink::socket_base_t *monitor_socket_base =
       handle.socket->get_ctx ()->create_socket (ZLINK_CORE_SOCKET_PAIR);
     if (!monitor_socket_base) {
-        handle.socket->monitor (NULL, 0, event_version_,
+        handle.socket->monitor (NULL, 0,
                                 ZLINK_CORE_SOCKET_PAIR, 0);
         return NULL;
     }
@@ -49,7 +48,7 @@ void *open_socket_monitor_pull_internal (void *s_,
     if (!monitor_socket) {
         const int saved_errno = errno;
         monitor_socket_base->close ();
-        handle.socket->monitor (NULL, 0, event_version_,
+        handle.socket->monitor (NULL, 0,
                                 ZLINK_CORE_SOCKET_PAIR, 0);
         errno = saved_errno;
         return NULL;
@@ -59,7 +58,7 @@ void *open_socket_monitor_pull_internal (void *s_,
         != 0) {
         const int err = errno;
         zlink_close (monitor_socket);
-        handle.socket->monitor (NULL, 0, event_version_,
+        handle.socket->monitor (NULL, 0,
                                 ZLINK_CORE_SOCKET_PAIR, 0);
         errno = err == 0 ? EINVAL : err;
         return NULL;
@@ -67,7 +66,7 @@ void *open_socket_monitor_pull_internal (void *s_,
 
     if (zlink_connect (monitor_socket, endpoint) != 0) {
         zlink_close (monitor_socket);
-        handle.socket->monitor (NULL, 0, event_version_,
+        handle.socket->monitor (NULL, 0,
                                 ZLINK_CORE_SOCKET_PAIR, 0);
         return NULL;
     }
@@ -77,7 +76,7 @@ void *open_socket_monitor_pull_internal (void *s_,
         != 0) {
         const int err = errno;
         zlink_close (monitor_socket);
-        handle.socket->monitor (NULL, 0, event_version_,
+        handle.socket->monitor (NULL, 0,
                                 ZLINK_CORE_SOCKET_PAIR, 0);
         errno = err;
         return NULL;
@@ -85,12 +84,6 @@ void *open_socket_monitor_pull_internal (void *s_,
 
     return monitor_socket;
 }
-}
-
-void *open_socket_monitor_internal (
-  void *socket_, zlink_socket_monitor_event_mask_t events_, int event_version_)
-{
-    return open_socket_monitor_pull_internal (socket_, events_, event_version_, 0);
 }
 
 void *zlink_socket_monitor_open (void *s_,
@@ -101,5 +94,5 @@ void *zlink_socket_monitor_open (void *s_,
         return NULL;
     }
     return open_socket_monitor_pull_internal (
-      s_, options_->events, 3, options_->monitor_hwm_bytes);
+      s_, options_->events, options_->monitor_hwm_bytes);
 }

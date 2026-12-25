@@ -65,7 +65,8 @@
 - `e2e`
 - `regression`
 
-현재 실행기는 이 4개만 지원하므로, 추가 lane 이름을 늘리지 않는다.
+lane은 시험의 분류이며 `ctest -L`로 고를 때 쓴다. `scripts/ci/core-ctest.py`는 라벨과 상관없이 등록된
+시험을 모두 돌린다. 추가 lane 이름은 늘리지 않는다.
 대신 lane 내부의 정책을 더 엄격히 구분한다.
 
 중요:
@@ -434,7 +435,7 @@ CTest 등록은 아래 규칙을 따른다.
 - 단순화
   기본 lane 최소 세트 유지, 나머지 제거 또는 regression 이동
 - 검증
-  `run_test_lanes.sh`와 대표 split case 통과 확인
+  `scripts/ci/core-ctest.py`와 대표 split case 통과 확인
 - 재리뷰
   문서/CTest/helper/source가 다시 중복되지 않았는지 확인
 

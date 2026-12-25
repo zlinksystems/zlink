@@ -138,14 +138,14 @@ final class ZLinkProviderCreationTerminalTest {
             assertTrue(authority.pendingCreation().isEmpty());
             assertInstanceOf(
                     ZLinkPlacementCapacityExhausted.class,
-                    await(replay.reserve(fixture.request("next"), () -> false)));
+                    await(fixture.repository.reserve(fixture.request("next"), () -> false)));
         } else {
             assertInstanceOf(
                     ZLinkAuthorityMissing.class,
                     await(replay.read(fixture.reservation.authorityKey(), () -> false)));
             assertInstanceOf(
                     ZLinkObjectReserved.class,
-                    await(replay.reserve(fixture.request("next"), () -> false)));
+                    await(fixture.repository.reserve(fixture.request("next"), () -> false)));
         }
     }
 
@@ -769,7 +769,7 @@ final class ZLinkProviderCreationTerminalTest {
         var fixture = new Fixture();
         // Free the pending slot taken by the fixture's own reservation.
         fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
-        var repository = new ZLinkProviderLocationRepository(fixture.provider.delegate);
+        var repository = fixture.repository;
 
         byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
         for (int index = 0; index < content.length; index++) {
@@ -1122,6 +1122,11 @@ final class ZLinkProviderCreationTerminalTest {
                 throw new IllegalArgumentException("elapsed must be non-negative");
             }
             elapsedNanos = Math.addExact(elapsedNanos, elapsed.toNanos());
+        }
+
+        /** The Store was restored to an earlier point. */
+        void goBack(Duration elapsed) {
+            elapsedNanos = Math.subtractExact(elapsedNanos, elapsed.toNanos());
         }
 
         @Override

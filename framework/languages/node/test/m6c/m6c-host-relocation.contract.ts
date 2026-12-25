@@ -1303,7 +1303,13 @@ for (const operation of ['read', 'lease', 'preserve'] as const) {
         settleSourceAuthority(...args: unknown[]): Promise<unknown>;
       };
       await assert.rejects(
-        source.settleSourceAuthority(fixture.envelope, fixture.expected, target, () => true, {}),
+        source.settleSourceAuthority(
+          fixture.envelope,
+          fixture.expected,
+          target,
+          () => -Infinity,
+          {}
+        ),
         (observed) => observed === error
       );
       assert.equal(calls, 1);
@@ -1327,7 +1333,13 @@ test('source settlement retains its fence after a provider read failure', async 
     settleSourceAuthority(...args: unknown[]): Promise<unknown>;
   };
   assert.deepEqual(
-    await source.settleSourceAuthority(fixture.envelope, fixture.expected, target, () => false, {}),
+    await source.settleSourceAuthority(
+      fixture.envelope,
+      fixture.expected,
+      target,
+      () => Infinity,
+      {}
+    ),
     {
       kind: 'target',
       followAuthorities: new Map([
@@ -3106,25 +3118,29 @@ for (const observed of [
   });
 }
 
-test('target commit then Missing authority ends source through the expired-owner terminal', async () => {
+test('the target leave notice ends source as committed when its authority reads Missing', async () => {
   const harness = createActorJoinHostHarness({ missingAfterTargetCommit: true });
   harness.location.liveLeases.set('source-owner', 3n);
   harness.location.liveLeases.set('target-owner', 14n);
   harness.releaseAccepted();
   try {
     const handoff = await harness.relocate(undefined, false);
-    await assert.rejects(
-      handoff.sourceCleanup!(),
-      (error: unknown) =>
-        error instanceof Error &&
-        error.name === 'ServiceRelocationAuthorityError' &&
-        /Missing/.test(error.message)
-    );
+    await handoff.sourceCleanup!();
+    await harness.sourceLeaveIdle();
     assert.equal(harness.location.commits, 1);
     assert.equal((await harness.location.readAuthority()).kind, 'missing');
     assert.ok(harness.events.indexOf('target:closed') > harness.events.indexOf('dispatch:open'));
-    assert.ok(harness.events.indexOf('source:discarded') > harness.events.indexOf('target:closed'));
-    assert.equal(harness.events.filter((event) => event === 'source:discarded').length, 1);
+    assert.ok(harness.events.indexOf('source:committed') > harness.events.indexOf('target:closed'));
+    assert.equal(harness.events.filter((event) => event === 'source:committed').length, 1);
+    assert.equal(harness.events.filter((event) => event === 'source:onLeave:completed').length, 1);
+    assert.equal(harness.sourceHandoff.messageFollowCount(), 0);
+    await assert.rejects(
+      harness.lateSourceRequest(),
+      (error: unknown) =>
+        error instanceof ZLinkFrameworkException &&
+        error.kind === ZLinkFrameworkErrorKind.Unavailable
+    );
+    assert.equal(harness.events.includes('source:discarded'), false);
     assert.equal(harness.events.includes('source:rolled-back'), false);
   } finally {
     await harness.dispose();

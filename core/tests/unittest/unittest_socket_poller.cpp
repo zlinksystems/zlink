@@ -10,9 +10,17 @@
 
 #include <unity.h>
 
+#include <chrono>
+
 #if defined ZLINK_HAVE_EVENTFD
 #include <poll.h>
 #include <stdio.h>
+#endif
+
+#if defined ZLINK_HAVE_WINDOWS && defined ZLINK_BUILD_TESTS
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #endif
 
 void setUp ()
@@ -98,6 +106,76 @@ void test_single_fd_registration_reports_input ()
 
     signaler.recv ();
     TEST_ASSERT_SUCCESS_ERRNO (poller.remove_fd (signaler.get_fd ()));
+}
+
+bool recv_expected_notifications (zlink::signaler_t &signaler_,
+                                  int expected_,
+                                  int timeout_ms_,
+                                  int *received_out_,
+                                  int *last_errno_out_)
+{
+    const std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::now ()
+      + std::chrono::milliseconds (timeout_ms_);
+    int received = 0;
+    int last_errno = 0;
+    while (received < expected_) {
+        const std::chrono::steady_clock::time_point now =
+          std::chrono::steady_clock::now ();
+        if (now >= deadline) {
+            last_errno = EAGAIN;
+            break;
+        }
+        int remaining_ms = static_cast<int> (
+          std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now)
+            .count ());
+        if (remaining_ms == 0)
+            remaining_ms = 1;
+        if (signaler_.wait (remaining_ms) != 0) {
+            last_errno = errno;
+            break;
+        }
+        if (signaler_.recv_failable () != 0) {
+            last_errno = errno;
+            break;
+        }
+        ++received;
+    }
+    if (received_out_)
+        *received_out_ = received;
+    if (last_errno_out_)
+        *last_errno_out_ = last_errno;
+    return received == expected_;
+}
+
+void test_signaler_drains_queued_notifications ()
+{
+    zlink::signaler_t signaler (false);
+    TEST_ASSERT_TRUE (signaler.valid ());
+
+    for (int i = 0; i < 4; ++i)
+        signaler.send ();
+
+    int drained = 0;
+    int last_errno = 0;
+    TEST_ASSERT_TRUE (
+      recv_expected_notifications (signaler, 4, 1000, &drained, &last_errno));
+    TEST_ASSERT_EQUAL_INT (4, drained);
+    TEST_ASSERT_EQUAL_INT (-1, signaler.recv_failable ());
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+    TEST_ASSERT_EQUAL_INT (-1, signaler.wait (0));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+
+    signaler.send ();
+    drained = 0;
+    last_errno = 0;
+    TEST_ASSERT_TRUE (
+      recv_expected_notifications (signaler, 1, 1000, &drained, &last_errno));
+    TEST_ASSERT_EQUAL_INT (1, drained);
+    TEST_ASSERT_EQUAL_INT (-1, signaler.recv_failable ());
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+    TEST_ASSERT_EQUAL_INT (-1, signaler.wait (0));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
 }
 
 void test_many_fd_registrations_survive_remove_and_rebuild ()
@@ -518,7 +596,7 @@ void test_two_mailbox_burst_leaves_no_stale_fd_notification ()
     // mailbox. Both owners may publish before the poller drains that edge.
     first.signal_pollers (false);
     second.signal_pollers (false);
-    TEST_ASSERT_SUCCESS_ERRNO (poller_signaler.wait (0));
+    TEST_ASSERT_SUCCESS_ERRNO (poller_signaler.wait (1000));
     TEST_ASSERT_SUCCESS_ERRNO (poller_signaler.recv_failable ());
     TEST_ASSERT_EQUAL_INT (-1, poller_signaler.recv_failable ());
     TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
@@ -527,12 +605,143 @@ void test_two_mailbox_burst_leaves_no_stale_fd_notification ()
 
     // Draining the coalesced burst must also leave the signaler reusable.
     second.signal_pollers (false);
-    TEST_ASSERT_SUCCESS_ERRNO (poller_signaler.wait (0));
+    TEST_ASSERT_SUCCESS_ERRNO (poller_signaler.wait (1000));
     TEST_ASSERT_SUCCESS_ERRNO (poller_signaler.recv_failable ());
 
     first.remove_signaler (&poller_signaler);
     second.remove_signaler (&poller_signaler);
 }
+
+#if defined ZLINK_BUILD_TESTS
+struct winsock_drain_gate_t
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    zlink::fd_t target_fd = zlink::retired_fd;
+    bool pause_fired = false;
+    bool sender_paused = false;
+    bool resume_sender = false;
+    bool wouldblock_fired = false;
+    bool sender_done = false;
+    bool wait_timed_out = false;
+};
+
+winsock_drain_gate_t *active_winsock_gate = NULL;
+
+void pause_before_first_winsock_send (zlink::fd_t fd_)
+{
+    winsock_drain_gate_t *const gate = active_winsock_gate;
+    if (!gate || fd_ != gate->target_fd)
+        return;
+    std::unique_lock<std::mutex> lock (gate->mutex);
+    if (gate->pause_fired)
+        return;
+    gate->pause_fired = true;
+    gate->sender_paused = true;
+    gate->cv.notify_all ();
+    if (!gate->cv.wait_for (lock, std::chrono::seconds (5),
+                            [gate] () { return gate->resume_sender; }))
+        gate->wait_timed_out = true;
+}
+
+void release_sender_after_winsock_wouldblock (zlink::fd_t fd_)
+{
+    winsock_drain_gate_t *const gate = active_winsock_gate;
+    if (!gate || fd_ != gate->target_fd)
+        return;
+    std::unique_lock<std::mutex> lock (gate->mutex);
+    if (gate->wouldblock_fired)
+        return;
+    gate->wouldblock_fired = true;
+    gate->resume_sender = true;
+    gate->cv.notify_all ();
+    if (!gate->cv.wait_for (lock, std::chrono::seconds (5),
+                            [gate] () { return gate->sender_done; }))
+        gate->wait_timed_out = true;
+}
+
+void test_coalescing_socket_signaler_drains_after_concurrent_send ()
+{
+    zlink::signaler_t signaler (false, true);
+    TEST_ASSERT_TRUE (signaler.valid ());
+
+    winsock_drain_gate_t gate;
+    gate.target_fd = signaler.get_fd ();
+    active_winsock_gate = &gate;
+    zlink::signaler_t::test_set_winsock_hooks (
+      &pause_before_first_winsock_send,
+      &release_sender_after_winsock_wouldblock);
+
+    std::thread sender ([&signaler, &gate] () {
+        signaler.send ();
+        signaler.send ();
+        std::lock_guard<std::mutex> lock (gate.mutex);
+        gate.sender_done = true;
+        gate.cv.notify_all ();
+    });
+
+    bool paused = false;
+    {
+        std::unique_lock<std::mutex> lock (gate.mutex);
+        paused = gate.cv.wait_for (lock, std::chrono::seconds (5),
+                                   [&gate] () { return gate.sender_paused; });
+    }
+
+    int wait_before_send_rc = 0;
+    int wait_before_send_errno = 0;
+    int recv_rc = 0;
+    int recv_errno = 0;
+    if (paused) {
+        wait_before_send_rc = signaler.wait (0);
+        wait_before_send_errno = errno;
+        recv_rc = signaler.recv_failable ();
+        recv_errno = errno;
+    } else {
+        std::lock_guard<std::mutex> lock (gate.mutex);
+        gate.resume_sender = true;
+        gate.cv.notify_all ();
+    }
+
+    sender.join ();
+    zlink::signaler_t::test_set_winsock_hooks (NULL, NULL);
+    active_winsock_gate = NULL;
+
+    int drained = 0;
+    int drain_err = 0;
+    const bool drained_ok =
+      recv_expected_notifications (signaler, 2, 1000, &drained, &drain_err);
+    const int extra_recv_rc = signaler.recv_failable ();
+    const int extra_recv_errno = errno;
+    const int wait_after_drain_rc = signaler.wait (0);
+    const int wait_after_drain_errno = errno;
+
+    TEST_ASSERT_TRUE (paused);
+    TEST_ASSERT_FALSE (gate.wait_timed_out);
+    TEST_ASSERT_TRUE (gate.wouldblock_fired);
+    TEST_ASSERT_TRUE (gate.sender_done);
+    TEST_ASSERT_EQUAL_INT (-1, wait_before_send_rc);
+    TEST_ASSERT_EQUAL_INT (EAGAIN, wait_before_send_errno);
+    TEST_ASSERT_EQUAL_INT (-1, recv_rc);
+    TEST_ASSERT_EQUAL_INT (EAGAIN, recv_errno);
+    TEST_ASSERT_TRUE (drained_ok);
+    TEST_ASSERT_EQUAL_INT (2, drained);
+    TEST_ASSERT_EQUAL_INT (-1, extra_recv_rc);
+    TEST_ASSERT_EQUAL_INT (EAGAIN, extra_recv_errno);
+    TEST_ASSERT_EQUAL_INT (-1, wait_after_drain_rc);
+    TEST_ASSERT_EQUAL_INT (EAGAIN, wait_after_drain_errno);
+
+    signaler.send ();
+    int reused = 0;
+    int reuse_err = 0;
+    TEST_ASSERT_TRUE (
+      recv_expected_notifications (signaler, 1, 1000, &reused, &reuse_err));
+    TEST_ASSERT_EQUAL_INT (1, reused);
+    TEST_ASSERT_EQUAL_INT (-1, signaler.recv_failable ());
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+    TEST_ASSERT_EQUAL_INT (-1, signaler.wait (0));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+}
+#endif
 #endif
 } // namespace
 
@@ -543,6 +752,7 @@ int main ()
     setup_test_environment (10);
 
     RUN_TEST (test_single_fd_registration_reports_input);
+    RUN_TEST (test_signaler_drains_queued_notifications);
     RUN_TEST (test_many_fd_registrations_survive_remove_and_rebuild);
 #if defined ZLINK_HAVE_EVENTFD
     RUN_TEST (test_coalescing_signaler_drains_multi_send_without_writeback);
@@ -555,6 +765,9 @@ int main ()
 #endif
 #if defined ZLINK_HAVE_WINDOWS
     RUN_TEST (test_two_mailbox_burst_leaves_no_stale_fd_notification);
+#if defined ZLINK_BUILD_TESTS
+    RUN_TEST (test_coalescing_socket_signaler_drains_after_concurrent_send);
+#endif
 #endif
 
     zlink::shutdown_network ();

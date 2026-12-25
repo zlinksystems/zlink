@@ -12,8 +12,11 @@ mkdir -p .artifacts/wsl/npm
   cd bindings/node
   npm ci --ignore-scripts --no-audit --no-fund
   npm run build
-  npm rebuild --foreground-scripts
-  bash scripts/stage_prebuild.sh "${prefix}"
+  # The same variable makes the package's install script leave the native addon out.
+  if [ "${ZLINK_SKIP_NATIVE_INSTALL}" != 1 ]; then
+    npm rebuild --foreground-scripts
+    bash scripts/stage_prebuild.sh "${prefix}"
+  fi
   # Without --ignore-scripts npm pack runs the package's prepare script, which builds dist again.
   npm pack --silent --ignore-scripts --pack-destination ../../.artifacts/wsl/npm
 )

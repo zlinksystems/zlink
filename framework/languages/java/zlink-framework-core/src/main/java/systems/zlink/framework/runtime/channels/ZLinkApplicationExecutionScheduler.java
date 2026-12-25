@@ -244,7 +244,8 @@ final class ZLinkApplicationExecutionScheduler {
     static final class ChannelRecord
             implements ScheduledRecord,
                     ZLinkSuspendInvocationContext.ApplicationTurn,
-                    ZLinkApplicationJobContext.DirectPermit {
+                    ZLinkApplicationJobContext.DirectPermit,
+                    ZLinkClientServerReplyQueue.Origin {
         private static final VarHandle RECEIVED;
         private static final VarHandle PERMIT;
         private static final VarHandle DRAINS;
@@ -279,6 +280,9 @@ final class ZLinkApplicationExecutionScheduler {
         private volatile boolean replyAttempted;
         private volatile ZLinkChannelEnvelope.Header replyHeader;
         private volatile String packetName;
+        // Set by the receive owner before the record is offered.
+        private ZLinkClientServerReplyQueue.Connection connection;
+        private ZLinkClientServerReplyQueue.Arrival arrival;
         private ZLinkFlowContext.State flow;
 
         ChannelRecord(
@@ -304,6 +308,23 @@ final class ZLinkApplicationExecutionScheduler {
 
         void installFlow(ZLinkFlowContext.State flow) {
             this.flow = flow;
+        }
+
+        void installOrigin(
+                ZLinkClientServerReplyQueue.Connection connection,
+                ZLinkClientServerReplyQueue.Arrival arrival) {
+            this.connection = connection;
+            this.arrival = arrival;
+        }
+
+        @Override
+        public ZLinkClientServerReplyQueue.Connection connection() {
+            return connection;
+        }
+
+        @Override
+        public ZLinkClientServerReplyQueue.Arrival arrival() {
+            return arrival;
         }
 
         void installReplyMetadata(ZLinkChannelEnvelope.Header replyHeader, String packetName) {

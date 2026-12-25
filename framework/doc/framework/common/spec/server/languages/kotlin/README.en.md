@@ -31,9 +31,7 @@ Global ActorId/SpotId, ActorRef/SpotRef, the
 [User Spot](../../00-foundation/02-glossary.en.md#entry-user-instance-spot) manager's
 explicit create/get-or-create, and the actor-free Instance Spot
 lifecycle also reuse the Java formal types. The Location provider
-implements Java's opaque key/value atomic batch, and the Relocation
-provider implements the immutable blob contract based on a
-Framework-issued reference, unchanged. Kotlin only adds `send` and
+implements Java's opaque key/value atomic batch contract unchanged. Kotlin only adds `send` and
 `request` extensions to the ID-only direct call, and doesn't declare a
 suspend `requestToSpot` that conflicts with the Java member. The
 extension and Store type reuse are fixed by the
@@ -46,7 +44,7 @@ runtime. A Ready-owner call resolves current
 [authority](../../00-foundation/02-glossary.en.md#authority) using the global ID,
 and doesn't use a process-local handle or separate address.
 
-The official Redis location extension's Kotlin call boundary and Java
+The official etcd location extension's Kotlin call boundary and Java
 type reuse rule are fixed by
 [Location And Maintenance](interfaces/location-maintenance.en.md).
 

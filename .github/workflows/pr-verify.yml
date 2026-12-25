@@ -2,8 +2,8 @@ name: PR Verify
 
 # build.yml은 dispatch 전용 릴리스 파이프라인이라 PR에 맞지 않는다. 이 워크플로우는
 # PR에서 운영 코드 변경만 골라 Core·binding·framework Java를 Linux에서 검증한다.
-# framework .NET·Node는 framework-dotnet.yml·framework-node.yml이 이미 PR을 받는다.
-# framework C++은 hiredis·redis++ 소스 빌드와 cpp binding package가 선행이라 별도로 낸다.
+# framework .NET·Node는 빌드와 형 검사만 한다. 시험은 framework-dotnet.yml·framework-node.yml에 있다.
+# framework C++은 framework-cpp.yml이 빌드하고 시험한다.
 #
 # scripts/ci/pr_verify_select.py가 base와의 diff로 어느 job을 돌릴지 정한다. GitHub의 paths
 # 필터는 workflow 단위라 job별로 다르게 줄 수 없으므로 trigger에 경로 목록을 두지 않는다.
@@ -52,6 +52,8 @@ jobs:
       core_static: ${{ steps.select.outputs.core_static }}
       core_bindings: ${{ steps.select.outputs.core_bindings }}
       framework_java: ${{ steps.select.outputs.framework_java }}
+      framework_node_build: ${{ steps.select.outputs.framework_node_build }}
+      framework_dotnet_build: ${{ steps.select.outputs.framework_dotnet_build }}
       windows_x64_contract: ${{ steps.select.outputs.windows_x64_contract }}
       framework_format: ${{ steps.select.outputs.framework_format }}
     steps:
@@ -119,6 +121,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/dev/tests/upload-central-bundle-test.sh
 
+      - name: Location server image scripts
+        if: ${{ !cancelled() }}
+        run: |
+          bash scripts/dev/tests/location-server-image-test.sh
+          python3 scripts/local-package/tests/location_server_version_test.py
+
       - name: Actions cache prune script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
@@ -143,6 +151,14 @@ jobs:
       - name: Framework license headers
         if: ${{ !cancelled() }}
         run: bash scripts/dev/check-spdx-licenses.sh
+
+      - name: Fetch zlink-wire
+        if: ${{ !cancelled() }}
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Store specs against the provider test cases
+        if: ${{ !cancelled() }}
+        run: node scripts/etcd/validate-fixtures.mjs
 
       - name: Whitespace check
         if: ${{ !cancelled() }}
@@ -485,3 +501,83 @@ jobs:
             framework/languages/java/**/hs_err_pid*.log
           retention-days: 7
           if-no-files-found: ignore
+
+  # Two changes that merge without a conflict can still not compile together. This job and the next
+  # find that before a merge; framework-node.yml and framework-dotnet.yml run the tests.
+  # Neither uses a Core library, so a pull request that raises VERSION is checked before that release.
+  framework-node-build:
+    name: Framework Node build and type check
+    needs: changes
+    if: needs.changes.outputs.framework_node_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # The binding package gets its JavaScript and types, without the native addon.
+      ZLINK_SKIP_NATIVE_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      - name: Pack the checkout Node binding
+        run: bash scripts/ci/framework-node-pack-binding.sh
+
+      - name: Pack the HTTP client that the workspace pins
+        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+
+      - name: Install framework dependencies with the checkout binding
+        working-directory: framework/languages/node
+        run: |
+          bash ../../../scripts/ci/framework-node-pin-binding.sh "$(sed -n 's/^ZLINK_BINDING_VERSION=//p' ../../../bindings/node/VERSION)"
+          bash ../../../scripts/ci/framework-node-install.sh
+
+      - name: Build the packages
+        working-directory: framework/languages/node
+        run: npm run build
+
+      # The build leaves out the tests that are written in TypeScript.
+      - name: Check the types of the packages and tests
+        working-directory: framework/languages/node
+        run: npm run typecheck
+
+  framework-dotnet-build:
+    name: Framework .NET build
+    needs: changes
+    if: needs.changes.outputs.framework_dotnet_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      FRAMEWORK_SOLUTION: framework/languages/dotnet/Zlink.Framework.ci.slnf
+      ZLinkFrameworkTargetFrameworks: net8.0;net10.0
+      ZLinkUseBindingsSource: true
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Pack the HTTP client that the framework references
+        run: >-
+          dotnet pack framework/languages/dotnet/src/Zlink.HttpClient/Zlink.HttpClient.csproj
+          -c Release -o .artifacts/wsl/nuget
+
+      - name: Restore the solution
+        run: bash scripts/ci/framework-dotnet-solution.sh restore
+
+      # Each configuration compiles lines that the other leaves out (`#if DEBUG`).
+      - name: Build the packages and tests (Debug)
+        run: bash scripts/ci/framework-dotnet-solution.sh Debug
+
+      - name: Build the packages and tests (Release)
+        run: bash scripts/ci/framework-dotnet-solution.sh Release

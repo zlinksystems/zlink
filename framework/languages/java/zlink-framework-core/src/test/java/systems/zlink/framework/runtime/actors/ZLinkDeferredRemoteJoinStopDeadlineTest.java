@@ -298,7 +298,6 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh =
                 options.addRouteMesh(MESH)
@@ -351,9 +350,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
         }
 
         ZLinkRegisteredLocationStores recordAdmissions() {
-            var repository =
-                    new ZLinkProviderLocationRepository(
-                            this, System::nanoTime, Duration.ofNanos(1));
+            var repository = new ZLinkProviderLocationRepository(this);
             var observed =
                     (ZLinkLocationRepository)
                             Proxy.newProxyInstance(

@@ -83,7 +83,7 @@ resource 표에 두고, authentication·assignment·typing의 시간 순서는 �
 
 | Resource | 책임 | 준비 |
 |---|---|---|
-| Location Store | peer discovery와 Actor·Spot current owner | 실행별 공유 Redis |
+| Location Store | peer discovery와 Actor·Spot current owner | 실행별 Location 서버 container |
 | Agent roster directory | availability와 capacity | Support application store |
 | Session binding | current stream route와 binding token | Framework session owner |
 | Conversation state | domain aggregate | ConversationSpot이 소유 |
@@ -106,8 +106,7 @@ resource 표에 두고, authentication·assignment·typing의 시간 순서는 �
 actor를 ConversationSpot participant로 사용한다.
 
 Support가 등록하는 identity·roster·conversation Actor factory와 Conversation Spot factory는 모두
-`DisableRelocation`을 선택한다. Planned relocation은 완료 조건이 아니므로 Relocation Store를 등록하지
-않는다.
+`DisableRelocation`을 선택한다. Planned relocation은 완료 조건이 아니다.
 
 ## 5. 사용하는 Framework 요소와 선택 이유
 

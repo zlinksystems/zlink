@@ -535,6 +535,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     default void confirmLocalOwnerFence(PeerAuthorityFence confirmed) {}
 
+    default void clearLocalOwnerFence() {}
+
     default CompletionStage<Void> refreshLocalAuthorityFence() {
         return CompletableFuture.completedFuture(null);
     }
@@ -769,6 +771,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 String stableType,
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                 ZLinkBackendSpot backendSpot);
+
+        /**
+         * The failure of a request whose deadline passed, or null. Decides without waiting, because
+         * the arrival order may not be fixed yet.
+         */
+        default RuntimeException expiryRefusal(boolean request, long deadlineUnixMs) {
+            return null;
+        }
 
         default CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
                 ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {

@@ -175,7 +175,7 @@ member만 ready 계기에 포함한다. Remote MeshNode가 identity, endpoint, C
 
 | Label | 값 |
 |---|---|
-| `source` | `manual`, `redis`, `manual_and_redis` |
+| `source` | `manual`, `location_store`, `manual_and_location_store` |
 | Selection failure `reason` | `no_member`, `not_ready`, `draining` |
 | `surface` | `node`, `channel`, `spot`, `instance_spot`, `actor` |
 | Request `outcome` | `completed`, `timed_out`, `cancelled`, `shutdown`, `failed` |
@@ -368,14 +368,14 @@ Framework host가 현재 lifecycle의 등록 정보와 object ownership을 계�
 
 | 계기 | 종류 | 단위 | Label | 의미 |
 |---|---|---|---|---|
-| `zlink.location.store.errors` | counter | `{error}` | `operation` | Redis read·write·lease failure 횟수를 누적한다. |
+| `zlink.location.store.errors` | counter | `{error}` | `operation` | Location Store의 read·write·lease failure 횟수를 누적한다. |
 | `zlink.location.owner_lease.renew.failures` | counter | `{failure}` | `scope_kind`, `scope_name` | Owner lease renew failure 횟수를 누적한다. |
 | `zlink.location.owner_lease.renew.lateness` | histogram | `s` | `scope_kind`, `scope_name` | 예정 시각보다 owner lease renew가 늦어진 시간을 기록한다. |
 | `zlink.observability.events.overflow` | counter | `{event}` | `source` | Runtime status와 trace를 전달하는 내부 telemetry queue overflow 횟수를 누적한다. |
 
 `scope_kind`는 `mesh|channel`이다. `scope_name`에는 해당 MeshName이나 ChannelName을
-사용한다. `operation`은 다음 7값으로 닫혀 있다 —
-`read|compare_exchange|relocation_put|relocation_get|relocation_delete|lease_renew|release`.
+사용한다. `operation`은 다음 4값으로 닫혀 있다 —
+`read|compare_exchange|lease_renew|release`.
 Logical Multicast와 classic fanout publish는 집계하지 않는다.
 
 ## 10. Label cardinality

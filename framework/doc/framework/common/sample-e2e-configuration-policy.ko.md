@@ -14,14 +14,14 @@
 다음 값은 모두 이 정책의 애플리케이션 설정에 해당한다.
 
 - server와 client가 사용하는 endpoint
-- Redis endpoint와 key prefix
+- Location Store의 endpoint와 namespace
 - instance 이름과 routing id
 - 애플리케이션 요청의 timeout과 retry 한도
 - 로그, trace, evidence와 업무 상태 파일 경로
 - TLS 인증서와 key 파일 경로
 - codec, monitoring과 framework 기능 옵션
 
-Runner는 실행별 port, Redis endpoint와 임시 디렉터리를 결정할 수 있다. 그러나 결정한 값을
+Runner는 실행별 port, Location Store endpoint와 임시 디렉터리를 결정할 수 있다. 그러나 결정한 값을
 환경 변수로 애플리케이션에 전달하면 안 된다. Framework host에는 role별 설정 파일 경로를
 전달한다. Framework host가 아닌 standalone client는 직접 연결하는 endpoint, 요청 timeout과
 scenario selector를 명시적인 CLI option으로 받을 수 있다.
@@ -32,7 +32,7 @@ scenario selector를 명시적인 CLI option으로 받을 수 있다.
 
 - 각 server role은 자기 역할에 필요한 값만 포함한 설정 파일 하나를 받는다.
 - 기본 설정 파일은 언어별 관례에 맞는 `Configuration/`, `config/` 또는 resource 디렉터리에 둔다.
-- 동적 port와 실행별 Redis가 필요하면 runner가 임시 role별 설정 파일을 생성한다.
+- 동적 port와 실행별 Location 서버가 필요하면 runner가 임시 role별 설정 파일을 생성한다.
 - Framework host 실행 파일의 CLI에는 `--config <path>` 또는 해당 언어 host가 제공하는 동일한
   의미의 설정 파일 경로만 전달한다.
 - Server role마다 별도 실행 진입점을 사용한다. `--role`이나 `--mode`로 하나의 실행 파일을 여러
@@ -93,7 +93,7 @@ server용 framework module이나 별도 configuration 시스템을 만들지 않
 - Standalone client는 client가 직접 연결하는 endpoint, 요청 timeout과 E2E scenario selector를
   명시적인 CLI option으로 받을 수 있다. 시작할 때 필수 값, 형식과 범위를 한 번 검증하고 typed
   client 설정 객체로 변환한다.
-- Redis, routing id, server role, 전체 topology, 파일 경로, credential 또는 framework option이
+- Location Store, routing id, server role, 전체 topology, 파일 경로, credential 또는 framework option이
   필요하거나 list와 중첩 구조를 전달해야 하면 client 설정 파일을 사용한다. Secret처럼 CLI에
   노출하면 안 되는 값도 설정 파일로 전달한다.
   이 경우 파일 읽기와 검증은 client 진입점의 설정 경계 한 곳에서만 수행한다.
@@ -131,12 +131,12 @@ runner 설정으로 관리한다. Readiness 대기 한도도 애플리케이션 
 개별 sample/E2E runner는 다음 순서를 따른다.
 
 1. 실행별 디렉터리와 port를 준비한다.
-2. 필요한 Redis container를 만들고 실제 endpoint를 확인한다.
+2. 필요한 Location 서버 container를 만들고 실제 endpoint를 확인한다.
 3. 각 role의 설정 파일을 생성한다.
 4. Role 실행 파일에 설정 파일 경로를 전달한다.
 5. Readiness를 확인한 뒤 standalone client에 필요한 CLI option을 전달해 self-check 또는 E2E
    scenario를 실행한다.
-6. 자신이 시작한 프로세스, Redis와 임시 설정 파일을 정리한다.
+6. 자신이 시작한 프로세스, Location 서버 container와 임시 설정 파일을 정리한다.
 
 Runner의 설정 관련 책임은 설정 파일 생성과 경로 전달로 제한한다. 설정 파일 parsing, 필수 값
 검증, server별 framework builder 구성, 설정 기본값과 설정 항목의 의미를 shell, PowerShell 또는
@@ -160,7 +160,7 @@ Sample과 E2E의 runner는 사용자가 실행 순서를 바로 이해할 수 �
   role 목록, 실행 명령과 설정 파일 같은 명시적인 입력으로 표현한다.
 - 공통 runner에는 프로세스 시작, readiness 대기와 정리처럼 같은 의미로 재사용되는 동작만 둔다.
   Sample 이름에 따른 `if`나 `switch`가 필요하면 해당 실행 순서를 sample별 runner로 분리한다.
-- Redis container와 여러 server role처럼 scenario에 필요한 절차는 유지한다. 실행에 필요하지 않은
+- Location 서버 container와 여러 server role처럼 scenario에 필요한 절차는 유지한다. 실행에 필요하지 않은
   자동 탐색, 호환 처리와 중복 fallback을 단순화 대상으로 본다.
 
 기본 실행 흐름은 준비, role 설정 파일 생성, server 순차 실행, readiness 확인, client scenario
@@ -170,7 +170,7 @@ Sample과 E2E의 runner는 사용자가 실행 순서를 바로 이해할 수 �
 
 각 언어의 sample/E2E 회귀 검사는 다음 조건을 확인한다.
 
-- Runner가 endpoint, Redis, role과 로그 경로를 환경 변수나 JVM system property로 전달하지 않는다.
+- Runner가 endpoint, Location Store, role과 로그 경로를 환경 변수나 JVM system property로 전달하지 않는다.
 - 애플리케이션 코드가 환경 변수를 직접 읽지 않는다.
 - 언어별 설정 시스템에 환경 변수와 JVM system property provider를 등록하지 않거나 기본 provider
   목록에서 명시적으로 제거한다. 설정 파일의 key와 같은 이름의 외부 값이 존재해도 binding 결과가
@@ -179,7 +179,7 @@ Sample과 E2E의 runner는 사용자가 실행 순서를 바로 이해할 수 �
 - Framework host가 설정 파일 경로 이외의 CLI option으로 설정을 받거나 덮어쓰지 않는다.
 - Standalone client가 CLI 입력을 시작할 때 한 번 검증하고 typed 설정 객체로 변환한다.
 - 필수 설정 누락과 잘못된 endpoint가 runtime 시작 전에 실패한다.
-- Runner가 만든 설정 파일에는 실행별 port와 Redis endpoint가 실제로 반영된다.
+- Runner가 만든 설정 파일에는 실행별 port와 Location Store endpoint가 실제로 반영된다.
 - Browser client가 환경 변수 없이 `config.json`을 읽는다.
 
 기존 sample이나 E2E가 이 정책과 다르면 현재 동작을 예외로 인정하지 않는다. 해당 항목은 migration

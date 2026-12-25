@@ -131,7 +131,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             var prepared =
                     builder.prepare("actor-a", rollingToVersionOne(), NEVER)
                             .toCompletableFuture()
-                            .get();
+                            .get()
+                            .orElseThrow();
 
             assertNotNull(SnapshotAdapter.captured.get());
             assertTrue(runtime.actorSessions().localActor("actor-a").isPresent());
@@ -308,7 +309,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             var prepared =
                     builder.prepare("actor-b", rollingToVersionOne(), NEVER)
                             .toCompletableFuture()
-                            .get();
+                            .get()
+                            .orElseThrow();
             var actorRuntime = runtime.actorSessions().actors;
             ZLinkStateLane lane =
                     systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess.dispatchLane(
@@ -414,7 +416,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             var prepared =
                     builder.prepare("actor-b", rollingToVersionOne(), NEVER)
                             .toCompletableFuture()
-                            .get();
+                            .get()
+                            .orElseThrow();
             long objectGeneration = prepared.targetRequest().objectGeneration();
             long sourceOwnerGeneration = prepared.targetRequest().sourceAuthorityOwnerGeneration();
             ActorTargetBackend targetBackend = new ActorTargetBackend();
@@ -460,7 +463,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             repository,
                             actorStaging,
                             actorJoin,
-                            (request, generations) -> CompletableFuture.completedFuture(null));
+                            ignored -> ZLinkMovingSessions.NONE);
             sourceMachine.set(
                     new ZLinkCanonicalRelocationStateMachine(
                             sourceTransport,

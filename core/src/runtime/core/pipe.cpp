@@ -160,6 +160,17 @@ int zlink::pipepair (object_t *parents_[2],
     return 0;
 }
 
+zlink::inproc_peer_t::inproc_peer_t (const object_t *socket_, const options_t &options_) :
+    instance (reinterpret_cast<uintptr_t> (socket_)),
+    socket_type (options_.type),
+    receives_routing_id (options_.recv_routing_id),
+    max_message_bytes (
+      options_.maxmsgsize > 0 ? static_cast<uint64_t> (options_.maxmsgsize) : 0),
+    routing_id_size (options_.routing_id_size)
+{
+    memcpy (routing_id, options_.routing_id, options_.routing_id_size);
+}
+
 void zlink::send_routing_id (pipe_t *pipe_, const options_t &options_)
 {
     zlink::msg_t id;
@@ -755,6 +766,37 @@ void zlink::pipe_t::set_inproc_socket_types (pipe_t *connector_,
     }
     connector_->set_peer_socket_type (binder_type_);
     set_peer_socket_type (connector_type_);
+}
+
+void zlink::pipe_t::set_inproc_peer (const inproc_peer_t &peer_,
+                                    int local_socket_type_,
+                                    unsigned char lane_count_)
+{
+    if (_transport_pair_id != 0) {
+        set_transport_lane_count (lane_count_);
+        set_transport_peer_identity (
+          reinterpret_cast<const unsigned char *> (&peer_.instance),
+          sizeof (peer_.instance));
+    }
+    set_max_message_bytes (peer_.max_message_bytes);
+    set_peer_routing_id (peer_.routing_id, peer_.routing_id_size);
+    set_peer_socket_type (peer_.socket_type);
+
+    // STREAM does not connect, so this is the bind-side half, still
+    // unpublished. Initialize its outbox to match the reader's lifecycle.
+    if (local_socket_type_ == ZLINK_CORE_SOCKET_STREAM) {
+        pipe_t *const reader = get_peer ();
+        scoped_lock_t lock (reader->_out_sync);
+        stream_unreliable_outbox_t *const outbox =
+          new (std::nothrow) stream_unreliable_outbox_t;
+        alloc_assert (outbox);
+        if (reader->is_lifecycle_active ())
+            outbox->has_pending_or_park ();
+        else
+            outbox->close ();
+        _transport_lifetime->inproc_stream_outbox.store (
+          outbox, std::memory_order_release);
+    }
 }
 
 zlink::stream_unreliable_outbox_t *zlink::pipe_t::stream_unreliable_outbox () const

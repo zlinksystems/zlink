@@ -60,7 +60,8 @@ public sealed class CoverageCriticalRuntimeTests
                 capturedFrame = message.ToArray();
                 return true;
             },
-            "send failed"
+            "send failed",
+            new ZLinkMessageFlowTracer(new ZLinkDispatchOptionsModel())
         );
 
         Assert.NotNull(capturedHeader);
