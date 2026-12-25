@@ -12,6 +12,17 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Changed
+
+- A SUB socket copies large messages less. In our benchmark, PUB/SUB over TCP received 65,536-byte messages 2.4 times as fast as before (#56).
+
+### Fixed
+
+- One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
+- Library state that other threads can use stays valid until the process ends (#1060).
+
+## [1.34.2]
+
 ### Fixed
 
 - A ROUTER no longer stops the process with `Assertion failed: ok (socket_base_routing.cpp)` (#1069).
@@ -19,6 +30,9 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - A STREAM `zlink_send_rid()` that starts after the monitor delivered `DISCONNECTED` for that connection returns `ZLINK_SUBMIT_NOT_CONNECTED`. Before, it could return `ZLINK_SUBMIT_OK` and the message was lost. A connection that Core ends because of an invalid STREAM packet reports `DISCONNECTED` once; it could report it twice (#908).
 - A connection that ends right after it was accepted no longer stays in the ready count of `CONNECTION_READY` (#908).
 - On Linux and macOS, processes that bind `ipc://*` for the first time in one working directory at the same moment all succeed when `TMPDIR`, `TEMPDIR` and `TMP` are unset. Before, one of them could fail with `EEXIST` (#1024).
+- On Windows, an application that maps its configurations to one value (`CMAKE_MAP_IMPORTED_CONFIG_DEBUG=Release`) and copies `$<TARGET_RUNTIME_DLLS>` configures again. The two OpenSSL DLLs that the CMake package lists since 1.34.0 had no location for the mapped configuration, so CMake stopped (#958).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
 
 ## [1.34.1]
 
