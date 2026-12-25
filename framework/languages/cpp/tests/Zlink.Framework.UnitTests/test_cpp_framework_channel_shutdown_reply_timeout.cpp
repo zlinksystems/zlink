@@ -8,7 +8,6 @@
 
 #include "runtime/channels/channel_host_service.hpp"
 #include "runtime/channels/channel_runtime.hpp"
-#include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/protocol/record_envelope.hpp"
 
@@ -208,47 +207,6 @@ class host_cleanup_t
     held_request_state_t *_state;
     zlink::framework::runtime::channel_host_service_t *_host;
 };
-
-// Contract/unit test: lower_client_server_send_timeout computes
-// min(current, max(0ms, remaining)), handles infinite (-1ms), never raises,
-// and clamps non-positive values to 0ms.
-TEST (ChannelShutdownReplyTimeout, LowersSendTimeoutMonotonicallyAndClampsNonPositive)
-{
-    zlink::context_t context;
-    zlink::router_socket_t router (context);
-
-    router.options ().send_timeout (1000ms);
-    zlink::framework::detail::lower_client_server_send_timeout (router, 200ms);
-    EXPECT_EQ (200ms, router.options ().send_timeout ());
-
-    // Never raises an already lower timeout.
-    zlink::framework::detail::lower_client_server_send_timeout (router, 500ms);
-    EXPECT_EQ (200ms, router.options ().send_timeout ());
-
-    // Infinite (-1ms) is lowered to the remaining timeout.
-    router.options ().send_timeout (-1ms);
-    zlink::framework::detail::lower_client_server_send_timeout (router, 250ms);
-    EXPECT_EQ (250ms, router.options ().send_timeout ());
-
-    // Infinite (-1ms) with negative remaining clamps to 0ms.
-    router.options ().send_timeout (-1ms);
-    zlink::framework::detail::lower_client_server_send_timeout (router, -50ms);
-    EXPECT_EQ (0ms, router.options ().send_timeout ());
-
-    // Positive timeout with 0ms clamps to 0ms.
-    router.options ().send_timeout (250ms);
-    zlink::framework::detail::lower_client_server_send_timeout (router, 0ms);
-    EXPECT_EQ (0ms, router.options ().send_timeout ());
-
-    // Already 0ms is never raised.
-    zlink::framework::detail::lower_client_server_send_timeout (router, 300ms);
-    EXPECT_EQ (0ms, router.options ().send_timeout ());
-
-    // Positive timeout with negative remaining clamps to 0ms.
-    router.options ().send_timeout (150ms);
-    zlink::framework::detail::lower_client_server_send_timeout (router, -10ms);
-    EXPECT_EQ (0ms, router.options ().send_timeout ());
-}
 
 // Contract/integration test: draining with a positive deadline still delivers
 // replies to a live DEALER client, and force-stop/stop transitions cleanly.

@@ -121,6 +121,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     task_t<bool> request_publication_task (location_write_intent_t intent);
     task_t<void> request_transport_turn (std::function<void ()> work);
     void run_transport_turns (offload_executor_t::role_t &role);
+    std::vector<std::shared_ptr<raw_client_server_server_t>> live_servers ();
+    bool wait_for_handlers_until (std::chrono::steady_clock::time_point deadline) noexcept;
     task_t<bool> publish_servers_task (location_write_intent_t intent);
     void change_receive_interest (raw_client_server_server_t &server, bool enabled);
     task_t<void> pump ();
