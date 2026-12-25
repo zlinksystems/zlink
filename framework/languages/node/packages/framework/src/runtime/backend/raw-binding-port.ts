@@ -61,7 +61,10 @@ export interface ZLinkRawRouterRoute {
   readonly routeGeneration: bigint;
 }
 
-export type ZLinkRawRequestOperation = Pick<OperationHandle<unknown>, 'id' | 'deadlineMs'> &
+export type ZLinkRawRequestOperation = Pick<
+  OperationHandle<unknown>,
+  'id' | 'deadlineMs' | 'withdraw'
+> &
   NodeRequestProgress;
 
 export interface ZLinkRawRouterPort extends ZLinkRawSocketPort {

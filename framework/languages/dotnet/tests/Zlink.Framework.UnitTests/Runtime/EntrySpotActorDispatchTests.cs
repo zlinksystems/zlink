@@ -18004,6 +18004,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
         public IRouterSocket CreateRouterSocket() => throw new NotSupportedException();
 
+        public void Shutdown() { }
+
         public IPubSocket CreatePublisherSocket() => throw new NotSupportedException();
 
         public ISubSocket CreateSubscriberSocket() => throw new NotSupportedException();

@@ -386,7 +386,23 @@ Per-ID counters (§8) and capacity counter keys ([§4.1](#41-capacity-counters))
 v11 Store format. Every node sharing one Location Store uses the same format — stop all v11 nodes
 before starting v12 nodes; nodes of the two formats never write the same Store at the same time.
 
-The conversion is complete when the `zlink:v12:format` key (value `converted`) exists. Without that
+Before any initialization that uses the Location Store, a node reads the `zlink:v12:format` key and
+decides by its value. Every write to this Store comes after that decision.
+
+| Value | Action |
+|---|---|
+| `single-store` | Start. |
+| Absent | Run the conversion procedure below, then write `single-store`. An empty Store is this case. |
+| `converted` | Framework 0.36 or earlier used this Store. Write nothing and stop with a startup configuration error. |
+| Any other value | Write nothing and stop with a startup configuration error. |
+
+The error for `converted` says what to do: `The Location Store was used by Framework 0.36 or earlier. Stop every
+server, empty the store, and start again.` Some records that 0.36 wrote are not read by this version
+([Location runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-redis-record)), so the Store is emptied instead of
+converted. A node of 0.36 or earlier also stops at `single-store`, which it does not know, so the two versions
+never use one Store together.
+
+The conversion is complete when the `zlink:v12:format` key (value `single-store`) exists. Without that
 key, a v12 node runs the following procedure in step 2 of
 [MeshNode §6](../03-spot-actor/03-mesh-node.en.md#6-registration-and-startup-order), before any
 initialization or recovery that uses the Location Store (Entry Spot issuance, startup release,
@@ -403,7 +419,8 @@ nodes at once, or rerunning it after an interruption, gives the same result.
    may still be writing; change nothing and stop with a startup configuration error (starting again after that
    lease expires proceeds).
 1. If `zlink:v12:generation-floor` is absent, Put the larger of `zlink:v11:object-counter` and
-   `zlink:v11:authority-owner-counter` (or `1` when both are absent) under a `Missing` condition.
+   `zlink:v11:authority-owner-counter` (or `1` when both are absent) under a `Missing` condition. On
+   `Conflict` or a lost response, read the key again: use its value when it exists, otherwise retry.
 2. For each remaining v11 MeshNode capacity record, one batch Puts its active and pending values into
    the §4.1 counter keys and Deletes the old record. Its conditions are `Value` on the old record (the
    bytes read) and `Missing` on every target counter key. On `Conflict` or a lost response, read that
@@ -418,7 +435,9 @@ nodes at once, or rerunning it after an interruption, gives the same result.
    both the nested form and the flat form (fields named per dimension and state, such as `actorsActive`). If
    two or more match, or
    one batch would exceed the §4 key bound, the record isn't moved and startup stops with a configuration error.
-3. When a scan finds no old capacity record left, Put `zlink:v12:format` under a `Missing` condition.
+3. When a scan finds no old capacity record left, Put `zlink:v12:format` under a `Missing` condition. On `Conflict`
+   or a lost response, read the key again and decide by the table above. If a node of 0.36 or earlier wrote
+   `converted` meanwhile, stop.
 
 Until `zlink:v12:format` exists, no v12 node reserves, commits, or releases, so ordinary capacity changes
 never touch a record that is being converted. The conversion isn't rolled back; going back to v11 uses a

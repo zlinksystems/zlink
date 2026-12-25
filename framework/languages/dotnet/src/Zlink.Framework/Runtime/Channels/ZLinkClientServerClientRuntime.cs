@@ -41,8 +41,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private bool _disposing;
     private int _submitState;
     private TaskCompletionSource? _submitsDrained;
-    private int _sentRequests;
-    private TaskCompletionSource? _sentRequestsAnswered;
+    private readonly ZLinkSentRequests _sentRequests = new();
     private IDisposable? _manualConnectionAttachment;
     private Task? _disposeTask;
     private int _monitorDisposed;
@@ -1443,27 +1442,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         return new ValueTask(drained.Task);
     }
 
-    private void BeginSentRequest() => Interlocked.Increment(ref _sentRequests);
+    private void BeginSentRequest() => _sentRequests.Begin();
 
-    private void EndSentRequest()
-    {
-        if (Interlocked.Decrement(ref _sentRequests) == 0)
-            Volatile.Read(ref _sentRequestsAnswered)?.TrySetResult();
-    }
+    private void EndSentRequest() => _sentRequests.End();
 
-    /// <summary>
-    /// Waits until every request that left this client has its result. A request still waiting to
-    /// be sent is not included. Host shutdown asks once, after it refuses new requests, and sets
-    /// the deadline.
-    /// </summary>
-    internal Task WaitForSentRequestsAsync()
-    {
-        // Published before the count is read, so the last result cannot be missed.
-        var answered = EnsureSource(ref _sentRequestsAnswered);
-        if (Volatile.Read(ref _sentRequests) == 0)
-            answered.TrySetResult();
-        return answered.Task;
-    }
+    /// <summary>Waits until every request that left this client has its result.</summary>
+    internal Task WaitForSentRequestsAsync() => _sentRequests.WaitAsync();
 
     private static TaskCompletionSource EnsureSource(ref TaskCompletionSource? source)
     {
