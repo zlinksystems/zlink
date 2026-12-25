@@ -30,6 +30,7 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Zlink.Framework.Tests.Common;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -18018,8 +18019,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ulong budgetBytes
         ) { }
 
-        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
-            throw new NotSupportedException();
+        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => EmptyCoreHwmBudget.Snapshot;
 
         public void ResetCoreHwmBudgetMetrics() => throw new NotSupportedException();
 
