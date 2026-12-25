@@ -516,9 +516,9 @@ reservation or callback execution, if a Ready Actor of the same type exists.
 If an Actor of the same type is Creating or being destroyed, it re-checks authority with bounded
 backoff until that state ends. Once the destroy ends and the authority is gone, it competes to create a
 new incarnation within the remaining deadline. Even if multiple processes concurrently call
-`GetOrCreate` for the same ActorId, only the caller whose Location Store
-[reservation](../00-foundation/02-glossary.en.md#reservation-id) CAS succeeds owns
-the creation execution.
+`GetOrCreate` for the same ActorId, only the target whose Location Store
+[reservation](../00-foundation/02-glossary.en.md#reservation-id) succeeds runs the
+creation.
 
 **The turn that called a destroy can't create the same ActorId again.** While a destroy called in one of the two
 turns in [§6.8](#68-termination-and-destroy) is accepted and not yet finished, a `GetOrCreate` for the same ActorId

@@ -29,7 +29,7 @@ encode_bound_session_frame (const stream_header_t &header, const zlink::message_
 {
     auto encoded_frame = stream_runtime_t::encode_frame_message (header, payload);
     if (!encoded_frame)
-        throw framework_exception_t (encoded_frame.error_kind (),
+        throw framework_exception_t (detail::failure_kind (encoded_frame),
                                      encoded_frame.error () ? encoded_frame.error ()->what ()
                                                             : "bound Session frame encode failed");
     return runtime::protocol::application_payload_t::from_parts (
@@ -136,9 +136,9 @@ apply_bound_session_bind_async (
           });
         if (!transition)
             return ::zlink::framework::result_t<bind_result_t>::failure (
-              transition.error_kind (), transition.error ()
-                                          ? transition.error ()->what ()
-                                          : "Actor bound Session route replacement failed");
+              detail::failure_kind (transition),
+              transition.error () ? transition.error ()->what ()
+                                  : "Actor bound Session route replacement failed");
 
         std::optional<runtime::protocol::bound_session_replaced_t> replacement;
         const auto &change = transition.value ();
@@ -238,9 +238,8 @@ apply_bound_session_bind_async (
               }
               race->cancellation.request_stop ();
               if (!elapsed) {
-                  completion->complete (::zlink::framework::result_t<bind_result_t>::failure (
-                    elapsed.error_kind (),
-                    elapsed.error () ? elapsed.error ()->what () : "Actor callback timer failed"));
+                  completion->complete (
+                    propagate_failure<bind_result_t> (elapsed, "Actor callback timer failed"));
                   return;
               }
               completion->complete (::zlink::framework::result_t<bind_result_t>::success (
@@ -303,9 +302,9 @@ apply_bound_session_bind_async (
             auto transition = replace_binding ();
             if (!transition)
                 co_return ::zlink::framework::result_t<bool>::failure (
-                  transition.error_kind (), transition.error ()
-                                              ? transition.error ()->what ()
-                                              : "Actor bound Session route replacement failed");
+                  detail::failure_kind (transition),
+                  transition.error () ? transition.error ()->what ()
+                                      : "Actor bound Session route replacement failed");
             completion->complete (std::move (transition));
             if (has_session_bound_callback) {
                 auto notification = std::make_shared<callback_race_t> ();
@@ -371,17 +370,14 @@ apply_bound_session_bind_async (
           (void) race->try_finish (1);
           race->cancellation.request_stop ();
           if (!finished) {
-              completion->complete (::zlink::framework::result_t<bind_result_t>::failure (
-                finished.error_kind (), finished.error () ? finished.error ()->what ()
-                                                          : "Actor duplicate-bind turn failed"));
+              completion->complete (
+                propagate_failure<bind_result_t> (finished, "Actor duplicate-bind turn failed"));
               return;
           }
           const auto &turn_result = finished.value ();
           if (!turn_result) {
-              completion->complete (::zlink::framework::result_t<bind_result_t>::failure (
-                turn_result.error_kind (), turn_result.error ()
-                                             ? turn_result.error ()->what ()
-                                             : "Actor duplicate-bind turn failed"));
+              completion->complete (
+                propagate_failure<bind_result_t> (turn_result, "Actor duplicate-bind turn failed"));
               return;
           }
       });

@@ -801,6 +801,52 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     /**
+     * Enqueues a Spot {@code Close} transition, refusing immediately with {@code UNAVAILABLE} when
+     * a source relocation seal is active or already committed (spec 05-host-relocation-flow §12,
+     * 06-spot-address-messaging §7).
+     */
+    public CompletionStage<Void> enqueueCloseTransition(
+            Supplier<CompletionStage<Void>> operation,
+            Function<Object, CompletionStage<Void>> dispatch,
+            BooleanSupplier committed,
+            Predicate<Object> retains) {
+        EnqueueResult result;
+        synchronized (this) {
+            if (sourceRelocationSealedLocked()) {
+                return CompletableFuture.failedFuture(sealedForRelocationFailure());
+            }
+            Supplier<CompletionStage<Void>> guarded =
+                    () -> {
+                        synchronized (ZLinkSerialExecutionQueue.this) {
+                            if (sourceRelocationSealedLocked() && !committed.getAsBoolean()) {
+                                return CompletableFuture.failedFuture(sealedForRelocationFailure());
+                            }
+                        }
+                        return operation.get();
+                    };
+            result =
+                    enqueueBarrierNextLocked(
+                            new LifecycleTransition(guarded, dispatch, committed, retains), null);
+        }
+        scheduleDrainIfNeeded(result);
+        return result.result();
+    }
+
+    /**
+     * True when a source relocation seal or completed relocation owns this queue. A target staging
+     * queue keeps {@link #activationPreparation} active so a pre-Ready {@code Close} waits behind
+     * the staging seal until Ready (spec 06-spot-address-messaging §7).
+     */
+    private boolean sourceRelocationSealedLocked() {
+        return relocated || (relocation != null && activationPreparation == null);
+    }
+
+    private static RuntimeException sealedForRelocationFailure() {
+        return ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.UNAVAILABLE, "Spot is sealed for relocation");
+    }
+
+    /**
      * The original message is retained; its old handler closure is never replayed. The message's
      * retention intent remains available for admission after the Close transition has ended.
      */

@@ -188,7 +188,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken = default
     )
     {
-        using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
+        using var operation = (
+            await AdmitOperationAsync(allowDuringRelocation: true).ConfigureAwait(false)
+        ).Enter();
         return await _spots
             .CloseAsync(GetOrStartState(), spot, cancellationToken)
             .ConfigureAwait(false);

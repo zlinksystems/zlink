@@ -94,6 +94,10 @@ After registration, the Framework manages the Store's lifetime.
   certificates, and give the applications the `https://` address. An application trusts the CAs that the
   operating system trusts; for a CA of your own, give its certificate as PEM in the TLS options of your language. You can also give a user name and a password,
   or a client certificate.
+- **Don't run the provided container image in production as it is.** Its default configuration is for development and accepts
+  unencrypted connections. Replace `/etc/zlink-location/location.json` with a configuration file that sets the listen
+  address, the TLS certificates, and the users. With TLS on, the health check of the image only checks that the
+  server accepts connections.
 - **When the service must survive the loss of one computer,** join three Location servers on different computers
   into one cluster, and register all three addresses in the applications. This isn't the same as listing the
   addresses of three servers that were started separately: each of those is a store of its own.

@@ -22,7 +22,7 @@ is followed first.
 The rule for isolating verification runners so that samples and E2E suites for
 multiple language implementations of the same contract can run concurrently on
 one host belongs to the verification environment, not to this spec — see the
-[sample runner isolation standard](../../sample/README.en.md#the-sample-run-script-and-redis-isolation-standard)
+[sample runner isolation standard](../../sample/README.en.md#the-sample-run-script-and-location-server-isolation-standard)
 and the
 [E2E runner execution contract](../../e2e/README.en.md#27-run_e2e-execution-contract).
 

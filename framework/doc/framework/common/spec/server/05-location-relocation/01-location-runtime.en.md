@@ -349,7 +349,7 @@ language is called a [stable type](../00-foundation/02-glossary.en.md#stable-typ
 | Values preventing change conflicts | `StoreVersion`, `ObjectGeneration`, `AuthorityOwnerGeneration`, current `OwnerId`, and `OwnerLeaseGeneration` |
 | Placement information | `Reserved \| Active`, object kind, stable type, target node run generation, and per-kind capacity |
 | Time the Store read the record | `StoreNow` |
-| Framework-internal data | Initial placement request, creation request, and relocation progress state |
+| Framework-internal data | Initial placement request, the `reservationId` of a pending creation, and relocation progress state |
 
 Key and placement information aren't put again into the Framework-internal data. The
 provider doesn't interpret the meaning of the stored bytes.
@@ -374,7 +374,7 @@ generation isn't created for a nonexistent record.
 ### 3.4 How Different Languages Read and Write the Same Record
 
 MeshNode descriptor, owner lease, ClientServer server descriptor, fanout publisher
-descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), creation request record (§7), and
+descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), and
 Store ID ([§5.1](#51-decide-the-execution-right-and-rejoin)) must be written with the
 same key and value regardless of language, so a runtime in one language can read a record another language wrote. The Framework
 calls this an "opaque record." The key of each record is a string that is byte-for-byte fixed (the "logical key preimage"), and
@@ -392,7 +392,6 @@ descriptor's and fanout publisher descriptor's key, is called a
 | Fanout publisher descriptor | `fanout-publisher\0{ChannelName}\0{hex(RoutingId)}` |
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
-| Creation request | `creation-request\0{reservationId}` |
 | Authority isolation revision | `authority-isolation-revision` |
 | Authority isolation marker | `authority-isolation\0{actor \| spot}\0{Id}` |
 | Authority isolation acknowledgment | `authority-isolation-ack\0{actor \| spot}\0{Id}\0{hex(IsolationGeneration)}\0{OwnerId}\0{LeaseGeneration}` |
@@ -524,25 +523,16 @@ number precision).
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
 | `allocation` | Placement information (§3.3), derived from dotnet's internal `ZLinkPlacementAllocation`. Includes `state` (`reserved \| active`), `objectKind` (`actor \| userSpot \| instanceSpot` — no Entry Spot; an Entry Spot's Actor is counted as `actor`, §4), `stableType`, `descriptor` (`{meshName, routingIdHex}`, the same shape as a MeshNode descriptor key), `descriptorLifecycleGeneration` (the target MeshNode's `lifecycleGeneration`, CAS-checked against it), and `capacity`. `capacity` is `{actors, spots, spotType}`: `actors`/`spots` are the integer slot counts this allocation secured, and `spotType` is `null` unless the object is a Spot, in which case it's `{objectKind, stableType, count}` (§3.3's "1 Spot slot plus 1 slot of that Spot kind/stable type" — a single flat counter can't express which `(spotKind, stableType)` pair was secured). |
-| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`. For Actor and User Spot creation it also includes `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). The only value of `requestContentReference` is `record-v1`, which means the creation request bytes are in the creation request record (§7). Other values aren't recognized. Instance Spot cold activation writes only `reservationId`, because the first message isn't stored (§7.1). An Instance Spot's `pendingCreation` that has any other field is an unreadable authority record, handled as below. |
+| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, it has `reservationId` and nothing else, the same for Actors, User Spots, and Instance Spots. The creation request and the first message aren't stored (§7, §7.1). A `pendingCreation` that has any other field is an unreadable authority record, handled as below. |
 | `aggregate` | Progress of the aggregate change this record takes part in (§8.1). The field is omitted when absent. When present, it includes `aggregateId` (lowercase canonical UUID), `aggregateGeneration` (integer as a string), `index` (JSON number, position in the participant list), `expectedStoreVersion`, `ownerTransition` (`preserve \| newOwner`), `targetAuthorityOwnerGeneration` (integer as a string), and `authorityPayloadSha256`·`membershipMutationSha256` (64 hex characters). |
 | `visibleStoreVersion` | The public `StoreVersion` from before aggregate preparation. The change that materializes the aggregate marker writes it, and preparation does not change it when it rewrites this record. The value the framework exposes as the public `StoreVersion` is decided by the `state` of the aggregate record the marker points to ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)). In `preparing` and `prepared` the framework exposes this value; in `committed` and `aborted` it exposes this record's physical `StoreVersion`. In `aborted` it ignores the marker and reads the record as an authority without a marker. Which stage this record's relocation is read as is decided by [§8.2](#82-which-node-is-owner-at-each-stage). The field is omitted when `aggregate` is absent. |
 | `aggregate.relocation` | Relocation progress of this authority record (§9.1). Includes `relocationId` (lowercase canonical UUID), `phase` (`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256` (64 hex characters), and `applicationVersion` (integer as a string). `source` and `target` hold `nodeRid`, `nodeGeneration`, `ownerId`, and `ownerLeaseGeneration`; `target` also holds `attemptGeneration`. `target` is `null` in `preparing` and `captured` and complete from `prepared` on. `aborted` keeps the `target` of the phase it aborted from, so it is `null` after an abort from `preparing` or `captured` and complete after an abort from `prepared` or later. 64-bit integers are strings. This list is the complete set of fields; a record with a field outside it (including the earlier `completion`) isn't read and is treated as `DataLost`. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | The original authority StoreVersion the coordinator that started the move read. An opaque string compared only for equality. Distinct from the current expected StoreVersion of a phase CAS. |
 
-The node that creates an Actor or a User Spot reads the creation request record (§7) and verifies that its
-bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If the record is
-absent, either value differs, or the request content (application envelope) cannot be interpreted, it doesn't run the
-factory and records the creation as failed.
-An absent record is a failure of that creation, not a Store inconsistency (Corrupt). Those two
-values decide the request content's integrity, so the reference string carries no separate
-checksum segment.
-
 The reservation isn't a separate record; it's a state of this one. A reservation is the
 interval during which `allocation.state` is `reserved` and `pendingCreation` is present,
 and `pendingCreation.reservationId` identifies it. No logical key is reserved for it, and
-completing or aborting a reservation another node created is decided from this record and
-§7's final-result record alone. Reservation state isn't held outside the fields in the
+releasing a reservation another node created is decided from this record alone (§6.1). Reservation state isn't held outside the fields in the
 table above — reservation information placed in a field only one language reads doesn't
 survive another language's update of that record. Aggregate and relocation progress is also state of this record, not a
 separate lock record; whether one is in progress and the pre-commit values are decided from the `aggregate` and
@@ -1397,64 +1387,85 @@ A Create call can only be submitted once. Submission uses one deadline spanning 
 location lookup through `Ready` confirmation. Specifying the same option twice, or
 resubmitting the same call, is `InvalidOperation`.
 
-The creation request's stored size is at most 1 MiB. Actor and User Spot requests are
-stored in the Location Store's creation request record. The creation request record stores the request bytes as they are, not JSON
-(the same way as the §8.3 participant mutation bytes). Its key follows the opaque record rule of
-[§3.4](#34-how-different-languages-read-and-write-the-same-record) with the logical key preimage
-`creation-request\0{reservationId}` (`{reservationId}` is the `pendingCreation.reservationId` string as is); this is a
-different rule from the `{prefix}` notation of the §8.3 aggregate keys. The reservation batch writes the creation request
-record under a `Missing` condition: if the key already exists, the whole batch is a `Conflict` and nothing is written.
-The reservation batch writes
-it together with the authority record's `pendingCreation`, and the batch that removes
-`pendingCreation` (commit, reject, abort, stale reclaim, owner removal) deletes it together. Its
-lifetime is therefore that of `pendingCreation`, with no separate retention period.
-For an Actor or User Spot it is deleted together with `pendingCreation` whatever the `requestContentReference` value is (even
-unreadable or damaged).
+An encoded creation request is at most 1 MiB. The source sends it as the application payload of command 47 or 49 and
+doesn't store it in the Location Store. Nobody continues a creation whose target ended partway, so there's no reason to
+keep it.
 
 ```mermaid
 sequenceDiagram
     participant S as Source
-    participant L as Location Store
     participant T as Target
+    participant L as Location Store
 
-    S->>L: check the previous result and current location
-    S->>L: secure target capacity and a Creating record
-    L-->>S: return the creation generation and StoreVersion
-    S->>T: request creation, specifying the secured record
-    T->>L: check the record and target host run generation
+    S->>L: read the current location
+    S->>T: send the creation request
+    T->>L: secure a Creating record and capacity with itself as owner
+    L-->>T: return the creation generation and StoreVersion
     T->>T: run factory, initialization, and callback
     T->>L: record Ready or a failure result together with returning space
     T-->>S: return the final result
 ```
 
-The target must be in `Serving` state, have registered the requested stable type, and
-have a valid owner lease and remaining capacity. [Actor model §6.3](../03-spot-actor/04-actor-model.en.md#63-selecting-mesh-and-placement-target)
-owns the Entry Spot condition for creating a new Actor. The Framework picks one candidate with
-weight greater than 0.
+**The source reserves nothing.** It reads the current record and applies the result table below, and only when the record
+is `Missing` it picks one candidate with weight greater than 0 and sends the request.
+[Actor model §6.3](../03-spot-actor/04-actor-model.en.md#63-selecting-mesh-and-placement-target) owns the Entry Spot
+condition for creating a new Actor. The capacity numbers in a descriptor only help to pick a candidate; the target's
+`Reserve` decides whether there is room. If sources reserved, several of them would change one target's capacity record
+at the same time and cause each other's `Conflict`. When the source and the target are the same node, no command is sent
+and the same procedure runs inside that node.
 
-The Location Store's `Reserve` records a `Creating` record together with the capacity to
-use only when no record exists. It also issues `ObjectGeneration` and
-`AuthorityOwnerGeneration` at this point. If it fails because target state or capacity
-changed, that host run generation is excluded and a different candidate can be picked up
-to the deadline. If a different request already created the record, the current record's
-result is followed and a second factory isn't run.
+**The target `Reserve`s with itself as owner.** It keeps the request bytes in memory and submits `Reserve` after checking
+the following.
 
-Remote User Spot creation uses command 47; Actor creation uses command 49. The target
-checks that the source's and target's host run generation, ID, type, first-secured
-record, and `StoreVersion` all match.
+- The command's target node RID and run generation are its own, and the source's RID and run generation are those of the
+  peer connected now.
+- It is in `Serving` state and has registered the requested stable type. For an Actor it also has an Entry Spot that
+  accepts the type.
+- The deadline hasn't passed.
+
+`Reserve` handles the following as one batch. If any condition isn't met, nothing is written. An Instance Spot's `Reserve`
+doesn't have the second condition, because its creation result isn't stored.
+
+| Condition | What is written |
+|---|---|
+| The authority record is `Missing`. | A `Creating` record. `ObjectGeneration` and `AuthorityOwnerGeneration` are issued, and `pendingCreation.reservationId` is set. |
+| The final-result record of the same operation is `Missing`. | — |
+| The target's owner lease is valid and its descriptor has the same run generation. | — |
+| There is room left. | The pending capacity is added. |
+
+Only the target whose `Reserve` succeeded runs the factory. It passes the request it received to the factory and doesn't
+read the creation request from the Store.
+
+**A target that couldn't create answers with the reason, and the source decides what to do next.**
+
+| What the target confirmed | Answer | What the source does |
+|---|---|---|
+| This node can't create it: no room left, not `Serving`, a type or Entry Spot condition that isn't met, or a different run generation. | `Unavailable`, `routeNotConnected` | Excludes that host run generation and picks another candidate up to the deadline. |
+| There's an authority record that isn't its own reservation, or a reservation it made can no longer be continued. | `Unavailable`, `actorLocationStale` for an Actor and `spotMoving` for a User Spot | Excludes no candidate, reads the current record again, and applies the result table. |
+| A final result of the same operation already exists. | That stored result | Ends with that result. |
+| The deadline has passed. | `DeadlineExceeded` | Ends. |
+
+- `routeNotConnected` is used only when the target confirmed that the Store holds no reservation of this operation. It
+  isn't used for a failure after the reservation.
+- Once the target has sent the request that records the final result, it doesn't answer with one of the `Unavailable`
+  codes above before it confirmed that the request didn't take effect. This keeps the source from starting a creation
+  again that was already declined or finished.
+- When no candidate is left, the source ends with the last `Unavailable` it received.
+
+**When `Reserve` is a `Conflict` or its response isn't received, the target reads the authority and then the final result of
+the same operation.** If there is a final result, it answers with it. Only when there is none does it judge the authority it
+read by the rules of §7.1, and a resubmission checks all the conditions above again. Without looking at the final result, a
+creation that was already declined would be resubmitted until the deadline, because its authority is `Missing`. If the
+authority is another reservation or another owner's record, the target answers with `actorLocationStale` or `spotMoving`. A
+reservation that takes effect after the deadline is also deleted as in §7.1.
 
 | Callback result | Result also recorded in the Location Store |
 |---|---|
-| Approved | `Creating → Ready` and converts secured space to in-use. An Actor records `Created`. For a User Spot the `Ready` authority itself is the success record — a repeated creation request is answered `Created` when the authority is `Ready` and its ObjectGeneration equals the reserved one. |
+| Approved | `Creating → Ready`, converts secured space to in-use, and records `Created`. The same for Actors and User Spots. |
 | Application decline | Deletes `Creating`, returns the space, and records `Rejected`. |
 | Exception | Deletes `Creating`, returns the space, and records a typed `Failed`. |
 | Framework processing failure before the callback | Cancels the same creation record and returns the space. Doesn't create a final application result. |
 | Cancellation while the callback runs (operation deadline, shutdown) | Same as the row above. Cancellation is not a creation result, so `Failed` is not recorded. |
-
-If the reservation a creation request points to doesn't match the target's authority record (`pendingCreation` is absent or
-`reservationId` differs), the factory doesn't run and the request ends with `Unavailable` — code `actorLocationStale` for an Actor,
-`spotMoving` for a User Spot ([Framework error model §2](../00-foundation/07-framework-error-model.en.md#2-the-shared-errorkind)).
-The reservation has already changed, which is a transient state.
 
 Actor creation is decided by the Entry Spot callback; User Spot creation by that User
 Spot's callback. An application-returned `Rejected` and a callback exception are
@@ -1480,8 +1491,7 @@ the Location Store.
 
 Even if a response is lost, the same request's result must be re-checkable. The Framework
 uses the source Node RID, source host run generation, and a 128-bit `OperationId` as the
-request identifier. It first checks whether a stored result for the same identifier
-exists before creation.
+request identifier.
 
 | Stored final result | Contract |
 |---|---|
@@ -1491,11 +1501,41 @@ exists before creation.
 | Retention | Up to 5 minutes after the original deadline. Uses the Store time the provider returned. |
 | Re-response | Only the same request can be read. The response is freshly built with the current connection's correlation and reply route. |
 
-The Location Store handles the `Ready` change and final-result recording in one step. On
-conflict, the stored result is re-read. **Cancellation, timeout, or response loss alone
-isn't judged as creation failure.** The current record and stored result for the same `OperationId` are re-read to confirm the result; the original Create or GetOrCreate request is not submitted to another owner. Remote
-creation only completes once it receives command 20's `Existing | Created | Rejected`,
-the correct ref, and an optional application reply. After Create or GetOrCreate receives a `Rejected` terminal, the same operation is not resubmitted to another owner.
+**Only the target writes the final result.** The target writes it in the same batch as the `Ready` change or the deletion of
+`Creating`, on the condition that the final result of the same operation is `Missing`. The source only reads it. When this
+batch is a `Conflict` or its response isn't received, the target reads the authority again and **after that** the final
+result. In the other order it would miss a result that takes effect between the two reads.
+
+| What it read again | What the target does |
+|---|---|
+| There is a final result. | Answers with that result. |
+| There is no final result, and the authority is `Creating` with its own `reservationId`. | Reads the capacity record again too, and submits the result it already decided again, on the condition of its own reservation's `StoreVersion` for the authority and of the version it just read for the capacity. It doesn't run the callback again. |
+| There is no final result, and the authority is in any other state. | This reservation has already ended, and the batch submitted earlier can no longer take effect. It doesn't submit again and answers with `actorLocationStale` or `spotMoving`. |
+
+This batch becomes a `Conflict` when another creation on the same target changes the capacity record first. If the target
+stopped there, `Creating` and the pending capacity would stay as long as its owner lease is valid. So the resubmission has
+no deadline and goes on until the target confirmed that this reservation has ended, or until its owner lease or lifecycle
+ends. In the latter case the [§6.1](#61-read-and-cas) release applies. Once the retention of the final result has passed, the target
+submits the rest without that record. A batch that only cancels the reservation, without a final result, is finished the
+same way.
+
+In a remote creation the source ends the call with the result it received in command 20. A success response is
+`Existing | Created | Rejected` with the exact ref, and only `Created` and `Rejected` can carry an application reply.
+`Failed` is a failure response. `Existing` is an answer that returns the ref of an object that already exists, and it
+isn't stored.
+
+**Cancellation, timeout, or response loss alone isn't judged as creation failure.** When the source loses the answer to a
+request it sent, it doesn't send the request again, not to another target either, because it can't know whether the target
+is still processing it. It reads the final result of the same `OperationId` once: if there is one it ends with that, and
+otherwise with the original failure. When the request certainly wasn't submitted to the connection, no answer was lost, and
+the source picks another candidate as in the first row of the table above. An operation that received `Rejected` isn't
+submitted to another target.
+
+**One operation never creates two objects.** A request that arrives late ends at the deadline check. If it arrives within the
+deadline, the first two conditions of `Reserve` stop it: when the earlier attempt is in progress or succeeded there is an
+authority, and when it was declined or the created object was already deleted there is a final result. The final result stays
+until 5 minutes after the original deadline. When the same operation arrives at the same target again during creation, it
+runs only once, as in §7.1.
 
 ### 7.1 First-Creating an Instance Spot on the Node That Received the Message
 
@@ -2504,8 +2544,8 @@ store record golden fixture. Each item maps to one test.
   rechecked under §10. Each batch includes §6.1's required conditions and index changes, and a batch whose
   conditions changed ends in `Conflict` with no change.
 - When the host records a discard while a factory or creation callback is running, `Ready` isn't recorded even if that
-  callback finishes normally, and the handler of a waiting message runs 0 times. The creation request and the requests
-  that joined it end once with `Unavailable`. Creating the same ID again after the host acquires a new lease produces a
+  callback finishes normally, and the handler of a waiting message runs 0 times. If no other candidate can create it, the
+  creation request and the requests that joined it end once with `Unavailable`. Creating the same ID again after the host acquires a new lease produces a
   new incarnation, and the old callback that finishes late doesn't change it.
 - When a User Spot is discarded, the Spot is cleaned up after all local members are cleaned up. This finishes even
   when there are more than 2,048 local members. While a member row of another host remains, the Spot authority is
@@ -2599,15 +2639,25 @@ store record golden fixture. Each item maps to one test.
   record deletion, space return, and a failure result together.
 - The same request can re-read the stored final result for 5 minutes from the original
   deadline.
-- A target in one language can complete or abort a reservation secured in another, and no
-  reservation record other than the authority record, the creation request record and the
-  final-result record appears in the Store meanwhile.
-- A `requestContentReference` other than `record-v1`, an absent creation request record, or
-  record bytes whose length or SHA-256 differs from the authority record's values, doesn't run the factory and records the creation
-  as failed; matching values run it.
-- Commands 47/48 verify source and target run generation, `OperationId`, the creation
-  record, `StoreVersion`, and object generation, and command 20's result is returned
-  exactly once.
+- A target in one language reserves and finishes a creation that a source in another language sent with command 47 or 49,
+  and no creation record other than the authority record and the final-result record appears in the Store meanwhile.
+- When several sources create on one target at the same time, every batch that secures that target's capacity is submitted
+  by that target.
+- When the first candidate has no room, the source creates on the next candidate, and no reservation or pending capacity
+  stays on the first.
+- When `Reserve` fails because of another request's authority record, the candidate isn't excluded and the record is read
+  again: `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`.
+- When only command 20 is lost for an Actor or User Spot, the source gets the stored `Created` or `Rejected` and doesn't
+  send the request again.
+- When the request of a declined operation arrives again within the deadline and the response of its `Reserve` is lost too,
+  the target doesn't resubmit and answers with the stored `Rejected`.
+- When another creation on the same target changes the capacity record first after the callback finished, and the batch that
+  records the result becomes a `Conflict`, the callback still runs only once, that result is recorded, and neither
+  `Creating` nor pending capacity stays.
+- When the request of an operation whose final result is stored arrives at another target within the deadline, that target
+  doesn't run the factory and answers with that result, also after the created object was deleted.
+- Commands 47/49 verify source and target run generation and `OperationId`; command 48 also verifies `StoreVersion` and
+  object generation. Command 20's result is returned exactly once.
 - The `Creating` record and securing/using/returning space are each handled as one Store
   request, and the same space info isn't duplicated in Framework-internal bytes.
 - During the initial creation of an Instance Spot, the source doesn't pre-create an owner, only
@@ -2615,12 +2665,12 @@ store record golden fixture. Each item maps to one test.
 - A message that arrives after the first request was cancelled or passed its deadline also doesn't run before `Ready` (§7.1).
 - When the same operation of the same source arrives again during activation, the handler runs only once (§7.1).
 - When `Reserve` took effect and only its response is lost, the same target continues that reservation and runs the
-  factory only once (§7.1).
+  factory only once (§7.1). The same holds for Actors and User Spots.
 - When `Reserve` takes effect after that operation's deadline and after one later read of `Missing`, and the owner lease and
-  lifecycle are still valid, the target deletes that reservation at its next owner lease
-  renewal, and an Instance intent message for the same ID succeeds again (§7.1).
-- An authority record whose activation recovery section isn't empty, and an Instance Spot's `pendingCreation` that has
-  creation request fields, end with `DataLost` (§3.4).
+  lifecycle are still valid, the target deletes that reservation and its pending capacity at its next owner lease
+  renewal, and the next creation of the same ID succeeds (§7.1). The same holds for Actors and User Spots.
+- An authority record whose activation recovery section isn't empty, and one whose `pendingCreation` has a field other than
+  `reservationId`, end with `DataLost` (§3.4).
 - A host that registers an Instance Spot factory and `RecreateOnRelocation`/`PreserveStateWith` factories starts with only
   a Location Store and moves Actors, User Spots, and Instance Spots to another node (§2).
 

@@ -299,7 +299,7 @@ class stream_host_ingress_t
         detail::stream_runtime_t::async_dispatch_started_t started;
         if (header.kind () == detail::stream_message_kind_t::send
             || header.kind () == detail::stream_message_kind_t::request) {
-            permit.mark_queued ();
+            permit.mark_queued (payload.size ());
             auto queued = std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
             started = [queued = std::move (queued)] () mutable {
                 queued->release_for_handler_entry ();

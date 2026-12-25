@@ -204,10 +204,8 @@ specified Mesh doesn't exist, `NotFound`. The framework checks role,
 stable-type capability, and active/pending capacity first, then selects
 among the remaining candidates by node-wide placement weight.
 
-An encoded creation request is at most 1 MiB. The framework records an
-unchangeable content reference and hash into the creation intent before
-reservation, and keeps it until the Spot becomes
-[Ready](../00-foundation/02-glossary.en.md#ready) or a failed creation is cleaned up. Only
+An encoded creation request is at most 1 MiB. The source sends it to the
+target, and it isn't stored in the Location Store. Only
 the target that obtained creation authority delivers the request to the
 [factory](../00-foundation/02-glossary.en.md#factory). **Since the factory can run more
 than once per `(SpotId, ObjectGeneration, creation attempt)` — where
@@ -254,31 +252,22 @@ The reply is the opaque framework message the create callback returned.
 
 ### 3.3 Remote User Spot Creation — Commands 47 and 20
 
-If the owner is a different MeshNode, the source builds a generic
-reservation in the [Location Store](../00-foundation/02-glossary.en.md#location-store),
-then sends command 47 `userSpotCreate` to the selected target. This command
-includes the following values.
+If the target that creates the Spot is a different MeshNode, the source sends command 47 `userSpotCreate` to it. The
+source reserves nothing. This command includes the following values.
 
 - A correlation linking the reply to the original request
 - An operation ID ensuring the terminal result is only built once
-- Source node RID and lifecycle generation
+- Source node RID and [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation)
+- Target node RID and lifecycle generation
 - The global Spot ID and stable type
-- A provider-issued reservation fence
 - One deadline applying across the whole create
+- The creation request, carried as the application payload
 
-The [reservation fence](../00-foundation/02-glossary.en.md#reservation-fence) includes the
-expected `StoreVersion`, `ObjectGeneration`,
-[`AuthorityOwnerGeneration`](../00-foundation/02-glossary.en.md#authority-owner-generation) — the
-value that marks the order in which the authority owner changed for the same
-object incarnation — target node RID and
-[lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation), target
-owner lease, and pending capacity delta. Creation request bytes aren't
-resent as command payload. The target only runs factory and initialize
-after reading reference, hash, and encoded size directly from the
-Location Store's Pending creation projection and confirming the creation
-content is unchanged.
+The target runs factory and initialize with the creation request it received only after it made the reservation with
+itself as owner. What it answers when it couldn't create the Spot, and what the source does with that answer, are defined
+in [Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
 
-The target returns the result of committing the same reservation exactly
+The target returns the result of committing that reservation exactly
 once via command 20 `reply`. The reply's `correlation`, `terminalResult`,
 `failureCode`, and operation-specific tail order don't change. The success
 tail includes `Existing`/`Created`/`Rejected` and the `SpotRef`.
@@ -800,8 +789,8 @@ item maps to one contract test.
 - The Spot manager doesn't provide Instance Spot create/get-or-create.
 - Concurrent create converges to one authority attempt and factory
   execution.
-- Remote User Spot create fixes provider reservation and target lifecycle
-  in command 47, reads Pending creation content directly from the store, and
+- Remote User Spot create carries the creation request and the target lifecycle in
+  command 47. The target reserves with itself as owner, creates the Spot, and
   returns the terminal result exactly once via command 20.
 - `SpotRef` preserves the public generation but isn't used as a
   messaging target.

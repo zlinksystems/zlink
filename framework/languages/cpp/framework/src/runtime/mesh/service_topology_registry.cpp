@@ -486,7 +486,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
         if (!connection)
             connection =
               _liveness_owner->admit_owned (descriptor.node_routing_id, connection_id, now);
-        connection->record_received (now);
+        (void) _liveness_owner->received_owned (*connection, now);
     }
     const bool ready =
       command == protocol::service_command_t::kAdmit

@@ -666,7 +666,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             Supplier<CompletionStage<Void>> operation,
             java.util.function.BooleanSupplier committed) {
         CompletionStage<Void> close =
-                spotQueue.enqueueLifecycleTransition(
+                spotQueue.enqueueCloseTransition(
                         operation,
                         ignored -> CompletableFuture.completedFuture(null),
                         committed,

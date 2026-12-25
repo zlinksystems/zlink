@@ -107,6 +107,7 @@ export interface ZLinkBackendMeshNode {
     reporter: import('../../channels/dispatch-error-reporter').ZLinkDispatchErrorReporter,
     meshName: string
   ): void;
+  setDefaultRequestTimeoutMs?(timeoutMs: number): void;
   setSessionOwnerDescriptors?(
     source: import('../../foundation/service-stateful-runtime').ServiceSessionOwnerDescriptors
   ): void;

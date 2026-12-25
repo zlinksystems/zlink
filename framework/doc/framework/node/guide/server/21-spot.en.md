@@ -112,7 +112,7 @@ shows the code that captures and restores that state.
 
 The calling node does not run the Spot, so it registers no factory. It picks the client role on
 that mesh instead, and registers the Location Store it reads locations from under the same
-prefix.
+namespace.
 
 ```typescript
 --8<-- "framework/languages/node/tutorial/Client/main.ts:location-store-client"

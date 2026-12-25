@@ -101,7 +101,7 @@ timeout의 시간 순서는 §7 sequence diagram이 소유한다.
 
 | Resource | 책임 | 기본 준비 |
 |---|---|---|
-| Location Store | peer discovery와 Actor·Spot authority | 실행별 공유 Redis |
+| Location Store | peer discovery와 Actor·Spot authority | 실행별 Location 서버 container |
 | Delivery evidence store | 상태 event와 Attempt 결과 | runner가 생성한 실행별 store |
 | Candidate source | 배송원 후보와 순서 | Dispatch application 설정 |
 | Session binding | 현재 STREAM route와 binding token | Session owner가 Framework 경로로 관리 |

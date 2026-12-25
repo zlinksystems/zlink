@@ -146,7 +146,8 @@ for (const preparation of [
       h.ready();
       await new Promise(setImmediate);
       if (preparation === 'abort') {
-        assert.deepEqual(events, ['prepare', 'dispatch-1', 'claim', 'terminal-1', 'permit-1', 'part-1', 'retained-1']);
+        // Spot address messaging §5: a later record waits for the one that is still being prepared.
+        assert.deepEqual(events, ['prepare']);
         const closing = h.pump.dispose();
         assert.equal(signal.aborted, true);
         resume(true);
@@ -155,13 +156,15 @@ for (const preparation of [
       const accepted = preparation === 'true' || preparation === 'async-true';
       assert.equal(events.includes('dispatch-0'), accepted);
       assert.equal(events.includes('terminal-0'), accepted);
-      assert.equal(events.includes('dispatch-1'), true);
-      assert.equal(events.includes('terminal-1'), true);
+      assert.equal(events.includes('dispatch-1'), preparation !== 'abort');
+      assert.equal(events.includes('terminal-1'), preparation !== 'abort');
       assert.deepEqual(errors, ['throw', 'reject'].includes(preparation) ? [failure] : []);
       for (const index of [0, 1]) {
         assert.equal(events.filter((event) => event === `part-${index}`).length, 1);
         assert.equal(events.filter((event) => event === `retained-${index}`).length, 1);
-        assert.equal(events.filter((event) => event === `permit-${index}`).length, 1);
+        // A real record that never started returns its permit through releaseRetainedIngress.
+        const permitReleases = preparation === 'abort' && index === 1 ? 0 : 1;
+        assert.equal(events.filter((event) => event === `permit-${index}`).length, permitReleases);
       }
       assert.equal(events.filter((event) => event === 'claim').length, 1);
     } finally {
