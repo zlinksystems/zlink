@@ -668,18 +668,22 @@ message를 임시 보관하는 구간을
 [Location runtime §7.3](01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)가 정의한다.
 같은 ActorId로 새로 만든 Actor는 application이 다시 bind해야 한다.
 
-**Actor destroy나 Spot `Close`가 source seal보다 먼저 시작했으면 그 object는 이전하지 않는다.** Actor, User Spot과
-Instance Spot이 모두 같다. Source runtime은 object마다 `Closing` 전이의 시작과 seal 가운데 하나만 먼저 받아들이고,
-시작한 `Closing` 전이의 결과가 정해지기 전에는 그 object를 seal하지 않는다.
+**Source seal보다 먼저 authority가 `Closing`이 된 object는 이전하지 않는다.** Actor, User Spot과 Instance Spot이
+모두 같다. 기준은 destroy나 `Close`를 호출한 때가 아니라 `Closing` CAS의 성공이다. Source runtime은 진행 중인
+`Closing` CAS의 결과가 정해지기 전에는 그 object를 seal하지 않는다. CAS의 응답을 받지 못했으면 authority를 다시
+읽어 정한다.
 
-| 먼저 받아들인 것 | 결과 |
+| 상황 | 결과 |
 |---|---|
-| `Closing` 전이가 성공했다. | 그 destroy나 `Close`를 완료하고 그 object의 unit을 이전 대상에서 뺀다. 뺀 unit은 실패가 아니다. Target 선택, preflight와 [§13](#13-relocate-완료와-실패)의 host 결과는 남은 unit만으로 정한다. Instance Spot의 `Close`는 relocation 중인 host에서 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). |
-| `Closing` 전이가 실패했다. | Object는 `Ready`로 남고 unit을 그대로 이전한다. |
-| Source seal | 늦은 destroy와 `Close`는 `Unavailable`로 끝난다([Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy), [Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)). Framework는 이 호출을 자동으로 다시 제출하지 않는다. |
+| `Closing`이 먼저다. | Destroy나 `Close`를 계속하고 그 object의 unit은 이전하지 않는다. 이 unit은 실패가 아니다. 남은 target 선택과 [§13](#13-relocate-완료와-실패)의 host 결과는 이 unit을 빼고 정하며, 이미 commit한 unit은 바꾸지 않는다. Instance Spot의 `Close`는 relocation 중인 host에서 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). |
+| `Closing` CAS가 실패했다. | Object는 `Ready`로 남고 이전한다. |
+| Source seal이 걸려 있다. | Source는 새 destroy나 `Close`를 시작하지 않는다. 호출이 받는 결과는 [Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)과 [Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)이 정한다. Framework는 이 호출을 자동으로 다시 제출하지 않는다. |
 
-`Relocate`는 뺀 object의 destroy나 `Close`가 끝날 때까지 `Relocated`가 되지 않는다. 남은 정리 단계가 실패해
-authority가 `Closing`으로 남은 것도 끝난 것이다.
+User Spot에 속한 Actor는 먼저 leave해야 destroy할 수 있고, member가 있는 User Spot의 `Close`는 `false`다. 따라서
+`SpotWide` aggregate를 이전하지 않는 것은 member가 없는 Spot이 `Closing`이 됐을 때뿐이다.
+
+Host는 이전하지 않는 object의 남은 정리를 기다리지 않고 `Relocated`가 된다. 남은 정리는 이미 수락한 작업이며,
+그동안 `Shutdown`이 시작되면 [§14](#14-shutdown과-relocate의-경쟁)가 처리한다.
 
 ## 13. Relocate 완료와 실패
 
@@ -893,7 +897,7 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
 
 ## 17. 구현 및 contract test 검증 요구
 
-공개 표면(`Relocate`·`Shutdown`의 옵션과 반환값, host status·observe stream, Location Store
+공개 표면(`Relocate`·`Shutdown`의 옵션과 반환값, destroy·`Close`의 반환값, host status·observe stream, Location Store
 record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 handoff mechanics 검증은
 [Actor와 Spot relocation 전체 흐름 §13](04-relocation-flow.ko.md#13-구현-및-contract-test-검증-요구)이
 소유하며, 이 절은 host 단위로만 관찰되는 항목을 다룬다. 각 항목은 test 하나로 이어진다.
@@ -926,9 +930,10 @@ record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 ha
   In-flight payload 예산 도달은 seal 전 대기로만 나타나며, 이미 시작한 unit을 실패시키지
   않는다.
 
-- Inventory를 확정한 뒤 seal 전에 destroy한 Actor, `Close`한 빈 User Spot과 Instance Spot은 이전하지 않는다. 그 destroy와
-  `Close`는 `true`로 끝나고, 남은 unit을 모두 이전하면 `Relocated/None`이다.
-- Seal 뒤에 호출한 destroy와 `Close`는 `Unavailable`로 끝나고 그 object는 이전된다.
+- 앞 batch의 unit이 아직 끝나지 않은 동안 뒤 batch의 Actor를 destroy하거나 빈 User Spot·Instance Spot을 `Close`하면,
+  그 object는 target에 생기지 않고 record가 해제된다. 나머지 unit을 모두 이전하면 `Relocated/None`이다.
+- 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
+  끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
 
 **SpotWide·PerActor handoff**
 

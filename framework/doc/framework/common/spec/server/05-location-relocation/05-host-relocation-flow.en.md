@@ -738,18 +738,22 @@ at a previous owner are defined by
 [Location runtime §7.3](01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner).
 The application must rebind an Actor newly created under the same ActorId.
 
-**An object isn't moved if its Actor destroy or Spot `Close` started before the source seal.** This holds for an Actor,
-a User Spot, and an Instance Spot alike. For each object, the source runtime accepts either the start of the `Closing`
-transition or the seal first, and it doesn't seal the object until the result of a started `Closing` transition is settled.
+**An object whose authority became `Closing` before the source seal isn't moved.** This holds for an Actor, a User Spot,
+and an Instance Spot alike. What counts is the success of the `Closing` CAS, not the moment destroy or `Close` was called.
+The source runtime doesn't seal an object until the result of its `Closing` CAS in progress is settled. If the CAS
+response isn't received, the runtime reads the authority again to settle it.
 
-| Accepted first | Result |
+| Situation | Result |
 |---|---|
-| The `Closing` transition succeeded. | That destroy or `Close` finishes, and the object's unit is removed from the units to move. A removed unit isn't a failure. Target selection, preflight, and the host result in [§13](#13-relocate-completion-and-failure) are decided from the remaining units only. An Instance Spot's `Close` creates no new generation on a relocating host (step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). |
-| The `Closing` transition failed. | The object stays `Ready`, and its unit is moved as usual. |
-| The source seal | A late destroy or `Close` ends with `Unavailable` ([Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy), [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). The Framework doesn't resubmit that call automatically. |
+| `Closing` came first. | The destroy or `Close` continues, and the object's unit isn't moved. This unit isn't a failure. The remaining target selection and the host result in [§13](#13-relocate-completion-and-failure) are decided without it, and a unit that already committed doesn't change. An Instance Spot's `Close` creates no new generation on a relocating host (step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). |
+| The `Closing` CAS failed. | The object stays `Ready` and is moved. |
+| The source seal is in place. | The source starts no new destroy or `Close`. [Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy) and [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary) define the result the call receives. The Framework doesn't resubmit the call automatically. |
 
-`Relocate` doesn't reach `Relocated` until the destroy or `Close` of every removed object has finished. One whose remaining
-cleanup step failed and left the authority in `Closing` has also finished.
+An Actor in a User Spot must leave before it can be destroyed, and `Close` of a User Spot that has members returns `false`.
+So a `SpotWide` aggregate isn't moved only when a Spot without members became `Closing`.
+
+The host becomes `Relocated` without waiting for the remaining cleanup of an object it doesn't move. That cleanup is work
+already accepted, and [§14](#14-the-race-between-shutdown-and-relocate) handles it if `Shutdown` starts meanwhile.
 
 ## 13. Relocate Completion and Failure
 
@@ -1001,7 +1005,7 @@ failure doesn't block operation progress. The full observability contract is own
 ## 17. Implementation and Contract-Test Verification Requirements
 
 The following is confirmed using only the public surface (`Relocate`/`Shutdown`'s
-options and return values, host status/observe stream, Location Store record lookup,
+options and return values, the return values of destroy and `Close`, host status/observe stream, Location Store record lookup,
 metrics/events). Verification of one unit's handoff mechanics is owned by
 [Complete Actor And Spot Relocation Flow
 §13](04-relocation-flow.en.md#13-implementation-and-contract-test-verification-requirements);
@@ -1037,9 +1041,11 @@ this section covers only items observable at the host level. Each item maps to o
 - No relocation-specific cap on unit count, participant count, or relay record count is
   required. Reaching the in-flight payload budget appears only as waiting before the
   seal, and doesn't fail a unit that already started.
-- An Actor destroyed, and an empty User Spot or an Instance Spot closed, after the inventory is fixed and before its
-  seal isn't moved. That destroy or `Close` ends with `true`, and moving every remaining unit gives `Relocated/None`.
-- A destroy or `Close` called after the seal ends with `Unavailable`, and the object is moved.
+- While a unit of an earlier batch is still in progress, destroying an Actor of a later batch, or closing an empty User
+  Spot or an Instance Spot of a later batch, creates no such object on the target and releases its record. Moving every
+  other unit gives `Relocated/None`.
+- While `Capture` runs for an Actor or a Spot that preserves its state, a destroy or `Close` called on the owner node ends
+  with `Unavailable`. When the move then succeeds, the object is on the target.
 
 **SpotWide/PerActor handoff**
 
