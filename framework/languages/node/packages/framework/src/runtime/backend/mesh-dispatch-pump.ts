@@ -497,7 +497,7 @@ export class ZLinkMeshDispatchPump {
       }
       if (permit !== undefined) {
         if (state.domain === ReadyDomain.Application && record.applicationJobPermit === undefined)
-          permit.markApplicationQueued();
+          permit.markApplicationQueued(recordPayloadBytes(record));
         // Only reservations not transferred to a record remain claim-owned.
         if (permit === state.claimPermit) state.claimPermit = undefined;
       }
@@ -602,6 +602,10 @@ export class ZLinkMeshDispatchPump {
       throw error;
     }
   }
+}
+
+function recordPayloadBytes(record: ReceiveRecord): number {
+  return record.parts.reduce((sum, part) => sum + part.data().byteLength, 0);
 }
 
 function meshDispatchFailureContext(record: ReceiveRecord): ZLinkMeshDispatchFailureContext {

@@ -249,7 +249,7 @@ test('application worker reuses its ready and receive batches across sparse read
     for (let sequence = 0; sequence < 8; sequence++) {
       dispatched = deferred();
       const permit = await queue.acquire(undefined, 'remote');
-      permit.markApplicationQueued();
+      permit.markApplicationQueued(0);
       pending = { sequence, parts: [], applicationJobPermit: permit };
       ready(ReadyDomain.Application);
       assert.equal(await dispatched.promise, sequence);
@@ -278,8 +278,8 @@ test('a receive exception returns its untransferred application permit exactly o
   const reported = deferred();
   const queue = applicationQueue();
   const acquire = queue.acquire.bind(queue);
-  queue.acquire = async signal => {
-    const permit = await acquire(signal);
+  queue.acquire = async (...args) => {
+    const permit = await acquire(...args);
     const release = permit.releaseAfterInternalProcessing.bind(permit);
     permit.releaseAfterInternalProcessing = () => { released++; release(); };
     return permit;
@@ -370,13 +370,13 @@ for (const result of ['no-data', 'empty-batch', 'dispatch', 'dispatch-failure'])
     const failure = new Error('dispatch failed');
     const errors = [];
     const acquire = queue.acquire.bind(queue);
-    queue.acquire = async signal => {
-      const permit = await acquire(signal);
+    queue.acquire = async (...args) => {
+      const permit = await acquire(...args);
       const reservation = { queued: 0, releases: 0 };
       reservations.push(reservation);
       const mark = permit.markApplicationQueued.bind(permit);
       const release = permit.releaseAfterInternalProcessing.bind(permit);
-      permit.markApplicationQueued = () => { reservation.queued++; mark(); };
+      permit.markApplicationQueued = bytes => { reservation.queued++; mark(bytes); };
       permit.releaseAfterInternalProcessing = () => { reservation.releases++; release(); };
       return permit;
     };

@@ -122,7 +122,7 @@ for (const namespace of ['node', 'channel'])
               ? wire.encodeChannelRequestHeader(correlation, 'orders')
               : wire.encodeChannelSendHeader('orders');
         const permit = await queue.acquire(undefined, 'remote');
-        const ingress = ApplicationIngressRecordOwner.create(queue, permit, { close() {} });
+        const ingress = ApplicationIngressRecordOwner.create(queue, permit, { close() {} }, 0);
         const job = ingress.takeInitial('application');
         ingress.close();
         assert.equal(
@@ -320,7 +320,7 @@ for (const owner of ['node:local', 'channel:orders']) {
         close() {
           closed.push(id);
         }
-      });
+      }, 0);
       const job = ingress.takeInitial('application');
       ingress.close();
       f.runtime.mailbox.tryEnqueue({

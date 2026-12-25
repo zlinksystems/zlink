@@ -397,15 +397,19 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var intent =
                     new ZLinkInternalMeshNode.UserSpotCreateIntent(
                             spotId, "room-v1", reservation, deadline);
+            var application = ZLinkJavaRawMeshNodeTestAccess.applicationOperation();
             var firstCreate =
-                    source.requestUserSpotCreate(targetRid, intent, Duration.ofSeconds(2), 71, 73);
+                    source.requestUserSpotCreate(
+                            targetRid, intent, Duration.ofSeconds(2), 71, 73, application);
             var created = firstCreate.toCompletableFuture().get(2, TimeUnit.SECONDS);
             var duplicateCreate =
-                    source.requestUserSpotCreate(targetRid, intent, Duration.ofSeconds(2), 71, 73);
+                    source.requestUserSpotCreate(
+                            targetRid, intent, Duration.ofSeconds(2), 71, 73, application);
             var replayed = duplicateCreate.toCompletableFuture().get(2, TimeUnit.SECONDS);
             targetClock.set(deadline + 200);
             var replayedAfterDeadline =
-                    source.requestUserSpotCreate(targetRid, intent, Duration.ofSeconds(2), 71, 73)
+                    source.requestUserSpotCreate(
+                                    targetRid, intent, Duration.ofSeconds(2), 71, 73, application)
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
             try {
@@ -433,7 +437,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                     intent,
                                                     Duration.ofSeconds(2),
                                                     72,
-                                                    74)
+                                                    74,
+                                                    application)
                                             .toCompletableFuture()
                                             .get(2, TimeUnit.SECONDS));
 
@@ -455,7 +460,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                     19,
                                                     "store-2"),
                                             closeDeadline),
-                                    Duration.ofSeconds(2))
+                                    Duration.ofSeconds(2),
+                                    application)
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
             assertTrue(closed.closed());

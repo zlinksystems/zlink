@@ -35,6 +35,10 @@ final class ZLinkUdpConnectTokenOpener {
     private static final int USER_DATA_BYTES = 256;
     private static final long MAX_UNIX_SECONDS = 253402300799L;
 
+    /** The platform folders under native/ in this JAR; build.gradle.kts packs the same ones. */
+    static final List<String> BUNDLED_PLATFORMS =
+            List.of("linux-x64", "linux-arm64", "macos-arm64", "win-x64");
+
     private ZLinkUdpConnectTokenOpener() {}
 
     static void ensureAvailable() {
@@ -127,12 +131,24 @@ final class ZLinkUdpConnectTokenOpener {
 
     /** Names the bundled platform folder for the running OS and CPU, or null when unsupported. */
     static String bundledPlatform() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-        boolean x64 = arch.equals("amd64") || arch.equals("x86_64");
-        if (x64 && os.contains("linux")) return "linux-x64";
-        if (x64 && os.contains("windows")) return "win-x64";
-        return null;
+        return bundledPlatform(
+                System.getProperty("os.name", ""), System.getProperty("os.arch", ""));
+    }
+
+    static String bundledPlatform(String osName, String osArch) {
+        String os = osName.toLowerCase(Locale.ROOT);
+        String system =
+                os.contains("linux")
+                        ? "linux"
+                        : os.contains("windows") ? "win" : os.contains("mac") ? "macos" : "";
+        String cpu =
+                switch (osArch.toLowerCase(Locale.ROOT)) {
+                    case "amd64", "x86_64" -> "x64";
+                    case "aarch64", "arm64" -> "arm64";
+                    default -> "";
+                };
+        String platform = system + "-" + cpu;
+        return BUNDLED_PLATFORMS.contains(platform) ? platform : null;
     }
 
     /**
@@ -150,7 +166,9 @@ final class ZLinkUdpConnectTokenOpener {
                 + System.getProperty("os.name")
                 + "/"
                 + System.getProperty("os.arch")
-                + " (bundled platforms: linux-x64, win-x64), but it could not be loaded: "
+                + " (bundled platforms: "
+                + String.join(", ", BUNDLED_PLATFORMS)
+                + "), but it could not be loaded: "
                 + String.join("; ", attempts)
                 + ". If the file exists, a dependency such as OpenSSL libcrypto (libcrypto.so.3 on"
                 + " Linux) is usually missing. Set ZLINK_UDP_NATIVE_DIR to a directory containing "
