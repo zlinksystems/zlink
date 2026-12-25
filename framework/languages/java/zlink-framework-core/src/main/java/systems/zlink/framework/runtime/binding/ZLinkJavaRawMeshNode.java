@@ -808,25 +808,38 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
      * at its own deadline, also behind an earlier message. A one-way send has no deadline, so its
      * Store read gets the default request timeout of this node (06-spot-address-messaging §5). A
      * read that ends later finds the message ended.
+     *
+     * <p>Returns the {@link #nanoTime} deadline for a waiting request. Callers inspect it only when
+     * {@code place != null && request}.
      */
-    <T> void limitWait(
+    <T> long limitWait(
             ZLinkIngressOrder.Place<T> place,
             CompletableFuture<T> read,
             boolean request,
             List<Message> parts) {
-        if (place == null) return;
+        if (place == null) return 0L;
         var remaining =
                 request
                         ? ZLinkChannelEnvelope.remainingTime(parts).orElse(defaultRequestTimeout)
                         : defaultRequestTimeout;
+        long delayNanos = TimeUnit.NANOSECONDS.convert(remaining);
+        long deadlineNanos = request ? nanoTime.getAsLong() + delayNanos : 0L;
         ZLinkExecutionSubmission.orTimeout(
                 request ? place.accepted() : read,
-                TimeUnit.NANOSECONDS.convert(remaining),
+                delayNanos,
                 TimeUnit.NANOSECONDS,
-                () ->
-                        new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                                "the message could not enter the Spot queue in time"));
+                ZLinkJavaRawMeshNode::waitDeadlineExceeded);
+        return deadlineNanos;
+    }
+
+    static ZLinkFrameworkException waitDeadlineExceeded() {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                "the message could not enter the Spot queue in time");
+    }
+
+    boolean waitExpired(long deadlineNanos) {
+        return nanoTime.getAsLong() - deadlineNanos >= 0;
     }
 
     @Override
@@ -7412,7 +7425,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 ZLinkApplicationJobContext.transferToQueuedJob();
         var authority = readAcceptedAuthorities(inbound.source(), sourceLifecycle);
         var place = spotIngressOrder.arrive(header.target().spotId(), false, authority);
-        limitWait(place, authority, header.request(), messages);
+        long waitDeadline = limitWait(place, authority, header.request(), messages);
+        boolean checkDeadline = place != null && header.request();
         try {
             var acceptance = place == null ? authority : place.accepted();
             var dispatched =
@@ -7420,14 +7434,20 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             (authorities, failure) -> {
                                 try (ZLinkApplicationJobContext.Scope ignored =
                                         ZLinkApplicationJobContext.enterQueued(applicationJob)) {
-                                    if (failure != null || authorities.isEmpty()) {
+                                    Throwable refusal =
+                                            failure == null
+                                                            && checkDeadline
+                                                            && waitExpired(waitDeadline)
+                                                    ? waitDeadlineExceeded()
+                                                    : failure;
+                                    if (refusal != null || authorities.isEmpty()) {
                                         int[] pair =
-                                                failure == null
+                                                refusal == null
                                                         ? SOURCE_OWNER_UNAVAILABLE
                                                         : ZLinkRequestFailureMapping.outgoing(
-                                                                failure);
+                                                                refusal);
                                         messages.close();
-                                        if (failure != null)
+                                        if (refusal != null)
                                             reportReadFailure(
                                                     ZLinkDispatchErrorSurface.SPOT_ROUTE,
                                                     header.request(),
@@ -7437,7 +7457,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                     inbound.source(),
                                                     header.correlation(),
                                                     pair[1],
-                                                    unwrap(failure));
+                                                    unwrap(refusal));
                                         replySpotFailure(inbound, header, pair[0], pair[1]);
                                         inbound.close();
                                         return;

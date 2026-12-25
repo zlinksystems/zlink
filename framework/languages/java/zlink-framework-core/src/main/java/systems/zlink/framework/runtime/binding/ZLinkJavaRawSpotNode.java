@@ -3825,7 +3825,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             BiConsumer<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>, Throwable> message) {
         var order = owner.instanceSpotIngressOrder;
         var place = order.arrive(spotId, false, read);
-        owner.limitWait(place, read, request, parts);
+        long waitDeadline = owner.limitWait(place, read, request, parts);
         if (place == null) {
             dispatchArrived(owner.applicationDispatch, read, message);
             return;
@@ -3834,12 +3834,27 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         // message pass it.
         var applicationJob = ZLinkApplicationJobContext.transferToQueuedJob();
         var dispatch = order.leaving(place, owner.applicationDispatch);
+        var arrived =
+                request
+                        ? (BiConsumer<
+                                        Optional<ZLinkInternalMeshNode.PeerAuthorityFence>,
+                                        Throwable>)
+                                (source, refused) -> {
+                                    if (refused == null && owner.waitExpired(waitDeadline)) {
+                                        message.accept(
+                                                Optional.empty(),
+                                                ZLinkJavaRawMeshNode.waitDeadlineExceeded());
+                                        return;
+                                    }
+                                    message.accept(source, refused);
+                                }
+                        : message;
         place.accepted()
                 .whenComplete(
                         (ignored, refused) -> {
                             try (var scope =
                                     ZLinkApplicationJobContext.enterQueued(applicationJob)) {
-                                dispatchArrived(dispatch, place.accepted(), message);
+                                dispatchArrived(dispatch, place.accepted(), arrived);
                             } finally {
                                 if (applicationJob != null) applicationJob.close();
                             }
@@ -4683,17 +4698,28 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         return inArrivalOrder(
                         place,
                         parts,
-                        waiting ->
-                                requestToLocalSpot(
-                                        source,
-                                        targetNodeRid,
-                                        targetSpotId,
-                                        targetGeneration,
-                                        targetNodeGeneration,
-                                        metadata,
-                                        waiting,
-                                        operation,
-                                        requestAdmission))
+                        waiting -> {
+                            var ended = operation.completion();
+                            if (ended.isDone())
+                                return ended.handle(
+                                                (reply, failure) ->
+                                                        failure != null
+                                                                ? ZLinkJavaRawMeshNode.unwrap(
+                                                                        failure)
+                                                                : ZLinkJavaRawMeshNode
+                                                                        .waitDeadlineExceeded())
+                                        .thenCompose(CompletableFuture::failedFuture);
+                            return requestToLocalSpot(
+                                    source,
+                                    targetNodeRid,
+                                    targetSpotId,
+                                    targetGeneration,
+                                    targetNodeGeneration,
+                                    metadata,
+                                    waiting,
+                                    operation,
+                                    requestAdmission);
+                        })
                 .whenComplete(
                         (reply, failure) -> {
                             if (failure != null && requestAdmission != null)
