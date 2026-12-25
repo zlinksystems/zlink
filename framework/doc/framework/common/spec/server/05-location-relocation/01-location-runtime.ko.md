@@ -1215,10 +1215,11 @@ sequenceDiagram
   않는다. 이미 거절되거나 만들어진 생성을 source가 다시 시작하지 않게 한다.
 - 남은 후보가 없으면 source는 마지막에 받은 `Unavailable`로 끝낸다.
 
-**`Reserve`가 `Conflict`이거나 응답을 받지 못하면 target은 같은 operation의 최종 결과를 먼저 읽는다.** 있으면 그 결과로
-답한다. `Missing`일 때만 authority를 읽어 §7.1의 규칙으로 판정하고, 다시 제출할 때도 위의 조건을 모두 확인한다. 최종
-결과를 먼저 읽지 않으면 이미 거절된 생성은 authority가 `Missing`이라 deadline까지 다시 제출하게 된다. Authority가 다른
-예약이나 다른 owner의 record이면 위 표의 둘째 행으로 답한다. Deadline 뒤에 반영된 예약도 §7.1처럼 지운다.
+**`Reserve`가 `Conflict`이거나 응답을 받지 못하면 target은 authority를 읽고, 이어서 같은 operation의 최종 결과를
+읽는다.** 최종 결과가 있으면 그 결과로 답한다. 없을 때만 읽은 authority를 §7.1의 규칙으로 판정하고, 다시 제출할 때도 위의
+조건을 모두 확인한다. 최종 결과를 보지 않으면 이미 거절된 생성은 authority가 `Missing`이라 deadline까지 다시 제출하게
+된다. Authority가 다른 예약이나 다른 owner의 record이면 `actorLocationStale`이나 `spotMoving`으로 답한다. Deadline 뒤에
+반영된 예약도 §7.1처럼 지운다.
 
 | Callback 결과 | Location Store에 함께 기록하는 결과 |
 |---|---|
@@ -1260,18 +1261,18 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 | 재응답 | 같은 요청만 읽을 수 있다. 현재 connection의 correlation과 reply route로 응답을 새로 만든다. |
 
 **최종 결과는 target만 쓴다.** Target은 `Ready` 변경이나 `Creating` 삭제와 같은 batch에서, 같은 operation의 최종
-결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은 최종
-결과와 authority를 다시 읽는다.
+결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은
+authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 순서를 바꾸면 두 읽기 사이에 반영된 결과를 놓친다.
 
 | 다시 읽은 것 | Target이 하는 일 |
 |---|---|
 | 최종 결과가 있다. | 그 결과로 답한다. |
-| 최종 결과가 없고, authority가 자기 `reservationId`의 `Creating`이다. | 이미 정한 결과를 새로 읽은 version으로 다시 제출한다. Callback은 다시 실행하지 않는다. |
-| 최종 결과가 없고, authority가 그 밖의 상태다. | 이 예약은 이미 끝났다. 다시 제출하지 않고 위 표의 둘째 행으로 답한다. |
+| 최종 결과가 없고, authority가 자기 `reservationId`의 `Creating`이다. | 수용 공간 record도 다시 읽고, authority에는 자기 예약의 `StoreVersion`을, 수용 공간에는 방금 읽은 version을 조건으로 걸어 이미 정한 결과를 다시 제출한다. Callback은 다시 실행하지 않는다. |
+| 최종 결과가 없고, authority가 그 밖의 상태다. | 이 예약은 결과 없이 이미 끝났고, 앞서 제출한 batch도 이제 반영될 수 없다. 다시 제출하지 않고 `actorLocationStale`이나 `spotMoving`으로 답한다. |
 
 같은 target의 다른 생성이 수용 공간 record를 먼저 바꾸면 이 batch는 `Conflict`가 된다. 그때 그만두면 owner lease가
-유효한 동안 `Creating`과 pending 공간이 남는다. 그래서 다시 제출하는 데에는 deadline을 두지 않으며, 위 표의 첫째나 셋째
-행이 되거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따른다.
+유효한 동안 `Creating`과 pending 공간이 남는다. 그래서 다시 제출하는 데에는 deadline을 두지 않으며, 이 예약이 끝난 것을
+확인하거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따른다.
 최종 결과의 보관 기한이 지났으면 그 record 없이 나머지만 제출한다. 최종 결과 없이 예약만 취소하는 batch도 같은
 방법으로 끝낸다.
 

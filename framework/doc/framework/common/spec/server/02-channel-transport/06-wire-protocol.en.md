@@ -573,7 +573,7 @@ activation join in [Spot address messaging §4.2](../03-spot-actor/06-spot-addre
 #### Commands 47 And 49 — Remote Create
 
 - A User Spot remote create uses command 47 and an Actor remote create uses command 49. Both follow the same rules.
-- The source sends a correlation/operation ID, the source and target node RID/lifecycle generation, the global object ID/stable type, and the deadline to a single specified target. It carries the creation request as the application payload, in one [request envelope](#creation-request-envelope). A command with no payload, or with one larger than 1 MiB, is a protocol error. Metadata isn't allowed.
+- The source sends a correlation/operation ID, the source and target node RID/lifecycle generation, the global object ID/stable type, and the deadline to a single specified target. It carries the creation request as the application payload, in one [request envelope](#creation-request-envelope). A command with no payload descriptor, or with a payload larger than 1 MiB, is a protocol error. The payload may be zero bytes long. Metadata isn't allowed.
 - The source reserves nothing before it sends this command, and the command carries no reservation fence. The target reserves with itself as owner.
 - The target starts a creation only when the command's target node RID and lifecycle generation are its own. What it answers when it couldn't create the object is defined in [Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
 

@@ -1452,11 +1452,11 @@ read the creation request from the Store.
   again that was already declined or finished.
 - When no candidate is left, the source ends with the last `Unavailable` it received.
 
-**When `Reserve` is a `Conflict` or its response isn't received, the target first reads the final result of the same
-operation.** If there is one, it answers with it. Only when it is `Missing` does the target read the authority and decide by
-the rules of §7.1, and a resubmission checks all the conditions above again. Without reading the final result first, a
+**When `Reserve` is a `Conflict` or its response isn't received, the target reads the authority and then the final result of
+the same operation.** If there is a final result, it answers with it. Only when there is none does it judge the authority it
+read by the rules of §7.1, and a resubmission checks all the conditions above again. Without looking at the final result, a
 creation that was already declined would be resubmitted until the deadline, because its authority is `Missing`. If the
-authority is another reservation or another owner's record, the target answers with the second row of the table above. A
+authority is another reservation or another owner's record, the target answers with `actorLocationStale` or `spotMoving`. A
 reservation that takes effect after the deadline is also deleted as in §7.1.
 
 | Callback result | Result also recorded in the Location Store |
@@ -1503,18 +1503,19 @@ request identifier.
 
 **Only the target writes the final result.** The target writes it in the same batch as the `Ready` change or the deletion of
 `Creating`, on the condition that the final result of the same operation is `Missing`. The source only reads it. When this
-batch is a `Conflict` or its response isn't received, the target reads the final result and the authority again.
+batch is a `Conflict` or its response isn't received, the target reads the authority again and **after that** the final
+result. In the other order it would miss a result that takes effect between the two reads.
 
 | What it read again | What the target does |
 |---|---|
 | There is a final result. | Answers with that result. |
-| There is no final result, and the authority is `Creating` with its own `reservationId`. | Submits the result it already decided again, with the versions it just read. It doesn't run the callback again. |
-| There is no final result, and the authority is in any other state. | This reservation has already ended. It doesn't submit again and answers with the second row of the table above. |
+| There is no final result, and the authority is `Creating` with its own `reservationId`. | Reads the capacity record again too, and submits the result it already decided again, on the condition of its own reservation's `StoreVersion` for the authority and of the version it just read for the capacity. It doesn't run the callback again. |
+| There is no final result, and the authority is in any other state. | This reservation has already ended without a result, and the batch submitted earlier can no longer take effect. It doesn't submit again and answers with `actorLocationStale` or `spotMoving`. |
 
 This batch becomes a `Conflict` when another creation on the same target changes the capacity record first. If the target
 stopped there, `Creating` and the pending capacity would stay as long as its owner lease is valid. So the resubmission has
-no deadline and goes on until the first or third row applies, or until the target's owner lease or lifecycle ends. In the
-latter case the [§6.1](#61-read-and-cas) release applies. Once the retention of the final result has passed, the target
+no deadline and goes on until the target confirmed that this reservation has ended, or until its owner lease or lifecycle
+ends. In the latter case the [§6.1](#61-read-and-cas) release applies. Once the retention of the final result has passed, the target
 submits the rest without that record. A batch that only cancels the reservation, without a final result, is finished the
 same way.
 

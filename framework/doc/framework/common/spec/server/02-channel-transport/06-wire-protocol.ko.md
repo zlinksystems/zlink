@@ -530,7 +530,7 @@ Operation identity가 다른 Instance intent는
 #### Command 47·49 — remote create
 
 - User Spot remote create는 command 47, Actor remote create는 command 49를 사용한다. 두 command의 규칙은 같다.
-- Source는 correlation·operation ID, source와 target의 node RID·lifecycle generation, global object ID·stable type과 deadline을 지정한 대상 하나로 보낸다. 생성 요청은 [request envelope](#creation-request-envelope) 하나로 application payload에 싣는다. Payload가 없거나 1 MiB보다 큰 command는 protocol error다. Metadata는 허용하지 않는다.
+- Source는 correlation·operation ID, source와 target의 node RID·lifecycle generation, global object ID·stable type과 deadline을 지정한 대상 하나로 보낸다. 생성 요청은 [request envelope](#creation-request-envelope) 하나로 application payload에 싣는다. Payload descriptor가 없거나 payload가 1 MiB보다 큰 command는 protocol error다. Payload의 길이는 0일 수 있다. Metadata는 허용하지 않는다.
 - Source는 이 command를 보내기 전에 자리를 예약하지 않으며, command는 reservation fence를 싣지 않는다. Target이 자신을 owner로 예약한다.
 - Target은 command의 target node RID와 lifecycle generation이 자신과 같을 때만 생성을 시작한다. 만들지 못했을 때의 답은 [Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다)이 정한다.
 
