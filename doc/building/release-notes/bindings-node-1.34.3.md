@@ -8,6 +8,7 @@ Uses Core 1.34.3. The previous release is 1.34.2. **Check the two Core 1.34.3 re
 
 - Addon handles and contexts are now cleaned up on Worker exit (#1173, #56).
 - Waiting request submissions carry an internal withdrawal function used by the Framework to withdraw a request that has not yet been sent. No public type or package export changed (#56).
+- The published 1.34.3 package was built from commit `c0d34b61cd5`, whose `bindings/` tree is identical to tag `node/v1.34.3` (`448a5f837fd`).
 
 ## Behavior and result-code changes (Core 1.34.3)
 
