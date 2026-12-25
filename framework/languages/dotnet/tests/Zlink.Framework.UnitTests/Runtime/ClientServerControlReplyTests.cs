@@ -363,8 +363,25 @@ public sealed class ClientServerControlReplyTests
         Assert.Empty(server.Failures.Failures);
     }
 
-    [Fact]
-    public async Task Peer_past_the_reply_bound_is_disconnected_and_its_requests_end()
+    public static IEnumerable<object[]> DiagnosticRounds() =>
+        Enumerable
+            .Range(0, int.Parse(Environment.GetEnvironmentVariable("ZLINK_ROUNDS") ?? "1"))
+            .Select(static round => new object[] { round });
+
+    private static void SampleThisProcess()
+    {
+        var start = new ProcessStartInfo("sudo", $"-n sample {Environment.ProcessId} 2")
+        {
+            RedirectStandardOutput = true,
+        };
+        using var sample = Process.Start(start)!;
+        Console.WriteLine(sample.StandardOutput.ReadToEnd());
+        sample.WaitForExit();
+    }
+
+    [Theory]
+    [MemberData(nameof(DiagnosticRounds))]
+    public async Task Peer_past_the_reply_bound_is_disconnected_and_its_requests_end(int round)
     {
         // Core keeps at most this many unanswered requests for one ROUTER and then stops
         // reading it.
@@ -388,12 +405,18 @@ public sealed class ClientServerControlReplyTests
             {
                 if (!reported && elapsed.ElapsedMilliseconds >= 10000)
                 {
-                    Console.WriteLine($"pending peer={peer} ms={elapsed.ElapsedMilliseconds}");
+                    Console.WriteLine(
+                        $"pending round={round} peer={peer} ms={elapsed.ElapsedMilliseconds}"
+                    );
+                    SampleThisProcess();
                     reported = true;
                 }
                 await Task.Delay(1, deadline.Token);
             }
-            Console.WriteLine($"removed peer={peer} ms={elapsed.ElapsedMilliseconds}");
+            if (peer == 0 || elapsed.ElapsedMilliseconds >= 100)
+                Console.WriteLine(
+                    $"removed round={round} peer={peer} ms={elapsed.ElapsedMilliseconds}"
+                );
             server.Drop(client);
         }
         Assert.All(
