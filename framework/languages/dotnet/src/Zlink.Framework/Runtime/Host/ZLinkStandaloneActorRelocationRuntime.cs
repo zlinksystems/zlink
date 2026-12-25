@@ -797,10 +797,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         && arrived.Key.Generation == target.LifecycleGeneration
                         && arrived.Key.Actor.ObjectGeneration == source.ObjectGeneration
                         && arrived.AuthorityOwnerGeneration > source.AuthorityOwnerGeneration
-                        && (
-                            arrived.ArrivedAt <= missingAt
-                            || arrived.ArrivedAt < evidenceDeadline
-                        )
+                        && (arrived.ArrivedAt <= missingAt || arrived.ArrivedAt < evidenceDeadline)
                     )
                         return new(ZLinkSourceSettlement.TargetCommitted, null);
 
@@ -2517,7 +2514,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             owner
         );
         var progress = await coordinator
-            .ReadAsync(stage.Envelope, owner, cancellationToken)
+            .ReadAsync(
+                stage.Envelope,
+                owner,
+                cancellationToken,
+                registration.Locations.Options.PollingInterval
+            )
             .ConfigureAwait(false);
         if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
             progress = await coordinator
@@ -2526,7 +2528,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     Pb.RelocationPhase.Committed,
                     Pb.RelocationPhase.Activating,
                     owner,
-                    cancellationToken
+                    cancellationToken,
+                    registration.Locations.Options.PollingInterval
                 )
                 .ConfigureAwait(false);
         if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
@@ -2536,7 +2539,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     Pb.RelocationPhase.Activating,
                     Pb.RelocationPhase.Activated,
                     owner,
-                    cancellationToken
+                    cancellationToken,
+                    registration.Locations.Options.PollingInterval
                 )
                 .ConfigureAwait(false);
 
@@ -2559,7 +2563,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 async () =>
                 {
                     await coordinator
-                        .NormalizeSteadyAsync(stage.Envelope, owner, cancellationToken)
+                        .NormalizeSteadyAsync(
+                            stage.Envelope,
+                            owner,
+                            cancellationToken,
+                            registration.Locations.Options.PollingInterval
+                        )
                         .ConfigureAwait(false);
                 },
                 cancellationToken,
@@ -4135,7 +4144,12 @@ internal sealed partial class ZLinkFrameworkRuntime
         async ValueTask NormalizeAndFinishAsync()
         {
             await coordinator
-                .NormalizeSteadyAsync(relocationIdentity, targetOwner, cancellationToken)
+                .NormalizeSteadyAsync(
+                    relocationIdentity,
+                    targetOwner,
+                    cancellationToken,
+                    Registration.Locations.Options.PollingInterval
+                )
                 .ConfigureAwait(false);
             finishTargetStage?.Invoke();
             actorState.Handoff.Complete(handoffId);

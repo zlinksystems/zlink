@@ -188,9 +188,7 @@ internal sealed class ZLinkLocationObjectQuery(
                         )
                 )
                 .ConfigureAwait(false);
-            state = live
-                ? ZLinkLocationObjectState.Ready
-                : ZLinkLocationObjectState.Unavailable;
+            state = live ? ZLinkLocationObjectState.Ready : ZLinkLocationObjectState.Unavailable;
         }
 
         return new ZLinkLocationObjectEntry(

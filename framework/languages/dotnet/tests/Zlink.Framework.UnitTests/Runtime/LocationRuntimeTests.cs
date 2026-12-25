@@ -694,9 +694,7 @@ public sealed partial class LocationRuntimeTests
 
         // Wait past renewInterval + renewTimeout to trigger rule-4 stall close.
         time.AdvanceMonotonicOnly(
-            options.OwnerLeaseRenewInterval
-                + options.OwnerLeaseRenewTimeout
-                + TimeSpan.FromTicks(1)
+            options.OwnerLeaseRenewInterval + options.OwnerLeaseRenewTimeout + TimeSpan.FromTicks(1)
         );
         Assert.False(runtime.IsOwnerAdmissionOpen);
         var closed = Assert.Throws<ZLinkFrameworkException>(() => _ = runtime.AdmissionOwnerToken);

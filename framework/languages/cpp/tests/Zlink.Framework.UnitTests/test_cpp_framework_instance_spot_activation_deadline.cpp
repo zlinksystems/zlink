@@ -15,7 +15,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -55,7 +54,6 @@ struct cold_route_deadline_harness_t
     std::shared_ptr<zlink::framework::runtime::host::public_host_runtime_t> target;
     std::atomic_int prepares{0};
     std::atomic_int dispatches{0};
-    std::atomic_int relocation_puts{0};
 
     explicit cold_route_deadline_harness_t (std::string_view rid_name, bool seed_ready) :
         rid (zlink::routing_id_t::from (reinterpret_cast<const std::uint8_t *> (rid_name.data ()),
@@ -72,31 +70,6 @@ struct cold_route_deadline_harness_t
             store->claim_owner_lease (std::string (rid_name) + "-owner", 60s).result ().value ())
             .token;
 
-        class counting_relocation_store_t final : public rt::stateful::relocation_store_port_t
-        {
-          public:
-            explicit counting_relocation_store_t (std::atomic_int &puts) : _puts (puts) {}
-
-            rt::stateful::relocation_stored_t put (const std::vector<std::uint8_t> &,
-                                                   std::chrono::hours,
-                                                   std::chrono::steady_clock::time_point) override
-            {
-                ++_puts;
-                return {};
-            }
-
-            std::optional<std::vector<std::uint8_t>> get (const std::string &) override
-            {
-                return std::nullopt;
-            }
-
-            void remove (const std::string &) override {}
-
-          private:
-            std::atomic_int &_puts;
-        };
-
-        auto relocations = std::make_shared<counting_relocation_store_t> (relocation_puts);
         target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
           .mesh = {.descriptor = {.mesh_name = "deadline-mesh",
                                   .node_routing_id = rid.to_bytes (),
@@ -105,7 +78,7 @@ struct cold_route_deadline_harness_t
                                   .advertised_endpoint = "tcp://127.0.0.1:0"},
                    .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
         target->configure_instance_spot_operations (
-          store, relocations, [this] { return owner; },
+          store, [this] { return owner; },
           {.prepare = [this] (const auto &, const auto &, auto &) -> fw::task_t<bool> {
                ++prepares;
                co_return true;
@@ -147,7 +120,7 @@ struct cold_route_deadline_harness_t
             target->close ();
     }
 
-    zlink::framework::runtime::protocol::instance_activation_recovery_t
+    zlink::framework::runtime::protocol::instance_activation_message_t
     make_cold_command (bool request) const
     {
         const auto expired_unix_ms = static_cast<std::uint64_t> (
@@ -230,7 +203,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ExpiredOneWaySendOnColdRouteReachesR
                terminal->terminal_result);
     EXPECT_EQ (1, harness.prepares.load ());
     EXPECT_EQ (1, harness.dispatches.load ());
-    EXPECT_EQ (0, harness.relocation_puts.load ());
 }
 
 TEST (ZLinkFrameworkInstanceSpotActivation,
@@ -250,7 +222,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     const auto error = rt::messaging::request_failure_mapper_t{}.reply_header_exception (
       terminal->terminal_result, terminal->failure_code, "Instance Spot activation");
     EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, error.kind ());
-    EXPECT_EQ (0, harness.relocation_puts.load ());
     EXPECT_EQ (0, harness.prepares.load ());
     EXPECT_EQ (0, harness.dispatches.load ());
     const auto after = harness.store->read_authority (rt::spot_authority_key ("room")).result ();
@@ -276,6 +247,5 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ExpiredRequestOnColdRouteFailsEvenWh
     EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, error.kind ());
     EXPECT_EQ (0, harness.prepares.load ());
     EXPECT_EQ (0, harness.dispatches.load ());
-    EXPECT_EQ (0, harness.relocation_puts.load ());
 }
 } // namespace

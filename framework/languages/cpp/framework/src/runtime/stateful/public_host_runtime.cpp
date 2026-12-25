@@ -1437,6 +1437,13 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
       object, header.target, _native_spot_target, _relocation_gate);
     if (!gate && !target)
         co_return false;
+    // Let stateful ingress own admission when native dispatch is unavailable
+    // or a committed relocation target cannot open native dispatch yet.
+    if (target && std::holds_alternative<framework_exception_t> (target->context)) {
+        const auto &error = std::get<framework_exception_t> (target->context);
+        if (authority->committed_target || error.kind () == framework_error_kind_t::unavailable)
+            co_return false;
+    }
     bool native = false;
     const auto publish = [&] {
         native = true;
@@ -1551,7 +1558,7 @@ task_t<void> public_host_runtime_t::admit_spot_application (
 }
 
 protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instance_spot (
-  const protocol::instance_activation_recovery_t &command,
+  const protocol::instance_activation_message_t &command,
   protocol::request_source_fence_t source,
   bool capture_flow)
 {
@@ -1601,7 +1608,7 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
 }
 
 task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instance_spot (
-  const protocol::instance_activation_recovery_t &command,
+  const protocol::instance_activation_message_t &command,
   const mesh::service_mailbox_t::claim_handle_t &slot,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target)
 {
@@ -1633,7 +1640,13 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
           authority->committed_target->target.authority_owner_generation;
     auto [gate, target] = co_await prepare_native_spot_application (
       *object, spot.target, _native_spot_target, _relocation_gate);
-    if (!gate)
+    bool native_target_rejected = false;
+    if (target && std::holds_alternative<framework_exception_t> (target->context)) {
+        const auto &error = std::get<framework_exception_t> (target->context);
+        native_target_rejected =
+          authority->committed_target || error.kind () == framework_error_kind_t::unavailable;
+    }
+    if (!gate && !native_target_rejected)
         co_return error_t::not_found;
 
     auto frozen = freeze_ready_instance_spot (command, authority->source, capture_flow ());
@@ -1655,23 +1668,26 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
           failure ? std::nullopt : reply);
     };
     bool published = false;
-    const auto publish = [&] {
-        auto original = _transport->mailbox ().take (slot);
-        if (!original)
-            return;
-        published = true;
-        accepted->target = std::move (target);
-        auto turn = std::move (*accepted->payload ());
-        accepted->payload ().reset ();
-        auto summary = protocol::summarize_frozen_application_record (*turn.application_record);
-        accepted->transferred = std::exchange (original->transferred, {});
-        if (activation.request)
-            accepted->native_reply = terminal;
-        (void) dispatch_stateful_delivery (
-          *object, {*object, std::move (turn), std::move (summary), activation.request, accepted},
-          std::move (original->before_application_handler), {}, _relocation_resume);
-    };
-    co_await admit_spot_application (*object, gate, _relocation_resume, publish);
+    if (!native_target_rejected) {
+        const auto publish = [&] {
+            auto original = _transport->mailbox ().take (slot);
+            if (!original)
+                return;
+            published = true;
+            accepted->target = std::move (target);
+            auto turn = std::move (*accepted->payload ());
+            accepted->payload ().reset ();
+            auto summary = protocol::summarize_frozen_application_record (*turn.application_record);
+            accepted->transferred = std::exchange (original->transferred, {});
+            if (activation.request)
+                accepted->native_reply = terminal;
+            (void) dispatch_stateful_delivery (
+              *object,
+              {*object, std::move (turn), std::move (summary), activation.request, accepted},
+              std::move (original->before_application_handler), {}, _relocation_resume);
+        };
+        co_await admit_spot_application (*object, gate, _relocation_resume, publish);
+    }
     if (published)
         co_return error_t::none;
     std::optional<mesh::service_mailbox_record_t> taken;
@@ -1679,9 +1695,12 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
       *object, std::move (accepted), slot, taken,
       activation.request
         ? terminal
-        : std::function<bool (const std::optional<protocol::application_payload_t> &)>{});
+        : std::function<bool (const std::optional<protocol::application_payload_t> &)>{},
+      authority->committed_target.get ());
+    const auto target_owner =
+      authority->committed_target ? authority->committed_target->target : *object;
     if (result == error_t::none)
-        (void) co_await dispatch_stateful_owner (*object, _relocation_resume);
+        (void) co_await dispatch_stateful_owner (target_owner, _relocation_resume);
     co_return result;
 }
 

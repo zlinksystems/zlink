@@ -481,7 +481,7 @@ struct instance_spot_activation_materializer_t
                                 std::function<task_t<void> (bool)> &)>
       prepare;
     std::function<task_t<instance_spot_activation_result_t> (
-      std::shared_ptr<const protocol::instance_activation_recovery_t>,
+      std::shared_ptr<const protocol::instance_activation_message_t>,
       std::function<task_t<zlink::message_t> (std::function<void ()> &)>,
       std::function<void ()>)>
       dispatch;
@@ -496,6 +496,8 @@ struct instance_spot_activation_materializer_t
       matches_local;
 
     std::vector<std::string> metric_types;
+    // Deletes a reservation that this node made and does not use any more.
+    std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation;
 
     explicit operator bool () const noexcept
     {
@@ -769,7 +771,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<task_t<void> ()> discard_unclaimed_admissions = {});
     void configure_instance_spot_operations (
       std::shared_ptr<zlink::framework::location_repository_t> store,
-      std::shared_ptr<stateful::relocation_store_port_t> relocations,
       std::function<std::optional<location_owner_token_t> ()> owner,
       instance_spot_activation_materializer_t materializer);
     // Step 1 of a Close that the local User Spot owner requests itself.
@@ -844,7 +845,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                             protocol::relocation_cutover_t cutover);
     task_t<bool> route_session_remote (const zlink::routing_id_t &session_owner_node,
                                        protocol::session_relocation_route_t route);
-    task_t<std::size_t> recover_instance_spot_activations ();
+    // Host start: releases what ended hosts left Creating and finishes this host's Closing.
+    task_t<std::size_t> release_ended_instance_spots ();
     task_t<bool> create_user_spot_remote (const zlink::routing_id_t &target_node,
                                           protocol::user_spot_create_header_t request,
                                           std::chrono::milliseconds timeout,
@@ -1026,7 +1028,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     struct instance_activation_ready_t
     {
         authority_snapshot_t snapshot;
-        std::shared_ptr<const protocol::instance_activation_recovery_t> command;
     };
     using instance_activation_admission_t =
       std::variant<instance_activation_ready_t, instance_spot_activation_result_t>;
@@ -1040,20 +1041,26 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         task_completion_source_t<instance_activation_admission_t> admission;
         std::optional<task_completion_source_t<instance_activation_admission_t>> joined_creation;
         task_completion_source_t<void> terminal;
+        // The operation whose activation this one joined. Null for the creator itself.
+        std::shared_ptr<instance_activation_operation_t> creator;
+        // A creator keeps every operation received until its queue opens or it fails.
+        std::set<std::string> received;
     };
     task_t<void> dispatch_instance_spot_activation (
-      protocol::instance_activation_recovery_t command,
+      protocol::instance_activation_message_t command,
       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_record,
       std::function<void (instance_spot_activation_result_t)> done = {},
-      std::optional<mesh::service_mailbox_t::claim_handle_t> slot = {});
+      std::optional<mesh::service_mailbox_t::claim_handle_t> slot = {},
+      bool replaced = false);
     task_t<void> dispatch_instance_spot_activation_core (
-      std::shared_ptr<protocol::instance_activation_recovery_t> command,
+      std::shared_ptr<protocol::instance_activation_message_t> command,
       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_record,
       std::function<void (instance_spot_activation_result_t)> done,
       std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
       std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
       std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
-      std::function<void ()> arm_activation_deadline = {});
+      std::function<void ()> arm_activation_deadline = {},
+      std::shared_ptr<std::atomic_bool> deadline_settled = {});
     friend class spot_handle_t;
     friend class actor_handle_t;
     friend class actor_transfer_token_t;
@@ -1172,7 +1179,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                             const mesh::service_mailbox_t::application_dispatch_t &dispatch,
                             std::function<void ()> publish);
     task_t<stateful::stateful_error_t> dispatch_ready_instance_spot (
-      const protocol::instance_activation_recovery_t &command,
+      const protocol::instance_activation_message_t &command,
       const mesh::service_mailbox_t::claim_handle_t &slot,
       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target);
     task_t<bool>
@@ -1237,7 +1244,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::shared_ptr<const instance_spot_activation_materializer_t> _instance_spot_materializer;
     std::map<std::string, std::shared_ptr<instance_activation_operation_t>>
       _instance_spot_activation_admissions;
-    std::shared_ptr<stateful::relocation_store_port_t> _instance_spot_relocations;
     std::function<std::optional<location_owner_token_t> ()> _instance_spot_owner;
     std::function<std::optional<location_owner_token_t> ()> _session_route_owner_resolver;
     std::function<void (const protocol::message_follow_notice_t &)> _message_follow_handler;
@@ -1284,7 +1290,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       const std::vector<std::uint8_t> &peer,
       std::uint64_t peer_generation);
     static protocol::frozen_application_record_t
-    freeze_ready_instance_spot (const protocol::instance_activation_recovery_t &command,
+    freeze_ready_instance_spot (const protocol::instance_activation_message_t &command,
                                 protocol::request_source_fence_t source,
                                 bool capture_flow);
     bool normalize_relocation_target (const relocation_target_attempt_t &attempt);

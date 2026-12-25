@@ -112,7 +112,9 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
     // Decision ②: callers publishing descriptors or binding owner state need a live lease,
     // which exists before descriptor publication opens decision ①.
     internal ZLinkLocationOwnerToken OwnerToken =>
-        _runtime.TryGetLiveOwnerToken(out var token) ? token : throw _runtime.OwnerAdmissionClosed();
+        _runtime.TryGetLiveOwnerToken(out var token)
+            ? token
+            : throw _runtime.OwnerAdmissionClosed();
 
     internal bool IsOwnerAdmissionOpen => _runtime.IsOwnerAdmissionOpen;
 
