@@ -258,8 +258,7 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
         }
     }
 
-    private static ZLinkJavaRawMeshNode node(
-            Context context, String meshName, Duration period) {
+    private static ZLinkJavaRawMeshNode node(Context context, String meshName, Duration period) {
         return new ZLinkJavaRawMeshNode(
                 context,
                 meshName,
