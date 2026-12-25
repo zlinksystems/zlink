@@ -9339,7 +9339,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             scheduled = RunRoutedOperation(async () =>
             {
-                // The activation target can retain its payload for durable recovery.
+                // The activation target holds the message until the Spot is Ready.
                 // Transfer it from the native view when the activation work starts.
                 var activationPayload = new ReadOnlyMemory<byte>[payload.Count];
                 using (payloadOwner)
@@ -9370,12 +9370,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ReplyOperation? nativeReply
     )
     {
-        InstanceSpotActivationTerminal terminal;
+        InstanceSpotActivationTerminal? terminal;
         try
         {
             terminal = await target
                 .ActivateAsync(operation, metadata, payload, _stop?.Token ?? CancellationToken.None)
                 .ConfigureAwait(false);
+            if (terminal is null)
+                return;
         }
         catch (Exception error)
         {
