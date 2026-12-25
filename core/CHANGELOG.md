@@ -18,6 +18,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ### Fixed
 
+- Fixed inproc socket lifecycle handling (#1142).
 - One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
 - Library state that other threads can use stays valid until the process ends (#1060).
 - Reconnecting after a connection has ended is fixed for DEALER and ROUTER (#56).
