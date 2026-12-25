@@ -1542,7 +1542,41 @@ bool verify_relocation_ready_completion_keeps_spot_state_alive ()
         node->worker_executor->drain ();
         return false;
     }
-    auto barrier = reserved.value ();
+    struct guarded_barrier_t final : public fw::detail::deferred_barrier_t
+    {
+        std::shared_ptr<fw::detail::deferred_barrier_t> inner;
+        std::weak_ptr<fw::detail::spot_context_state_t> weak_spot;
+
+        fw::result_t<void> activate (std::function<void ()> work) override
+        {
+            return inner->activate (std::move (work));
+        }
+
+        fw::result_t<void> activate_async (async_work_t work) override
+        {
+            return inner->activate_async ([weak_spot = weak_spot, work = std::move (work)] (
+                                            async_completion_t complete) mutable {
+                if (weak_spot.expired ()) {
+                    complete (fw::result_t<void>::success ());
+                    return;
+                }
+                work (std::move (complete));
+            });
+        }
+
+        fw::task_t<void> run (std::function<fw::task_t<void> ()> work) override
+        {
+            return inner->run (std::move (work));
+        }
+
+        fw::task_t<void> terminal () override { return inner->terminal (); }
+
+        void cancel () noexcept override { inner->cancel (); }
+    };
+
+    auto barrier = std::make_shared<guarded_barrier_t> ();
+    barrier->inner = reserved.value ();
+    barrier->weak_spot = weak_spot;
     spot->relocation_ready.phase = fw::detail::relocation_ready_phase_t::completing;
     spot->run_relocation_ready_completion (barrier, fw::spot_relocation_ready_outcome_t::continued);
 
@@ -1551,7 +1585,8 @@ bool verify_relocation_ready_completion_keeps_spot_state_alive ()
     const bool alive_while_queued = !weak_spot.expired ();
 
     turn_release->set_value ();
-    const bool finished = readiness_close_fixture_t::arrived (callback_finished);
+    const bool finished =
+      alive_while_queued && readiness_close_fixture_t::arrived (callback_finished);
     barrier.reset ();
     coordinator->close ();
     queue->drain ();
