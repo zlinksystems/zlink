@@ -7,6 +7,7 @@
 #include <zlink/framework/contracts/codecs/serializer.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cstdio>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -259,7 +260,15 @@ room_t::close_session (actor_t &actor, fw::message_context_t &, const close_sess
 
 fw::task_t<void> room_t::view (actor_t &actor, fw::message_context_t &, const view_request_t &)
 {
-    co_await actor.context ().bound_session ().send (view_t{actor.instance}).async ();
+    diag_note ("room view instance=%d", actor.instance);
+    try {
+        co_await actor.context ().bound_session ().send (view_t{actor.instance}).async ();
+        diag_note ("room view sent");
+    }
+    catch (const std::exception &error) {
+        diag_note ("room view failed: %s", error.what ());
+        throw;
+    }
 }
 
 fw::task_t<probe_t> room_t::ordinary_probe (const probe_t &request)

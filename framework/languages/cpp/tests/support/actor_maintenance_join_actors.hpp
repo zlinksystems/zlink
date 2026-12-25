@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #pragma once
+#include <cstdarg>
+#include <cstdio>
+#include <mutex>
+#include <string>
 
 #include "actor_maintenance_join_observations.hpp"
 #include "actor_maintenance_join_packets.hpp"
@@ -9,6 +13,31 @@
 
 namespace zlink::framework::test::actor_maintenance_join
 {
+struct diag_buffer_t
+{
+    std::mutex mutex;
+    std::string text;
+};
+inline diag_buffer_t &diag_buffer ()
+{
+    static diag_buffer_t buffer;
+    return buffer;
+}
+[[gnu::format (printf, 1, 2)]] inline void diag_note (const char *format, ...)
+{
+    char line[600];
+    va_list args;
+    va_start (args, format);
+    std::vsnprintf (line, sizeof (line), format, args);
+    va_end (args);
+    std::lock_guard lock (diag_buffer ().mutex);
+    diag_buffer ().text += std::string (line) + " || ";
+}
+inline void diag_print ()
+{
+    std::lock_guard lock (diag_buffer ().mutex);
+    std::fprintf (stderr, "OUT: %s\n", diag_buffer ().text.c_str ());
+}
 class actor_t final : public fw::actor_t
 {
   public:

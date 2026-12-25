@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "actor_maintenance_join_stream_fixture.hpp"
+#include <cstdio>
+#include "actor_maintenance_join_actors.hpp"
 
 namespace zlink::framework::test::actor_maintenance_join
 {
@@ -22,6 +24,7 @@ fw::task_t<void> relay_session_t::on_disconnected (fw::stream_t &)
 
 fw::task_t<void> relay_session_t::on_error (fw::stream_t &, const fw::stream_error_t &)
 {
+    diag_note ("session on_error");
     co_return;
 }
 
@@ -29,6 +32,9 @@ fw::task_t<void> relay_session_t::on_packet (fw::stream_t &stream,
                                              const fw::session_message_context_t &dispatch,
                                              const zlink::framework::message_t &payload)
 {
+    diag_note ("session packet %s bound=%zu",
+                  std::string (dispatch.packet_name).c_str (), stream.actors ().bound ().size ());
+    try {
     auto bound = stream.actors ().bound ();
     if (bound.empty ()) {
         const auto ensured = co_await _actors.get_or_create (fw::actor_id_t (actor_id), actor_type)
@@ -42,6 +48,9 @@ fw::task_t<void> relay_session_t::on_packet (fw::stream_t &stream,
                   throw std::runtime_error ("Actor creation rejected");
           },
           ensured);
+        diag_note ("session bind actor node=%s gen=%llu",
+                      std::string (ref.node_rid ().value ()).c_str (),
+                      static_cast<unsigned long long> (ref.object_generation ()));
         co_await stream.actors ().bind_or_get (ref).async ();
         bound = stream.actors ().bound ();
     }
@@ -52,6 +61,12 @@ fw::task_t<void> relay_session_t::on_packet (fw::stream_t &stream,
         co_await stream.reply_packet (reply).async ();
     } else {
         co_await bound.front ().relay (std::string (dispatch.packet_name), payload);
+    }
+    diag_note ("session packet done");
+    }
+    catch (const std::exception &error) {
+        diag_note ("session packet failed: %s", error.what ());
+        throw;
     }
     {
         std::lock_guard lock (observations->mutex);
