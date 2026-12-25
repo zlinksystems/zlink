@@ -187,6 +187,30 @@ task_t<void> mesh_node_runtime_t::start (
         native_options.runtime_failures = _state->spot_state->runtime_failures ();
         if (const auto &monitoring = _state->spot_state->monitoring)
             native_options.metric_provider = monitoring->metric_provider;
+        if (const auto *locations = _state->spot_state->location_lifecycle) {
+            const auto right = locations->execution_runtime ().execution_right ();
+            const auto connection =
+              [mesh_name = _state->mesh_name] (const std::vector<std::uint8_t> &node,
+                                               std::span<const std::uint8_t> connection_id) {
+                  return runtime::peer_connection_t{
+                    mesh_name, node, {connection_id.begin (), connection_id.end ()}};
+              };
+            native_options.store_time = [right] { return right->direct_store_time (); };
+            native_options.probe_acknowledged =
+              [right, connection] (
+                const std::vector<std::uint8_t> &node, std::span<const std::uint8_t> connection_id,
+                std::uint64_t confirmation, const std::optional<runtime::store_time_t> &news) {
+                  right->probe_acknowledged (connection (node, connection_id), confirmation, news);
+              };
+            native_options.peer_changed =
+              [right, connection] (const std::vector<std::uint8_t> &node,
+                                   const std::vector<std::uint8_t> &connection_id, bool ready) {
+                  if (ready)
+                      right->peer_ready (connection (node, connection_id));
+                  else
+                      right->peer_closed (connection (node, connection_id));
+              };
+        }
         auto options = host::host_options_t{
           std::move (native_options), spot_snapshot.entry_spot_name.value_or ("entry"),
           std::move (stable_types),   _owner_lease_fencing_margin,
@@ -219,20 +243,11 @@ task_t<void> mesh_node_runtime_t::start (
                     std::move (allowed));
               return task_t<void> (result_t<void>::success ());
           },
-          [weak = std::weak_ptr (spot_state),
-           owner = spot_state->location_lifecycle->execution_runtime ().owner_id ()] (
-            authority_key_t key, authority_snapshot_t snapshot) {
+          [weak = std::weak_ptr (spot_state)] (authority_key_t key, authority_snapshot_t snapshot) {
               if (auto state = weak.lock ())
                   spot_node_runtime_t (state).observe_location_authority (
-                    std::move (key), std::move (snapshot), owner);
-          },
-          [weak = std::weak_ptr (node)] (
-            runtime::location_runtime_t::execution_recovery_t recover,
-            std::chrono::steady_clock::time_point observed_at) -> task_t<void> {
-              if (auto host = weak.lock ())
-                  return runtime::stateful::stateful_object_runtime_t::recover_location_execution (
-                    {host, &host->objects ()}, std::move (recover), observed_at);
-              return task_t<void> (result_t<void>::success ());
+                    std::move (key), std::move (snapshot),
+                    state->location_lifecycle->execution_runtime ().owner_id ());
           },
           [weak = std::weak_ptr (spot_state)] {
               if (auto state = weak.lock ())
@@ -248,6 +263,15 @@ task_t<void> mesh_node_runtime_t::start (
                     std::move (ids));
               return task_t<void> (result_t<void>::success ());
           });
+        co_await spot_state->location_lifecycle->execution_runtime ().on_peer_confirmation (
+          [weak = std::weak_ptr (node), mesh = std::string (mesh_name)] (
+            const runtime::peer_connection_t &connection, std::uint64_t confirmation) {
+              const auto host = weak.lock ();
+              if (host && connection.mesh_name == mesh)
+                  host->transport ().confirm_peer (
+                    connection.node_routing_id, connection.connection_id, confirmation,
+                    runtime::mesh::service_liveness_registry_t::clock_t::now ());
+          });
         node->configure_location_execution (
           spot_state->location_lifecycle->execution_runtime ().execution_clock (),
           [weak = std::weak_ptr (spot_state)] (runtime::stateful::object_ref_t object) {
@@ -258,7 +282,12 @@ task_t<void> mesh_node_runtime_t::start (
                       {}));
               return spot_node_runtime_t (state).prepare_store_ready (std::move (object));
           },
-          spot_state->location_lifecycle->execution_runtime ().bound_execution_owner ());
+          [weak = std::weak_ptr (spot_state)] {
+              const auto state = weak.lock ();
+              return state && state->location_lifecycle
+                       ? state->location_lifecycle->execution_runtime ().begin_creation ()
+                       : runtime::object_creation_t{};
+          });
     }
     if (_delay_owner)
         node->set_delay_owner (*_delay_owner);

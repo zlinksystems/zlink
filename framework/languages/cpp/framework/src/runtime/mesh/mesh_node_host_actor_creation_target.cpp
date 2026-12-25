@@ -62,6 +62,7 @@ task_t<void>
 run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                          std::shared_ptr<location_repository_t> store,
                          std::shared_ptr<detail::mesh_node_builder_state_t> registration,
+                         object_creation_t attempt,
                          protocol::actor_create_header_t request,
                          host::actor_create_operation_target_completion_t completion)
 {
@@ -108,6 +109,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     std::optional<actor_ref_t> actor;
     std::shared_ptr<void> admission;
     const auto finish = [&] (host::actor_create_operation_result_t result, bool ready = false) {
+        ready = ready && !attempt.discarded ();
         admission.reset ();
         if (actor && !ready)
             node->settle_application_actor_creation (*actor, false);
@@ -117,17 +119,27 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     };
     const messaging::request_failure_mapper_t failure_mapper;
     const auto abort = [&] (auto failure) {
-        return [] (location_repository_t &store, const object_creation_key_t &key,
-                   const object_reservation_fence_t &fence, const auto &finish,
-                   std::uint64_t correlation, messaging::request_wire_failure_t wire_failure)
+        return [] (location_repository_t &store, const object_creation_t &attempt,
+                   const object_creation_key_t &key, const object_reservation_fence_t &fence,
+                   const auto &finish, std::uint64_t correlation,
+                   messaging::request_wire_failure_t wire_failure)
                  -> task_t<void> {
+            if (attempt.discarded ()) {
+                co_await attempt.clean_up (key, fence);
+                // The general Unavailable reply lets the source create the Actor on another host
+                // (Actor model §6.3), but the factory may have run here.
+                finish (actor_create_failure (correlation,
+                                              terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                              code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
+                co_return;
+            }
             const auto aborted = co_await await_result (store.abort ({key, fence}));
             finish (actor_abort_allows_refusal (aborted ? &aborted.value () : nullptr)
                       ? actor_create_failure (correlation, wire_failure)
                       : actor_create_failure (correlation,
                                               terminal::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
                                               code::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED));
-        }(*store, key, fence, finish, request.correlation,
+        }(*store, attempt, key, fence, finish, request.correlation,
                  failure_mapper.target_failure_reply (failure).value ());
     };
     const auto reservation =
@@ -144,12 +156,12 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
     const auto fail_creation = [&] {
-        return [] (location_repository_t &store, const object_creation_key_t &key,
-                   const object_reservation_fence_t &fence,
+        return [] (location_repository_t &store, const object_creation_t &attempt,
+                   const object_creation_key_t &key, const object_reservation_fence_t &fence,
                    const creation_operation_identity_t &operation,
                    std::chrono::system_clock::time_point deadline, std::uint64_t correlation,
                    const auto &abort, const auto &finish) -> task_t<void> {
-            const auto interrupted = creation_interruption (deadline);
+            const auto interrupted = creation_interruption (attempt, deadline);
             if (interrupted) {
                 co_await abort (*interrupted);
                 co_return;
@@ -158,7 +170,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
               operation, creation_failed_envelope (key.kind), deadline};
             const auto published = co_await await_result (
               store.complete_creation ({key, fence, object_creation_failed_t{publication}}));
-            if (const auto interrupted = creation_interruption (deadline, published.exception ());
+            if (const auto interrupted =
+                  creation_interruption (attempt, deadline, published.exception ());
                 !published && interrupted) {
                 co_await abort (*interrupted);
                 co_return;
@@ -166,16 +179,17 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
             finish (actor_create_failure (correlation,
                                           terminal::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
                                           code::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED));
-        }(*store, key, fence, operation, deadline, request.correlation, abort, finish);
+        }(*store, attempt, key, fence, operation, deadline, request.correlation, abort, finish);
     };
 
-    if (const auto interrupted = creation_interruption (deadline)) {
+    if (const auto interrupted = creation_interruption (attempt, deadline)) {
         co_await abort (*interrupted);
         co_return;
     }
     auto accepting = co_await await_result (detail::spot_node_runtime_t (registration->spot_state)
                                               .entry_accepts_actor (request.stable_type));
-    if (const auto interrupted = creation_interruption (deadline, accepting.exception ())) {
+    if (const auto interrupted =
+          creation_interruption (attempt, deadline, accepting.exception ())) {
         co_await abort (*interrupted);
         co_return;
     }
@@ -188,7 +202,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
     auto reading = co_await await_result (store->read_creation_request (*pending));
-    if (const auto interrupted = creation_interruption (deadline, reading.exception ())) {
+    if (const auto interrupted = creation_interruption (attempt, deadline, reading.exception ())) {
         co_await abort (*interrupted);
         co_return;
     }
@@ -211,7 +225,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     catch (const framework_exception_t &) {
         admission_failure = std::current_exception ();
     }
-    if (const auto interrupted = creation_interruption (deadline, admission_failure)) {
+    if (const auto interrupted = creation_interruption (attempt, deadline, admission_failure)) {
         co_await abort (*interrupted);
         co_return;
     }
@@ -224,7 +238,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       fence.authority_owner_generation));
     if (created)
         actor.emplace (created.value ());
-    if (const auto interrupted = creation_interruption (deadline, created.exception ())) {
+    if (const auto interrupted = creation_interruption (attempt, deadline, created.exception ())) {
         co_await abort (*interrupted);
         co_return;
     }
@@ -246,15 +260,16 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       }));
     if (!submitted || !submitted.value ()) {
         const auto error = submitted ? submitted.value ().exception () : submitted.exception ();
-        if (const auto interrupted = creation_interruption (deadline, error))
+        if (const auto interrupted = creation_interruption (attempt, deadline, error))
             co_await abort (*interrupted);
         else
             co_await abort (error);
         co_return;
     }
     const auto joined = co_await observe_until (
-      joining->task (), messaging::request_deadline_from_unix_ms (request.deadline_unix_ms));
-    if (const auto interrupted = creation_interruption (deadline, joined.exception ())) {
+      joining->task (), messaging::request_deadline_from_unix_ms (request.deadline_unix_ms),
+      attempt.stop ());
+    if (const auto interrupted = creation_interruption (attempt, deadline, joined.exception ())) {
         co_await abort (*interrupted);
         co_return;
     }
@@ -286,13 +301,16 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                                           actor_id_t (request.actor_id), target),
           publication};
     const auto published = co_await await_result (
-      complete_actor_creation (node->native_node ().shared_from_this (), store,
+      complete_actor_creation (node->native_node ().shared_from_this (), store, attempt,
                                {key, fence, std::move (creation)}, request.stable_type));
-    if (const auto interrupted = creation_interruption (deadline, published.exception ());
+    if (const auto interrupted = creation_interruption (attempt, deadline, published.exception ());
         !published && interrupted) {
         co_await abort (*interrupted);
         co_return;
     }
+    // The Store already holds the result, so the operation keeps it. The object never opens.
+    if (attempt.discarded ())
+        co_await attempt.clean_up (key, fence);
     if (published) {
         if (const auto *already =
               std::get_if<object_creation_already_completed_result_t> (&published.value ())) {
@@ -330,6 +348,7 @@ void execute_actor_create_operation_target (
   std::shared_ptr<detail::mesh_node_runtime_t> node,
   std::shared_ptr<location_repository_t> store,
   std::shared_ptr<detail::mesh_node_builder_state_t> registration,
+  object_creation_t attempt,
   const protocol::actor_create_header_t &request,
   host::actor_create_operation_target_completion_t completion)
 {
@@ -342,8 +361,9 @@ void execute_actor_create_operation_target (
           if (!answered->exchange (true))
               completion (std::move (result));
       };
-    auto target = run_actor_create_target (std::move (node), std::move (store),
-                                           std::move (registration), request, once);
+    auto target =
+      run_actor_create_target (std::move (node), std::move (store), std::move (registration),
+                               std::move (attempt), request, once);
     detail::observe_task_completion (
       target, [once, correlation = request.correlation] (const result_t<void> &result) {
           if (!result)

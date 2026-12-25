@@ -191,7 +191,7 @@ void fanout_location_runtime_t::start ()
 {
     if (empty ())
         return;
-    const auto owner = _locations->current_owner_token ();
+    const auto owner = _locations->descriptor_publication_owner ();
     _stop = std::stop_source{};
     try {
         auto poller = std::make_unique<zlink::poller_t> ();
@@ -374,7 +374,7 @@ task_t<bool> fanout_location_runtime_t::publish_descriptors (
         auto previous = std::exchange (_descriptor_publication, completion);
         return previous ? previous->task () : task_t<void> (result_t<void>::success ());
     });
-    const auto owner = _locations->current_owner_token ();
+    const auto owner = _locations->descriptor_publication_owner ();
     if (!owner || _stop.stop_requested ())
         co_return false;
     struct pending_descriptor_t

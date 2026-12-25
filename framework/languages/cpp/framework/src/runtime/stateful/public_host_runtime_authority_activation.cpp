@@ -47,6 +47,58 @@ namespace
 constexpr std::chrono::hours instance_activation_recovery_retention{24};
 }
 
+namespace
+{
+// Empty when stop ended the wait; the preparation then goes on without an observer.
+task_t<std::optional<bool>> prepare_instance_activation (
+  std::shared_ptr<const instance_spot_activation_materializer_t> materializer,
+  protocol::instance_spot_activation_header_t request,
+  authority_snapshot_t creating,
+  std::shared_ptr<activation_terminal_t> terminal,
+  std::stop_token stop)
+{
+    struct preparation_t
+    {
+        static task_t<bool> run (decltype (materializer) materializer,
+                                 decltype (request) request,
+                                 decltype (creating) creating,
+                                 decltype (terminal) terminal)
+        {
+            // Everything that the application call refers to lives as long as the call.
+            co_return co_await materializer->prepare (request, creating, terminal->preparation);
+        }
+    };
+    using outcome_t = std::optional<bool>;
+    auto ended = std::make_shared<task_completion_source_t<outcome_t>> ();
+    auto preparing = std::make_shared<task_t<bool>> (preparation_t::run (
+      std::move (materializer), std::move (request), std::move (creating), std::move (terminal)));
+    detail::observe_task_terminal (*preparing, [ended, preparing] (const result_t<bool> &result) {
+        ended->complete (result ? result_t<outcome_t>::success (result.value ())
+                                : detail::propagate_failure<outcome_t> (
+                                    result, "Instance Spot activation failed"));
+    });
+    const std::stop_callback stopped (
+      // The continuation ends this frame, and this callback with it.
+      stop, [ended] {
+          const auto source = ended;
+          source->complete (result_t<outcome_t>::success (std::nullopt));
+      });
+    co_return co_await ended->task ();
+}
+
+// Fails the request of a discarded activation. Nothing waits for the application.
+task_t<void> discard_instance_activation (object_creation_t attempt,
+                                          object_creation_key_t key,
+                                          object_reservation_fence_t fence,
+                                          std::shared_ptr<activation_terminal_t> terminal)
+{
+    co_await end_preparation (*terminal, attempt);
+    co_await attempt.clean_up (key, fence);
+    throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                                   "Instance Spot activation was discarded");
+}
+} // namespace
+
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
   std::shared_ptr<protocol::instance_activation_recovery_t> owned_command,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
@@ -98,7 +150,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             }
         };
     };
+    const auto attempt = _begin_creation ? _begin_creation () : object_creation_t{};
     const auto instance_owner = instance_owner_resolver ? instance_owner_resolver () : std::nullopt;
+    if (instance_owner_resolver && !instance_owner)
+        throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                     "Instance Spot activation is closed on this host");
     if (!store || !instance_relocations || !instance_materializer || !instance_owner) {
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
@@ -216,7 +272,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     struct join_existing_instance_t
     {
         static task_t<void>
-        dispatch_materialized (std::decay_t<decltype (instance_materializer)> instance_materializer,
+        dispatch_materialized (object_creation_t attempt,
+                               std::decay_t<decltype (instance_materializer)> instance_materializer,
                                std::decay_t<decltype (owned_command)> owned_command,
                                authority_snapshot_t snapshot,
                                bool closing,
@@ -230,13 +287,28 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             std::exception_ptr preparation_error;
             try {
                 prepared = closing;
-                if (!prepared)
-                    prepared = co_await instance_materializer->prepare (
-                      owned_command->activation, snapshot, activation_terminal->preparation);
+                if (!prepared) {
+                    const auto outcome = co_await prepare_instance_activation (
+                      instance_materializer, owned_command->activation, snapshot,
+                      activation_terminal, attempt.stop ());
+                    prepared = outcome.value_or (false);
+                    // The unfinished preparation keeps its own terminal.
+                    if (!outcome)
+                        activation_terminal = std::make_shared<activation_terminal_t> ();
+                }
             }
             catch (...) {
                 preparation_error = std::current_exception ();
             }
+            if (!closing && attempt.discarded ())
+                co_await discard_instance_activation (
+                  attempt,
+                  {placement_object_kind_t::instance_spot,
+                   owned_command->activation.target.spot_id},
+                  {.object_generation = snapshot.object_generation,
+                   .authority_owner_generation = snapshot.authority_owner_generation,
+                   .target = snapshot.allocation.target},
+                  activation_terminal);
             if (!prepared) {
                 co_await activation_terminal->finish (false);
                 if (preparation_error)
@@ -279,6 +351,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
 
         static task_t<bool>
         run (std::decay_t<decltype (lifetime)> self,
+             object_creation_t attempt,
              std::decay_t<decltype (owned_command)> owned_command,
              std::decay_t<decltype (instance_metric)> instance_metric,
              std::decay_t<decltype (reply_terminal)> reply_terminal,
@@ -395,11 +468,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     co_return true;
                 }
                 const auto materialize = [&] {
-                    return dispatch_materialized (instance_materializer, owned_command, *snapshot,
-                                                  ready_state->state
-                                                    == instance_spot_authority_state_t::closing,
-                                                  resume_missing, accept_activation (*snapshot),
-                                                  accepted_activation, reply_terminal);
+                    return dispatch_materialized (
+                      attempt, instance_materializer, owned_command, *snapshot,
+                      ready_state->state == instance_spot_authority_state_t::closing,
+                      resume_missing, accept_activation (*snapshot), accepted_activation,
+                      reply_terminal);
                 };
                 if (slot) {
                     // Preparation can wait for an initializer. Transfer the input before
@@ -433,7 +506,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
       [&] (const authority_read_result_t &current,
            std::optional<instance_spot_authority_payload_t> ready_state) -> task_t<bool> {
         return join_existing_instance_t::run (
-          lifetime, owned_command, instance_metric, reply_terminal, instance_materializer,
+          lifetime, attempt, owned_command, instance_metric, reply_terminal, instance_materializer,
           resume_missing, accept_activation, accepted_activation, reject_activation, slot,
           mailbox_record, current, std::move (ready_state));
     };
@@ -621,13 +694,26 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     auto activation_terminal = std::make_shared<activation_terminal_t> ();
     bool prepared = false;
     std::exception_ptr preparation_error;
+    // The Store may hold the Ready record already, so the stored request that it names stays until
+    // its retention ends.
+    const auto fail_discarded_creation = [&] {
+        return discard_instance_activation (attempt, reserve.key, reservation->fence,
+                                            activation_terminal);
+    };
     try {
-        prepared = co_await instance_materializer->prepare (request, reservation->creating,
-                                                            activation_terminal->preparation);
+        const auto outcome = co_await prepare_instance_activation (
+          instance_materializer, request, reservation->creating, activation_terminal,
+          attempt.stop ());
+        prepared = outcome.value_or (false);
+        // The unfinished preparation keeps its own terminal and discards what it still creates.
+        if (!outcome)
+            activation_terminal = std::make_shared<activation_terminal_t> ();
     }
     catch (...) {
         preparation_error = std::current_exception ();
     }
+    if (attempt.discarded ())
+        co_await fail_discarded_creation ();
     if (!prepared) {
         co_await activation_terminal->finish (false);
         (void) co_await store->abort ({reserve.key, reservation->fence});
@@ -659,6 +745,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     const auto commit_result = co_await await_result (store->commit (
       {reserve.key, reservation->fence, encode_instance_spot_authority_payload (ready_state)}, {},
       reserve.operation_deadline));
+    if (attempt.discarded ())
+        co_await fail_discarded_creation ();
     if (!commit_result) {
         co_await activation_terminal->finish (false);
         (void) co_await store->abort ({reserve.key, reservation->fence});
@@ -690,6 +778,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     auto dispatched = instance_materializer->dispatch (owned_command, resume_missing,
                                                        accept_activation (ready_snapshot));
     const auto dispatch_result = co_await await_result (std::move (dispatched));
+    // Until the activation is confirmed, the cleanup of discarded objects does not know its record.
+    if (attempt.discarded ()) {
+        if (!accepted_activation ())
+            co_await fail_discarded_creation ();
+        co_await attempt.clean_up (reserve.key, reservation->fence);
+    }
     if (!accepted_activation ()) {
         if (dispatch_result)
             activation_terminal->accepted = dispatch_result.value ().accepted_turn_terminal;
@@ -796,6 +890,17 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         result.failure_code =
           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
         result.application_reply.reset ();
+    }
+    if (attempt.discarded ()) {
+        co_await attempt.clean_up (reserve.key, reservation->fence);
+        if (preparation_cleanup) {
+            // The application callbacks of the discarded Spot hold up nothing.
+            preparation_cleanup.reset ();
+            const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+              framework_error_kind_t::unavailable);
+            result.terminal_result = failure->terminal_result;
+            result.failure_code = failure->failure_code;
+        }
     }
     if (preparation_cleanup) {
         const auto cleanup = co_await await_result (std::move (*preparation_cleanup));

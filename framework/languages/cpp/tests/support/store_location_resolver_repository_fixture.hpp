@@ -139,6 +139,13 @@ class test_location_repository_t : public zlink::framework::location_repository_
         return _inner.list_mesh_nodes (std::move (mesh_name), std::move (page));
     }
 
+    zlink::framework::task_t<
+      zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t>>
+    list_all_mesh_nodes_core (zlink::framework::location_page_request_t page = {}) override
+    {
+        return _inner.list_all_mesh_nodes_core (std::move (page));
+    }
+
     zlink::framework::task_t<zlink::framework::location_write_result_t>
     update_client_server (zlink::framework::client_server_server_descriptor_t descriptor,
                           zlink::framework::location_write_intent_t intent) override

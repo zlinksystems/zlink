@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/locations/location_repository_values.hpp"
+#include "runtime/locations/object_creation.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 
 #include <atomic>
@@ -73,6 +74,11 @@ read_actor_creation_reservation (location_repository_t &store,
 std::optional<framework_error_kind_t>
 creation_interruption (std::chrono::system_clock::time_point deadline,
                        std::exception_ptr failure = {});
+// The same for a creation on this host. Unavailable comes first when the host discarded it.
+std::optional<framework_error_kind_t>
+creation_interruption (const object_creation_t &attempt,
+                       std::chrono::system_clock::time_point deadline,
+                       std::exception_ptr failure = {});
 
 // The one typed Failed terminal of a creation (01-location-runtime.ko.md:1189, 07-framework-error-model.ko.md:72):
 // internalError with actorCreateFailed or spotCreateFailed by object kind.
@@ -102,6 +108,7 @@ actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
 task_t<object_complete_creation_result_t>
 complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
                          std::shared_ptr<location_repository_t> store,
+                         object_creation_t attempt,
                          object_complete_creation_request_t request,
                          std::string stable_type);
 
@@ -114,6 +121,7 @@ void execute_actor_create_operation_target (
   std::shared_ptr<detail::mesh_node_runtime_t> node,
   std::shared_ptr<location_repository_t> store,
   std::shared_ptr<detail::mesh_node_builder_state_t> registration,
+  object_creation_t attempt,
   const protocol::actor_create_header_t &request,
   host::actor_create_operation_target_completion_t completion);
 

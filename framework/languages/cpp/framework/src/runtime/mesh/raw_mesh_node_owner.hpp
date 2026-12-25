@@ -84,8 +84,8 @@ struct raw_mesh_node_options_t
     std::string metric_source = "manual";
     std::shared_ptr<runtime_failure_collector_t> runtime_failures;
     metric_provider_t metric_provider = noop_metric_provider ();
-    // The Location runtime of a host that uses a Store sets both. They run on the receive thread
-    // outside the lane and must not throw.
+    // The Location runtime of a host that uses a Store sets these three. They must not throw. The
+    // first two run on the receive thread outside the lane.
     // The Store time that goes into an ACK (execution_right_t::direct_store_time).
     std::function<std::optional<store_time_t> ()> store_time;
     // Every received ACK of a current or ended admission: the node, its connection ID, the
@@ -96,6 +96,9 @@ struct raw_mesh_node_options_t
                         std::uint64_t,
                         const std::optional<store_time_t> &)>
       probe_acknowledged;
+    // A connection became ready or stopped being so (execution_right_t::peer_ready, peer_closed).
+    // Runs on the lane, before a probe of a new connection is sent.
+    service_topology_registry_t::peer_changed_t peer_changed;
 };
 
 /* Outcome of an exact-identity-fenced relocationPrepare(40) round trip

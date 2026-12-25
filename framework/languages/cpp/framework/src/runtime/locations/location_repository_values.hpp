@@ -20,7 +20,10 @@ enum class location_write_intent_t
     new_claim = 1,
     renew = 2,
     takeover = 3,
-    fixed_rid_new_claim = 4
+    fixed_rid_new_claim = 4,
+    // The descriptor of a running execution generation under the owner ID that a replaced Store
+    // required (Location runtime §5.1).
+    rejoin = 5
 };
 
 enum class location_write_status_t

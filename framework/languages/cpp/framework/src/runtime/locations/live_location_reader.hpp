@@ -128,7 +128,8 @@ class live_location_reader_t final
         location_page_request_t page;
         do {
             check_can_read ();
-            auto listing = co_await observe_until (_store->list_mesh_nodes (mesh_name, page),
+            // A host that is closed because it has no peer (§5.1) still looks for one.
+            auto listing = co_await observe_until (_store->list_mesh_nodes_core (mesh_name, page),
                                                    deadline_at, cancellation);
             auto listed = std::move (listing.value ());
             for (auto &descriptor : listed.items) {

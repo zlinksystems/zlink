@@ -84,6 +84,8 @@ struct observations_t
     std::shared_ptr<ordinary_spot_observation_t> ordinary_spot;
     std::shared_ptr<actor_relocation_gate_t> actor_capture;
     std::shared_ptr<actor_relocation_gate_t> actor_restore;
+    bool reject_room_restore = false;
+    fw::task_completion_source_t<void> room_restore_rejected;
     bool relay_completed = false;
 
     std::mutex mutex;

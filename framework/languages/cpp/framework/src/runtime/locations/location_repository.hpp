@@ -3,6 +3,7 @@
 
 #include "runtime/operations/call_id.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/store_time.hpp"
 #include "runtime/locations/sha256.hpp"
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -55,6 +56,9 @@ struct authority_key_t
 {
     std::string value;
 };
+
+// The object ID an authority key was made from; empty when the key is not in that form.
+std::optional<std::string> authority_object_id (const authority_key_t &key);
 
 using isolated_authorities_t = std::shared_ptr<const std::set<std::string>>;
 
@@ -754,6 +758,10 @@ class location_repository_t
         std::function<task_t<void> (isolated_authorities_t)> isolate;
         // The owner lease this host holds now; empty while it holds none.
         std::function<std::optional<location_owner_token_t> ()> owner;
+        // The Store answered a request, whatever the answer was.
+        std::function<void (const runtime::store_time_t &)> store_answered;
+        // The Store returned an older counter value than it did before (Location Store §1).
+        std::function<void ()> store_went_back;
     };
     void configure_access (std::shared_ptr<const access_t> access)
     {
@@ -833,6 +841,9 @@ class location_repository_t
     }
     virtual task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) = 0;
+    // The descriptors of every MeshName in the namespace, for the Framework's own decisions.
+    virtual task_t<location_page_t<mesh_node_descriptor_t>>
+    list_all_mesh_nodes_core (location_page_request_t page = {}) = 0;
     virtual task_t<location_write_result_t>
     update_client_server (client_server_server_descriptor_t descriptor,
                           location_write_intent_t intent) = 0;
@@ -951,15 +962,16 @@ class location_repository_t
                                     location_owner_token_t current_owner,
                                     std::stop_token cancellation = {})
     {
-        if (current_owner.owner_id != discarded.owner.owner_id)
-            throw std::invalid_argument ("Discard cleanup requires the same owner identity");
         const auto read = co_await read_authority_core (key, cancellation);
         const auto *current = std::get_if<authority_snapshot_t> (&read);
         if (!current || !discarded.same_incarnation (*current))
             co_return true;
-        if (current->allocation.state != placement_allocation_state_t::active)
+        // Another host leaves no reservation of its own under this incarnation.
+        const bool creating = current->allocation.state == placement_allocation_state_t::reserved
+                              && current->pending_creation;
+        if (!creating && current->allocation.state != placement_allocation_state_t::active)
             co_return false;
-        if (current->allocation.object_kind == placement_object_kind_t::user_spot) {
+        if (!creating && current->allocation.object_kind == placement_object_kind_t::user_spot) {
             const auto spot = runtime::decode_direct_user_spot_authority_payload (current->payload);
             if (!spot)
                 co_return false;
@@ -989,14 +1001,32 @@ class location_repository_t
         const bool live = found && found->token.lease_generation == current->owner.lease_generation
                           && found->lease_expires_at > found->store_now;
         if (live) {
-            if (current->owner.lease_generation != current_owner.lease_generation)
+            // A host that joined its Store again has another owner ID than its old records.
+            if (current->owner.owner_id != current_owner.owner_id
+                || current->owner.lease_generation != current_owner.lease_generation)
                 co_return false;
+            if (creating) {
+                const auto &allocation = current->allocation;
+                const auto object_id = authority_object_id (key);
+                if (!object_id)
+                    co_return false;
+                const auto aborted = co_await abort (
+                  {{allocation.object_kind, *object_id},
+                   {current->pending_creation->reservation_id, current->store_version,
+                    current->object_generation, current->authority_owner_generation,
+                    allocation.target, allocation.capacity_bundle}},
+                  cancellation);
+                co_return std::holds_alternative<object_aborted_t> (aborted);
+            }
             const auto deleted = co_await compare_exchange_authority_core (
               key, current->store_version, authority_delete_t{}, cancellation);
             co_return std::holds_alternative<authority_deleted_t> (deleted);
         }
+        std::optional<authority_snapshot_t> object;
+        if (!creating)
+            object = std::move (discarded);
         co_return co_await release_ended_reservation (key, current->store_version, cancellation,
-                                                      std::nullopt, std::move (discarded));
+                                                      std::nullopt, std::move (object));
     }
     task_t<object_reserve_result_t> reserve (object_reserve_request_t request,
                                              std::stop_token cancellation = {})

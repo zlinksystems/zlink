@@ -240,7 +240,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             for (const auto &mesh_node : _mesh_nodes)
                 if (mesh_node && mesh_node->mesh_name () == loop.mesh_name)
                     mesh_node->configure_peer_reconcile (_runtime->peer_reconcile_requester ());
-            loop.recovering_from_store_failure = !_runtime->owner_lease_usable ();
+            loop.recovering_from_store_failure = !_runtime->descriptor_publication_owner ();
         }
         const auto observed = _runtime->owner_lease_observation ();
         _loop_finished = std::make_shared<task_completion_source_t<void>> ();
@@ -562,7 +562,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             std::rethrow_exception (failure);
     }
 
-    task_t<void> run_loop (std::optional<std::chrono::steady_clock::time_point> observed)
+    task_t<void> run_loop (std::uint64_t observed)
     {
         const auto stopped = _stop_requested.get_token ();
         const auto shutdown_deadline =
@@ -586,6 +586,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     if (stopped.stop_requested ()
                         || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
                         co_return;
+                    std::vector<std::string> object_hosts;
+                    for (const auto &source : *descriptors)
+                        if (source.descriptor.object_role == object_role_t::server)
+                            object_hosts.push_back (source.descriptor.owner_id);
+                    co_await _runtime->object_hosts_listed (loop.mesh_name,
+                                                            std::move (object_hosts));
                     snapshots.emplace_back (&loop, std::move (descriptors));
                     if (loop.local_rid) {
                         const auto refreshed = co_await observe_until (
@@ -659,7 +665,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     {
         try {
             const auto stopped = _stop_requested.get_token ();
-            if (stopped.stop_requested () || !_runtime->owner_lease_usable ())
+            // The host opens only after this publication, so it does not ask whether it is open.
+            if (stopped.stop_requested () || !_runtime->descriptor_publication_owner ())
                 co_return false;
             co_await _runtime->set_descriptor_publisher (
               std::exchange (_republish_after_store_recovery, {}), stopped);

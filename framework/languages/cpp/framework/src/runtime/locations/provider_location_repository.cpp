@@ -88,6 +88,8 @@ template <typename T> class cancellable_provider_task_t
 };
 
 constexpr std::string_view authority_domain = "authority";
+constexpr std::string_view object_counter_prefix = "zlink:v12:object-counter";
+constexpr std::string_view authority_owner_counter_prefix = "zlink:v12:authority-owner-counter";
 constexpr std::string_view isolation_domain = "authority-isolation";
 const store_key_t isolation_revision_key{"authority-isolation-revision"};
 
@@ -274,12 +276,13 @@ task_t<store_read_result_t> provider_location_repository_t::provider_boundary_t:
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_read_result_t> ();
     try {
-        auto start = [key = std::move (key)] (location_store_t &provider) {
-            return provider.read (key);
-        };
+        const auto asked = _repository._observation.read_started (key);
+        auto start = [key] (location_store_t &provider) { return provider.read (key); };
         auto pending = _provider.invoke<store_read_result_t> (std::move (start));
-        co_return co_await cancellable_provider_task_t (
+        auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
+        _repository._observation.answered (asked, key, answer);
+        co_return answer;
     }
     catch (...) {
         rethrow_provider_failure ("read");
@@ -298,12 +301,15 @@ task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_write_result_t> ();
     try {
-        auto start = [request = std::move (request)] (location_store_t &provider) {
-            return provider.write (request);
-        };
+        const auto asked = _repository._observation.started ();
+        // The provider call can outlive this one.
+        const auto input = std::make_shared<const store_write_request_t> (std::move (request));
+        auto start = [input] (location_store_t &provider) { return provider.write (*input); };
         auto pending = _provider.invoke<store_write_result_t> (std::move (start));
-        co_return co_await cancellable_provider_task_t (
+        auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
+        _repository._observation.answered (asked, *input, answer);
+        co_return answer;
     }
     catch (...) {
         rethrow_provider_failure (operation);
@@ -325,9 +331,12 @@ task_t<store_scan_result_t> provider_location_repository_t::provider_boundary_t:
         auto start = [request = std::move (request)] (location_store_t &provider) {
             return provider.scan (request);
         };
+        const auto asked = _repository._observation.started ();
         auto pending = _provider.invoke<store_scan_result_t> (std::move (start));
-        co_return co_await cancellable_provider_task_t (
+        auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
+        _repository._observation.answered (asked, answer);
+        co_return answer;
     }
     catch (...) {
         rethrow_provider_failure ("read");
@@ -378,6 +387,28 @@ provider_location_repository_t::provider_location_repository_t (
     _capacity_metrics (_monitoring),
     _store (std::move (store), *this)
 {
+    auto listener = std::make_shared<store_observation_t::listener_t> ();
+    listener->answered = [this] (const store_time_t &answer) {
+        if (const auto access = host_access (); access && access->store_answered)
+            access->store_answered (answer);
+    };
+    listener->went_back = [this] {
+        if (const auto access = host_access (); access && access->store_went_back)
+            access->store_went_back ();
+    };
+    _observation.listen (std::move (listener));
+}
+
+// The counters that issue generations. They only grow and are never deleted.
+store_observation_t::counter_t
+provider_location_repository_t::classify_counter (const store_key_t &key)
+{
+    if (key.value == counter_key.value)
+        return store_observation_t::counter_t::owner;
+    if (key.value.starts_with (object_counter_prefix)
+        || key.value.starts_with (authority_owner_counter_prefix))
+        return store_observation_t::counter_t::id;
+    return store_observation_t::counter_t::none;
 }
 
 provider_location_repository_t::~provider_location_repository_t ()
@@ -542,14 +573,25 @@ provider_location_repository_t::remove_mesh_node (mesh_node_descriptor_key_t key
     return remove_descriptor (key_mesh (key.mesh_name, key.rid), std::move (owner), deadline);
 }
 
+mesh_node_descriptor_t provider_location_repository_t::mesh_descriptor_of (const json_t &record)
+{
+    return decode_mesh_descriptor (record.at (location_record_fields::descriptor));
+}
+
+// The capacity counters are not read: the caller asks who could host objects, not how many.
+task_t<location_page_t<mesh_node_descriptor_t>>
+provider_location_repository_t::list_all_mesh_nodes_core (location_page_request_t page)
+{
+    return list_descriptors<mesh_node_descriptor_t> (preimage ({"mesh-node", ""}), std::move (page),
+                                                     &mesh_descriptor_of);
+}
+
 task_t<location_page_t<mesh_node_descriptor_t>>
 provider_location_repository_t::list_mesh_nodes_core (std::string mesh_name,
                                                       location_page_request_t page)
 {
     auto listed = co_await list_descriptors<mesh_node_descriptor_t> (
-      prefix_mesh (mesh_name), std::move (page), [] (const nlohmann::json &record) {
-          return decode_mesh_descriptor (record.at (location_record_fields::descriptor));
-      });
+      prefix_mesh (mesh_name), std::move (page), &mesh_descriptor_of);
     for (auto &descriptor : listed.items) {
         const auto scope = capacity_prefix (descriptor.mesh_name, descriptor.rid.to_hex ());
         project_capacity (scope, descriptor.capacity, co_await read_capacity (scope));
@@ -3237,8 +3279,8 @@ task_t<std ::uint64_t> provider_location_repository_t::generation_floor ()
 store_key_t provider_location_repository_t::generation_key (const store_key_t &authority,
                                                             generation_kind_t kind)
 {
-    const auto domain = kind == generation_kind_t::object ? "zlink:v12:object-counter"
-                                                          : "zlink:v12:authority-owner-counter";
+    const std::string domain (kind == generation_kind_t::object ? object_counter_prefix
+                                                                : authority_owner_counter_prefix);
     return {domain + authority.value.substr (authority_domain.size ())};
 }
 
@@ -3608,6 +3650,7 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
                                   {stored_owner, stored_lease});
         if (intent == location_write_intent_t::new_claim
             || intent == location_write_intent_t::fixed_rid_new_claim
+            || intent == location_write_intent_t::rejoin
             || (intent == location_write_intent_t::renew && mesh)) {
             auto previous = stored;
             auto requested = record;
@@ -3627,6 +3670,9 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
         if ((intent == location_write_intent_t::new_claim
              || intent == location_write_intent_t::fixed_rid_new_claim)
             && previous_owner_live)
+            co_return location_write_result_t{location_write_status_t::rejected_conflict, 0, {}};
+        if (intent == location_write_intent_t::rejoin
+            && record_lifecycle_generation (stored) != lifecycle_generation)
             co_return location_write_result_t{location_write_status_t::rejected_conflict, 0, {}};
         // §6.1: this process replacing the owner of its own execution generation does not wait.
         if (intent == location_write_intent_t::fixed_rid_new_claim

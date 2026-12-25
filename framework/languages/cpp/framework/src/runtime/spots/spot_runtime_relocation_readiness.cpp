@@ -89,11 +89,22 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
   runtime::serial_execution_queue_t::execution_admission_t allowed, isolated_authorities_t isolated)
 {
     using status_t = runtime::serial_execution_queue_t::execution_status_t;
+    // Completes when the local cleanup of one object has ended, successfully or not.
+    using settlement_t = std::shared_ptr<task_completion_source_t<void>>;
+    // The members of a discarded Spot settle with the Spot.
+    using settlements_t = std::map<std::string, settlement_t>;
     struct discarded_spot_t
     {
         std::shared_ptr<spot_context_state_t> spot;
         std::vector<task_t<void>> completions;
         status_t status;
+        settlement_t settled;
+    };
+    struct discarded_actor_t
+    {
+        actor_ref_t actor;
+        status_t status;
+        settlement_t settled;
     };
     struct cleanup_t
     {
@@ -107,7 +118,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           std::shared_ptr<runtime::host::mesh_node_t> native,
           runtime::serial_execution_queue_t::execution_admission_t allowed,
           std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)> cleanup,
-          std::shared_ptr<task_completion_source_t<void>> settled,
+          std::shared_ptr<const settlements_t> settlements,
           isolated_authorities_t isolated)
         {
             if (!native)
@@ -116,54 +127,88 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
               std::move (allowed), isolated);
             // The isolation transaction owns removal. Ordinary cleanup requires a readable row.
             if (!isolated && cleanup)
-                for (auto &[key, fence] : authorities)
-                    co_await cleanup (std::move (key), std::move (fence), settled->task ());
+                for (auto &[key, fence] : authorities) {
+                    const auto found = settlements->find (key.value);
+                    // An object without local work to end has settled already.
+                    task_t<void> settled (result_t<void>::success ());
+                    if (found != settlements->end ())
+                        settled = found->second->task ();
+                    co_await cleanup (std::move (key), std::move (fence), std::move (settled));
+                }
         }
 
-        static task_t<void> run (
-          std::shared_ptr<spot_node_builder_state_t> state,
-          std::shared_ptr<task_t<void>> prepared,
-          std::shared_ptr<std::vector<discarded_spot_t>> spots,
-          std::vector<std::pair<actor_ref_t, runtime::serial_execution_queue_t::execution_status_t>>
-            actors,
-          runtime::serial_execution_queue_t::execution_admission_t retained_fence,
-          isolated_authorities_t isolated)
+        static task_t<void> discard_actor (std::shared_ptr<spot_node_builder_state_t> state,
+                                           discarded_actor_t discarded)
+        {
+            const auto result = co_await spot_node_runtime_t (state).discard_local_actor_async (
+              discarded.actor, discarded.status, disposal (discarded.status));
+            if (!result)
+                std::rethrow_exception (result.exception ());
+        }
+
+        static task_t<void> discard_spot (discarded_spot_t discarded)
+        {
+            for (auto &completion : discarded.completions)
+                co_await completion;
+            const auto closed = co_await runtime::await_result (
+              runtime::run_blocking_step<bool> ([spot = discarded.spot, status = discarded.status] {
+                  auto completion = std::make_shared<task_completion_source_t<bool>> ();
+                  auto result = completion->task ();
+                  spot->close_now (
+                    spot_context_state_t::local_close_step (),
+                    [completion] (result_t<bool> closed) {
+                        completion->complete (std::move (closed));
+                    },
+                    {}, spot_close_reason_t::host_shutdown, {},
+                    std::chrono::system_clock::time_point::max (), {}, disposal (status));
+                  return result;
+              }));
+            if (!closed)
+                std::rethrow_exception (closed.exception ());
+        }
+
+        static void settle (const std::shared_ptr<spot_node_builder_state_t> &state,
+                            task_t<void> discarding,
+                            const settlement_t &settled,
+                            std::string spot_id,
+                            std::string_view failed)
+        {
+            detail::observe_task_terminal (discarding, [state, settled,
+                                                        spot_id = std::move (spot_id),
+                                                        failed] (const result_t<void> &result) {
+                if (!result)
+                    report_spot_close_diagnostic (state, spot_id, failed, result.exception ());
+                settled->complete (result);
+            });
+        }
+
+        static task_t<void> run (std::shared_ptr<spot_node_builder_state_t> state,
+                                 std::shared_ptr<task_t<void>> prepared,
+                                 std::shared_ptr<std::vector<discarded_spot_t>> spots,
+                                 std::vector<discarded_actor_t> actors,
+                                 std::shared_ptr<const settlements_t> settlements,
+                                 isolated_authorities_t isolated)
         {
             // Preserve authority fences before local Close removes their objects.
             co_await *prepared;
-            // Keep the discarded episode's fence until the existing cleanup continuation finishes.
-            (void) retained_fence;
-            std::exception_ptr failure;
-            for (const auto &[actor, status] : actors) {
-                const auto result = co_await spot_node_runtime_t (state).discard_local_actor_async (
-                  actor, status, disposal (status));
-                if (!result) {
-                    failure = result.exception ();
-                    report_spot_close_diagnostic (state, {}, "location_actor_discard_failed",
-                                                  failure);
-                }
+            // Every object starts before any is awaited: an application callback that never ends
+            // holds up its own object only.
+            for (auto &actor : actors) {
+                const auto settled = actor.settled;
+                settle (state, discard_actor (state, std::move (actor)), settled, {},
+                        "location_actor_discard_failed");
             }
-            for (auto &[spot, completions, status] : *spots) {
-                for (auto &completion : completions)
-                    co_await completion;
-                const auto closed =
-                  co_await runtime::await_result (runtime::run_blocking_step<bool> ([spot, status] {
-                      auto completion = std::make_shared<task_completion_source_t<bool>> ();
-                      auto result = completion->task ();
-                      spot->close_now (
-                        spot_context_state_t::local_close_step (),
-                        [completion] (result_t<bool> closed) {
-                            completion->complete (std::move (closed));
-                        },
-                        {}, spot_close_reason_t::host_shutdown, {},
-                        std::chrono::system_clock::time_point::max (), {}, disposal (status));
-                      return result;
-                  }));
-                if (!closed) {
-                    failure = closed.exception ();
-                    report_spot_close_diagnostic (state, std::string (spot->spot_id),
-                                                  "location_discard_failed", failure);
-                }
+            for (auto &spot : *spots) {
+                const auto settled = spot.settled;
+                auto spot_id = std::string (spot.spot->spot_id);
+                settle (state, discard_spot (std::move (spot)), settled, std::move (spot_id),
+                        "location_discard_failed");
+            }
+            std::exception_ptr failure;
+            for (const auto &[_, settled] : *settlements) {
+                const auto result = co_await runtime::await_result (settled->task ());
+                if (!result)
+                    failure = result.exception ();
             }
             // Ordinary cleanup waits for terminal drain, including failed Close callbacks.
             // A marker ACK additionally certifies successful disposal of every selected object.
@@ -175,14 +220,19 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
     auto applied = std::make_shared<task_completion_source_t<void>> ();
     auto settled = std::make_shared<task_completion_source_t<void>> ();
     // Publish the actual close turn before returning, even when the lane is busy.
-    // Claim waits for terminal application; repository cleanup waits for local drain.
-    auto abandon = [applied, settled] (std::exception_ptr error) {
+    // The caller waits for terminal application; repository cleanup of each object waits for the
+    // local drain of that object.
+    auto settlements = std::make_shared<settlements_t> ();
+    // A discard that cannot start ends every object that waits for it.
+    auto abandon = [applied, settled, settlements] (std::exception_ptr error) {
         const auto result = detail::result_access_t::failure<void> (std::move (error));
         applied->complete (result);
+        for (const auto &[_, settlement] : *settlements)
+            settlement->complete (result);
         settled->complete (result);
     };
     const auto posted = state->lane.try_post (
-      [state, allowed = std::move (allowed), applied, settled, abandon, isolated] {
+      [state, allowed = std::move (allowed), applied, settled, settlements, abandon, isolated] {
           try {
               if (isolated) {
                   for (const auto &[id, pending] : state->pending_spot_creations_by_id) {
@@ -194,13 +244,13 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                                    "Isolated Spot creation is pending");
                   }
               }
-              auto prepared = std::make_shared<task_t<void>> (
-                cleanup_t::prepare (state->native_node.lock (), allowed,
-                                    state->discarded_authority_cleanup, settled, isolated));
               auto spots = std::make_shared<std::vector<discarded_spot_t>> ();
-              std::vector<
-                std::pair<actor_ref_t, runtime::serial_execution_queue_t::execution_status_t>>
-                actors;
+              std::vector<discarded_actor_t> actors;
+              const auto settlement = [&settlements] (const authority_key_t &key) {
+                  return settlements
+                    ->emplace (key.value, std::make_shared<task_completion_source_t<void>> ())
+                    .first->second;
+              };
               for (const auto &[_, context] : state->spot_contexts_by_id) {
                   const auto spot = context._state;
                   if (!spot || !spot->spot_serial_executor)
@@ -219,7 +269,15 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                               completions.push_back (
                                 timer->serial_queue->cancel_pending_async (status));
                       spot->spot_serial_executor->close (&completions, status);
-                      spots->push_back ({spot, std::move (completions), status});
+                      const auto ended = settlement (runtime::spot_authority_key (spot->spot_id));
+                      for (const auto &[id, type] : state->actor_types_by_id) {
+                          const auto member = state->actor_spot_ids.find (actor_key (type, id));
+                          if (member != state->actor_spot_ids.end ()
+                              && member->second == spot->spot_id)
+                              settlements->insert_or_assign (
+                                runtime::actor_authority_key (id).value, ended);
+                      }
+                      spots->push_back ({spot, std::move (completions), status, ended});
                       continue;
                   }
                   for (const auto &[id, type] : state->actor_types_by_id) {
@@ -234,13 +292,17 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                           && allowed (*executor->queue ())
                                != runtime::serial_execution_queue_t::execution_status_t::allowed) {
                           executor->queue ()->cancel_pending (allowed (*executor->queue ()));
-                          actors.emplace_back (
-                            ::zlink::framework::detail::actor_ref_access_t::make (
-                              spot->node_rid, type, id, state->actor_generations.at (key)),
-                            allowed (*executor->queue ()));
+                          actors.push_back (
+                            {::zlink::framework::detail::actor_ref_access_t::make (
+                               spot->node_rid, type, id, state->actor_generations.at (key)),
+                             allowed (*executor->queue ()),
+                             settlement (runtime::actor_authority_key (id))});
                       }
                   }
               }
+              auto prepared = std::make_shared<task_t<void>> (
+                cleanup_t::prepare (state->native_node.lock (), allowed,
+                                    state->discarded_authority_cleanup, settlements, isolated));
               if (spots->empty () && actors.empty ()) {
                   if (isolated)
                       detail::observe_task_terminal (
@@ -253,28 +315,28 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                   // Existing Close uses its infrastructure executor outside the owner turn.
                   const auto submitted = state->worker_executor->try_submit_internal (
                     [state, prepared, spots = std::move (spots), actors = std::move (actors),
-                     allowed = std::move (allowed), settled, isolated] () mutable {
-                        auto cleanup =
-                          cleanup_t::run (state, prepared, std::move (spots), std::move (actors),
-                                          std::move (allowed), isolated);
+                     settlements, settled, abandon, isolated] () mutable {
+                        auto cleanup = cleanup_t::run (state, prepared, std::move (spots),
+                                                       std::move (actors), settlements, isolated);
                         detail::observe_task_terminal (
-                          cleanup, [state, settled] (const result_t<void> &result) {
-                              settled->complete (result);
-                              if (!result)
-                                  report_spot_close_diagnostic (
-                                    state, {}, "location_discard_failed", result.exception ());
+                          cleanup, [state, settled, abandon] (const result_t<void> &result) {
+                              if (result) {
+                                  settled->complete (result);
+                                  return;
+                              }
+                              abandon (result.exception ());
+                              report_spot_close_diagnostic (state, {}, "location_discard_failed",
+                                                            result.exception ());
                           });
                     });
                   if (!submitted) {
-                      const auto result = result_t<void>::failure (
-                        framework_error_kind_t::shutting_down, "Local discard executor is closed");
-                      applied->complete (result);
-                      settled->complete (result);
-                      report_spot_close_diagnostic (
-                        state, {}, "location_discard_rejected",
+                      const auto rejected =
                         std::make_exception_ptr (detail::make_framework_origin_exception (
                           framework_error_kind_t::shutting_down,
-                          "Local discard executor is closed")));
+                          "Local discard executor is closed"));
+                      abandon (rejected);
+                      report_spot_close_diagnostic (state, {}, "location_discard_rejected",
+                                                    rejected);
                       return;
                   }
               }

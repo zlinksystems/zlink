@@ -59,6 +59,15 @@ struct acknowledgment_t
     bool operator== (const acknowledgment_t &) const = default;
 };
 
+struct peer_change_t
+{
+    std::vector<std::uint8_t> node_routing_id;
+    std::vector<std::uint8_t> connection_id;
+    bool ready;
+
+    bool operator== (const peer_change_t &) const = default;
+};
+
 class EndedRouteClaim : public testing::Test
 {
   protected:
@@ -73,6 +82,7 @@ class EndedRouteClaim : public testing::Test
     // test thread receives.
     std::optional<framework::runtime::store_time_t> own_store_time;
     std::vector<acknowledgment_t> acknowledgments;
+    std::vector<peer_change_t> peer_changes;
     mesh::raw_mesh_node_owner_t node{node_options (), context};
     std::uint64_t ended_generation = 0;
 
@@ -90,6 +100,10 @@ class EndedRouteClaim : public testing::Test
                                           confirmation,
                                           store_time});
           };
+        options.peer_changed = [this] (const std::vector<std::uint8_t> &node_routing_id,
+                                       const std::vector<std::uint8_t> &connection_id, bool ready) {
+            peer_changes.push_back ({node_routing_id, connection_id, ready});
+        };
         return options;
     }
 
@@ -408,6 +422,20 @@ TEST_F (EndedRouteClaim, DropsHandshakeFromEndedRoute)
         EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
         EXPECT_FALSE (node.topology ().peer (remote.node_routing_id));
     }
+}
+
+TEST_F (EndedRouteClaim, ConnectionIsReportedWhenItBecomesReadyAndWhenItEnds)
+{
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    EXPECT_TRUE (peer_changes.empty ());
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    const auto connection_id = node.topology ().peer (remote.node_routing_id)->connection_id;
+    const peer_change_t became_ready{remote.node_routing_id, connection_id, true};
+    EXPECT_EQ (peer_changes, (std::vector<peer_change_t>{became_ready}));
+    ASSERT_NO_FATAL_FAILURE (end (source));
+    EXPECT_EQ (peer_changes, (std::vector<peer_change_t>{
+                               became_ready, {remote.node_routing_id, connection_id, false}}));
 }
 
 TEST_F (EndedRouteClaim, AcknowledgmentCarriesTheStoreTimeOfThisHost)

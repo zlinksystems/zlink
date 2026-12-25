@@ -45,7 +45,7 @@ namespace zlink::framework::runtime
 {
 namespace
 {
-TEST (StoreOutageRetentionWait, BoundedTerminalWaitReportsMissingAndCompletedSignals)
+TEST (StoreOutageWait, BoundedTerminalWaitReportsMissingAndCompletedSignals)
 {
     test::manual_internal_scheduler_t scheduler;
     task_completion_source_t<void> source;
@@ -57,14 +57,13 @@ TEST (StoreOutageRetentionWait, BoundedTerminalWaitReportsMissingAndCompletedSig
 }
 } // namespace
 
-void StoreOutageRetention::discard_retained (bool shared, bool retained, bool rejoin)
+// Every object of the host ends with the lease: the User Spots with their Actors and timers and the
+// Actors in the Entry Spot, in whatever state they are. The Entry Spot belongs to the host. rejoin
+// loses the lease while the host is closed and then uses it again.
+void StoreOutage::discard_all (bool shared, bool rejoin)
 {
-    options.store_outage_retention = retained;
     location_runtime_t runtime (store (), options, "discard-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
-    // As below: finish the claim's reply row scan before the Store is closed to new work.
-    lease_access::wait_reply_renewal (runtime);
     location_lifecycle_t lifecycle (runtime);
     auto builder =
       test::runtime_failure_fixture<detail::mesh_node_builder_state_t> ("discard-mesh");
@@ -79,7 +78,6 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
     owner.bind_location_lifecycle (lifecycle);
     std::map<std::string, std::weak_ptr<void>> instances;
     int handlers = 0, completed = 0;
-    std::map<std::string, int> starts;
     serial_work_options_t pending;
     std::shared_ptr<detail::timer_state_t> timer;
     detail::mesh_node_runtime_t mesh (builder);
@@ -113,15 +111,11 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
         node->spot_contexts_by_id.emplace (id, detail::spot_context_access_t::create (context));
         return context;
     };
-    auto spot = add_context ("retained-spot");
-    auto spot_finished = std::make_shared<task_completion_source_t<bool>> ();
-    spot->merged_close_results.push_back ([spot_finished] (result_t<bool> result) mutable {
-        spot_finished->complete (std::move (result));
-    });
+    auto spot = add_context ("first-spot");
     auto entry = add_context ("entry");
     entry->lifecycle_domain = detail::spot_lifecycle_domain_t::entry ();
     std::map<std::string, std::shared_ptr<serial_execution_queue_t>> gates;
-    const auto add_actor = [&] (std::string id, auto context, bool ready) {
+    const auto add_actor = [&] (std::string id, auto context) {
         auto key = "player:" + id;
         auto actor =
           ::zlink::framework::detail::actor_ref_access_t::make (context->node_rid, "player", id, 1);
@@ -138,51 +132,32 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
         creating.result ().value ();
         EXPECT_TRUE (mesh.native_node ().objects ().find (stateful::object_kind_t::actor, id));
         auto queue = context->ensure_spot_serial_executor ()->actor_executor (key)->queue ();
-        if (ready)
-            queue->confirm_execution_ready (clock_now.load ());
         gates.emplace (id, queue);
         gateway.bind_session_sink (actor,
                                    [] (std::string, stream_codec_t, const zlink::message_t &) {
                                        return task_t<void> (result_t<void>::success ());
                                    });
     };
-    auto late_spot = add_context ("late-spot");
-    auto creating_spot = add_context ("creating-spot");
-    auto closing_spot = add_context ("closing-spot");
-    auto relocating_spot = add_context ("relocating-spot");
-    for (const auto &excluded : {closing_spot, relocating_spot}) {
-        auto queue = excluded->ensure_spot_serial_executor ()->spot_queue ();
-        queue->confirm_execution_ready (clock_now.load ());
-        queue->invalidate_execution_ready ();
-    }
-    add_actor ("early-member", late_spot, true);
-    add_actor ("other-member", late_spot, false);
-    auto late_spot_gate = late_spot->ensure_spot_serial_executor ()->spot_queue ();
+    auto other_spot = add_context ("other-spot");
+    auto other_spot_gate = other_spot->ensure_spot_serial_executor ()->spot_queue ();
     auto spot_gate = spot->ensure_spot_serial_executor ()->spot_queue ();
-    spot_gate->confirm_execution_ready (clock_now.load ());
-    add_actor ("member", spot, true);
-    add_actor ("late-member", spot, false);
-    add_actor ("independent", entry, true);
-    add_actor ("creating", entry, false);
-    add_actor ("closing", entry, true);
-    gates.at ("closing")->invalidate_execution_ready ();
-    add_actor ("relocating", entry, true);
-    gates.at ("relocating")->invalidate_execution_ready ();
+    auto entry_gate = entry->ensure_spot_serial_executor ()->spot_queue ();
+    add_actor ("member", spot);
+    add_actor ("late-member", spot);
+    add_actor ("other-member", other_spot);
+    add_actor ("independent", entry);
+    // The destroy that has started removes this Actor; the discard only ends its queue.
+    add_actor ("destroying", entry);
     node->destroying_actors.emplace (
-      "player:relocating",
+      "player:destroying",
       std::make_shared<detail::spot_node_builder_state_t::actor_destroy_t> (1));
+    // Ready is not recorded for any of them, so the discard cannot depend on it.
     auto timer_queue = spot->ensure_spot_serial_executor ()->timer_queue ("pending-timer");
     timer = std::make_shared<detail::timer_state_t> ();
     timer->name = "pending-timer";
     timer->serial_queue = timer_queue;
     spot->timers.push_back (timer);
     scheduler->run_all ();
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    const auto episode = lease_access::snapshot (runtime)->outage;
-    add_actor ("late", entry, true);
-    late_spot_gate->confirm_execution_ready (clock_now.load ());
-    provider.forbid_io = memory.forbid_io = true;
     const auto check_store_closed = [&] {
         const auto check = [] (const auto &result) {
             ASSERT_FALSE (result);
@@ -199,30 +174,28 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
             EXPECT_EQ (framework_error_kind_t::not_found, result.error_kind ());
         ++completed;
     };
-    for (const auto &id : {"independent", "early-member", "member", "late-member"}) {
-        if (rejoin && retained && std::string (id) == "member") {
-            move_to (*lease_access::snapshot (runtime)->admission_deadline + 1ms);
-            EXPECT_LT (clock_now.load (), episode->cutoff);
-            detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-            EXPECT_FALSE (episode->discarded.load ());
-            check_store_closed ();
-        }
+    const auto discarded = {"independent", "other-member", "member", "late-member"};
+    for (const auto &id : discarded) {
         auto actor_pending = pending;
         actor_pending.completion = [&, id = std::string (id)] (result_t<void> result) {
             EXPECT_FALSE (instances.at (id).expired ()) << id;
             pending.completion (std::move (result));
         };
-        const bool accepted = gates.at (id)->try_post (
-          id,
-          [&, id = std::string (id)] {
-              ++starts[id];
-              ++handlers;
-          },
-          actor_pending);
-        EXPECT_EQ (!(rejoin && retained && std::string (id) == "late-member"), accepted) << id;
+        EXPECT_TRUE (gates.at (id)->try_post (id, [&] { ++handlers; }, actor_pending)) << id;
     }
     EXPECT_TRUE (spot_gate->try_post ("pending-spot", [&] { ++handlers; }, pending));
     EXPECT_TRUE (timer_queue->try_post ("pending-timer", [&] { ++handlers; }, pending));
+    if (rejoin) {
+        stall (runtime);
+        forbid_io (true);
+        check_store_closed ();
+        EXPECT_FALSE (gates.at ("member")->try_post ("while-closed", [&] { ++handlers; }));
+        scheduler->run_all ();
+        EXPECT_EQ (0, handlers);
+        EXPECT_EQ (0, completed);
+        EXPECT_EQ (0, forbidden_calls ());
+        forbid_io (false);
+    }
     std::latch entered (1), release (1);
     auto held = std::async (std::launch::async, [&] {
         node->lane.run_sync ([&] {
@@ -231,89 +204,67 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
         });
     });
     entered.wait ();
-    move_to (episode->cutoff);
-    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-    EXPECT_TRUE (episode->discarded.load ());
-    if (rejoin)
-        check_store_closed ();
-    EXPECT_FALSE (spot_gate->execution_allowed ());
-    EXPECT_FALSE (gates.at ("late-member")->execution_allowed ());
-    EXPECT_FALSE (gates.at ("early-member")->execution_allowed ());
-    EXPECT_FALSE (late_spot_gate->execution_allowed ());
-    lease_access::lane (runtime).run_sync ([] {});
+    // The owner lane is busy, but no turn may start any more.
+    lose_lease (runtime);
+    // Cleanup uses only local resources: these objects have no record in the Store.
+    forbid_io (true);
+    for (const auto &queue : {spot_gate, other_spot_gate, timer_queue})
+        EXPECT_FALSE (queue->execution_allowed ());
+    for (const auto &[id, queue] : gates)
+        EXPECT_FALSE (queue->execution_allowed ()) << id;
+    EXPECT_TRUE (entry_gate->execution_allowed ());
     scheduler->run_all ();
     EXPECT_EQ (0, handlers);
-    for (const auto &id : {"member", "late-member", "independent", "early-member"})
-        EXPECT_EQ (0, starts[id]) << id;
     EXPECT_EQ (0, completed);
     release.count_down ();
     held.get ();
-    node->lane.run_sync ([] {});
-    scheduler->run_all ();
-    auto finished = spot_finished->task ();
-    if (spot_gate->closed ()) {
-        scheduler->run_until (finished);
-        EXPECT_TRUE (finished.result ().value ());
-    }
-    for (const auto &excluded : {late_spot, creating_spot, closing_spot, relocating_spot}) {
-        EXPECT_FALSE (excluded->closed.has_value ());
-        EXPECT_FALSE (excluded->ensure_spot_serial_executor ()->spot_queue ()->closed ());
-    }
-    // Cleanup uses only local resources even when the Store is unavailable.
+    const auto removed = [&] (const char *id) {
+        return node->lane.run_sync ([&] { return !node->actor_types_by_id.contains (id); })
+               && !mesh.native_node ().objects ().find (stateful::object_kind_t::actor, id);
+    };
+    const auto wait = [&] (const auto &reached) {
+        return eventually ([&] {
+            scheduler->run_all ();
+            return reached ();
+        });
+    };
+    EXPECT_TRUE (wait ([&] {
+        return close_settled[0]->load () && close_settled[2]->load ()
+               && std::all_of (discarded.begin (), discarded.end (), removed);
+    }));
     EXPECT_TRUE (spot->closed.has_value ());
+    EXPECT_TRUE (other_spot->closed.has_value ());
+    EXPECT_FALSE (entry->closed.has_value ());
+    EXPECT_FALSE (entry_gate->closed ());
     EXPECT_TRUE (timer->disposed.load ());
-    EXPECT_EQ (rejoin && retained ? 5 : 6, completed);
+    EXPECT_EQ (6, completed);
     EXPECT_EQ (0, handlers);
-    EXPECT_TRUE (gates.at ("independent")->closed ());
-    EXPECT_TRUE (gates.at ("member")->closed ());
-    EXPECT_TRUE (gates.at ("late-member")->closed ());
+    for (const auto &[id, queue] : gates)
+        EXPECT_TRUE (queue->closed ()) << id;
     node->lane.run_sync ([&] {
-        EXPECT_FALSE (node->spot_contexts_by_id.contains ("retained-spot"));
-        for (const auto &id : {"independent", "member", "late-member", "early-member"})
-            EXPECT_FALSE (node->actor_types_by_id.contains (id));
-        for (const auto &id : {"creating", "closing", "relocating", "late", "other-member"})
-            EXPECT_TRUE (node->actor_types_by_id.contains (id));
+        EXPECT_FALSE (node->spot_contexts_by_id.contains ("first-spot"));
+        EXPECT_FALSE (node->spot_contexts_by_id.contains ("other-spot"));
+        EXPECT_TRUE (node->spot_contexts_by_id.contains ("entry"));
     });
-    for (const auto &id : {"independent", "member", "late-member", "early-member"})
-        EXPECT_FALSE (mesh.native_node ().objects ().find (stateful::object_kind_t::actor, id));
     gateway_state->sync ([&] {
-        for (const auto &id : {"independent", "member", "late-member", "early-member"}) {
-            EXPECT_FALSE (gateway_state->actors_by_id.contains (id));
-            EXPECT_FALSE (gateway_state->bound_session_sinks.contains (id));
+        for (const auto &id : discarded) {
+            EXPECT_FALSE (gateway_state->actors_by_id.contains (id)) << id;
+            EXPECT_FALSE (gateway_state->bound_session_sinks.contains (id)) << id;
         }
-        for (const auto &id : {"creating", "closing", "relocating", "late", "other-member"})
-            EXPECT_TRUE (gateway_state->actors_by_id.contains (id));
     });
-    for (const auto &id : {"creating", "closing", "relocating", "late", "other-member"})
-        EXPECT_FALSE (gates.at (id)->closed ());
-    EXPECT_EQ (0, provider.forbidden_calls.load ());
-    EXPECT_EQ (0, memory.forbidden_calls.load ());
-    provider.forbid_io = memory.forbid_io = false;
-    auto current = lease_access::snapshot (runtime);
-    auto token = *current->token;
+    EXPECT_EQ (0, forbidden_calls ());
+    forbid_io (false);
     if (rejoin) {
-        move_to (std::max (clock_now.load () + 1ms, current->last_successful_lease->started_at
-                                                      + options.owner_lease_ttl
-                                                      + options.owner_lease_fencing_margin));
-        check_store_closed ();
-        // Release the fixture Store lease to model expiry without waiting on wall time.
-        ASSERT_TRUE (std::holds_alternative<owner_lease_released_t> (
-          store ().release_owner_lease (token).result ().value ()));
-        lease_access::heartbeat (runtime, clock_now.load ());
-        const auto recovered = lease_access::snapshot (runtime);
-        ASSERT_TRUE (lease_access::usable_at (runtime, clock_now.load ()));
-        EXPECT_NE (token.lease_generation, recovered->token->lease_generation);
-        EXPECT_FALSE (recovered->outage);
-        EXPECT_TRUE (episode->discarded.load ());
-
+        const auto token = *lease_access::snapshot (runtime)->token;
+        ASSERT_TRUE (runtime.owner_lease_usable ());
         mesh_node_descriptor_t descriptor;
         descriptor.mesh_name = "discard-mesh";
         descriptor.rid = zlink::routing_id_t::from ("discard-node");
         descriptor.lifecycle_generation = 1;
         descriptor.descriptor_revision = 1;
         descriptor.endpoint = "tcp://127.0.0.1:7001";
-        descriptor.owner_id = recovered->token->owner_id;
-        descriptor.lease_generation = recovered->token->lease_generation;
+        descriptor.owner_id = token.owner_id;
+        descriptor.lease_generation = token.lease_generation;
         descriptor.object_role = object_role_t::server;
         descriptor.security_identity = "default";
         descriptor.state = framework_runtime_state_t::serving;
@@ -329,8 +280,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
         object_reserve_request_t request;
         request.key = {placement_object_kind_t::actor, "rejoined-actor"};
         request.intent.stable_type = "player";
-        request.target = {descriptor.mesh_name, node_rid_t::from_string ("discard-node"), 1,
-                          *recovered->token};
+        request.target = {descriptor.mesh_name, node_rid_t::from_string ("discard-node"), 1, token};
         request.creating_payload = {std::byte{0}};
         request.capacity_bundle.actor_slots = 1;
         const auto reservation = store ().reserve (request).result ();
@@ -346,10 +296,10 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
         EXPECT_TRUE (nodes);
         if (nodes)
             EXPECT_EQ (1u, nodes.value ().items.size ());
-        try {
-            const auto *reserved =
-              reservation ? std::get_if<object_reserved_t> (&reservation.value ()) : nullptr;
-            ASSERT_TRUE (reserved);
+        const auto *reserved =
+          reservation ? std::get_if<object_reserved_t> (&reservation.value ()) : nullptr;
+        EXPECT_TRUE (reserved);
+        if (reserved) {
             const auto payload = encode_actor_authority_payload (actor_authority_payload_t{
               .state = actor_authority_state_t::ready,
               .stable_type = "player",
@@ -357,75 +307,41 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
               .current_spot_id = "entry",
               .current_spot_generation = 1,
               .current_spot_kind = actor_authority_spot_kind_t::entry,
-              .owner_id = recovered->token->owner_id,
-              .owner_lease_generation =
-                static_cast<std::uint64_t> (recovered->token->lease_generation),
+              .owner_id = token.owner_id,
+              .owner_lease_generation = static_cast<std::uint64_t> (token.lease_generation),
               .mesh_name = descriptor.mesh_name,
               .node_rid = entry->node_rid,
               .node_generation = 1});
-            advance (1ms);
-            add_actor ("rejoined-actor", entry, false);
+            add_actor ("rejoined-actor", entry);
             const auto published =
               store ().commit ({request.key, reserved->fence, payload}).result ().value ();
             EXPECT_TRUE (std::holds_alternative<object_committed_t> (published));
-            gates.at ("rejoined-actor")->confirm_execution_ready (clock_now.load ());
-            entry->ensure_spot_serial_executor ()->spot_queue ()->confirm_execution_ready (
-              clock_now.load ());
+        }
+        // The new object runs, also after the host was closed for a while.
+        int calls = 0;
+        const auto rejoined = gates.find ("rejoined-actor");
+        if (rejoined != gates.end ()) {
+            EXPECT_TRUE (rejoined->second->try_post ("after-the-new-lease", [&] { ++calls; }));
             scheduler->run_all ();
-            advance (1ms);
-            lease_access::communication_failure (runtime);
-            const auto second = lease_access::snapshot (runtime)->outage;
-            EXPECT_NE (episode, second);
-            if (second != episode) {
-                EXPECT_EQ (clock_now.load (), second->observed_at);
-                move_to (*recovered->admission_deadline + (retained ? 1ms : -1ms));
-                detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-                int second_calls = 0;
-                EXPECT_TRUE (gates.at ("rejoined-actor")->try_post ("second-retained", [&] {
-                    ++second_calls;
-                }));
-                scheduler->run_all ();
-                EXPECT_EQ (1, second_calls);
-                move_to (second->cutoff);
-                detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-                EXPECT_TRUE (second->discarded.load ());
-                const auto cleanup_deadline = std::chrono::steady_clock::now () + 5s;
-                bool removed = false;
-                while (std::chrono::steady_clock::now () < cleanup_deadline) {
-                    scheduler->run_all ();
-                    removed = node->lane.run_sync ([&] {
-                        return !node->actor_types_by_id.contains ("rejoined-actor");
-                    })
-                              && !mesh.native_node ().objects ().find (
-                                stateful::object_kind_t::actor, "rejoined-actor");
-                    if (removed)
-                        break;
-                    std::this_thread::yield ();
-                }
-                EXPECT_TRUE (removed);
-                EXPECT_FALSE (mesh.native_node ().objects ().find (stateful::object_kind_t::actor,
-                                                                   "rejoined-actor"));
-                EXPECT_FALSE (gates.at ("rejoined-actor")->try_post ("second-discarded", [&] {
-                    ++second_calls;
-                }));
-                EXPECT_EQ (1, second_calls);
-            }
+            EXPECT_EQ (1, calls);
+            stall (runtime);
+            renew (runtime);
+            EXPECT_TRUE (rejoined->second->try_post ("after-the-stall", [&] { ++calls; }));
+            scheduler->run_all ();
+            EXPECT_EQ (2, calls);
+            lose_lease (runtime);
+            EXPECT_TRUE (wait ([&] { return removed ("rejoined-actor"); }));
+            EXPECT_FALSE (rejoined->second->try_post ("after-the-next-loss", [&] { ++calls; }));
+            EXPECT_EQ (2, calls);
         }
-        catch (const std::exception &error) {
-            ADD_FAILURE () << "Second object setup: " << error.what ();
-        }
-    } else {
-        ++token.lease_generation;
-        lease_access::accept (runtime, token, *current->renewed_at + 30s, *current->renewed_at,
-                              clock_now.load (), false);
     }
-    for (const auto &id : {"independent", "member", "late-member", "early-member"})
+    for (const auto &id : discarded)
         EXPECT_FALSE (gates.at (id)->try_post ("after-new-claim", [&] { ++handlers; }));
     EXPECT_FALSE (spot_gate->try_post ("after-new-claim", [&] { ++handlers; }));
     EXPECT_FALSE (timer_queue->try_post ("after-new-claim", [&] { ++handlers; }));
     scheduler->run_all ();
     EXPECT_EQ (0, handlers);
-    EXPECT_EQ (rejoin && retained ? 5 : 6, completed);
+    EXPECT_EQ (6, completed);
     for (const auto &[_, queue] : gates)
         queue->cancel_pending ();
     for (const auto &context : contexts) {
@@ -441,85 +357,64 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
             return true;
         });
     };
-    const auto close_deadline = std::chrono::steady_clock::now () + 10s;
-    for (;;) {
-        scheduler->run_all ();
-        if (closes_settled () || std::chrono::steady_clock::now () >= close_deadline)
-            break;
-        std::this_thread::yield ();
-    }
-    EXPECT_TRUE (closes_settled ());
+    EXPECT_TRUE (wait (closes_settled));
     node->lane.run_sync ([&] { node->spot_contexts_by_id.clear (); });
     mesh.stop ();
 }
 
 namespace
 {
-TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
+TEST_P (StoreOutage, ClosedHostRefusesNewStoreWork)
 {
-    for (bool retained : {false, true}) {
-        options.store_outage_retention = retained;
-        location_runtime_t runtime (store (), options,
-                                    "admission-owner-" + std::to_string (retained));
-        lease_access::clock (runtime, [&] { return clock_now.load (); });
-        claim (runtime);
-        // The accepted claim hands a reply row scan to the infrastructure executor. Finish it before
-        // the interval so every forbidden call counted below comes from new Store work.
-        lease_access::wait_reply_renewal (runtime);
-        test::manual_internal_scheduler_t scheduler;
-        auto bound = std::make_shared<serial_execution_queue_t> (scheduler);
-        bound->set_execution_policy (runtime.execution_policy ());
-        bound->confirm_execution_ready (clock_now.load ());
-        scheduler.run_all ();
-        advance (5s);
-        lease_access::communication_failure (runtime);
-        const auto episode = lease_access::snapshot (runtime)->outage;
-        ASSERT_TRUE (episode);
-        int handlers = 0;
-        for (const auto at :
-             {*lease_access::snapshot (runtime)->admission_deadline, episode->cutoff}) {
-            move_to (at);
-            detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-            ASSERT_TRUE (bound->try_post ("cached-bound-message", [&] { ++handlers; }));
-            scheduler.run_all ();
-            EXPECT_EQ (retained ? 1 : 0, handlers);
-            provider.forbid_io = memory.forbid_io = true;
-            const auto check = [] (const auto &result) {
-                EXPECT_FALSE (result);
-                if (!result) {
-                    EXPECT_NE (nullptr, result.error ());
-                    if (result.error ())
-                        EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
-                }
-            };
-            check (store ().read_authority ({"uncached-route"}).result ());
-            check (store ().list_mesh_nodes ("uncached-mesh").result ());
-            check (store ().prepare_aggregate ({}).result ());
-            check (store ().reserve ({}).result ());
-            check (store ().commit ({}).result ());
-            check (store ().complete_creation ({}).result ());
-            check (store ()
-                     .compare_exchange_authority ({"relocation"}, "old", authority_retarget_t{})
-                     .result ());
-            EXPECT_EQ (0, provider.forbidden_calls.load ());
-            EXPECT_EQ (0, memory.forbidden_calls.load ());
-            provider.forbid_io = memory.forbid_io = false;
+    location_runtime_t runtime (store (), options, "admission-owner");
+    claim (runtime);
+    test::manual_internal_scheduler_t scheduler;
+    auto bound = std::make_shared<serial_execution_queue_t> (scheduler);
+    bound->set_execution_policy (runtime.execution_policy ());
+    scheduler.run_all ();
+    int handlers = 0;
+    stall (runtime);
+    EXPECT_FALSE (bound->try_post ("cached-bound-message", [&] { ++handlers; }));
+    scheduler.run_all ();
+    forbid_io (true);
+    const auto check = [] (const auto &result) {
+        EXPECT_FALSE (result);
+        if (!result) {
+            EXPECT_NE (nullptr, result.error ());
+            if (result.error ())
+                EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
         }
-        bound->cancel_pending ();
-        scheduler.run_all ();
-    }
+    };
+    check (store ().read_authority ({"uncached-route"}).result ());
+    check (store ().list_mesh_nodes ("uncached-mesh").result ());
+    check (store ().prepare_aggregate ({}).result ());
+    check (store ().reserve ({}).result ());
+    check (store ().commit ({}).result ());
+    check (store ().complete_creation ({}).result ());
+    check (store ()
+             .compare_exchange_authority ({"relocation"}, "old", authority_retarget_t{})
+             .result ());
+    EXPECT_EQ (0, forbidden_calls ());
+    forbid_io (false);
+    EXPECT_EQ (0, handlers);
+    // The next renewal opens the host for both.
+    renew (runtime);
+    EXPECT_TRUE (store ().list_mesh_nodes ("uncached-mesh").result ());
+    EXPECT_TRUE (bound->try_post ("after-the-renewal", [&] { ++handlers; }));
+    scheduler.run_all ();
+    EXPECT_EQ (1, handlers);
+    bound->cancel_pending ();
+    scheduler.run_all ();
 }
 
-TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
+TEST_P (StoreOutage, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
 {
     // The route cache expires on the real clock, not on clock_now. Neither the cache age nor the
     // owner lease that bounds it may end while this test runs.
     options.route_cache_max_age = 1h;
     options.owner_lease_ttl = 1h;
     location_runtime_t runtime (store (), options, "route-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
-    lease_access::wait_reply_renewal (runtime);
     const auto owner = *lease_access::snapshot (runtime)->token;
 
     mesh_node_descriptor_t descriptor;
@@ -599,10 +494,8 @@ TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
     ASSERT_TRUE (spot_before);
     ASSERT_TRUE (actor_before);
 
-    lease_access::communication_failure (runtime);
-    move_to (*lease_access::snapshot (runtime)->admission_deadline);
-    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-    provider.forbid_io = memory.forbid_io = true;
+    stall (runtime);
+    forbid_io (true);
     const auto same_route = [] (const auto &before, const auto &found) {
         ASSERT_TRUE (found);
         ASSERT_TRUE (found.value ());
@@ -619,9 +512,8 @@ TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
     same_route (actor_before, resolvers.resolve_actor_address ("cached-actor").result ());
     shutting_down (resolvers.resolve_spot_address ({}, "new-spot").result ());
     shutting_down (resolvers.resolve_actor_address ("new-actor").result ());
-    EXPECT_EQ (0, provider.forbidden_calls.load ());
-    EXPECT_EQ (0, memory.forbidden_calls.load ());
-    provider.forbid_io = memory.forbid_io = false;
+    EXPECT_EQ (0, forbidden_calls ());
+    forbid_io (false);
 
     // Location runtime §7.4: operational queries report the Store, not the owner admission.
     store_location_runtime_query_t query (store (), runtime, options);
@@ -643,7 +535,7 @@ TEST_P (StoreOutageRetention, ClosedAdmissionEndsNewRoutesAndKeepsCachedRoutes)
     EXPECT_EQ (framework_error_kind_t::unavailable, failed.error_kind ());
 }
 
-TEST_F (StoreOutageRetention, AdmissionGuardCountsEveryMemoryStoreEntry)
+TEST_F (StoreOutage, AdmissionGuardCountsEveryMemoryStoreEntry)
 {
     memory.forbid_io = true;
     EXPECT_FALSE (memory.list_mesh_nodes ("guard").result ());
@@ -651,14 +543,14 @@ TEST_F (StoreOutageRetention, AdmissionGuardCountsEveryMemoryStoreEntry)
     EXPECT_FALSE (memory.commit ({}).result ());
     EXPECT_FALSE (memory.complete_creation ({}).result ());
     EXPECT_FALSE (memory.prepare_aggregate ({}).result ());
-    EXPECT_EQ (5, memory.forbidden_calls.load ());
+    EXPECT_FALSE (memory.list_all_mesh_nodes_core ().result ());
+    EXPECT_EQ (6, memory.forbidden_calls.load ());
 }
 
-TEST_P (StoreOutageRetention, ObjectCloseKeepsShuttingDownResultInBothExecutionModes)
+TEST_P (StoreOutage, ObjectCloseKeepsShuttingDownResultInBothExecutionModes)
 {
     for (bool shared : {false, true}) {
         location_runtime_t runtime (store (), options, "close-owner");
-        lease_access::clock (runtime, [&] { return clock_now.load (); });
         test::manual_internal_scheduler_t scheduler;
         auto spot = std::make_shared<serial_execution_queue_t> (
           scheduler, serial_execution_queue_options_t{},
@@ -685,101 +577,81 @@ TEST_P (StoreOutageRetention, ObjectCloseKeepsShuttingDownResultInBothExecutionM
     }
 }
 
-TEST_P (StoreOutageRetention, RuntimeStopCancelsRetentionDeadlineAndKeepsShuttingDown)
+TEST_P (StoreOutage, StoppedRuntimeDiscardsNothingAndItsWorkEndsWithShuttingDown)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
-    for (bool retained : {false, true})
-        for (bool shared : {false, true}) {
-            options.store_outage_retention = retained;
-            location_runtime_t runtime (store (), options, "stop-retention-owner");
-            lease_access::clock (runtime, [&] { return clock_now.load (); });
-            claim (runtime);
-            test::manual_internal_scheduler_t scheduler;
-            auto spot = std::make_shared<serial_execution_queue_t> (
-              scheduler, serial_execution_queue_options_t{},
-              serial_execution_queue_t::error_handler_t{},
-              shared ? serial_lane_policy_t::spot_wide ()
-                     : serial_lane_policy_t::per_actor_spot ());
-            auto actor = std::make_shared<serial_execution_queue_t> (scheduler);
-            actor->attach_spot_gate (spot);
-            for (const auto &gate : {spot, actor}) {
-                gate->set_execution_policy (runtime.execution_policy ());
-                gate->confirm_execution_ready (clock_now.load ());
-            }
-            scheduler.run_all ();
-            unsigned discards = 0;
-            runtime.on_execution_discard ([&] (auto) { ++discards; }).result ().value ();
-            advance (5s);
-            lease_access::communication_failure (runtime);
-            const auto episode = lease_access::snapshot (runtime)->outage;
-            ASSERT_TRUE (episode);
-            unsigned handlers = 0;
-            std::array<std::optional<result_t<void>>, 2> outcomes;
-            std::vector<task_t<void>> cancellations;
-            serial_work_options_t pending;
-            std::size_t index = 0;
-            for (const auto &gate : {spot, actor}) {
-                pending.completion = [&, current = index++] (result_t<void> result) {
-                    outcomes[current] = std::move (result);
-                };
-                ASSERT_TRUE (gate->try_post ("stop-retained", [&] { ++handlers; }, pending));
-            }
-            runtime.stop ();
-            // A heartbeat continuation accepted after stop cannot reopen this episode.
-            const auto lease = lease_access::snapshot (runtime);
-            lease_access::accept (runtime, *lease->token, *lease->renewed_at + 30s,
-                                  *lease->renewed_at, clock_now.load (), true, episode);
-            move_to (episode->cutoff);
-            detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-            for (const auto &gate : {actor, spot}) {
-                EXPECT_EQ (status_t::stopped, gate->execution_status ());
-                cancellations.push_back (gate->cancel_pending_async ());
-            }
-            for (auto &cancelled : cancellations) {
-                scheduler.run_until (cancelled);
-                cancelled.result ().value ();
-            }
-            scheduler.run_all ();
-            EXPECT_EQ (0u, discards);
-            EXPECT_EQ (0u, handlers);
-            for (const auto &outcome : outcomes) {
-                ASSERT_TRUE (outcome);
-                EXPECT_FALSE (*outcome);
-                if (!*outcome)
-                    EXPECT_EQ (framework_error_kind_t::shutting_down, outcome->error_kind ());
-            }
-            store ().release_owner_lease (*lease->token).result ().value ();
+    for (bool shared : {false, true}) {
+        location_runtime_t runtime (store (), options, "stop-owner");
+        claim (runtime);
+        const auto token = *lease_access::snapshot (runtime)->token;
+        test::manual_internal_scheduler_t scheduler;
+        auto spot = std::make_shared<serial_execution_queue_t> (
+          scheduler, serial_execution_queue_options_t{},
+          serial_execution_queue_t::error_handler_t{},
+          shared ? serial_lane_policy_t::spot_wide () : serial_lane_policy_t::per_actor_spot ());
+        auto actor = std::make_shared<serial_execution_queue_t> (scheduler);
+        actor->attach_spot_gate (spot);
+        for (const auto &gate : {spot, actor})
+            gate->set_execution_policy (runtime.execution_policy ());
+        scheduler.run_all ();
+        std::atomic_uint discards = 0;
+        runtime.on_execution_discard ([&] (auto) { ++discards; }).result ().value ();
+        unsigned handlers = 0;
+        std::array<std::optional<result_t<void>>, 2> outcomes;
+        std::vector<task_t<void>> cancellations;
+        serial_work_options_t pending;
+        std::size_t index = 0;
+        for (const auto &gate : {spot, actor}) {
+            pending.completion = [&, current = index++] (result_t<void> result) {
+                outcomes[current] = std::move (result);
+            };
+            ASSERT_TRUE (gate->try_post ("queued-before-stop", [&] { ++handlers; }, pending));
         }
+        runtime.stop ();
+        // Nothing renews any more. The host closes, but its objects are the business of the stop.
+        advance (options.owner_lease_ttl * 4);
+        expire (runtime);
+        for (const auto &gate : {actor, spot}) {
+            EXPECT_EQ (status_t::stopped, gate->execution_status ());
+            cancellations.push_back (gate->cancel_pending_async ());
+        }
+        for (auto &cancelled : cancellations) {
+            scheduler.run_until (cancelled);
+            cancelled.result ().value ();
+        }
+        scheduler.run_all ();
+        EXPECT_EQ (0u, discards.load ());
+        EXPECT_EQ (0u, handlers);
+        for (const auto &outcome : outcomes) {
+            ASSERT_TRUE (outcome);
+            EXPECT_FALSE (*outcome);
+            if (!*outcome)
+                EXPECT_EQ (framework_error_kind_t::shutting_down, outcome->error_kind ());
+        }
+        store ().release_owner_lease (token).result ().value ();
+    }
 }
 
-TEST_P (StoreOutageRetention, RuntimeStopSuppressesAlreadyDeliveredDiscardAndKeepsNotFound)
+TEST_P (StoreOutage, RuntimeStopSuppressesAlreadyDeliveredDiscardAndKeepsNotFound)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
-    options.store_outage_retention = true;
     location_runtime_t runtime (store (), options, "queued-discard-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
     test::manual_internal_scheduler_t scheduler;
     auto gate = std::make_shared<serial_execution_queue_t> (scheduler);
     gate->set_execution_policy (runtime.execution_policy ());
-    gate->confirm_execution_ready (clock_now.load ());
     scheduler.run_all ();
     serial_execution_queue_t::execution_admission_t delivered;
-    unsigned requests = 0;
+    std::atomic_uint requests = 0;
     runtime
       .on_execution_discard ([&] (auto policy) {
-          ++requests;
           delivered = std::move (policy);
+          ++requests;
       })
       .result ()
       .value ();
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    const auto episode = lease_access::snapshot (runtime)->outage;
-    ASSERT_TRUE (episode);
-    move_to (episode->cutoff);
-    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-    ASSERT_EQ (1u, requests);
+    lose_lease (runtime);
+    ASSERT_TRUE (eventually ([&] { return requests == 1; }));
     ASSERT_TRUE (delivered);
     ASSERT_EQ (status_t::ownership_lost, delivered (*gate));
     runtime.stop ();
@@ -798,22 +670,16 @@ TEST_P (StoreOutageRetention, RuntimeStopSuppressesAlreadyDeliveredDiscardAndKee
     EXPECT_FALSE (*outcome);
     if (!*outcome)
         EXPECT_EQ (framework_error_kind_t::not_found, outcome->error_kind ());
-    EXPECT_EQ (1u, requests);
+    EXPECT_EQ (1u, requests.load ());
     gate->cancel_pending ();
 }
 
-TEST_P (StoreOutageRetention, RuntimeStopDrainsLatePublicationWithoutRetentionDiscard)
+TEST_P (StoreOutage, RuntimeStopDrainsLatePublicationWithoutDiscard)
 {
-    options.store_outage_retention = true;
     location_runtime_t runtime (store (), options, "stop-publication-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
-    unsigned requests = 0;
+    std::atomic_uint requests = 0;
     runtime.on_execution_discard ([&] (auto) { ++requests; }).result ().value ();
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    const auto episode = lease_access::snapshot (runtime)->outage;
-    ASSERT_TRUE (episode);
     task_completion_source_t<location_write_result_t> provider_completion;
     auto publication = runtime.descriptor_write_confirmed (
       [&] { return provider_completion.task (); }, [&] { return clock_now.load (); });
@@ -825,18 +691,16 @@ TEST_P (StoreOutageRetention, RuntimeStopDrainsLatePublicationWithoutRetentionDi
       result_t<location_write_result_t>::success ({location_write_status_t::stored, 1, {}}));
     stopped.get ();
     EXPECT_FALSE (observed);
-    move_to (episode->cutoff);
-    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-    EXPECT_EQ (0u, requests);
+    advance (options.owner_lease_ttl * 4);
+    expire (runtime);
+    EXPECT_EQ (0u, requests.load ());
 }
 
-TEST_P (StoreOutageRetention, OutagePolicyReportsOwnershipLostAtCutoff)
+TEST_P (StoreOutage, DiscardedWorkEndsWithNotFound)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
     for (bool shared : {false, true}) {
-        options.store_outage_retention = true;
-        location_runtime_t runtime (store (), options, "cutoff-result-owner");
-        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        location_runtime_t runtime (store (), options, "discard-result-owner");
         claim (runtime);
         test::manual_internal_scheduler_t scheduler;
         auto spot = std::make_shared<serial_execution_queue_t> (
@@ -845,14 +709,9 @@ TEST_P (StoreOutageRetention, OutagePolicyReportsOwnershipLostAtCutoff)
           shared ? serial_lane_policy_t::spot_wide () : serial_lane_policy_t::per_actor_spot ());
         auto actor = std::make_shared<serial_execution_queue_t> (scheduler);
         actor->attach_spot_gate (spot);
-        for (const auto &queue : {spot, actor}) {
+        for (const auto &queue : {spot, actor})
             queue->set_execution_policy (runtime.execution_policy ());
-            queue->confirm_execution_ready (clock_now.load ());
-        }
         scheduler.run_all ();
-        advance (5s);
-        lease_access::communication_failure (runtime);
-        const auto episode = lease_access::snapshot (runtime)->outage;
         int handlers = 0, completed = 0;
         serial_work_options_t pending;
         pending.completion = [&] (result_t<void> result) {
@@ -861,9 +720,8 @@ TEST_P (StoreOutageRetention, OutagePolicyReportsOwnershipLostAtCutoff)
             ++completed;
         };
         for (const auto &queue : {spot, actor})
-            ASSERT_TRUE (queue->try_post ("before-cutoff", [&] { ++handlers; }, pending));
-        move_to (episode->cutoff);
-        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+            ASSERT_TRUE (queue->try_post ("before-the-loss", [&] { ++handlers; }, pending));
+        lose_lease (runtime);
         for (const auto &queue : {actor, spot}) {
             EXPECT_EQ (status_t::ownership_lost, queue->execution_status ());
             queue->cancel_pending ();
@@ -875,7 +733,7 @@ TEST_P (StoreOutageRetention, OutagePolicyReportsOwnershipLostAtCutoff)
     }
 }
 
-TEST_F (StoreOutageRetention, StoreCallGuardRejectsReadsAndWrites)
+TEST_F (StoreOutage, StoreCallGuardRejectsReadsAndWrites)
 {
     provider.forbid_io = memory.forbid_io = true;
     EXPECT_FALSE (provider.read ({"guard"}).result ());
@@ -888,37 +746,24 @@ TEST_F (StoreOutageRetention, StoreCallGuardRejectsReadsAndWrites)
     EXPECT_EQ (2, memory.forbidden_calls.load ());
 }
 
-TEST_P (StoreOutageRetention, DiscardRetainedPerActorRetention)
+TEST_P (StoreOutage, LostLeaseDiscardsEveryObjectPerActor)
 {
-    discard_retained (false, true);
+    discard_all (false);
 }
-TEST_P (StoreOutageRetention, DiscardRetainedSpotWideRetention)
+
+TEST_P (StoreOutage, LostLeaseDiscardsEveryObjectSpotWide)
 {
-    discard_retained (true, true);
+    discard_all (true);
 }
-TEST_P (StoreOutageRetention, NewClaimReopensStoreAfterDiscardPerActor)
+
+TEST_P (StoreOutage, NextLeaseReopensTheStoreForNewObjectsPerActor)
 {
-    discard_retained (false, true, true);
+    discard_all (false, true);
 }
-TEST_P (StoreOutageRetention, NewClaimReopensStoreAfterDiscardSpotWide)
+
+TEST_P (StoreOutage, NextLeaseReopensTheStoreForNewObjectsSpotWide)
 {
-    discard_retained (true, true, true);
-}
-TEST_P (StoreOutageRetention, SecondOutageDiscardsNewPerActorWithoutRetention)
-{
-    discard_retained (false, false, true);
-}
-TEST_P (StoreOutageRetention, SecondOutageDiscardsNewSpotWideWithoutRetention)
-{
-    discard_retained (true, false, true);
-}
-TEST_P (StoreOutageRetention, DiscardRetainedPerActorDefault)
-{
-    discard_retained (false, false);
-}
-TEST_P (StoreOutageRetention, DiscardRetainedSpotWideDefault)
-{
-    discard_retained (true, false);
+    discard_all (true, true);
 }
 } // namespace
 } // namespace zlink::framework::runtime

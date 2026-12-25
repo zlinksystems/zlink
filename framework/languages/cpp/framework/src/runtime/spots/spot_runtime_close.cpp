@@ -1059,10 +1059,12 @@ spot_node_runtime_t::prepare_spot_dispatch (
               framework_error_kind_t::unavailable, "Spot route owner is no longer registered");
         if (route) {
             const auto lifecycle = context->node ? context->node->location_lifecycle : nullptr;
-            const auto queue = context->ensure_spot_serial_executor ()->spot_queue ();
-            const auto lease = lifecycle
-                                 ? lifecycle->execution_runtime ().bound_execution_owner (*queue)
-                                 : std::optional<location_owner_token_t>{};
+            const auto lease = lifecycle ? lifecycle->execution_runtime ().current_owner_token ()
+                                         : std::optional<location_owner_token_t>{};
+            // §5.1: a host that is closed for the moment takes no new operation.
+            if (lifecycle && !lease)
+                throw detail::make_framework_origin_exception (
+                  framework_error_kind_t::shutting_down, "Location admission is closed");
             if (!context->accepts_route_fence (*route, lease))
                 throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                                "Spot route fence is stale");

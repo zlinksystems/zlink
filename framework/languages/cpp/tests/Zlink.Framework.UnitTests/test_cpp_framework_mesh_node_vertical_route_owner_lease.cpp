@@ -291,8 +291,8 @@ void verify_route_internal_packets_precede_application_dispatch ()
       };
     const auto binding_before = actor_gateway.bound_session_route_async (actor).result ();
     assert (binding_before && !binding_before.value ());
-    runtime::location_runtime_test_access_t::set_deadline (
-      location_runtime, std::chrono::steady_clock::time_point::min ());
+    runtime::execution_right_test_access_t::withdraw_publication (
+      runtime::location_runtime_test_access_t::right (location_runtime));
     assert (!location_runtime.owner_lease_usable ());
     messaging::client_call_codec_t node_send_codec;
     auto node_send_header = node_send_codec.create_envelope (messaging::message_kind_t::command,

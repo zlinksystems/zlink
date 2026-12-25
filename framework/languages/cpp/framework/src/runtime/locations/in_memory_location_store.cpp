@@ -70,7 +70,8 @@ in_memory_location_repository_t::update_mesh_node (mesh_node_descriptor_t descri
         if (found != _mesh_nodes.end ()
             && ((intent == location_write_intent_t::new_claim
                  || intent == location_write_intent_t::fixed_rid_new_claim)
-                || intent == location_write_intent_t::renew)
+                || intent == location_write_intent_t::renew
+                || intent == location_write_intent_t::rejoin)
             && same_mesh_node_descriptor (found->second, descriptor))
             return completed (location_write_result_t::stored (
               static_cast<std::int64_t> (found->second.descriptor_revision),
@@ -104,7 +105,9 @@ in_memory_location_repository_t::update_mesh_node (mesh_node_descriptor_t descri
             if (descriptor.descriptor_revision == found->second.descriptor_revision)
                 return completed (
                   location_write_result_t{location_write_status_t::rejected_conflict, 0, {}});
-        } else {
+        } else if (intent != location_write_intent_t::rejoin
+                   || (found != _mesh_nodes.end ()
+                       && found->second.lifecycle_generation != descriptor.lifecycle_generation)) {
             return completed (
               location_write_result_t{location_write_status_t::rejected_conflict, 0, {}});
         }
@@ -136,10 +139,23 @@ task_t<location_page_t<mesh_node_descriptor_t>>
 in_memory_location_repository_t::list_mesh_nodes_core (std::string mesh_name,
                                                        location_page_request_t page)
 {
+    return list_mesh_nodes_of (std::move (mesh_name), std::move (page));
+}
+
+task_t<location_page_t<mesh_node_descriptor_t>>
+in_memory_location_repository_t::list_all_mesh_nodes_core (location_page_request_t page)
+{
+    return list_mesh_nodes_of (std::nullopt, std::move (page));
+}
+
+task_t<location_page_t<mesh_node_descriptor_t>>
+in_memory_location_repository_t::list_mesh_nodes_of (std::optional<std::string> mesh_name,
+                                                     location_page_request_t page)
+{
     return _lane.run_task ([this, mesh_name = std::move (mesh_name), page = std::move (page)] {
         std::vector<mesh_node_descriptor_t> matched;
         for (const auto &[_, descriptor] : _mesh_nodes) {
-            if (descriptor.mesh_name == mesh_name) {
+            if (!mesh_name || descriptor.mesh_name == *mesh_name) {
                 auto projected = descriptor;
                 apply_capacity_projection (projected);
                 matched.push_back (std::move (projected));

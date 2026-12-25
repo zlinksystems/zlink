@@ -42,6 +42,8 @@ struct peer_connection_t
 // rule 3 discards while the lease stays the same.
 class execution_right_t
 {
+    friend struct execution_right_test_access_t;
+
   public:
     using clock_t = execution_clock_t;
 
@@ -116,6 +118,12 @@ class execution_right_t
     // Asked before each new turn of an object created in the given term. Normally it only loads
     // atomics and reads the clock. Once valid_until is reached it judges the rules again first.
     admission_t check (std::uint64_t created_in);
+
+    // The clock that every time point here refers to.
+    clock_t::time_point now () const { return _now (); }
+
+    // The host may learn only after construction whether it can create objects.
+    void creates_objects (bool value);
 
     // The decision now, judged again if valid_until has been reached.
     decision_t decision ();
@@ -230,9 +238,9 @@ class execution_right_t
     void publish (const decision_t &decision) noexcept;
     std::optional<decision_t> published () const noexcept;
 
-    const options_t _options;
+    options_t _options;
     const std::function<void ()> _changed;
-    const std::function<clock_t::time_point ()> _now;
+    std::function<clock_t::time_point ()> _now;
 
     mutable std::mutex _mutex;
     std::uint64_t _term = 1;

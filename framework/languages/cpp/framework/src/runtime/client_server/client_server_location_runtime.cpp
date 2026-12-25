@@ -468,7 +468,7 @@ void client_server_location_runtime_t::start ()
         }))
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "ClientServer automatic discovery requires a Location Store");
-    const auto owner = _locations ? _locations->current_owner_token () : std::nullopt;
+    const auto owner = _locations ? _locations->descriptor_publication_owner () : std::nullopt;
 
     {
         std::lock_guard lock (_server_progress_mutex);
@@ -508,7 +508,7 @@ void client_server_location_runtime_t::start ()
           });
         if (_locations && !_servers.empty ()) {
             (void) _locations
-              ->on_execution_discard ([wake = _wake_timer] (auto) { wake->signal (); }, {}, {},
+              ->on_execution_discard ([wake = _wake_timer] (auto) { wake->signal (); }, {},
                                       [wake = _wake_timer] { wake->signal (); })
               .result ();
         }

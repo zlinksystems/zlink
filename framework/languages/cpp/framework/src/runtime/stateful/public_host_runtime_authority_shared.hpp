@@ -50,6 +50,18 @@ struct activation_terminal_t
     }
 };
 
+// Ends a preparation that does not become an object. What a discarded creation prepared ends on
+// its own: its application callbacks hold up nothing.
+inline task_t<void> end_preparation (activation_terminal_t &terminal,
+                                     const object_creation_t &attempt)
+{
+    if (!attempt.discarded ())
+        return terminal.finish (false);
+    const activation_terminal_t ending{std::exchange (terminal.preparation, {}),
+                                       std::exchange (terminal.accepted, {})};
+    return task_t<void> (result_t<void>::success ());
+}
+
 protocol::instance_activation_recovery_t
 read_stored_instance_activation (const std::optional<std::vector<std::uint8_t>> &payload,
                                  std::size_t expected_size,

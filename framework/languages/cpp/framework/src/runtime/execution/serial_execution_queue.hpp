@@ -278,18 +278,12 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     using execution_admission_t =
       std::function<execution_status_t (const serial_execution_queue_t &)>;
     void set_execution_policy (execution_admission_t policy);
-    using execution_operation_t =
-      std::pair<execution_status_t, std::chrono::steady_clock::time_point>;
-    void set_execution_operation (task_t<execution_operation_t> operation);
     void execution_operation_changed ();
-    std::optional<task_t<execution_operation_t>> pending_execution_operation () const;
     using ready_confirmation_t = std::function<void (std::chrono::steady_clock::time_point)>;
     ready_confirmation_t ready_confirmation () const;
     void confirm_execution_ready (std::chrono::steady_clock::time_point at);
     void invalidate_execution_ready ();
     std::optional<std::chrono::steady_clock::time_point> execution_ready_at () const;
-    // Keeps the last confirmed Ready time while a verification is in flight.
-    std::optional<std::chrono::steady_clock::time_point> confirmed_execution_ready_at () const;
     execution_status_t execution_status () const;
     bool fence_execution ();
     bool execution_allowed () const;
@@ -520,29 +514,13 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     {
         explicit execution_policy_t (execution_admission_t admit) : admit (std::move (admit)) {}
         const execution_admission_t admit;
-        std::shared_ptr<task_t<execution_operation_t>> operation;
-        execution_status_t status (const serial_execution_queue_t &queue) const
-        {
-            const auto base = admit (queue);
-            if (base != execution_status_t::allowed)
-                return base;
-            const auto at = ready_at.load (std::memory_order_acquire);
-            if (at == verifying || at == failed)
-                return execution_status_t::stopped;
-            return at == lost ? execution_status_t::ownership_lost : base;
-        }
         static constexpr auto unready =
           std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ();
-        static constexpr auto verifying = unready + 1;
-        static constexpr auto failed = unready + 2;
-        static constexpr auto lost = unready + 3;
-        // Only lifecycle writers serialize here; turn selection reads ready_at directly.
+        // Only lifecycle writers serialize here.
         std::mutex ready_mutex;
         std::shared_ptr<const unsigned char> incarnation =
           std::make_shared<const unsigned char> (0);
-        std::atomic<std::chrono::steady_clock::rep> ready_at{
-          std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ()};
-        std::atomic<std::chrono::steady_clock::rep> confirmed_ready_at{unready};
+        std::atomic<std::chrono::steady_clock::rep> ready_at{unready};
     };
     // Published entries remain valid until queue destruction, including during replacement.
     // Ready callbacks independently retain the entry they were issued for.

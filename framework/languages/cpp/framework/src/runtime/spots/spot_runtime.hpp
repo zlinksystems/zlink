@@ -580,11 +580,14 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
         runtime::serial_submission_id_t id = 0;
     };
 
-    spot_serial_executor_t (std::shared_ptr<runtime::offload_executor_t> worker_executor,
-                            runtime::state_lane_t &state_lane,
-                            runtime::serial_lane_policy_t spot_policy,
-                            queue_ptr_t spot_queue = {},
-                            queue_t::execution_admission_t execution_admission = {});
+    spot_serial_executor_t (
+      std::shared_ptr<runtime::offload_executor_t> worker_executor,
+      runtime::state_lane_t &state_lane,
+      runtime::serial_lane_policy_t spot_policy,
+      queue_ptr_t spot_queue = {},
+      queue_t::execution_admission_t execution_admission = {},
+      // Gives the admission of an Actor queue created now.
+      std::function<queue_t::execution_admission_t ()> new_actor_admission = {});
 
     struct preparation_t
     {
@@ -758,6 +761,7 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     runtime::serial_lane_policy_t _spot_policy;
     queue_ptr_t _spot_queue;
     queue_t::execution_admission_t _execution_admission;
+    std::function<queue_t::execution_admission_t ()> _new_actor_admission;
     std::shared_ptr<preparation_t> _preparation;
     // The node lane owns writes. Dispatch retains an executor under the map
     // lock and releases the lock before calling the queue.
@@ -765,6 +769,11 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     std::map<std::string, actor_executor_ptr_t> _actor_executors;
     std::map<std::string, queue_ptr_t> _timer_queues;
 };
+
+// The execution admission of a Spot created now, and what gives it to a later Actor queue.
+std::pair<spot_serial_executor_t::queue_t::execution_admission_t,
+          std::function<spot_serial_executor_t::queue_t::execution_admission_t ()>>
+spot_execution_admission (const spot_node_builder_state_t *node, bool entry_spot);
 
 class spot_timer_registry_t
 {

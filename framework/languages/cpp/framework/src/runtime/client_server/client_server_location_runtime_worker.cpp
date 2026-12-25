@@ -348,14 +348,13 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         // publish or reconcile task is pending, so fencing fires on time if the Store hangs.
         if (_locations && !_servers.empty () && !_stopping.load (std::memory_order_acquire)
             && role.last_lease_usable.value_or (true)) {
-            if (const auto fence_at = _locations->owner_lease_observation ()) {
-                if (*fence_at <= after_pump) {
-                    if (!_locations->owner_lease_usable ())
-                        continue;
-                    wake_at = std::min (wake_at, after_pump + std::chrono::milliseconds (1));
-                } else {
-                    wake_at = std::min (wake_at, *fence_at);
-                }
+            const auto fence_at = _locations->execution_valid_until ();
+            if (fence_at <= after_pump) {
+                if (!_locations->owner_lease_usable ())
+                    continue;
+                wake_at = std::min (wake_at, after_pump + std::chrono::milliseconds (1));
+            } else {
+                wake_at = std::min (wake_at, fence_at);
             }
         }
         const bool pending_ready =
@@ -420,7 +419,7 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
         if (const auto raw = server->owner.lock ())
             co_await raw->set_fenced_task (!usable);
     }
-    const auto owner = co_await _locations->current_owner_token_task ();
+    const auto owner = _locations->descriptor_publication_owner ();
     if (!owner) {
         co_return std::none_of (_servers.begin (), _servers.end (), [] (const auto &entry) {
             return entry.second->published_descriptor.has_value ();
@@ -793,7 +792,7 @@ client_server_location_runtime_t::run_worker_turn ()
             }
         }
         if (usable)
-            snapshot.fencing_deadline = _locations->owner_lease_observation ();
+            snapshot.fencing_deadline = _locations->execution_valid_until ();
     }
     _client_pump_snapshot = std::move (snapshot.client_channels);
     snapshot.servers.clear ();

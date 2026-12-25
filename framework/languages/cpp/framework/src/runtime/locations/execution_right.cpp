@@ -64,6 +64,11 @@ execution_right_t::decision_t execution_right_t::decision ()
     return apply ([] (clock_t::time_point) {});
 }
 
+void execution_right_t::creates_objects (bool value)
+{
+    apply ([&] (clock_t::time_point) { _options.creates_objects = value; });
+}
+
 std::optional<execution_right_t::confirmation_t> execution_right_t::confirmation ()
 {
     (void) decision ();

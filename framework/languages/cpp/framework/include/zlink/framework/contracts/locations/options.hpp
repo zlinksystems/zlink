@@ -70,7 +70,6 @@ struct location_options_t
     /* Spot mesh name to route mesh channel name, used when the two differ.
      * An unmapped mesh name is used as the route channel name as-is. */
     std::map<std::string, std::string> spot_router_channels;
-    bool store_outage_retention = false;
     /* Startup-only. A host that can reach neither the Location Store nor another
      * host stops taking new work after this time. Unset means owner_lease_ttl
      * plus 30 seconds. */

@@ -56,8 +56,12 @@ class room_state_t final : public fw::spot_relocation_adapter_t<room_t>
         EXPECT_TRUE (fw::detail::capture_current_serial_turn ());
         co_return std::vector<std::byte>{std::byte{1}};
     }
-    fw::task_t<void> restore (room_t &, std::vector<std::byte>, std::stop_token) override
+    fw::task_t<void> restore (room_t &room, std::vector<std::byte>, std::stop_token) override
     {
+        if (room.observations->reject_room_restore) {
+            room.observations->room_restore_rejected.complete (fw::result_t<void>::success ());
+            throw std::runtime_error ("injected Spot restore failure");
+        }
         co_return;
     }
 };

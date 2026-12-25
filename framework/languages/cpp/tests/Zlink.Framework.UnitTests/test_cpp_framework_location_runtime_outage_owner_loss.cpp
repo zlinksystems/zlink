@@ -46,87 +46,47 @@ namespace zlink::framework::runtime
 {
 namespace
 {
-TEST_P (StoreOutageRetention, ConfirmedActorLossPerActorDefault)
+TEST_P (StoreOutage, ConfirmedActorLossPerActor)
 {
-    registered_owner (false, false, 1);
+    registered_owner (false, 1);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedActorLossPerActorRetention)
+TEST_P (StoreOutage, ConfirmedActorLossSpotWide)
 {
-    registered_owner (false, true, 1);
+    registered_owner (true, 1);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedActorLossSpotWideDefault)
+TEST_P (StoreOutage, ConfirmedSpotLossPerActor)
 {
-    registered_owner (true, false, 1);
+    registered_owner (false, 2);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedActorLossSpotWideRetention)
+TEST_P (StoreOutage, ConfirmedSpotLossSpotWide)
 {
-    registered_owner (true, true, 1);
+    registered_owner (true, 2);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedSpotLossPerActorDefault)
+TEST_P (StoreOutage, ConfirmedActorOwnerGenerationLossPerActor)
 {
-    registered_owner (false, false, 2);
+    registered_owner (false, 3);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedSpotLossPerActorRetention)
+TEST_P (StoreOutage, ConfirmedActorOwnerGenerationLossSpotWide)
 {
-    registered_owner (false, true, 2);
+    registered_owner (true, 3);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedSpotLossSpotWideDefault)
+TEST_P (StoreOutage, ConfirmedSpotOwnerGenerationLossPerActor)
 {
-    registered_owner (true, false, 2);
+    registered_owner (false, 4);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedSpotLossSpotWideRetention)
+TEST_P (StoreOutage, ConfirmedSpotOwnerGenerationLossSpotWide)
 {
-    registered_owner (true, true, 2);
+    registered_owner (true, 4);
 }
 
-TEST_P (StoreOutageRetention, ConfirmedActorOwnerGenerationLossPerActorDefault)
-{
-    registered_owner (false, false, 3);
-}
-
-TEST_P (StoreOutageRetention, ConfirmedActorOwnerGenerationLossPerActorRetention)
-{
-    registered_owner (false, true, 3);
-}
-
-TEST_P (StoreOutageRetention, ConfirmedActorOwnerGenerationLossSpotWideDefault)
-{
-    registered_owner (true, false, 3);
-}
-
-TEST_P (StoreOutageRetention, ConfirmedActorOwnerGenerationLossSpotWideRetention)
-{
-    registered_owner (true, true, 3);
-}
-
-TEST_P (StoreOutageRetention, ConfirmedSpotOwnerGenerationLossPerActorDefault)
-{
-    registered_owner (false, false, 4);
-}
-
-TEST_P (StoreOutageRetention, ConfirmedSpotOwnerGenerationLossPerActorRetention)
-{
-    registered_owner (false, true, 4);
-}
-
-TEST_P (StoreOutageRetention, ConfirmedSpotOwnerGenerationLossSpotWideDefault)
-{
-    registered_owner (true, false, 4);
-}
-
-TEST_P (StoreOutageRetention, ConfirmedSpotOwnerGenerationLossSpotWideRetention)
-{
-    registered_owner (true, true, 4);
-}
-
-TEST_F (StoreOutageRetention, PendingStopAndOwnershipLossHaveDifferentResults)
+TEST_F (StoreOutage, PendingStopAndOwnershipLossHaveDifferentResults)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
     for (bool shared : {false, true})
@@ -160,7 +120,7 @@ TEST_F (StoreOutageRetention, PendingStopAndOwnershipLossHaveDifferentResults)
         }
 }
 
-TEST_F (StoreOutageRetention, TerminalCauseSurvivesParentDiscardAndLaterPolicy)
+TEST_F (StoreOutage, TerminalCauseSurvivesParentDiscardAndLaterPolicy)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
     for (bool shared : {false, true})
@@ -186,7 +146,7 @@ TEST_F (StoreOutageRetention, TerminalCauseSurvivesParentDiscardAndLaterPolicy)
             if (stopped_first)
                 actor->cancel_pending ();
             ASSERT_TRUE (spot->fence_execution ());
-            // A subsequent retention/Ready publication cannot replace the terminal fence.
+            // A later policy cannot replace the terminal fence.
             spot->set_execution_policy ([] { return true; });
             EXPECT_EQ (status_t::ownership_lost, spot->execution_status ());
             EXPECT_FALSE (spot->execution_allowed ());
@@ -198,161 +158,118 @@ TEST_F (StoreOutageRetention, TerminalCauseSurvivesParentDiscardAndLaterPolicy)
         }
 }
 
-TEST_P (StoreOutageRetention, RecoveryMustWaitForNormalExpiryBeforeNewClaim)
+TEST_P (StoreOutage, MissingLeaseDiscardsAndClaimsWithoutWaiting)
 {
-    options.store_outage_retention = true;
-    location_runtime_t runtime (store (), options, "normal-expiry-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    using status_t = serial_execution_queue_t::execution_status_t;
+    location_runtime_t runtime (store (), options, "missing-lease-owner");
     claim (runtime);
-    const auto initial = lease_access::snapshot (runtime);
-    const auto old_token = *initial->token;
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    ASSERT_LT (clock_now.load (), initial->last_successful_lease->started_at
-                                    + options.owner_lease_ttl + options.owner_lease_fencing_margin);
-    store ().release_owner_lease (old_token).result ().value ();
-    ASSERT_TRUE (std::holds_alternative<owner_lease_missing_t> (
-      store ().read_owner_lease (old_token.owner_id).result ().value ()));
-    lease_access::heartbeat (runtime, clock_now.load ());
-    // Approved D17: Missing alone cannot authorize a claim before lifetime + margin.
-    const auto after = lease_access::snapshot (runtime)->token;
-    ASSERT_TRUE (after);
-    EXPECT_EQ (old_token.lease_generation, after->lease_generation);
-    EXPECT_TRUE (std::holds_alternative<owner_lease_missing_t> (
-      store ().read_owner_lease (old_token.owner_id).result ().value ()));
+    test::manual_internal_scheduler_t scheduler;
+    serial_execution_queue_t queue (scheduler);
+    const auto old = runtime.execution_policy ();
+    const auto lost = *lease_access::snapshot (runtime)->token;
+    // Long before the lease would have expired.
+    advance (options.owner_lease_renew_interval);
+    lose_lease (runtime);
+    EXPECT_EQ (status_t::ownership_lost, old (queue));
+    EXPECT_EQ (status_t::allowed, runtime.execution_policy () (queue));
+    EXPECT_TRUE (runtime.owner_lease_usable ());
+    const auto current = *lease_access::snapshot (runtime)->token;
+    EXPECT_EQ (lost.owner_id, current.owner_id);
+    const auto exact = std::get<owner_lease_found_t> (
+      store ().read_owner_lease (current.owner_id).result ().value ());
+    EXPECT_EQ (current.lease_generation, exact.token.lease_generation);
 }
 
-TEST_P (StoreOutageRetention, RecoveryCanClaimAfterNormalExpiryAndExactMissing)
+// The objects must not run on while the host tries to get the next lease.
+TEST_F (StoreOutage, MissingLeaseDiscardsBeforeTheNextClaimIsAnswered)
 {
-    options.store_outage_retention = true;
-    location_runtime_t runtime (store (), options, "expired-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    using status_t = serial_execution_queue_t::execution_status_t;
+    location_runtime_t runtime (repository, options, "unclaimed-owner");
     claim (runtime);
-    const auto initial = lease_access::snapshot (runtime);
-    const auto old_token = *initial->token;
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    move_to (initial->last_successful_lease->started_at + options.owner_lease_ttl
-             + options.owner_lease_fencing_margin);
-    store ().release_owner_lease (old_token).result ().value ();
-    ASSERT_TRUE (std::holds_alternative<owner_lease_missing_t> (
-      store ().read_owner_lease (old_token.owner_id).result ().value ()));
-    lease_access::heartbeat (runtime, clock_now.load ());
-    const auto after = lease_access::snapshot (runtime)->token;
-    ASSERT_TRUE (after);
-    EXPECT_NE (after->lease_generation, old_token.lease_generation);
+    test::manual_internal_scheduler_t scheduler;
+    serial_execution_queue_t queue (scheduler);
+    const auto old = runtime.execution_policy ();
+    repository.release_owner_lease (*lease_access::snapshot (runtime)->token).result ().value ();
+    provider.lose_claim_answer = true;
+    advance (options.owner_lease_renew_interval);
+    renew (runtime);
+    EXPECT_FALSE (provider.lose_claim_answer);
+    EXPECT_EQ (status_t::ownership_lost, old (queue));
+    EXPECT_FALSE (lease_access::snapshot (runtime)->token);
+    EXPECT_FALSE (runtime.owner_lease_usable ());
 }
 
-
-TEST_P (StoreOutageRetention, RecoveryMissingBeforeExpiryBoundaryKeepsOriginalToken)
+TEST_P (StoreOutage, DiscardedObjectStaysDiscardedWhenItsQueueMoves)
 {
-    options.store_outage_retention = true;
-    location_runtime_t runtime (store (), options, "boundary-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    using status_t = serial_execution_queue_t::execution_status_t;
+    location_runtime_t runtime (store (), options, "moved-queue-owner");
     claim (runtime);
-    const auto initial = lease_access::snapshot (runtime);
-    const auto token = *initial->token;
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    const auto episode = lease_access::snapshot (runtime)->outage;
-    store ().release_owner_lease (token).result ().value ();
-    move_to (initial->last_successful_lease->started_at + options.owner_lease_ttl
-             + options.owner_lease_fencing_margin - 1ms);
-    lease_access::heartbeat (runtime, clock_now.load ());
-    ASSERT_TRUE (lease_access::snapshot (runtime)->token);
-    EXPECT_EQ (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
-    EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
-    EXPECT_FALSE (episode->discarded.load ());
-    EXPECT_TRUE (std::holds_alternative<owner_lease_missing_t> (
-      store ().read_owner_lease (token.owner_id).result ().value ()));
+    test::manual_internal_scheduler_t scheduler;
+    auto queue = std::make_shared<serial_execution_queue_t> (scheduler);
+    queue->set_execution_policy (runtime.execution_policy ());
+    lose_lease (runtime);
+    queue->set_execution_policy (runtime.execution_policy ());
+    EXPECT_EQ (status_t::ownership_lost, queue->execution_status ());
+    queue->cancel_pending ();
+    scheduler.run_all ();
 }
 
-TEST_P (StoreOutageRetention, RecoveryDifferentTokenDiscardsWithoutAdoptingIt)
+TEST_P (StoreOutage, AnotherTokenDiscardsAndTheLeaseFoundIsUsed)
 {
-    options.store_outage_retention = true;
+    using status_t = serial_execution_queue_t::execution_status_t;
     location_runtime_t runtime (store (), options, "changed-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
-    const auto initial = lease_access::snapshot (runtime);
-    const auto token = *initial->token;
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    const auto episode = lease_access::snapshot (runtime)->outage;
+    test::manual_internal_scheduler_t scheduler;
+    serial_execution_queue_t queue (scheduler);
+    const auto old = runtime.execution_policy ();
+    const auto token = *lease_access::snapshot (runtime)->token;
+    // Only this process uses its owner ID, so this is a claim whose answer was lost.
     store ().release_owner_lease (token).result ().value ();
     const auto replacement = std::get<owner_lease_claimed_t> (
       store ().claim_owner_lease (token.owner_id, options.owner_lease_ttl).result ().value ());
     ASSERT_NE (token.lease_generation, replacement.token.lease_generation);
-    lease_access::heartbeat (runtime, clock_now.load ());
+    advance (options.owner_lease_renew_interval);
+    renew (runtime);
+    EXPECT_EQ (status_t::ownership_lost, old (queue));
     ASSERT_TRUE (lease_access::snapshot (runtime)->token);
-    EXPECT_EQ (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
-    EXPECT_TRUE (episode->discarded.load ());
-    EXPECT_FALSE (lease_access::snapshot (runtime)->healthy);
-    const auto exact =
-      std::get<owner_lease_found_t> (store ().read_owner_lease (token.owner_id).result ().value ());
-    EXPECT_EQ (replacement.token.lease_generation, exact.token.lease_generation);
+    EXPECT_EQ (replacement.token.lease_generation,
+               lease_access::snapshot (runtime)->token->lease_generation);
+    EXPECT_TRUE (runtime.owner_lease_healthy ());
+    EXPECT_EQ (status_t::allowed, runtime.execution_policy () (queue));
 }
 
-TEST_P (StoreOutageRetention, RecoveryFirstCommunicationFailureDiscardsExactDifferentToken)
+TEST_P (StoreOutage, UnansweredRenewalDecidesNothing)
 {
-    options.store_outage_retention = true;
-    location_runtime_t runtime (store (), options, "changed-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    using status_t = serial_execution_queue_t::execution_status_t;
+    location_runtime_t runtime (store (), options, "unanswered-owner");
     claim (runtime);
-    const auto initial = lease_access::snapshot (runtime);
-    const auto token = *initial->token;
-    advance (5s);
+    test::manual_internal_scheduler_t scheduler;
+    serial_execution_queue_t queue (scheduler);
+    const auto old = runtime.execution_policy ();
+    const auto token = *lease_access::snapshot (runtime)->token;
+    // The Store has no lease any more, but this host cannot see it.
     store ().release_owner_lease (token).result ().value ();
-    const auto replacement = std::get<owner_lease_claimed_t> (
-      store ().claim_owner_lease (token.owner_id, options.owner_lease_ttl).result ().value ());
-    ASSERT_NE (token.lease_generation, replacement.token.lease_generation);
-    provider.fail_next_read = memory.fail_renew = true;
-    lease_access::heartbeat (runtime, clock_now.load ());
-    provider.fail_next_read = memory.fail_renew = false;
-    const auto episode = lease_access::snapshot (runtime)->outage;
-    ASSERT_TRUE (episode);
+    unreachable (true);
+    run_for (runtime, options.owner_lease_ttl + options.owner_lease_fencing_margin);
     ASSERT_TRUE (lease_access::snapshot (runtime)->token);
     EXPECT_EQ (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
-    EXPECT_TRUE (episode->discarded.load ());
-    EXPECT_FALSE (lease_access::snapshot (runtime)->healthy);
-    const auto exact =
-      std::get<owner_lease_found_t> (store ().read_owner_lease (token.owner_id).result ().value ());
-    EXPECT_EQ (replacement.token.lease_generation, exact.token.lease_generation);
-}
-
-TEST_P (StoreOutageRetention, RecoveryFailedExactReadDoesNotAuthorizeClaim)
-{
-    options.store_outage_retention = true;
-    location_runtime_t runtime (store (), options, "read-failure-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
-    claim (runtime);
-    const auto initial = lease_access::snapshot (runtime);
-    const auto token = *initial->token;
-    advance (5s);
-    lease_access::communication_failure (runtime);
-    store ().release_owner_lease (token).result ().value ();
-    move_to (initial->last_successful_lease->started_at + options.owner_lease_ttl
-             + options.owner_lease_fencing_margin);
-    provider.fail = memory.fail = true;
-    lease_access::heartbeat (runtime, clock_now.load ());
-    provider.fail = memory.fail = false;
-    ASSERT_TRUE (lease_access::snapshot (runtime)->token);
-    EXPECT_EQ (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
-    EXPECT_TRUE (std::holds_alternative<owner_lease_missing_t> (
-      store ().read_owner_lease (token.owner_id).result ().value ()));
-    lease_access::heartbeat (runtime, clock_now.load ());
+    EXPECT_EQ (status_t::allowed, old (queue));
+    unreachable (false);
+    advance (options.owner_lease_renew_interval);
+    renew (runtime);
     ASSERT_TRUE (lease_access::snapshot (runtime)->token);
     EXPECT_NE (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
+    EXPECT_EQ (status_t::ownership_lost, old (queue));
 }
 
-TEST_P (StoreOutageRetention, StaleOutsideEpisodeStillClaimsImmediately)
+TEST_P (StoreOutage, LostLeaseDiscardsRegisteredObjectsPerActor)
 {
-    registered_owner (false, false, -60);
+    registered_owner (false, -60);
 }
 
-TEST_P (StoreOutageRetention, NonRetainedSpotTimerCannotEnterOrStartAfterLeaseDeadline)
+TEST_P (StoreOutage, SpotTimerCannotEnterOrStartWhileTheHostIsClosed)
 {
-    location_runtime_t runtime (store (), options, "timer-outage-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    location_runtime_t runtime (store (), options, "timer-owner");
     claim (runtime);
 
     auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("timer-outage");
@@ -370,7 +287,6 @@ TEST_P (StoreOutageRetention, NonRetainedSpotTimerCannotEnterOrStartAfterLeaseDe
     context->channel_runtime->dispatch.message_flow (message_flow_log_mode_t::normal);
     const auto executor = context->ensure_spot_serial_executor ();
     ASSERT_TRUE (executor);
-    // No steady-Ready confirmation, as with a timer whose activation is not Store-backed.
     const auto queue = executor->timer_queue ("lease");
     auto timer = std::make_shared<detail::timer_state_t> ();
     timer->name = "lease";
@@ -390,38 +306,27 @@ TEST_P (StoreOutageRetention, NonRetainedSpotTimerCannotEnterOrStartAfterLeaseDe
     detail::timer_runtime_t::post_fire_count (context, timer, queue, 1);
     ASSERT_TRUE (timer->pending_fire);
 
-    advance (5s);
-    provider.fail = memory.fail = true;
-    lease_access::heartbeat (runtime, clock_now.load ());
-    const auto lease = lease_access::snapshot (runtime);
-    ASSERT_TRUE (lease->outage);
-    ASSERT_TRUE (lease->admission_deadline);
-    move_to (*lease->admission_deadline + 1ms);
-    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
-    ASSERT_FALSE (runtime.owner_lease_usable ());
+    stall (runtime);
     scheduler->run_all ();
-    EXPECT_EQ (1, calls) << "a callback accepted before expiry must not start after expiry";
+    EXPECT_EQ (1, calls) << "a callback accepted before the stall must not start";
 
-    const auto pre_expiry_claims = context->callback_depth;
+    const auto claims = context->callback_depth;
     detail::timer_runtime_t::post_fire_count (context, timer, queue, 1);
-    EXPECT_EQ (pre_expiry_claims, context->callback_depth) << "a new tick must not claim admission";
+    EXPECT_EQ (claims, context->callback_depth) << "a new tick must not claim admission";
     scheduler->run_all ();
-    EXPECT_EQ (1, calls) << "a new tick must not run after expiry";
+    EXPECT_EQ (1, calls) << "a new tick must not run while the host is closed";
 }
 
-TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
+TEST_P (StoreOutage, NextLeaseIsPublishedBeforeTheHostOpens)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
     test::manual_internal_scheduler_t scheduler;
-    options.owner_lease_ttl = 500ms;
-    options.owner_lease_fencing_margin = 5ms;
-    location_runtime_t runtime (store (), options, "normal-expiry-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    location_runtime_t runtime (store (), options, "next-lease-owner");
     claim (runtime);
     const auto old = *runtime.current_owner_token ();
     mesh_node_descriptor_t descriptor;
-    descriptor.mesh_name = "normal-expiry";
-    descriptor.rid = zlink::routing_id_t::from ("expiry-node");
+    descriptor.mesh_name = "next-lease";
+    descriptor.rid = zlink::routing_id_t::from ("next-lease-node");
     descriptor.endpoint = "tcp://127.0.0.1:39000";
     descriptor.security_identity = "default";
     descriptor.lifecycle_generation = 1;
@@ -444,11 +349,14 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
                  .value ()
                  .status);
 
+    bool startup = true;
     task_completion_source_t<void> submitted;
     auto release = std::make_shared<task_completion_source_t<void>> ();
     runtime
       .set_descriptor_publisher ([&] (auto intent, auto, auto) {
           EXPECT_EQ (location_write_intent_t::renew, intent);
+          if (startup)
+              return task_t<bool> (result_t<bool>::success (true));
           submitted.complete (result_t<void>::success ());
           return continue_task<bool> (release->task (), [&] {
               auto next = descriptor;
@@ -464,17 +372,23 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
       })
       .result ()
       .value ();
+    // The startup of the host makes the first publication.
+    ASSERT_TRUE (runtime
+                   .republish_descriptors (location_write_intent_t::renew, {},
+                                           clock_now.load () + options.owner_lease_renew_timeout)
+                   .result ()
+                   .value ());
+    startup = false;
     auto actor = std::make_shared<serial_execution_queue_t> (scheduler);
     auto fresh = std::make_shared<serial_execution_queue_t> (scheduler);
     actor->set_execution_policy (runtime.execution_policy ());
-    fresh->set_execution_policy (runtime.execution_policy ());
     runtime
       .on_execution_discard ([actor] (auto policy) { actor->cancel_pending (policy (*actor)); })
       .result ()
       .value ();
     std::function<void ()> finish_actor;
     auto stale = location_write_status_t::stored;
-    ASSERT_TRUE (actor->try_post_async ("active-before-normal-expiry", [&] (auto complete) {
+    ASSERT_TRUE (actor->try_post_async ("active-before-the-loss", [&] (auto complete) {
         finish_actor = [&, complete = std::move (complete)] () mutable {
             auto mutation = descriptor;
             mutation.descriptor_revision += 2;
@@ -488,9 +402,8 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
     }));
     scheduler.run_all ();
     ASSERT_TRUE (finish_actor);
-    const auto first = lease_access::snapshot (runtime);
-    std::this_thread::sleep_until (*first->renewed_at + options.owner_lease_ttl);
-    advance (options.owner_lease_ttl + options.owner_lease_fencing_margin);
+    store ().release_owner_lease (old).result ().value ();
+    advance (options.owner_lease_renew_interval);
     auto renewal = lease_access::heartbeat_async (runtime, clock_now.load ());
     const bool attempted = bool (submitted.task ().result_for (auto_connect_wait));
     EXPECT_TRUE (attempted);
@@ -498,9 +411,10 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
     ASSERT_TRUE (next->token);
     EXPECT_EQ (old.owner_id, next->token->owner_id);
     EXPECT_NE (old.lease_generation, next->token->lease_generation);
-    EXPECT_FALSE (next->outage);
     EXPECT_FALSE (runtime.owner_lease_usable ());
     EXPECT_FALSE (runtime.current_owner_token ());
+    // An object made under the next lease waits for the publication too.
+    fresh->set_execution_policy (runtime.execution_policy ());
     EXPECT_FALSE (fresh->try_post ("message-before-publication", [] {}));
     object_reserve_request_t actor_request;
     actor_request.key = {placement_object_kind_t::actor, "fresh-actor"};
@@ -526,6 +440,7 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
     release->complete (result_t<void>::success ());
     ASSERT_TRUE (renewal.result_for (auto_connect_wait));
     renewal.result ().value ();
+    flush (runtime);
     auto visible = store ().list_mesh_nodes (descriptor.mesh_name).result ().value ().items;
     ASSERT_EQ (1u, visible.size ());
     EXPECT_EQ (next->token->lease_generation, visible.front ().lease_generation);
@@ -543,31 +458,30 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
     std::exchange (finish_actor, {}) ();
     EXPECT_EQ (location_write_status_t::ignored_stale, stale);
     scheduler.run_all ();
+    runtime.stop ();
     actor->cancel_pending ();
     fresh->cancel_pending ();
     scheduler.run_all ();
 }
 
-TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
+TEST_P (StoreOutage, LostLeaseDiscardsTheSpotItsActorAndItsTimer)
 {
     using status_t = serial_execution_queue_t::execution_status_t;
-    location_runtime_t runtime (store (), options, "stale-outside-discard-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    location_runtime_t runtime (store (), options, "lost-lease-owner");
     claim (runtime);
-    const auto token = *lease_access::snapshot (runtime)->token;
 
-    auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> (
-      "stale-outside-discard-node");
+    auto node =
+      test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("lost-lease-node");
     auto scheduler = std::make_shared<test::manual_internal_scheduler_t> ();
     node->worker_executor = scheduler;
     auto context = std::make_shared<detail::spot_context_state_t> ();
     context->node = node;
     context->lane_owner = node;
     context->serial_executor = scheduler;
-    context->spot_id = spot_id_t ("stale-outside-discard-spot");
+    context->spot_id = spot_id_t ("lost-lease-spot");
     context->spot_name = "room";
-    context->mesh_name = "stale-outside-discard-node";
-    context->node_rid = node_rid_t::from_string ("stale-outside-discard-node");
+    context->mesh_name = "lost-lease-node";
+    context->node_rid = node_rid_t::from_string ("lost-lease-node");
     context->execution_mode = user_spot_execution_mode_t::per_actor;
     context->object_generation = 1;
     context->authority_owner_generation = 1;
@@ -575,7 +489,7 @@ TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
     auto close_finished = std::make_shared<task_completion_source_t<bool>> ();
     context->merged_close_results.push_back (
       [close_finished] (result_t<bool> result) { close_finished->complete (std::move (result)); });
-    node->spot_contexts_by_id.emplace ("stale-outside-discard-spot",
+    node->spot_contexts_by_id.emplace ("lost-lease-spot",
                                        detail::spot_context_access_t::create (context));
     node->actor_types_by_id["early"] = "player";
     node->actor_spot_ids["player:early"] = context->spot_id;
@@ -587,7 +501,6 @@ TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
     owner.bind_location_lifecycle (lifecycle);
     runtime
       .on_execution_discard ([&] (auto policy) {
-          // Keep the callback void for origin/main; the branch also returns a task here.
           static_cast<void> (owner.request_location_execution_discard (std::move (policy)));
       })
       .result ()
@@ -596,8 +509,6 @@ TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
     auto executor = context->ensure_spot_serial_executor ();
     auto spot = executor->spot_queue ();
     auto actor = executor->actor_executor ("player:early")->queue ();
-    spot->confirm_execution_ready (clock_now.load ());
-    actor->confirm_execution_ready (clock_now.load ());
     scheduler->run_all ();
     ASSERT_EQ (status_t::allowed, actor->execution_status ());
 
@@ -605,12 +516,11 @@ TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
     auto timer_queue = std::make_shared<serial_execution_queue_t> (*scheduler);
     timer_queue->attach_spot_gate (spot);
     timer_queue->set_execution_policy (runtime.execution_policy ());
-    timer_queue->confirm_execution_ready (clock_now.load ());
     serializer_registry_t serializers;
     context->channel_runtime = std::make_shared<detail::channel_runtime_state_t> ();
     context->channel_runtime->serializers = &serializers;
     auto timer = std::make_shared<detail::timer_state_t> ();
-    timer->name = "stale-outside-discard-timer";
+    timer->name = "lost-lease-timer";
     timer->serial_queue = timer_queue;
     auto handler = std::make_shared<int> (0);
     timer->handler_instance = handler;
@@ -622,23 +532,14 @@ TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
     context->timers.push_back (timer);
     scheduler->run_all ();
 
-    ASSERT_TRUE (actor->try_post ("before-stale", [&] { ++actor_calls; }));
+    ASSERT_TRUE (actor->try_post ("before-the-loss", [&] { ++actor_calls; }));
     detail::timer_runtime_t::post_fire_count (context, timer, timer_queue, 1);
-    move_to (*lease_access::snapshot (runtime)->admission_deadline + 1ms);
-    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    stall (runtime);
     ASSERT_EQ (status_t::stopped, actor->execution_status ());
 
-    store ().release_owner_lease (token).result ().value ();
-    auto renewal = lease_access::heartbeat_async (runtime, clock_now.load ());
-    ASSERT_TRUE (renewal.result_for (auto_connect_wait));
-    renewal.result ().value ();
-    ASSERT_TRUE (lease_access::snapshot (runtime)->token);
-    EXPECT_NE (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
-    EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+    lose_lease (runtime);
 
     // A lane fence alone does not wait for offload cleanup, including Location release.
-    // Main never starts this Close, so keep the wait bounded and continue to teardown.
-    node->lane.run_sync ([] {});
     auto closed = close_finished->task ();
     const bool close_completed = scheduler->run_until (closed, auto_connect_wait);
     EXPECT_TRUE (close_completed);
@@ -665,7 +566,7 @@ TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsWithMainApi)
     node->spot_contexts_by_id.clear ();
 }
 
-TEST_F (StoreOutageRetention, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
+TEST_F (StoreOutage, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
 {
     auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("discard-post");
     auto scheduler = std::make_shared<test::manual_internal_scheduler_t> ();
@@ -736,7 +637,7 @@ TEST_F (StoreOutageRetention, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
     node->spot_contexts_by_id.clear ();
 }
 
-TEST_F (StoreOutageRetention, DiscardRequestRejectsClosedLane)
+TEST_F (StoreOutage, DiscardRequestRejectsClosedLane)
 {
     auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("discard-closed");
     node->lane.close ();
@@ -748,113 +649,96 @@ TEST_F (StoreOutageRetention, DiscardRequestRejectsClosedLane)
     EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
 }
 
-TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardCanEnterLeaseLane)
+TEST_P (StoreOutage, ClosedHostAdmitsNoActorToItsEntrySpot)
+{
+    auto node = test::runtime_failure_fixture<detail::spot_node_builder_state_t> ("closed-join");
+    service_collection_t services;
+    services.add_factory<location_runtime_t> (
+      [this] (service_provider_t &) {
+          auto runtime =
+            std::make_unique<location_runtime_t> (store (), options, "closed-join-owner");
+          // The descriptor is not published, so the host is not open yet.
+          runtime->configure_host (true);
+          claim (*runtime);
+          return runtime;
+      },
+      service_lifetime_t::singleton);
+    auto provider_services = services.build_provider ();
+    ASSERT_FALSE (provider_services.get_required<location_runtime_t> ().owner_lease_usable ());
+    detail::spot_node_runtime_t spots (node);
+    spots.bind_service_provider (provider_services);
+    protocol::spot_route_fence_t fence;
+    fence.spot_id = "entry-spot";
+    fence.target_node_routing_id = {1};
+    fence.object_generation = fence.target_node_generation = 1;
+    fence.authority_owner_generation = fence.owner_lease_generation = 1;
+    const auto target = spots.resolve_wire_actor_join_target (fence, true);
+    ASSERT_FALSE (target);
+    EXPECT_EQ (framework_error_kind_t::shutting_down, target.error_kind ());
+}
+
+TEST_P (StoreOutage, DiscardCanEnterTheLeaseLane)
 {
     location_runtime_t runtime (store (), options, "discard-lane-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
-    const auto token = *lease_access::snapshot (runtime)->token;
     unsigned discards = 0;
+    task_completion_source_t<void> entered;
     runtime
       .on_execution_discard ([&] (auto) {
           return lease_access::lane (runtime).run_task ([&] {
               ++discards;
-              EXPECT_FALSE (lease_access::snapshot (runtime)->token);
-              EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+              entered.complete (result_t<void>::success ());
           });
       })
       .result ()
       .value ();
-    store ().release_owner_lease (token).result ().value ();
-    lease_access::heartbeat (runtime, clock_now.load ());
+    lose_lease (runtime);
+    ASSERT_TRUE (entered.task ().result_for (auto_connect_wait));
+    runtime.stop ();
     EXPECT_EQ (1u, discards);
-    ASSERT_TRUE (lease_access::snapshot (runtime)->token);
-    EXPECT_NE (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
 }
 
-TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsSpotWideBeforeClaim)
+TEST_P (StoreOutage, UnfinishedDiscardDelaysNeitherTheClaimNorTheNextDiscard)
 {
-    registered_owner (true, false, -60);
-}
-
-TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsRetainedPerActorBeforeClaim)
-{
-    registered_owner (false, true, -60);
-}
-
-TEST_P (StoreOutageRetention, StaleOutsideEpisodeDiscardsRetainedSpotWideBeforeClaim)
-{
-    registered_owner (true, true, -60);
-}
-
-TEST_P (StoreOutageRetention, DiscardedCurrentOwnerCleansAuthorityWithoutReclaimWait)
-{
-    registered_owner (false, false, -61);
-}
-
-TEST_P (StoreOutageRetention, StaleRenewStartedBeforeOutageCannotClaimEarly)
-{
-    options.store_outage_retention = true;
-    location_runtime_t runtime (store (), options, "pending-stale-owner");
-    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    using status_t = serial_execution_queue_t::execution_status_t;
+    location_runtime_t runtime (store (), options, "unfinished-discard-owner");
     claim (runtime);
-    const auto token = *lease_access::snapshot (runtime)->token;
-    store ().release_owner_lease (token).result ().value ();
-    advance (5s);
-    provider.hold_read = memory.hold_renew = true;
-    lease_access::heartbeat (runtime, clock_now.load (), [&] {
-        lease_access::communication_failure (runtime);
-        provider.hold_read = memory.hold_renew = false;
-        provider.resume.complete (result_t<void>::success ());
-        memory.resume.complete (result_t<void>::success ());
-    });
-    ASSERT_TRUE (lease_access::snapshot (runtime)->token);
-    EXPECT_EQ (token.lease_generation, lease_access::snapshot (runtime)->token->lease_generation);
-    ASSERT_TRUE (lease_access::snapshot (runtime)->outage);
-    EXPECT_FALSE (lease_access::snapshot (runtime)->outage->discarded.load ());
-    EXPECT_TRUE (std::holds_alternative<owner_lease_missing_t> (
-      store ().read_owner_lease (token.owner_id).result ().value ()));
+    test::manual_internal_scheduler_t scheduler;
+    serial_execution_queue_t queue (scheduler);
+    task_completion_source_t<void> application;
+    std::atomic_uint requests = 0;
+    // An application callback in the cleanup does not return.
+    runtime
+      .on_execution_discard ([&] (auto) {
+          ++requests;
+          return application.task ();
+      })
+      .result ()
+      .value ();
+    for (unsigned losses = 1; losses != 4; ++losses) {
+        const auto current = runtime.execution_policy ();
+        EXPECT_EQ (status_t::allowed, current (queue));
+        lose_lease (runtime);
+        EXPECT_TRUE (runtime.owner_lease_usable ());
+        EXPECT_EQ (status_t::ownership_lost, current (queue));
+        EXPECT_TRUE (eventually ([&] { return requests.load () == losses; }));
+        // Renewals go on as well.
+        run_for (runtime, options.owner_lease_ttl);
+        EXPECT_TRUE (runtime.owner_lease_usable ());
+    }
+    application.complete (result_t<void>::success ());
+    runtime.stop ();
 }
 
-TEST_P (StoreOutageRetention, RecoveryExactLeaseMustBeExpiredAsWellAsNormalLifetimeElapsed)
+TEST_P (StoreOutage, LostLeaseDiscardsRegisteredObjectsSpotWide)
 {
-    for (bool expired : {false, true}) {
-        options.store_outage_retention = true;
-        location_runtime_t runtime (store (), options, expired ? "expired-exact" : "live-exact");
-        lease_access::clock (runtime, [&] { return clock_now.load (); });
-        claim (runtime);
-        const auto initial = lease_access::snapshot (runtime);
-        const auto token = *initial->token;
-        auto exact = std::get<owner_lease_found_t> (
-          store ().read_owner_lease (token.owner_id).result ().value ());
-        const auto lifetime = expired ? 0ms : 1ms;
-        exact.lease_expires_at = exact.store_now + lifetime;
-        std::optional<store_found_t> raw;
-        if (GetParam ()) {
-            raw = std::get<store_found_t> (
-              provider.inner.read ({std::string ("owner-lease") + '\0' + token.owner_id})
-                .result ()
-                .value ());
-            raw->value.expires_at = raw->value.store_now + lifetime;
-        }
-        advance (5s);
-        lease_access::communication_failure (runtime);
-        store ().release_owner_lease (token).result ().value ();
-        move_to (initial->last_successful_lease->started_at + options.owner_lease_ttl
-                 + options.owner_lease_fencing_margin);
-        if (GetParam ())
-            provider.injected_owner_reads = {store_missing_t{exact.store_now}, *raw};
-        else
-            memory.injected_owner_reads = {exact};
-        lease_access::heartbeat (runtime, clock_now.load ());
-        ASSERT_TRUE (lease_access::snapshot (runtime)->token);
-        EXPECT_EQ (expired, token.lease_generation
-                              != lease_access::snapshot (runtime)->token->lease_generation);
-        EXPECT_TRUE (provider.injected_owner_reads.empty ());
-        EXPECT_TRUE (memory.injected_owner_reads.empty ());
-        const auto actual = store ().read_owner_lease (token.owner_id).result ().value ();
-        EXPECT_EQ (!expired, std::holds_alternative<owner_lease_missing_t> (actual));
-    }
+    registered_owner (true, -60);
 }
+
+TEST_P (StoreOutage, DiscardedCurrentOwnerCleansAuthorityWithoutReclaimWait)
+{
+    registered_owner (false, -61);
+}
+
 } // namespace
 } // namespace zlink::framework::runtime

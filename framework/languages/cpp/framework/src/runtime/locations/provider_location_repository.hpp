@@ -8,6 +8,7 @@
 #include "runtime/diagnostics/capacity_metrics.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
+#include "runtime/locations/store_observation.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 #include <zlink/framework/detail/binary_text_codec.hpp>
@@ -149,6 +150,8 @@ class provider_location_repository_t final : public location_repository_t
 
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override;
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_all_mesh_nodes_core (location_page_request_t page = {}) override;
 
     task_t<location_write_result_t>
     update_client_server (client_server_server_descriptor_t descriptor,
@@ -345,6 +348,7 @@ class provider_location_repository_t final : public location_repository_t
     static constexpr std::string_view prefix = "zlink:v11:";
     static constexpr std::string_view aggregate_prefix = "zlink:v11:aggregate:";
     static constexpr std::uint64_t max_generation = std::numeric_limits<std::int64_t>::max ();
+    static store_observation_t::counter_t classify_counter (const store_key_t &key);
     inline static const store_key_t counter_key{std::string (prefix) + "owner-counter"};
     inline static const store_key_t generation_floor_key{"zlink:v12:generation-floor"};
 
@@ -819,6 +823,7 @@ class provider_location_repository_t final : public location_repository_t
                                     const aggregate_inventory::tree_t &inventory);
 
     static mesh_node_descriptor_t decode_mesh_descriptor (const json_t &value);
+    static mesh_node_descriptor_t mesh_descriptor_of (const json_t &record);
 
     static json_t encode (const client_server_server_descriptor_t &value);
 
@@ -865,6 +870,7 @@ class provider_location_repository_t final : public location_repository_t
     std::atomic<std::uint64_t> _generation_floor{0};
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     capacity_metrics_t _capacity_metrics;
+    store_observation_t _observation{&classify_counter};
     provider_boundary_t _store;
     mutable std::mutex _store_id_mutex;
     std::optional<store_id_t> _store_id;

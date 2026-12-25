@@ -382,14 +382,6 @@ class stateful_object_runtime_t
     task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
     discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost,
                                 isolated_authorities_t isolated = {});
-    static task_t<void> recover_location_execution (
-      std::shared_ptr<stateful_object_runtime_t> self,
-      std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
-        authority_key_t, authority_snapshot_t, std::function<task_t<void> (authority_snapshot_t)>)>
-        recover,
-      std::chrono::steady_clock::time_point observed_at);
-    task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
-    execution_gate (object_ref_t object) const;
     task_t<bool> fence_location_authority (object_ref_t observed, bool owner_matches);
     task_t<void> bind_execution_gate (object_ref_t object,
                                       std::weak_ptr<runtime::serial_execution_queue_t> gate);

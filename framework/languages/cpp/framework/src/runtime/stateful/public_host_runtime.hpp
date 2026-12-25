@@ -11,6 +11,7 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include <runtime/locations/location_repository.hpp>
+#include "runtime/locations/object_creation.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -686,8 +687,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<std::chrono::steady_clock::time_point ()> clock,
       std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
         stateful::object_ref_t)> observer,
-      std::function<std::optional<location_owner_token_t> (
-        const runtime::serial_execution_queue_t &)> bound_owner = {});
+      std::function<object_creation_t ()> begin_creation = {});
     task_t<std::function<task_t<void> (std::optional<authority_snapshot_t>)>>
     prepare_store_ready (stateful::object_ref_t object);
     task_t<stateful::stateful_error_t>
@@ -1214,8 +1214,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::unique_ptr<stateful::raw_stateful_dispatch_t> _stateful_dispatch;
     // The lease observation of this node; local publication reads its source original from it.
     std::function<std::shared_ptr<const location_owner_token_t> ()> _local_lease_observation;
-    std::function<std::optional<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
-      _bound_execution_owner;
     stateful::stateful_object_runtime_t _objects;
     stateful::stream_session_registry_t _sessions;
     std::unique_ptr<stateful::maintenance_runtime_t> _maintenance;
@@ -1601,6 +1599,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
       stateful::object_ref_t)>
       _store_ready_observer;
+    std::function<object_creation_t ()> _begin_creation;
 };
 
 zlink::submit_result_t reply (const reply_token_t &token,

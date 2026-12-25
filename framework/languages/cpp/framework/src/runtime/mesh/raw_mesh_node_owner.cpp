@@ -444,6 +444,7 @@ raw_mesh_node_owner_t::raw_mesh_node_owner_t (raw_mesh_node_options_t options,
 {
     if (!_options.runtime_failures)
         throw std::invalid_argument ("A host runtime failure collector is required");
+    _topology.on_peer_changed (_options.peer_changed);
     auto meter = _options.metric_provider->GetMeter ("zlink.framework");
     if (!meter)
         return;

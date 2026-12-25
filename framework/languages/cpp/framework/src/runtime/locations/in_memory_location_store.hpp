@@ -53,6 +53,9 @@ class in_memory_location_repository_t : public location_repository_t
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override;
 
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_all_mesh_nodes_core (location_page_request_t page = {}) override;
+
     task_t<location_write_result_t>
     update_client_server (client_server_server_descriptor_t descriptor,
                           location_write_intent_t intent) override;
@@ -162,6 +165,10 @@ class in_memory_location_repository_t : public location_repository_t
 
   private:
     using clock_t = std::chrono::system_clock;
+
+    // Every MeshName if none is given.
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_mesh_nodes_of (std::optional<std::string> mesh_name, location_page_request_t page);
 
     enum class reservation_status_t
     {

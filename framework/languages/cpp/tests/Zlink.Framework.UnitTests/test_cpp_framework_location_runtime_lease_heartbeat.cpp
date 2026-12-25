@@ -127,13 +127,11 @@ TEST (ZLinkFrameworkLocationRuntime, ReceiveAdmissionDoesNotJoinBusyLocationLane
     entered.get_future ().wait ();
     auto admission = std::async (std::launch::async, [&] {
         const auto token = runtime.current_owner_token ();
-        const auto pending = runtime.current_owner_token_task ();
-        if (!token || !pending.await_ready ())
+        const auto publication = runtime.descriptor_publication_owner ();
+        if (!token || !publication)
             return false;
-        const auto task_token = pending.result ().value ();
-        return runtime.owner_lease_usable () && task_token.has_value ()
-               && task_token->owner_id == token->owner_id
-               && task_token->lease_generation == token->lease_generation
+        return runtime.owner_lease_usable () && publication->owner_id == token->owner_id
+               && publication->lease_generation == token->lease_generation
                && runtime.owner_lease_healthy () && runtime.owner_lease_renewed_at ().has_value ();
     });
     const auto status = admission.wait_for (admission_observation_timeout);
@@ -144,23 +142,24 @@ TEST (ZLinkFrameworkLocationRuntime, ReceiveAdmissionDoesNotJoinBusyLocationLane
     EXPECT_FALSE (runtime.owner_lease_usable ());
 }
 
-TEST (ZLinkFrameworkLocationRuntime, AdmissionSnapshotPreservesStrictExpiryAndRelease)
+TEST (ZLinkFrameworkLocationRuntime, AdmissionEndsWithTheHeartbeatAndWithTheRelease)
 {
     using access_t = zlink::framework::runtime::location_runtime_test_access_t;
+    auto now = std::chrono::steady_clock::now ();
     in_memory_location_repository_t store;
     location_runtime_t runtime (store, {}, "owner-admission-expiry");
+    access_t::clock (runtime, [&] { return now; });
     EXPECT_FALSE (runtime.owner_lease_usable ());
     runtime.renew_owner_lease_once ();
     auto previous = access_t::snapshot (runtime);
-    const auto deadline = std::chrono::steady_clock::now ();
-    access_t::set_deadline (runtime, deadline);
-    EXPECT_TRUE (access_t::usable_at (runtime, deadline - std::chrono::steady_clock::duration (1)));
-    EXPECT_FALSE (access_t::usable_at (runtime, deadline));
-    EXPECT_FALSE (
-      access_t::usable_at (runtime, deadline + std::chrono::steady_clock::duration (1)));
+    // One interval and one timeout without another attempt show that this host was stalled.
+    now +=
+      runtime.options ().owner_lease_renew_interval + runtime.options ().owner_lease_renew_timeout;
+    EXPECT_TRUE (runtime.owner_lease_usable ());
+    now += std::chrono::steady_clock::duration (1);
     EXPECT_FALSE (runtime.owner_lease_usable ());
     EXPECT_FALSE (runtime.current_owner_token ().has_value ());
-    runtime.renew_owner_lease_once ();
+    access_t::heartbeat (runtime, now);
     EXPECT_TRUE (runtime.owner_lease_usable ());
     EXPECT_NE (previous, access_t::snapshot (runtime));
     EXPECT_TRUE (runtime.cleanup_owner ());

@@ -1228,8 +1228,8 @@ spot_serial_executor_t::replace_actor_queue_on_lane (std::string actor_id, queue
     assert_on_lane ();
     auto executor =
       std::make_shared<actor_executor_t> (_worker_executor, std::move (queue), _spot_queue);
-    if (_execution_admission)
-        executor->queue ()->set_execution_policy (_execution_admission);
+    if (auto admission = _new_actor_admission ? _new_actor_admission () : _execution_admission)
+        executor->queue ()->set_execution_policy (std::move (admission));
     executor->queue ()->set_application_start_policy (
       preparation_policy (std::atomic_load (&_preparation)));
     actor_executor_ptr_t previous;
@@ -1397,6 +1397,18 @@ std::shared_ptr<spot_serial_executor_t> spot_context_state_t::ensure_spot_serial
     return ensure_spot_serial_executor_on_lane (owner->lane);
 }
 
+std::pair<spot_serial_executor_t::queue_t::execution_admission_t,
+          std::function<spot_serial_executor_t::queue_t::execution_admission_t ()>>
+spot_execution_admission (const spot_node_builder_state_t *node, bool entry_spot)
+{
+    if (!node || !node->location_lifecycle)
+        return {};
+    const auto &runtime = node->location_lifecycle->execution_runtime ();
+    // The Entry Spot lives as long as the host, so a discard does not end it.
+    return {entry_spot ? runtime.host_execution_policy () : runtime.execution_policy (),
+            runtime.execution_policy_factory ()};
+}
+
 std::shared_ptr<spot_serial_executor_t>
 spot_context_state_t::ensure_spot_serial_executor_on_lane (runtime::state_lane_t &state_lane)
 {
@@ -1414,11 +1426,11 @@ spot_context_state_t::ensure_spot_serial_executor_on_lane (runtime::state_lane_t
                         : execution_mode == user_spot_execution_mode_t::spot_wide
                           ? runtime::serial_lane_policy_t::spot_wide ()
                           : runtime::serial_lane_policy_t::per_actor_spot ();
+    auto [admission, new_actor_admission] =
+      spot_execution_admission (owner.get (), is_entry_spot ());
     spot_serial_executor = std::make_shared<spot_serial_executor_t> (
-      worker_executor, state_lane, policy, serial_queue,
-      owner && owner->location_lifecycle
-        ? owner->location_lifecycle->execution_runtime ().execution_policy ()
-        : runtime::serial_execution_queue_t::execution_admission_t{});
+      worker_executor, state_lane, policy, serial_queue, std::move (admission),
+      std::move (new_actor_admission));
     serial_queue = spot_serial_executor->spot_queue ();
     return spot_serial_executor;
 }
@@ -1751,11 +1763,13 @@ spot_serial_executor_t::spot_serial_executor_t (
   runtime::state_lane_t &state_lane,
   runtime::serial_lane_policy_t spot_policy,
   queue_ptr_t spot_queue,
-  queue_t::execution_admission_t execution_admission) :
+  queue_t::execution_admission_t execution_admission,
+  std::function<queue_t::execution_admission_t ()> new_actor_admission) :
     _worker_executor (std::move (worker_executor)),
     _state_lane (&state_lane),
     _spot_policy (std::move (spot_policy)),
-    _execution_admission (std::move (execution_admission))
+    _execution_admission (std::move (execution_admission)),
+    _new_actor_admission (std::move (new_actor_admission))
 {
     _spot_queue = std::move (spot_queue);
     if (!_spot_queue && _worker_executor) {

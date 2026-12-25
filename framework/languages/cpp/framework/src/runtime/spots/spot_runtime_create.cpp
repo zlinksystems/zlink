@@ -126,16 +126,15 @@ void configure_spot_execution (
                          : state->execution_mode == user_spot_execution_mode_t::spot_wide
                            ? runtime::serial_lane_policy_t::spot_wide ()
                            : runtime::serial_lane_policy_t::per_actor_spot ());
+    auto [admission, new_actor_admission] =
+      detail::spot_execution_admission (state->node.get (), state->is_entry_spot ());
     state->spot_serial_executor = std::make_shared<detail::spot_serial_executor_t> (
       worker_executor, state->node->lane,
       state->is_entry_spot () ? runtime::serial_lane_policy_t::entry_spot ()
       : state->execution_mode == user_spot_execution_mode_t::spot_wide
         ? runtime::serial_lane_policy_t::spot_wide ()
         : runtime::serial_lane_policy_t::per_actor_spot (),
-      state->serial_queue,
-      state->node->location_lifecycle
-        ? state->node->location_lifecycle->execution_runtime ().execution_policy ()
-        : runtime::serial_execution_queue_t::execution_admission_t{});
+      state->serial_queue, std::move (admission), std::move (new_actor_admission));
     state->worker_scheduler = std::make_shared<spot_worker_scheduler_t> (worker_executor, state);
 }
 
