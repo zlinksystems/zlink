@@ -2977,10 +2977,7 @@ export class ServiceStatefulRuntime {
           this.reportInstanceSpotDrop(record, spotId, error);
           return;
         }
-        const { terminalResult, failureCode } = failure(error);
-        if (localReply !== undefined) localReply(terminalResult, failureCode);
-        else if (!this.closed)
-          this.replyWire(ownedIngress, record.replyRouteId!, terminalResult, failureCode);
+        this.replyFailure(ownedIngress, record.replyRouteId, error, localReply);
       })
       .finally(() => ownedIngress.applicationJobOwner?.close());
     ingress.onAdmitted?.();

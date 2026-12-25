@@ -112,6 +112,7 @@ function fixture(t) {
           retain() {
             return this;
           },
+          countWaiting() {},
           close() {}
         }
       })
@@ -132,6 +133,23 @@ test('a failed first activation reports a reply that cannot be sent', async (t) 
   });
   assert.equal(await f.receive(f.missingHeader(1n), 1n, refuse), 'infrastructure');
   assert.equal((await f.report).error, disconnected);
+});
+
+test('a request that joined a failed activation reports a reply that cannot be sent', async (t) => {
+  const f = fixture(t);
+  let fail;
+  f.runtime.registerAsyncInstanceActivationAuthority({
+    read: () => new Promise((_, reject) => (fail = reject))
+  });
+  const replies = [];
+  assert.equal(
+    await f.receive(f.missingHeader(1n), 1n, (parts) => replies.push(parts)),
+    'infrastructure'
+  );
+  assert.equal(await f.receive(f.readyHeader(2n), 2n, refuse), 'infrastructure');
+  fail(new Error('The Store is not available.'));
+  assert.equal((await f.report).error, disconnected);
+  assert.equal(replies.length, 1);
 });
 
 test('a failed Ready materialization reports a reply that cannot be sent', async (t) => {
