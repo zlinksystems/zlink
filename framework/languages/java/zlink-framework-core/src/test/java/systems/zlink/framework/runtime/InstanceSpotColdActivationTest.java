@@ -101,7 +101,7 @@ final class InstanceSpotColdActivationTest {
                         ZLinkHandlerActivator.reflection(),
                         null,
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .spotLocationStore(gate.repository)
+                                .hostLocationStore(gate.repository)
                                 .spotOperationAuthorityStore(gate.repository))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
@@ -640,7 +640,7 @@ final class InstanceSpotColdActivationTest {
                                         .ZLinkHandlerActivator.reflection(),
                                 null,
                                 new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                        .spotLocationStore(observer))) {
+                                        .hostLocationStore(observer))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(target)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);

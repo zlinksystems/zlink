@@ -23,7 +23,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
-/** Decides the Location Store format and converts a v11 Store before any other write (§8.1). */
+/** Decides the Store format and converts a v11 Store before any other write (Store §8.2). */
 final class ZLinkLocationStoreFormat {
     static final ZLinkStoreKey FLOOR = new ZLinkStoreKey("zlink:v12:generation-floor");
     static final ZLinkStoreKey LEGACY_OBJECT_COUNTER =
@@ -39,6 +39,8 @@ final class ZLinkLocationStoreFormat {
     private final ZLinkLocationStore provider;
     private final ZLinkStoreCancellation cancellation;
     private final ZLinkProviderAuthorityRepository authority;
+    private final ZLinkStoreIdRecord storeIds;
+    private final ZLinkStoreId storeId;
     private final Map<String, List<RoutingId>> descriptorRids = new HashMap<>();
     // The steps of one conversion run one after the other.
     private boolean writeFailed;
@@ -46,38 +48,33 @@ final class ZLinkLocationStoreFormat {
     ZLinkLocationStoreFormat(
             ZLinkLocationStore provider,
             ZLinkStoreCancellation cancellation,
-            ZLinkProviderAuthorityRepository authority) {
+            ZLinkProviderAuthorityRepository authority,
+            ZLinkStoreIdRecord storeIds,
+            ZLinkStoreId storeId) {
         this.provider = provider;
         this.cancellation = cancellation;
         this.authority = authority;
+        this.storeIds = storeIds;
+        this.storeId = storeId;
     }
 
     /** Called once for each instance. */
-    CompletionStage<Void> convert() {
-        return decide();
-    }
-
-    private CompletionStage<Void> decide() {
-        return CompletableFuture.completedFuture(FORMAT)
-                .thenCompose(this::read)
-                .thenCompose(
-                        format -> {
-                            if (isCurrent(format)) return CompletableFuture.completedFuture(null);
-                            if (cancellation.isCancellationRequested()) return cancelled();
-                            return authority
-                                    .settleLegacyAggregates(cancellation)
-                                    .exceptionallyCompose(
-                                            ZLinkLocationStoreFormat::settlementFailure)
-                                    .thenCompose(ignored -> ensureFloor())
-                                    .thenCompose(ignored -> movePage(null));
+    CompletionStage<ZLinkStoreFormatResult> convert() {
+        return decide().handle(
+                        (ignored, failure) -> {
+                            if (failure == null) return ZLinkStoreFormatResult.READY;
+                            if (unwrap(failure) instanceof StoreChanged)
+                                return ZLinkStoreFormatResult.STORE_CHANGED;
+                            throw new CompletionException(unwrap(failure));
                         });
     }
 
     /**
-     * The table of Store §8.1: true for the current format, false when the Store has none yet. Any
-     * other value stops the startup.
+     * The table of Store §8.2, the only place that reads the format value. True for the current
+     * format and false when the Store has none yet. Any other value stops the startup before this
+     * host writes anything.
      */
-    private static boolean isCurrent(ZLinkStoreReadResult format) {
+    private static boolean current(ZLinkStoreReadResult format) {
         if (!(format instanceof ZLinkStoreReadFound found)) return false;
         byte[] value = found.value().bytes();
         if (Arrays.equals(SINGLE_STORE, value)) return true;
@@ -86,6 +83,28 @@ final class ZLinkLocationStoreFormat {
                     "The Location Store was used by Framework 0.36 or earlier. Stop every server,"
                             + " empty the store, and start again.");
         throw new ZLinkConfigurationException("Unrecognized Location Store format");
+    }
+
+    /** A Store ID is created only in a Store that this version may write (Store §8.1). */
+    static CompletionStage<Void> requireWritable(
+            ZLinkLocationStore provider, ZLinkStoreCancellation cancellation) {
+        return provider.read(FORMAT, cancellation).thenAccept(ZLinkLocationStoreFormat::current);
+    }
+
+    private CompletionStage<Void> decide() {
+        return CompletableFuture.completedFuture(FORMAT)
+                .thenCompose(this::read)
+                .thenCompose(
+                        format -> {
+                            if (current(format)) return CompletableFuture.completedFuture(null);
+                            if (cancellation.isCancellationRequested()) return cancelled();
+                            return authority
+                                    .settleLegacyAggregates(this::write, cancellation)
+                                    .exceptionallyCompose(
+                                            ZLinkLocationStoreFormat::settlementFailure)
+                                    .thenCompose(ignored -> ensureFloor())
+                                    .thenCompose(ignored -> movePage(null));
+                        });
     }
 
     private static CompletionStage<Void> settlementFailure(Throwable failure) {
@@ -213,7 +232,8 @@ final class ZLinkLocationStoreFormat {
         var counters = ZLinkLegacyCapacity.decode(oldKey, bytes).counterPuts(target);
         // Zero-valued counters are not target keys: only Put keys are conditioned and counted.
         var counterKeys = counters.stream().map(ZLinkStorePut::key).toList();
-        if (counters.size() >= ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS)
+        // The batch also names the old row and the Store ID.
+        if (counters.size() + 2 > ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS)
             throw new ZLinkConfigurationException(
                     "v11 capacity conversion exceeds the Location Store batch key limit for "
                             + oldKey.value());
@@ -336,9 +356,37 @@ final class ZLinkLocationStoreFormat {
         return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, PAGE_SIZE), cancellation);
     }
 
+    /**
+     * A Store that was emptied can accept every other condition of these batches, so each one also
+     * holds the remembered Store ID.
+     */
     private CompletionStage<ZLinkStoreWriteResult> write(ZLinkStoreWriteRequest request) {
-        return CompletableFuture.completedFuture(request)
-                .thenCompose(batch -> provider.write(batch, cancellation));
+        var conditions = new ArrayList<>(request.conditions());
+        conditions.add(ZLinkStoreIdRecord.condition(storeId));
+        return CompletableFuture.completedFuture(conditions)
+                .thenCompose(
+                        bound ->
+                                provider.write(
+                                        new ZLinkStoreWriteRequest(bound, request.mutations()),
+                                        cancellation))
+                .thenCompose(
+                        result -> {
+                            if (!(result instanceof ZLinkStoreWriteConflict))
+                                return CompletableFuture.completedFuture(result);
+                            if (cancellation.isCancellationRequested()) return cancelled();
+                            return storeIds.isCurrent(storeId, cancellation)
+                                    .thenApply(
+                                            current -> {
+                                                if (!current) throw new StoreChanged();
+                                                return result;
+                                            });
+                        });
+    }
+
+    private static final class StoreChanged extends RuntimeException {
+        StoreChanged() {
+            super("The Location Store no longer holds the remembered Store ID", null, false, false);
+        }
     }
 
     private static byte[] decodeRid(ZLinkStoreKey key, String encoded) {

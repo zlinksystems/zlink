@@ -134,7 +134,6 @@ final class ZLinkRelocatedTimerOutcomeTest {
             InMemoryRelocationStore relocations,
             String peer) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
         options.addRelocationStore(relocations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

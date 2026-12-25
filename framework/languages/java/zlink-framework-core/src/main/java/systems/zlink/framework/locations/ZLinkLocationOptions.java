@@ -4,12 +4,13 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 
 import java.time.Duration;
+import java.util.Optional;
 
 public final class ZLinkLocationOptions {
     private static final Duration ROUTE_CACHE_FORWARDING_SAFETY_MARGIN = Duration.ofSeconds(5);
-    private boolean storeOutageRetention;
     private Duration ownerLeaseRenewInterval = ZLinkServiceRuntimeRules.OWNER_LEASE_RENEW_INTERVAL;
     private Duration ownerLeaseTtl = ZLinkServiceRuntimeRules.OWNER_LEASE_TTL;
+    private Duration ownerIsolationTimeout;
     private Duration pollingInterval = Duration.ofSeconds(1);
     private Duration storeFailureGrace = Duration.ofSeconds(30);
     private Duration ownerLeaseFencingMargin = ZLinkServiceRuntimeRules.OWNER_LEASE_FENCING_MARGIN;
@@ -27,14 +28,6 @@ public final class ZLinkLocationOptions {
     private int maxConcurrentRelocationRestores = 8;
     private long maxRelocationPayloadInFlightBytes = 256L * 1024 * 1024;
 
-    public boolean storeOutageRetention() {
-        return storeOutageRetention;
-    }
-
-    public void setStoreOutageRetention(boolean value) {
-        storeOutageRetention = value;
-    }
-
     public Duration ownerLeaseRenewInterval() {
         return ownerLeaseRenewInterval;
     }
@@ -49,6 +42,18 @@ public final class ZLinkLocationOptions {
 
     public void setOwnerLeaseTtl(Duration ownerLeaseTtl) {
         this.ownerLeaseTtl = requirePositive(ownerLeaseTtl, "ownerLeaseTtl");
+    }
+
+    /**
+     * How long a host that reaches neither the Location Store nor another host keeps taking new
+     * work. When not set, it is {@link #ownerLeaseTtl()} plus 30 seconds.
+     */
+    public Optional<Duration> ownerIsolationTimeout() {
+        return Optional.ofNullable(ownerIsolationTimeout);
+    }
+
+    public void setOwnerIsolationTimeout(Duration value) {
+        ownerIsolationTimeout = requirePositive(value, "ownerIsolationTimeout");
     }
 
     public Duration pollingInterval() {

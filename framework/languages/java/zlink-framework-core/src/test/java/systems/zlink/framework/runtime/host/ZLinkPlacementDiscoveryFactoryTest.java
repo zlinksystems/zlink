@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -182,12 +184,12 @@ final class ZLinkPlacementDiscoveryFactoryTest {
     }
 
     @RepeatTest(40)
-    void publicCreatesBeforeFirstPublicationCompleteAfterStartupDiscovery() throws Exception {
+    void publicCreatesAreRefusedBeforeThePublicationAndWaitForTheFirstDiscovery() throws Exception {
         ACTORS.set(0);
         SPOTS.set(0);
         var store = new ZLinkInMemoryLocationStore();
         var publication = new CompletableFuture<Void>();
-        var firstStored = new CompletableFuture<Void>();
+        var listed = new CompletableFuture<Void>();
         var polling = new CompletableFuture<Void>();
         var lists = new AtomicInteger();
         var repository =
@@ -200,18 +202,12 @@ final class ZLinkPlacementDiscoveryFactoryTest {
                                         return publication.thenCompose(
                                                 ignored ->
                                                         store.updateMeshNode(
-                                                                        (ZLinkMeshNodeDescriptor)
-                                                                                args[0],
-                                                                        (ZLinkDescriptorWriteIntent)
-                                                                                args[1])
-                                                                .thenApply(
-                                                                        result -> {
-                                                                            firstStored.complete(
-                                                                                    null);
-                                                                            return result;
-                                                                        }));
+                                                                (ZLinkMeshNodeDescriptor) args[0],
+                                                                (ZLinkDescriptorWriteIntent)
+                                                                        args[1]));
                                     if (method.getName().equals("listMeshNodes")) {
                                         lists.incrementAndGet();
+                                        listed.complete(null);
                                         return polling.thenCompose(
                                                 ignored ->
                                                         store.listMeshNodes(
@@ -234,6 +230,12 @@ final class ZLinkPlacementDiscoveryFactoryTest {
                                 .locationStores(
                                         ZLinkRegisteredLocationStores.fromUnified(repository)))) {
             try {
+                // Location runtime §5.1: closed until the Store holds the first descriptor.
+                assertRefused(runtime.actorManager().create("first-actor", "player").submit());
+                assertRefused(runtime.spotManager().create("room").submit());
+                publication.complete(null);
+                // Startup waits for its first list, which the test holds, so nothing else lists.
+                listed.get(2, TimeUnit.SECONDS);
                 int before = lists.get();
                 var actor =
                         runtime.actorManager()
@@ -250,8 +252,6 @@ final class ZLinkPlacementDiscoveryFactoryTest {
                 assertFalse(actor.isDone());
                 assertFalse(spot.isDone());
                 assertEquals(before, lists.get(), "Create must not re-list the Store");
-                publication.complete(null);
-                firstStored.get(2, TimeUnit.SECONDS);
                 polling.complete(null);
                 ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                         .toCompletableFuture()
@@ -267,6 +267,16 @@ final class ZLinkPlacementDiscoveryFactoryTest {
                 polling.complete(null);
             }
         }
+    }
+
+    private static void assertRefused(CompletionStage<?> create) {
+        var failure =
+                assertThrows(
+                        ExecutionException.class,
+                        () -> create.toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
     }
 
     private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationStore store) {

@@ -69,7 +69,9 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
+import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreNewsMesh;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkTopologyRuntimeProjection;
@@ -158,7 +160,7 @@ import java.util.stream.Collectors;
  * Raw-binding RouteMesh owner. Service topology and application dispatch are implemented in
  * Framework code; the binding only owns ROUTER transport.
  */
-final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
+final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNewsMesh {
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
     final List<StateObserver> stateListeners = new CopyOnWriteArrayList<>();
     private static final int MAX_INGRESS_BATCH = 64;
@@ -211,6 +213,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private final ZLinkServiceM6AWireCodec wire = new ZLinkServiceM6AWireCodec();
     private final ZLinkServiceM6BWireCodec statefulWire = new ZLinkServiceM6BWireCodec();
     final ZLinkServiceLivenessRegistry liveness;
+    private final ZLinkMeshStoreContacts storeContacts;
     private final Executor applicationDispatch;
     private final ZLinkServiceOperationRegistry operations;
     private final BiFunction<
@@ -242,6 +245,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     /** Publishes the single observation of committed topology and selected-route facts. */
     void publishPeerObservation() {
         Map<RoutingId, ZLinkServiceTopologyRegistry.Peer> peers = new java.util.LinkedHashMap<>();
+        Map<RoutingId, String> readyConnections = new HashMap<>();
         Set<RoutingId> ready = new java.util.HashSet<>();
         Map<String, Long> counts = new HashMap<>();
         var current = topology;
@@ -252,7 +256,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         rid,
                         new ZLinkServiceTopologyRegistry.Peer(
                                 peer.descriptor(), peer.connectionId()));
-                if (current.isReady(peer)) ready.add(rid);
+                if (current.isReady(peer)) {
+                    ready.add(rid);
+                    readyConnections.put(rid, peer.connectionId());
+                }
                 for (var channel : peer.descriptor().channels()) {
                     counts.computeIfAbsent(channel.name(), current::readyChannelMemberCount);
                 }
@@ -268,6 +275,25 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         current == null ? null : Map.copyOf(counts),
                         java.util.Collections.unmodifiableMap(
                                 new java.util.LinkedHashMap<>(peerAdmissionExpectations)));
+        storeContacts.readyPeers(readyConnections);
+    }
+
+    @Override
+    public void exchangeStoreNews(ZLinkExecutionRight right) {
+        storeContacts.join(right);
+    }
+
+    /** Only the caller's lane may call the execution right, so the sends leave its turn. */
+    @Override
+    public void probeUnansweredContacts() {
+        ZLinkExecutionSubmission.infrastructureExecutor()
+                .execute(
+                        () ->
+                                port.inStateLane(
+                                                () ->
+                                                        storeContacts.renewProbes(
+                                                                liveness, nanoTime.getAsLong()))
+                                        .forEach(this::sendProbe));
     }
 
     /** Owns the route's first outbound admission snapshot and HELLO submission until ADMIT. */
@@ -631,6 +657,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (meshName == null || meshName.isBlank())
             throw new IllegalArgumentException("meshName is required");
         this.meshName = meshName;
+        this.storeContacts = new ZLinkMeshStoreContacts(meshName);
         this.messageMetrics = ZLinkMeshMessageMetrics.forMesh(meshName);
         this.currentTimeMillis = Objects.requireNonNull(currentTimeMillis, "currentTimeMillis");
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
@@ -814,6 +841,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 && current.ownerLeaseGeneration()
                                         <= confirmed.ownerLeaseGeneration()))
             localAuthorityFence = confirmed;
+    }
+
+    @Override
+    public void clearLocalOwnerFence() {
+        localAuthorityFence = null;
     }
 
     @Override
@@ -9341,14 +9373,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (record.hasLivenessProbe()) {
             long probeId = record.getLivenessProbe().getProbeId();
             if (liveness.acknowledgeProbe(inbound.source(), connection, probeId).isPresent()) {
-                sendLiveness(inbound.source(), encodeLiveness(CommandCase.LIVENESS_ACK, probeId));
+                sendLiveness(inbound.source(), encodeAck(probeId, storeContacts.directNews()));
             }
         } else {
-            liveness.acknowledge(
-                    inbound.source(),
-                    connection,
-                    record.getLivenessAck().getProbeId(),
-                    System.nanoTime());
+            var ack = record.getLivenessAck();
+            long confirmation =
+                    liveness.confirmationOf(inbound.source(), connection, ack.getProbeId());
+            liveness.acknowledge(inbound.source(), connection, ack.getProbeId(), System.nanoTime());
+            storeContacts.acknowledged(inbound.source(), connection, confirmation, ack);
         }
     }
 
@@ -9621,16 +9653,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                     else exchange.submission.completeExceptionally(failure);
                                 });
             }
-            for (var probe : tick.probes()) {
-                try {
-                    sendLiveness(
-                            probe.nodeRoutingId(),
-                            encodeLiveness(CommandCase.LIVENESS_PROBE, probe.probeId()));
-                } catch (RuntimeException failure) {
-                    // Existing timeout policy owns eviction after transient
-                    // send failure.
-                }
-            }
+            tick.probes().forEach(this::sendProbe);
             List<RuntimeException> failures = new ArrayList<>();
             for (RoutingId peer : targets) {
                 try {
@@ -9650,21 +9673,32 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         };
     }
 
+    private void sendProbe(ZLinkServiceLivenessRegistry.Probe probe) {
+        try {
+            sendLiveness(probe.nodeRoutingId(), encodeProbe(probe.probeId()));
+        } catch (RuntimeException failure) {
+            // Existing timeout policy owns eviction after transient send failure.
+        }
+    }
+
     CompletionStage<Void> sendLiveness(RoutingId target, List<byte[]> frames) {
         return port.send(requireStarted(), target, frames);
     }
 
-    static List<byte[]> encodeLiveness(CommandCase command, long probeId) {
-        var record = ServiceWireV1.ServiceRecord.newBuilder();
-        switch (command) {
-            case LIVENESS_PROBE ->
-                    record.setLivenessProbe(
-                            ServiceWireV1.LivenessProbe.newBuilder().setProbeId(probeId));
-            case LIVENESS_ACK ->
-                    record.setLivenessAck(
-                            ServiceWireV1.LivenessAck.newBuilder().setProbeId(probeId));
-            default -> throw new IllegalArgumentException("unexpected liveness command");
-        }
+    static List<byte[]> encodeProbe(long probeId) {
+        return encodeLiveness(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setLivenessProbe(
+                                ServiceWireV1.LivenessProbe.newBuilder().setProbeId(probeId)));
+    }
+
+    static List<byte[]> encodeAck(long probeId, Optional<ServiceWireV1.StoreTime> storeTime) {
+        var ack = ServiceWireV1.LivenessAck.newBuilder().setProbeId(probeId);
+        storeTime.ifPresent(ack::setStoreTime);
+        return encodeLiveness(ServiceWireV1.ServiceRecord.newBuilder().setLivenessAck(ack));
+    }
+
+    private static List<byte[]> encodeLiveness(ServiceWireV1.ServiceRecord.Builder record) {
         return List.of(ZLinkServiceM6AWireCodec.encodeRecord(record.build()));
     }
 

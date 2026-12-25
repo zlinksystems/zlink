@@ -43,6 +43,8 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.RoutingIdCollisionException;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreNewsMesh;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
@@ -486,7 +488,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 this.meshNodes
                         .nodesByName()
                         .values()
-                        .forEach(node -> node.setPeerAuthorityResolver(peerAuthorityResolver));
+                        .forEach(
+                                node -> {
+                                    node.setPeerAuthorityResolver(peerAuthorityResolver);
+                                    if (node instanceof ZLinkStoreNewsMesh mesh)
+                                        this.locationRuntime.exchangeStoreNews(mesh);
+                                });
             }
             this.objectDescriptors =
                     this.locationRuntime != null
@@ -503,6 +510,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                     this.meshNodes.nodesByName(),
                                     this.storeLocationResolvers::observePublishedMeshNode)
                             : null;
+            if (this.locationRuntime != null) {
+                this.locationRuntime.setStoreReplacedListener(
+                        () -> {
+                            this.storeLocationResolvers.invalidateAllRoutes();
+                            this.meshNodes
+                                    .nodesByName()
+                                    .values()
+                                    .forEach(ZLinkInternalMeshNode::clearLocalOwnerFence);
+                        });
+            }
             this.routeMeshRuntimeOptions =
                     new systems.zlink.framework.runtime.channels
                             .ZLinkRouteMeshRuntimeOptionsRuntime(
@@ -799,7 +816,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 if (failure != null) {
                                     failStartup(failure);
                                 } else if (this.locationRuntime != null
-                                        && !this.locationRuntime.isOwnerAdmissionOpen()) {
+                                        && !this.locationRuntime.holdsOwnerLease()) {
                                     startupReady.complete(null);
                                 } else if (publishesDescriptors()) {
                                     this.locationRuntime
@@ -862,14 +879,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
      */
     private java.util.function.Function<Boolean, CompletionStage<Void>> ownerLeaseWork(
             Supplier<CompletionStage<Void>> preparing) {
-        return admissionWasOpen -> {
+        return published -> {
             ZLinkFrameworkRuntimeState state = runtimeState.get();
             if (state == ZLinkFrameworkRuntimeState.ERROR
                     || state == ZLinkFrameworkRuntimeState.DRAINING
                     || state == ZLinkFrameworkRuntimeState.STOPPED) {
                 return CompletableFuture.completedFuture(null);
             }
-            if (admissionWasOpen && state != ZLinkFrameworkRuntimeState.PREPARING) {
+            if (published && state != ZLinkFrameworkRuntimeState.PREPARING) {
                 var publication =
                         state == ZLinkFrameworkRuntimeState.SERVING
                                         && this.objectDescriptors != null
@@ -881,17 +898,34 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 publication.thenRun(this::reconcileUncertainClosingsAfterLeasePublication);
                 return publication;
             }
-            if (state == ZLinkFrameworkRuntimeState.PREPARING) {
-                return preparing.get();
-            }
-            return recoverOwnerLeaseDescriptors(state)
-                    .thenRun(this::reconcileUncertainClosingsAfterLeasePublication);
+            return state == ZLinkFrameworkRuntimeState.PREPARING
+                    ? preparing.get()
+                    : recoverOwnerLeaseDescriptors(state)
+                            .thenRun(this::reconcileUncertainClosingsAfterLeasePublication)
+                            .exceptionallyCompose(this::stopPublishingAfterCollision);
         };
+    }
+
+    /**
+     * Location runtime §5.1: a running host whose automatic RID another node holds becomes Error
+     * and publishes nothing more. Its descriptor stays unconfirmed, so admission stays closed.
+     */
+    private CompletionStage<Void> stopPublishingAfterCollision(Throwable failure) {
+        Throwable cause = unwrapCompletionFailure(failure);
+        if (!(cause instanceof RoutingIdCollisionException))
+            return CompletableFuture.failedFuture(failure);
+        publishRuntimeState(ZLinkFrameworkRuntimeState.ERROR);
+        Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                .log(java.util.logging.Level.SEVERE, "MeshNode RID collision after rejoin", cause);
+        return CompletableFuture.completedFuture(null);
     }
 
     private void reconcileUncertainClosingsAfterLeasePublication() {
         CallServices services = callServices;
-        if (services == null || closeGate.closing() || hostStop.draining()) {
+        if (services == null
+                || closeGate.closing()
+                || hostStop.draining()
+                || runtimeState.get() == ZLinkFrameworkRuntimeState.ERROR) {
             return;
         }
         if (services.actors() != null) {
@@ -1002,7 +1036,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
 
     /**
      * Location runtime §5: the one place that decides how owner-bound startup ends. A confirmed
-     * publication enters Serving. An unconfirmed one leaves admission open and startup finishes as
+     * publication enters Serving. An unconfirmed one leaves admission closed and startup ends as
      * Preparing; each renewal retries it. Any other failure, including another owner's definite
      * rejection, is a startup error. A fixed RID claim inside its MeshNode §3.3 release wait is the
      * normal first start and restart, so it is logged at INFO; only a publication the Store did not

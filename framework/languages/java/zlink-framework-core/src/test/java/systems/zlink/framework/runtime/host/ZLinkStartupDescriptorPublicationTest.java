@@ -41,6 +41,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
+import systems.zlink.framework.testing.ZLinkEndedLifecycleFixture;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.nio.charset.StandardCharsets;
@@ -72,17 +74,14 @@ import java.util.logging.Logger;
  * runs; no assertion depends on elapsed time.
  */
 final class ZLinkStartupDescriptorPublicationTest {
+    private static final Duration RELEASE_WAIT = Duration.ofSeconds(35);
     private static final long WAIT_SECONDS = 30;
 
     @Test
     void unavailableStoreKeepsHostPreparingUntilARenewalPublishesServing() throws Exception {
         UnavailableStore store = new UnavailableStore();
-        var monotonicNanos = new AtomicLong();
         try (ZLinkFrameworkRuntime runtime =
-                start(
-                        options(store, "unavailable-store", Duration.ofMillis(300)),
-                        store,
-                        monotonicNanos)) {
+                start(options(store, "unavailable-store", Duration.ofMillis(300)))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
@@ -97,9 +96,7 @@ final class ZLinkStartupDescriptorPublicationTest {
             assertEquals(90, placement.placementWeight());
 
             store.available.set(true);
-            monotonicNanos.set(3);
             assertTrue(renew(runtime));
-            monotonicNanos.set(6);
             assertTrue(renew(runtime));
 
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
@@ -110,19 +107,13 @@ final class ZLinkStartupDescriptorPublicationTest {
     }
 
     @Test
-    void unconfirmedPublicationKeepsPublicOwnerAdmissionOpen() throws Exception {
+    void unconfirmedPublicationStillAdmitsAPlacementWeightChange() throws Exception {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
-        var monotonicNanos = new AtomicLong();
-        try (var runtime =
-                start(
-                        options(store, "publication-admission", Duration.ofSeconds(10)),
-                        store,
-                        monotonicNanos)) {
+        try (var runtime = start(options(store, "publication-admission", Duration.ofSeconds(10)))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            monotonicNanos.set(3);
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
             // Restore the provider without renewing the lease. A public descriptor mutation must
@@ -147,17 +138,15 @@ final class ZLinkStartupDescriptorPublicationTest {
             throws Exception {
         LostDescriptorResponseStore store =
                 new LostDescriptorResponseStore(failedState, applied, confirmingReadAvailable);
-        var monotonicNanos = new AtomicLong();
         var options = options(store, "lost-publication", Duration.ofSeconds(10));
         // One claim succeeds while the other is unconfirmed; retry must confirm both claims.
         options.addRouteMesh("other")
                 .listen("inproc://other-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("other"));
-        try (ZLinkFrameworkRuntime runtime = start(options, store, monotonicNanos)) {
+        try (ZLinkFrameworkRuntime runtime = start(options)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            monotonicNanos.set(3);
             assertTrue(renew(runtime));
 
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
@@ -171,19 +160,19 @@ final class ZLinkStartupDescriptorPublicationTest {
             }
             for (int renewal = 0; renewal < 2; renewal++) {
                 int attemptsBeforeRenewal = store.publicationRequests.get();
-                monotonicNanos.addAndGet(3);
                 assertTrue(renew(runtime));
                 assertTrue(store.publicationRequests.get() > attemptsBeforeRenewal);
-                assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(runtime));
+                // Location runtime §5.1: open once the Preparing descriptor names the lease.
+                assertEquals(
+                        failedState == ZLinkFrameworkRuntimeState.SERVING,
+                        ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(runtime));
                 assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
                 assertFalse(runtime.isReady());
             }
 
             store.losing.set(false);
-            monotonicNanos.addAndGet(3);
             assertTrue(renew(runtime));
             if (!runtime.isReady()) {
-                monotonicNanos.addAndGet(3);
                 assertTrue(renew(runtime));
             }
 
@@ -206,25 +195,16 @@ final class ZLinkStartupDescriptorPublicationTest {
     @ValueSource(booleans = {true, false})
     void providerReadFailureAfterClaimKeepsHostPreparing(boolean synchronous) throws Exception {
         var store = new ReadFailureAfterClaimStore(synchronous);
-        var monotonicNanos = new AtomicLong();
-        try (var runtime =
-                start(
-                        options(store, "read-failure", Duration.ofSeconds(10)),
-                        store,
-                        monotonicNanos)) {
+        try (var runtime = start(options(store, "read-failure", Duration.ofSeconds(10)))) {
             try {
                 ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                         .toCompletableFuture()
                         .get(WAIT_SECONDS, TimeUnit.SECONDS);
-                monotonicNanos.set(3);
-                if (synchronous) assertThrows(ExecutionException.class, () -> renew(runtime));
-                else assertFalse(renew(runtime));
+                assertFalse(renew(runtime));
                 assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
                 assertFalse(runtime.isReady());
                 store.failing.set(false);
-                assertTrue(renew(runtime));
-                assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-                monotonicNanos.set(6);
+                // No previous owner left a descriptor, so the claim has no release wait.
                 assertTrue(renew(runtime));
                 assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
                 assertTrue(runtime.isReady());
@@ -237,17 +217,10 @@ final class ZLinkStartupDescriptorPublicationTest {
     @Test
     void lostWriteResponseIsConfirmedByReadingTheRowWithoutWaitingForRenewal() throws Exception {
         var store = new LostDescriptorResponseStore(null, true, true);
-        var monotonicNanos = new AtomicLong();
-        try (var runtime =
-                start(
-                        options(store, "confirmed-write", Duration.ofSeconds(10)),
-                        store,
-                        monotonicNanos)) {
+        try (var runtime = start(options(store, "confirmed-write", Duration.ofSeconds(10)))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            monotonicNanos.set(3);
-            assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             assertEquals(
                     ZLinkFrameworkRuntimeState.SERVING,
@@ -261,35 +234,28 @@ final class ZLinkStartupDescriptorPublicationTest {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
         store.failure = new IllegalArgumentException("invalid descriptor request");
-        var monotonicNanos = new AtomicLong();
-        try (var runtime =
-                start(automaticOptions(store, "invalid-publication"), store, monotonicNanos)) {
+        try (var runtime = start(automaticOptions(store, "invalid-publication"))) {
             assertInvalidDescriptorStartupFailure(runtime, store);
         }
     }
 
     @Test
-    void invalidDescriptorStartupIsObservedBeforeOwnerAdmissionCloses() throws Exception {
+    void invalidDescriptorStartupNeverOpensOwnerAdmission() throws Exception {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
         store.failure = new IllegalArgumentException("invalid descriptor request");
         store.publicationResponse = new CompletableFuture<>();
-        var monotonicNanos = new AtomicLong();
-        try (var runtime =
-                start(
-                        automaticOptions(store, "invalid-publication-order"),
-                        store,
-                        monotonicNanos)) {
+        try (var runtime = start(automaticOptions(store, "invalid-publication-order"))) {
             var startup =
                     ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                             .toCompletableFuture();
-            // Completing the provider response runs this observer before the owner-lease
-            // publication continuation can revoke admission. Shutdown must see a recovered store.
+            // Completing the provider response runs this observer. No descriptor ever named the
+            // lease (Location runtime §5.1). Shutdown must see a recovered store.
             var observation =
                     startup.handle(
                             (ignored, error) -> {
                                 assertInvalidDescriptorStartupFailure(runtime, store);
-                                assertTrue(
+                                assertFalse(
                                         ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(
                                                 runtime));
                                 runtime.closeAsync();
@@ -302,52 +268,59 @@ final class ZLinkStartupDescriptorPublicationTest {
 
     @RepeatTest(100)
     void fixedRidWaitThenInvalidDescriptorRequestRemainsAStartupError() throws Exception {
-        var store =
-                new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.PREPARING, false, false);
-        store.failure = new IllegalArgumentException("invalid descriptor request");
         var monotonicNanos = new AtomicLong();
+        var store =
+                new LostDescriptorResponseStore(
+                        endedLifecycle(monotonicNanos, "fixed-invalid-publication"),
+                        ZLinkFrameworkRuntimeState.PREPARING,
+                        false,
+                        false);
+        store.failure = new IllegalArgumentException("invalid descriptor request");
         try (var runtime =
                 start(
                         options(store, "fixed-invalid-publication", Duration.ofSeconds(10)),
                         store,
-                        monotonicNanos)) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            monotonicNanos.set(3);
-            assertFalse(renew(runtime));
-            assertEquals(ZLinkFrameworkRuntimeState.ERROR, runtime.state());
-        } finally {
-            store.losing.set(false);
+                        monotonicNanos,
+                        RELEASE_WAIT)) {
+            try {
+                ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
+                monotonicNanos.set(RELEASE_WAIT.toNanos());
+                assertFalse(renew(runtime));
+                assertEquals(ZLinkFrameworkRuntimeState.ERROR, runtime.state());
+            } finally {
+                // Location runtime §11: teardown reads and removes the descriptor.
+                store.losing.set(false);
+            }
         }
     }
 
     @Test
     void placementWeightChangeInsideTheFixedRidReleaseWaitIsPublishedByTheRenewSchedule()
             throws Exception {
-        var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
-        var inner = new ZLinkInMemoryProviderLocationStore(clock);
-        var store = new FixedRidWaitStore(inner);
         var monotonicNanos = new AtomicLong();
+        var store = storeAfterEndedLifecycle(monotonicNanos, "fixed-rid-weight-in-wait");
         try (var runtime =
                 start(
                         options(store, "fixed-rid-weight-in-wait", Duration.ofSeconds(2)),
                         store,
-                        monotonicNanos)) {
+                        monotonicNanos,
+                        RELEASE_WAIT)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            assertTrue(descriptors(store).isEmpty());
+            assertEquals("ended-owner", descriptors(store).getFirst().ownerId());
             var placement =
                     ((ZLinkRouteMeshRuntimeOptions) runtime.routeMeshRuntime()).mesh("game");
 
             assertDoesNotThrow(() -> placement.setPlacementWeight(77));
 
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            assertTrue(descriptors(store).isEmpty());
-            monotonicNanos.set(3);
+            assertEquals("ended-owner", descriptors(store).getFirst().ownerId());
+            monotonicNanos.set(RELEASE_WAIT.toNanos());
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             assertEquals(77, descriptors(store).getFirst().placementWeight());
@@ -359,19 +332,13 @@ final class ZLinkStartupDescriptorPublicationTest {
         var store =
                 new LostDescriptorResponseStore(ZLinkFrameworkRuntimeState.SERVING, false, true);
         store.losing.set(false);
-        var monotonicNanos = new AtomicLong();
-        try (var runtime =
-                start(
-                        options(store, "serving-weight", Duration.ofSeconds(10)),
-                        store,
-                        monotonicNanos)) {
+        try (var runtime = start(options(store, "serving-weight", Duration.ofSeconds(10)))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
             for (int renewal = 0;
                     renewal < 3 && runtime.state() != ZLinkFrameworkRuntimeState.SERVING;
                     renewal++) {
-                monotonicNanos.addAndGet(3);
                 assertTrue(renew(runtime));
             }
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
@@ -381,13 +348,11 @@ final class ZLinkStartupDescriptorPublicationTest {
 
             store.losing.set(true);
             assertDoesNotThrow(() -> placement.setPlacementWeight(before + 1));
-            monotonicNanos.addAndGet(3);
             assertTrue(renew(runtime));
             assertEquals(before, descriptors(store.inner).getFirst().placementWeight());
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
 
             store.losing.set(false);
-            monotonicNanos.addAndGet(3);
             assertTrue(renew(runtime));
             assertEquals(before + 1, descriptors(store.inner).getFirst().placementWeight());
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
@@ -399,17 +364,11 @@ final class ZLinkStartupDescriptorPublicationTest {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
         var inner = new ZLinkInMemoryProviderLocationStore(clock);
         var store = new FixedRidWaitStore(inner);
-        var monotonicNanos = new AtomicLong();
         try (var runtime =
-                start(
-                        options(store, "fixed-rid-lease-recovery", Duration.ofSeconds(2)),
-                        store,
-                        monotonicNanos)) {
+                start(options(store, "fixed-rid-lease-recovery", Duration.ofSeconds(2)))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            monotonicNanos.set(3);
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             var previous = descriptors(store).getFirst();
@@ -435,16 +394,11 @@ final class ZLinkStartupDescriptorPublicationTest {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
         var inner = new ZLinkInMemoryProviderLocationStore(clock);
         var store = new FixedRidWaitStore(inner);
-        var monotonicNanos = new AtomicLong();
         try (var runtime =
-                start(
-                        options(store, "fixed-rid-missing-row-recovery", Duration.ofSeconds(2)),
-                        store,
-                        monotonicNanos)) {
+                start(options(store, "fixed-rid-missing-row-recovery", Duration.ofSeconds(2)))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            monotonicNanos.set(3);
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.state());
             var previous = descriptors(store).getFirst();
@@ -478,33 +432,29 @@ final class ZLinkStartupDescriptorPublicationTest {
     }
 
     @RepeatTest(100)
-    void preparingFixedRidLeaseGenerationReplacementKeepsTheNewClaimWait() throws Exception {
-        var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
-        var inner = new ZLinkInMemoryProviderLocationStore(clock);
-        var store = new FixedRidWaitStore(inner);
+    void preparingFixedRidLeaseGenerationReplacementKeepsThePreviousOwnersWait() throws Exception {
+        // The wait belongs to the previous owner: replacing its own lease must not restart it.
+        Duration releaseWait = Duration.ofMinutes(90);
         var monotonicNanos = new AtomicLong();
+        var store = storeAfterEndedLifecycle(monotonicNanos, "fixed-rid-preparing-recovery");
         try (var runtime =
                 start(
                         options(store, "fixed-rid-preparing-recovery", Duration.ofSeconds(2)),
                         store,
-                        monotonicNanos)) {
+                        monotonicNanos,
+                        releaseWait)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            assertTrue(descriptors(store).isEmpty());
-            monotonicNanos.set(2);
-
-            clock.advance(Duration.ofHours(1));
+            monotonicNanos.set(Duration.ofHours(1).toNanos());
             renew(runtime);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            assertTrue(descriptors(store).isEmpty());
-            long replacementObservedAt = monotonicNanos.get();
 
-            monotonicNanos.set(replacementObservedAt + 2);
+            monotonicNanos.set(releaseWait.toNanos() - 1);
             renew(runtime);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            assertTrue(descriptors(store).isEmpty());
+            assertEquals("ended-owner", descriptors(store).getFirst().ownerId());
             assertEquals(0, store.descriptorWrites.get());
 
             monotonicNanos.incrementAndGet();
@@ -638,24 +588,19 @@ final class ZLinkStartupDescriptorPublicationTest {
     }
 
     @RepeatTest(100)
-    void normalFixedRidRestartAfterDescriptorRemovalWaitsFromMissingObservation() throws Exception {
-        Duration margin = Duration.ofMillis(10);
+    void normalFixedRidRestartAfterDescriptorRemovalServesWithoutWaiting() throws Exception {
         var monotonicNanos = new AtomicLong();
         var store = new FixedRidWaitStore(new ZLinkInMemoryProviderLocationStore());
-        var repository = new ZLinkProviderLocationRepository(store, monotonicNanos::get, margin);
+        var repository =
+                new ZLinkProviderLocationRepository(store, monotonicNanos::get, RELEASE_WAIT);
         var stores = ZLinkRegisteredLocationStores.fromUnified(repository);
         var firstOptions = options(store, "fixed-rid-normal-restart", Duration.ofSeconds(2));
-        firstOptions.configureLocations().setOwnerLeaseFencingMargin(margin);
         firstOptions.configureLocations().setPollingInterval(Duration.ofHours(1));
 
         try (var first = start(firstOptions, stores)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(first)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            if (!first.isReady()) {
-                monotonicNanos.set(margin.multipliedBy(3).toNanos());
-                assertTrue(renew(first));
-            }
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, first.state());
         }
 
@@ -665,43 +610,31 @@ final class ZLinkStartupDescriptorPublicationTest {
                 descriptors(store.inner).isEmpty(),
                 "normal shutdown left MeshNode descriptors: " + descriptors(store.inner));
         int writesBeforeRestart = store.descriptorWrites.get();
-        long restartObservedAt = monotonicNanos.get();
         var restartOptions = options(store, "fixed-rid-normal-restart", Duration.ofSeconds(2));
-        restartOptions.configureLocations().setOwnerLeaseFencingMargin(margin);
         restartOptions.configureLocations().setPollingInterval(Duration.ofHours(1));
         try (var restarted = start(restartOptions, stores)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(restarted)
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
 
-            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, restarted.state());
-            assertEquals(writesBeforeRestart, store.descriptorWrites.get());
-
-            monotonicNanos.set(restartObservedAt + margin.multipliedBy(3).toNanos() - 1);
-            assertTrue(renew(restarted));
-            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, restarted.state());
-            assertEquals(writesBeforeRestart, store.descriptorWrites.get());
-
-            monotonicNanos.incrementAndGet();
-            assertTrue(renew(restarted));
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, restarted.state());
             assertTrue(store.descriptorWrites.get() > writesBeforeRestart);
+            assertEquals(0, monotonicNanos.get());
         }
     }
 
     /**
-     * Issue #401: the MeshNode §3.3 release wait of a fixed RID first start is the designed
-     * Preparing state and logs INFO only; a publication the Store does not confirm after the wait
-     * is one WARNING.
+     * Issue #401: the MeshNode §3.3 release wait of a fixed RID restart is the designed Preparing
+     * state and logs INFO only; a publication the Store does not confirm after the wait is one
+     * WARNING.
      */
     @Test
     void fixedRidReleaseWaitLogsInfoAndOnlyAnUnconfirmedPublicationAfterItWarns() throws Exception {
-        Duration margin = Duration.ofMillis(10);
         var monotonicNanos = new AtomicLong();
-        var store = new FixedRidWaitStore(new ZLinkInMemoryProviderLocationStore());
-        var repository = new ZLinkProviderLocationRepository(store, monotonicNanos::get, margin);
+        var store = storeAfterEndedLifecycle(monotonicNanos, "fixed-rid-log-level");
+        var repository =
+                new ZLinkProviderLocationRepository(store, monotonicNanos::get, RELEASE_WAIT);
         var options = options(store, "fixed-rid-log-level", Duration.ofSeconds(2));
-        options.configureLocations().setOwnerLeaseFencingMargin(margin);
         options.configureLocations().setPollingInterval(Duration.ofHours(1));
 
         try (var log = StartupPublicationLog.capture();
@@ -711,7 +644,7 @@ final class ZLinkStartupDescriptorPublicationTest {
                     .toCompletableFuture()
                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            monotonicNanos.set(margin.multipliedBy(3).toNanos() - 1);
+            monotonicNanos.set(RELEASE_WAIT.toNanos() - 1);
             assertTrue(renew(runtime));
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
             assertEquals(0, log.count(Level.WARNING), log.toString());
@@ -728,10 +661,10 @@ final class ZLinkStartupDescriptorPublicationTest {
 
     @RepeatTest(100)
     void automaticRidHostPublishesImmediatelyWhenDescriptorIsMissing() throws Exception {
-        Duration margin = Duration.ofMillis(10);
         var monotonicNanos = new AtomicLong();
         var store = new FixedRidWaitStore(new ZLinkInMemoryProviderLocationStore());
-        var repository = new ZLinkProviderLocationRepository(store, monotonicNanos::get, margin);
+        var repository =
+                new ZLinkProviderLocationRepository(store, monotonicNanos::get, RELEASE_WAIT);
         var stores = ZLinkRegisteredLocationStores.fromUnified(repository);
         var options = automaticOptions(store, "automatic-rid-prefix");
         options.configureLocations().setPollingInterval(Duration.ofHours(1));
@@ -750,28 +683,15 @@ final class ZLinkStartupDescriptorPublicationTest {
 
     @Test
     void closingFixedRidRestartWhilePreparingDoesNotPublishOrFail() throws Exception {
-        Duration margin = Duration.ofMillis(10);
         var monotonicNanos = new AtomicLong();
-        var store = new FixedRidWaitStore(new ZLinkInMemoryProviderLocationStore());
-        var repository = new ZLinkProviderLocationRepository(store, monotonicNanos::get, margin);
+        var store = storeAfterEndedLifecycle(monotonicNanos, "fixed-rid-close-while-preparing");
+        var repository =
+                new ZLinkProviderLocationRepository(store, monotonicNanos::get, RELEASE_WAIT);
         var stores = ZLinkRegisteredLocationStores.fromUnified(repository);
-        var firstOptions = options(store, "fixed-rid-close-while-preparing", Duration.ofSeconds(2));
-        firstOptions.configureLocations().setOwnerLeaseFencingMargin(margin);
-        firstOptions.configureLocations().setPollingInterval(Duration.ofHours(1));
-
-        try (var first = start(firstOptions, stores)) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(first)
-                    .toCompletableFuture()
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            monotonicNanos.set(margin.multipliedBy(3).toNanos());
-            assertTrue(renew(first));
-            assertTrue(first.isReady());
-        }
 
         int writesBeforeRestart = store.descriptorWrites.get();
         var restartOptions =
                 options(store, "fixed-rid-close-while-preparing", Duration.ofSeconds(2));
-        restartOptions.configureLocations().setOwnerLeaseFencingMargin(margin);
         restartOptions.configureLocations().setPollingInterval(Duration.ofHours(1));
         var restarting = start(restartOptions, stores);
         ZLinkFrameworkRuntimeTestAccess.startupCompletion(restarting)
@@ -782,6 +702,21 @@ final class ZLinkStartupDescriptorPublicationTest {
 
         assertDoesNotThrow(restarting::close);
         assertEquals(writesBeforeRestart, store.descriptorWrites.get());
+    }
+
+    private static FixedRidWaitStore storeAfterEndedLifecycle(
+            AtomicLong monotonicNanos, String routingId) {
+        return new FixedRidWaitStore(endedLifecycle(monotonicNanos, routingId));
+    }
+
+    private static ZLinkInMemoryProviderLocationStore endedLifecycle(
+            AtomicLong monotonicNanos, String routingId) {
+        var inner =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(
+                                Instant.parse("2026-11-06T00:00:00Z"), monotonicNanos::get));
+        ZLinkEndedLifecycleFixture.leaveDescriptor(inner, "game", RoutingId.from(routingId));
+        return inner;
     }
 
     private static boolean renew(ZLinkFrameworkRuntime runtime) throws Exception {
@@ -816,10 +751,10 @@ final class ZLinkStartupDescriptorPublicationTest {
     private static ZLinkFrameworkRuntime start(
             DefaultZLinkFrameworkOptions options,
             ZLinkLocationStore store,
-            AtomicLong monotonicNanos) {
+            AtomicLong monotonicNanos,
+            Duration releaseWait) {
         var repository =
-                new ZLinkProviderLocationRepository(
-                        store, monotonicNanos::get, Duration.ofNanos(1));
+                new ZLinkProviderLocationRepository(store, monotonicNanos::get, releaseWait);
         return start(options, ZLinkRegisteredLocationStores.fromUnified(repository));
     }
 
@@ -840,8 +775,8 @@ final class ZLinkStartupDescriptorPublicationTest {
         options.addLocationStore(store);
         options.configureLocations().setOwnerLeaseTtl(Duration.ofHours(1));
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(10));
+        options.configureLocations().setOwnerIsolationTimeout(Duration.ofHours(2));
         options.configureLocations().setOwnerLeaseRenewTimeout(renewTimeout);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addRouteMesh("game")
                 .listen("inproc://" + routingId + "-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from(routingId));
@@ -854,6 +789,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         options.addLocationStore(store);
         options.configureLocations().setOwnerLeaseTtl(Duration.ofHours(1));
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(10));
+        options.configureLocations().setOwnerIsolationTimeout(Duration.ofHours(2));
         options.addRouteMesh("game")
                 .listen("inproc://" + routingIdPrefix + "-" + UUID.randomUUID())
                 .setRoutingIdPrefix(routingIdPrefix);
@@ -923,8 +859,7 @@ final class ZLinkStartupDescriptorPublicationTest {
      * whether their confirmation reads are available, while {@link #losing} is set.
      */
     private static final class LostDescriptorResponseStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryProviderLocationStore inner;
         private final AtomicBoolean losing = new AtomicBoolean(true);
         private final AtomicInteger publicationRequests = new AtomicInteger();
         private final AtomicReference<ZLinkStoreKey> lostRow = new AtomicReference<>();
@@ -940,6 +875,19 @@ final class ZLinkStartupDescriptorPublicationTest {
                 ZLinkFrameworkRuntimeState failedState,
                 boolean applied,
                 boolean confirmingReadAvailable) {
+            this(
+                    new ZLinkInMemoryProviderLocationStore(),
+                    failedState,
+                    applied,
+                    confirmingReadAvailable);
+        }
+
+        LostDescriptorResponseStore(
+                ZLinkInMemoryProviderLocationStore inner,
+                ZLinkFrameworkRuntimeState failedState,
+                boolean applied,
+                boolean confirmingReadAvailable) {
+            this.inner = inner;
             this.failedState = failedState;
             this.applied = applied;
             this.confirmingReadAvailable = confirmingReadAvailable;

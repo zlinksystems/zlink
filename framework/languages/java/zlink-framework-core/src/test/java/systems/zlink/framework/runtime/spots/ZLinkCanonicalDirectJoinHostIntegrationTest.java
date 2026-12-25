@@ -1829,7 +1829,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             InMemoryRelocationStore relocations,
             Duration sourceRetention) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (currentScenario == Scenario.NEXT_DEFERRED_JOIN)
             options.configureInboundDispatch().setMaxQueuedApplicationJobs(1);
         options.addLocationStore(locations);

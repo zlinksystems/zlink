@@ -79,7 +79,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -147,7 +147,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -197,7 +197,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -261,7 +261,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                         .spotActivationClock(clock)
-                        .spotLocationStore(repository);
+                        .hostLocationStore(repository);
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,

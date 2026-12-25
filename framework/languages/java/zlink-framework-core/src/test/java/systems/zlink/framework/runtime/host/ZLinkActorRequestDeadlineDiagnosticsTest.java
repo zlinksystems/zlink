@@ -370,7 +370,6 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH);
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));
