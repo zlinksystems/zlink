@@ -43,7 +43,9 @@ public sealed class MeshPermitHandoffTests
         Assert.Equal(1UL, fixture.Queue.GetStatus().CapacityWaiters);
         Assert.Equal((uint)supplied, fixture.Node.Status().PendingApplicationMessages);
         Assert.False(fixture.Node.RawReceivePermitted);
+        Assert.Equal(supplied, fixture.TakeFromSocket());
 
+        fixture.SupplyNodeSend(supplied);
         full.Dispose();
         await fixture.WaitForGrantAsync();
         await fixture.DrainAsync(stop.Token);
@@ -418,6 +420,105 @@ public sealed class MeshPermitHandoffTests
         }
     }
 
+    // A turn can end at its permits or at its 4 MiB, right after it took the last record.
+    // Then no record comes that would start another turn, and the peers' 15 s go on all the
+    // same. While the memory is full the source waits for it and does not turn.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Peer_deadline_goes_on_after_the_last_record_of_the_socket(bool endsAtBytes)
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MeshPermitHandoffTests),
+                nameof(Peer_deadline_goes_on_after_the_last_record_of_the_socket)
+            )
+        )
+            return;
+        var time = new ControllableTimeProvider();
+        var poller = new MeshReceiveWakeTests.ControlledReceivePoller { CaptureIdleWait = true };
+        await using var fixture = await RawIngressFixture.CreateAsync(
+            4,
+            "last-record",
+            deadlineTimeProvider: time,
+            withOther: true,
+            poller: poller
+        );
+        var other = fixture.Other!;
+        using var stop = new CancellationTokenSource();
+        fixture.StartLiveness(time);
+        other.Peer.Liveness = new ZLinkServiceLiveness(
+            time.GetTimestamp(),
+            time,
+            fixture.Node._receiveClock
+        );
+        Pass(TimeSpan.FromSeconds(14));
+
+        var full = fixture.Queue.CountHeld(ZLinkApplicationJobOrigin.Local, uint.MaxValue);
+        await fixture.DrainAsync(stop.Token);
+        Pass(TimeSpan.FromSeconds(20));
+        fixture.SupplyNodeSend(0, endsAtBytes ? (int)ZLinkReceiveBatchBudget.MaximumBytes : 1);
+        full.Dispose();
+        await fixture.WaitForGrantAsync();
+        full = endsAtBytes
+            ? null
+            : fixture.Queue.CountHeld(ZLinkApplicationJobOrigin.Local, uint.MaxValue);
+        await fixture.DrainAsync(stop.Token);
+        Assert.Equal(1U, fixture.Node.Status().PendingApplicationMessages);
+        Assert.True(fixture.Node._receiveClock.IsStopped);
+        Assert.Equal(0UL, fixture.Queue.GetStatus().CapacityWaiters);
+
+        var loop = Task.Run(() => fixture.Node.ReceiveLoopAsync(stop.Token));
+        try
+        {
+            if (full is not null)
+            {
+                await UntilAsync(() => fixture.Queue.GetStatus().CapacityWaiters == 1);
+                // Turns that follow each other without a pause never block in the poller.
+                var blocked = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                poller.BlockingWaitObserved = _ => blocked.TrySetResult();
+                fixture.Node.SignalReceiveOwner();
+                await blocked.Task.WaitAsync(CompletionBound);
+                Pass(TimeSpan.FromSeconds(20));
+                Assert.True(other.Peer.Admitted);
+                Assert.Equal(1UL, fixture.Queue.GetStatus().CapacityWaiters);
+                full.Dispose();
+            }
+            await UntilAsync(() => !fixture.Node._receiveClock.IsStopped);
+            Assert.True(other.Peer.Admitted);
+            // The other peer sent nothing, so its first 14 s count. The peer whose record
+            // was read has its 15 s from that record.
+            Pass(TimeSpan.FromSeconds(1));
+            Assert.False(other.Peer.Admitted);
+            Assert.True(fixture.Peer.Admitted);
+            Pass(TimeSpan.FromSeconds(14));
+            Assert.False(fixture.Peer.Admitted);
+        }
+        finally
+        {
+            full?.Dispose();
+            stop.Cancel();
+            fixture.Node.SignalReceiveOwner();
+            await loop.WaitAsync(CompletionBound);
+        }
+        Assert.Equal(1, DrainAndDisposeAllApplicationRecords(fixture.Node));
+
+        static async Task UntilAsync(Func<bool> reached)
+        {
+            using var bound = new CancellationTokenSource(CompletionBound);
+            while (!reached())
+                await Task.Delay(1, bound.Token);
+        }
+
+        void Pass(TimeSpan duration)
+        {
+            time.AdvanceMonotonic(duration);
+            fixture.Node.ProcessInfrastructure(time.GetTimestamp());
+        }
+    }
+
     [Fact]
     public async Task RawIngress_SourceAuthorityAdmitsOnlyTheCurrentRouteAndRecordsItsLiveness()
     {
@@ -552,7 +653,8 @@ public sealed class MeshPermitHandoffTests
             ulong jobMemoryLimitBytes =
                 ZLinkApplicationJobQueueCapacityResolver.MaximumJobMemoryBytes,
             TimeProvider? deadlineTimeProvider = null,
-            bool withOther = false
+            bool withOther = false,
+            IPoller? poller = null
         )
         {
             var sourceRid = RoutingId.From($"{name}-source");
@@ -585,7 +687,7 @@ public sealed class MeshPermitHandoffTests
                 node.ApplySelectedRoutes(routes);
             }
             node._socket = socket;
-            var source = CreateReceiveSource(socket);
+            var source = CreateReceiveSource(socket, poller);
             node._poller = source;
             await source.ResumeAsync().ConfigureAwait(false);
             return new RawIngressFixture
@@ -628,9 +730,10 @@ public sealed class MeshPermitHandoffTests
                 await Task.Delay(1, bound.Token);
         }
 
-        internal void SupplyNodeSend(int index) => SupplyNodeSend(_dealer, index);
+        internal void SupplyNodeSend(int index, int size = 1) =>
+            SupplyNodeSend(_dealer, index, size);
 
-        internal static void SupplyNodeSend(IDealerSocket dealer, int index) =>
+        internal static void SupplyNodeSend(IDealerSocket dealer, int index, int size = 1) =>
             Supply(
                 dealer,
                 ZLinkServiceWireCodec.EncodeApplicationRecord(
@@ -640,8 +743,29 @@ public sealed class MeshPermitHandoffTests
                     default,
                     9
                 ),
-                index
+                index,
+                size
             );
+
+        // The record that the node left in Core, by the index it was supplied with.
+        internal int TakeFromSocket()
+        {
+            using var retained = Received.Create();
+            Assert.True(_socket.Recv(retained, RecvFlags.DontWait), "Core holds no record.");
+            Assert.Equal(ReceivedMessageType.Raw, retained.MessageType);
+            Assert.True(
+                ZLinkRecordCodec.TryRead(retained.Parts, ZLinkRecordKind.Service, out var record)
+            );
+            var payload = record.Payload.ToArray();
+            var index = payload[^1];
+            Assert.Equal(
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+                    new ReadOnlyMemory<byte>[] { new[] { index } }
+                ),
+                payload
+            );
+            return index;
+        }
 
         internal RequestSubmission SupplyNodeRequest(int correlation)
         {
@@ -688,12 +812,14 @@ public sealed class MeshPermitHandoffTests
 
         internal void Supply(byte[] head, int index) => Supply(_dealer, head, index);
 
-        private static void Supply(IDealerSocket dealer, byte[] head, int index)
+        private static void Supply(IDealerSocket dealer, byte[] head, int index, int size = 1)
         {
+            var content = new byte[size];
+            content[^1] = checked((byte)index);
             using var header = Message.From(head);
             using var payload = Message.From(
                 ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
-                    new ReadOnlyMemory<byte>[] { new byte[] { checked((byte)index) } }
+                    new ReadOnlyMemory<byte>[] { content }
                 )
             );
             using var record = ZLinkRecordCodec.Encode(
@@ -722,9 +848,14 @@ public sealed class MeshPermitHandoffTests
         }
     }
 
-    private static ZLinkProcessExecutionPool.ReceiveSource CreateReceiveSource(IRouterSocket socket)
+    private static ZLinkProcessExecutionPool.ReceiveSource CreateReceiveSource(
+        IRouterSocket socket,
+        IPoller? poller = null
+    )
     {
-        var source = ZLinkProcessExecutionPool.CreateReceiveSource();
+        var source = ZLinkProcessExecutionPool.CreateReceiveSource(
+            poller is null ? null : () => poller
+        );
         source.Add(
             socket,
             PollEventFlags.PollIn | PollEventFlags.PollCompletion | PollEventFlags.PollErr,

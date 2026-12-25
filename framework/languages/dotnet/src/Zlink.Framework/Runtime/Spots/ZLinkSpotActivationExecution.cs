@@ -829,63 +829,73 @@ internal abstract partial class ZLinkSpotActivation
                 : ZLinkApplicationJobOrigin.Remote,
             payload.Sum(static part => (long)part.Length)
         );
-        var parts = ZLinkRawRouterServicePort.CreateMessages(payload);
-        var received = new ZLinkBackendRouteReceived(
-            parts,
-            sourceNodeRid,
-            sourceSpotId,
-            request ? originalOperation.ReplyRouteId : null,
-            replyCallback,
-            wireMetadata: metadata,
-            operationId: operationId,
-            targetNodeGeneration: targetNodeGeneration,
-            authorityOwnerGeneration: authorityOwnerGeneration,
-            ownerLeaseGeneration: ownerLeaseGeneration,
-            sourceNodeGeneration: requestSource.NodeGeneration,
-            requestSource: requestSource,
-            deadlineUnixMs: request ? originalOperation.DeadlineUnixMs : 0,
-            payloadOwner: job is null ? null : new ZLinkApplicationJobQueueRecordOwner(null, job)
-        );
-        var state = new DurableActivationDispatch(received, completion, originalOperation);
-        int acceptedJournalLength;
+        Message[]? parts = null;
+        ZLinkBackendRouteReceived received;
         try
         {
-            acceptedJournalLength = ZLinkSpotAcceptedJournal.MeasureEncodedLength(
-                received,
-                request ? originalOperation.ReplyRouteId : 0
+            parts = ZLinkRawRouterServicePort.CreateMessages(payload);
+            received = new ZLinkBackendRouteReceived(
+                parts,
+                sourceNodeRid,
+                sourceSpotId,
+                request ? originalOperation.ReplyRouteId : null,
+                replyCallback,
+                wireMetadata: metadata,
+                operationId: operationId,
+                targetNodeGeneration: targetNodeGeneration,
+                authorityOwnerGeneration: authorityOwnerGeneration,
+                ownerLeaseGeneration: ownerLeaseGeneration,
+                sourceNodeGeneration: requestSource.NodeGeneration,
+                requestSource: requestSource,
+                deadlineUnixMs: request ? originalOperation.DeadlineUnixMs : 0,
+                payloadOwner: job is null
+                    ? null
+                    : new ZLinkApplicationJobQueueRecordOwner(null, job)
             );
         }
         catch
         {
-            received.Dispose();
+            job?.Dispose();
+            if (parts is not null)
+                ZLinkMessageParts.DisposeAll(parts);
             throw;
         }
-        Func<ReadOnlyMemory<byte>> acceptedJournalFactory = () =>
-            ZLinkSpotAcceptedJournal.Encode(received, request ? originalOperation.ReplyRouteId : 0);
-
-        // The preparation item was admitted before initialization could request
-        // Close. Its terminal now includes the first durable message record.
-        var recorded = recordTerminal is null
-            ? null
-            : _serial.RecordActivationTerminalAsync(async token =>
-            {
-                await completion.Task.ConfigureAwait(false);
-                await recordTerminal(token).ConfigureAwait(false);
-            });
-        // The record must be accepted in this call's synchronous prefix when no
-        // other turn holds either lane, as the blocking turn did; contention now
-        // suspends this call instead of blocking its thread. The ingress turn
-        // owns the admission once it starts; a turn that never starts returns it.
-        var operationAdmission = (
-            await _runtime.TryAdmitInboundOperationAsync(request).ConfigureAwait(false)
-        ).EnterInbound();
-        var admissionHandedOff = false;
+        Task? recorded = null;
+        ZLinkInboundOperationAdmission operationAdmission = default;
+        // The ingress turn hands the record and its admission to the queue or to the
+        // refusal. A failure before that returns both here.
+        var handedOff = false;
         try
         {
+            var state = new DurableActivationDispatch(received, completion, originalOperation);
+            var acceptedJournalLength = ZLinkSpotAcceptedJournal.MeasureEncodedLength(
+                received,
+                request ? originalOperation.ReplyRouteId : 0
+            );
+            Func<ReadOnlyMemory<byte>> acceptedJournalFactory = () =>
+                ZLinkSpotAcceptedJournal.Encode(
+                    received,
+                    request ? originalOperation.ReplyRouteId : 0
+                );
+
+            // The preparation item was admitted before initialization could request
+            // Close. Its terminal now includes the first durable message record.
+            recorded = recordTerminal is null
+                ? null
+                : _serial.RecordActivationTerminalAsync(async token =>
+                {
+                    await completion.Task.ConfigureAwait(false);
+                    await recordTerminal(token).ConfigureAwait(false);
+                });
+            // The record must be accepted in this call's synchronous prefix when no
+            // other turn holds either lane, as the blocking turn did; contention now
+            // suspends this call instead of blocking its thread.
+            operationAdmission = (
+                await _runtime.TryAdmitInboundOperationAsync(request).ConfigureAwait(false)
+            ).EnterInbound();
             await _serial
                 .RunIngressAsync(() =>
                 {
-                    admissionHandedOff = true;
                     QueueApplicationSerialized(
                         static (activation, state, ct) =>
                             activation.DispatchQueuedApplicationRouteAsync(state, ct),
@@ -918,14 +928,15 @@ internal abstract partial class ZLinkSpotActivation
                         state.ReleaseForRelocation,
                         state.ReleaseForRelocation
                     );
+                    handedOff = true;
                 })
                 .ConfigureAwait(false);
         }
         catch
         {
-            if (!admissionHandedOff)
+            if (!handedOff)
             {
-                operationAdmission.Lease.Dispose();
+                operationAdmission.Lease?.Dispose();
                 received.Dispose();
             }
             throw;

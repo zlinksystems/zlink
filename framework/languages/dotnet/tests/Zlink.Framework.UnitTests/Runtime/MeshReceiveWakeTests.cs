@@ -1239,6 +1239,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             using var registration = stop.Register(() => stopping.TrySetResult());
             var shutdown = node.DisposeAsync();
             await stopping.Task.WaitAsync(CompletionBound);
+            Assert.True(node.RawReceivePermitted);
             poller.AllowWait();
             await shutdown.AsTask().WaitAsync(CompletionBound);
             Assert.Equal(0UL, queue.GetStatus().PermitsInUse);

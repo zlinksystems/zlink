@@ -1832,21 +1832,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             Assert.False(waiting.IsCompleted);
 
             // The running handler keeps the next activation message in the Spot's queue.
-            var authority = Assert
-                .IsType<ZLinkAuthorityReadResult.Found>(
-                    await host
-                        .Runtime.Registration.Locations.ResolveStore()!
-                        .ReadAuthorityAsync(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId))
-                )
-                .Snapshot;
-            var activation = await host
-                .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
-                .Catalog.TryGetInstanceActivationAsync(
-                    spotId,
-                    SpotCloseHost.InstanceType,
-                    authority.ObjectGeneration
-                );
-            Assert.NotNull(activation);
+            var (activation, authority) = await GetInstanceActivationAsync(host, spotId);
             var second = await AdmitRetainedIntentAsync(
                     host,
                     activation,
@@ -1875,12 +1861,57 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         Assert.Equal(0UL, jobs.JobMemoryBytes);
     }
 
+    // The job counts before its record exists. A message that cannot become a record gives it back.
+    [Fact]
+    public async Task Activation_message_that_cannot_become_a_record_returns_its_job()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var jobs = host.Runtime.ApplicationJobQueue!;
+        var spotId = $"unreadable-message-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(spotId);
+        var (activation, authority) = await GetInstanceActivationAsync(host, spotId);
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        var repeated = new Pb.MetadataFrame();
+        repeated.Items.Add(new Pb.MetadataEntry { Key = "key", Value = "first" });
+        repeated.Items.Add(new Pb.MetadataEntry { Key = "key", Value = "second" });
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            AdmitRetainedIntentAsync(host, activation, authority, spotId, "refused", repeated)
+        );
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        Assert.Equal(0UL, jobs.GetStatus().QueuedApplicationJobs);
+    }
+
+    private static async Task<(
+        ZLinkSpotActivation Activation,
+        ZLinkAuthoritySnapshot Authority
+    )> GetInstanceActivationAsync(SpotCloseHost host, string spotId)
+    {
+        var authority = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(
+                await host
+                    .Runtime.Registration.Locations.ResolveStore()!
+                    .ReadAuthorityAsync(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId))
+            )
+            .Snapshot;
+        var activation = await host
+            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+            .Catalog.TryGetInstanceActivationAsync(
+                spotId,
+                SpotCloseHost.InstanceType,
+                authority.ObjectGeneration
+            );
+        Assert.NotNull(activation);
+        return (activation, authority);
+    }
+
     private static async Task<Task<InstanceSpotActivationTerminal>> AdmitRetainedIntentAsync(
         SpotCloseHost host,
         ZLinkSpotActivation activation,
         ZLinkAuthoritySnapshot authority,
         string spotId,
-        string marker
+        string marker,
+        Pb.MetadataFrame? metadata = null
     )
     {
         var node = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
@@ -1930,7 +1961,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     authority.AuthorityOwnerGeneration,
                     checked((ulong)authority.OwnerLeaseGeneration),
                     parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
-                    null,
+                    metadata,
                     true,
                     CancellationToken.None,
                     operation

@@ -234,11 +234,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     // Set by the one waiter when this node may receive again.
     internal int _rawReceivePermitted;
 
-    // The receive loop owns these three. Core takes one record from each route in turn.
+    // The receive loop owns these four. Core takes one record from each route in turn.
     // An ended route can still hold records until the socket is found empty.
     private int _selectedRouteCount;
     private int _endedRouteCount;
     private int _recordsSinceReceiveWait;
+    private bool _waitsToReceive;
     private int _readyPosted;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
     private bool _inboundOperationAdmissionClosed;
@@ -7051,20 +7052,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     // One logical source consumes this node's router/monitor and owns its
     // deadlines and permits. The process receiver resumes each finite source
     // turn independently of application workers.
-    private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
+    internal async Task ReceiveLoopAsync(CancellationToken cancellationToken)
     {
         var events = new ZLinkProcessExecutionPool.ReceiveEvent[ReceivePollSourceCount];
         // §10.1: each rotation checks the index's published next visit.
         // Only a due visit enters the operation owner. The first wait does not block.
         var waitBound = TimeSpan.Zero;
+        var readAgain = false;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
                 try
                 {
-                    var count = await _poller!.WaitAsync(events, waitBound).ConfigureAwait(false);
-                    var receiveReady = RawReceivePermitted;
+                    var count = await _poller!
+                        .WaitAsync(events, readAgain ? TimeSpan.Zero : waitBound)
+                        .ConfigureAwait(false);
+                    var receiveReady = RawReceivePermitted || readAgain;
+                    readAgain = false;
                     var now = _deadlineTimeProvider.GetTimestamp();
                     DrainSocketMonitorEvents();
                     // This loop is the socket's single route observer (Core ROUTER
@@ -7100,6 +7105,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         if (waitBound == Timeout.InfiniteTimeSpan || remaining < waitBound)
                             waitBound = remaining;
                     }
+                    // The last turn may have taken the socket's last record, which then
+                    // reports nothing more. Only a read shows that, and it lets the time of
+                    // the peers go on. Without a permit that read waits for one.
+                    readAgain = _receiveClock.IsStopped && !_waitsToReceive;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -7167,7 +7176,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (granted != 0)
             _poller!.Modify(_socket!, PollEventFlags.PollIn | InfrastructurePollEvents);
         reservation.ReserveAvailable(ReceiveBatchSize);
-        if (reservation.Count == 0)
+        _waitsToReceive = reservation.Count == 0;
+        if (_waitsToReceive)
         {
             // A full host leaves arrived records in Core. Keep this socket's
             // completion and route observer active while its one waiter

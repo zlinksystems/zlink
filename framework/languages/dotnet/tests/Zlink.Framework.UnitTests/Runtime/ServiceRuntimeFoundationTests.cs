@@ -3580,11 +3580,11 @@ public sealed class ServiceRuntimeFoundationTests
     }
 
     // Spec 01 §9: a request that ends while its paused target gives it no room is taken
-    // back, and the room that appears later goes to the request that still has a caller.
+    // back, and the room that appears later goes to the requests that still have a caller.
     [Fact]
     public async Task Managed_mesh_request_that_ended_before_it_was_sent_never_arrives()
     {
-        const int ended = 10;
+        const int each = 10;
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var applicationJobQueue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
@@ -3620,17 +3620,48 @@ public sealed class ServiceRuntimeFoundationTests
             await WaitForTimeoutsAsync(1);
             ReceiveArrived();
         } while (arrived.Count != 0);
-        for (var index = 0; index < ended; index++)
-            Request(1, TimeSpan.FromMilliseconds(200));
-        await WaitForTimeoutsAsync(ended);
-        Request(2, TimeSpan.FromSeconds(30));
+        // Every live request waits between one that expires and one that its caller cancels.
+        const byte expired = 1;
+        const byte cancelled = 2;
+        const byte last = 3;
+        const byte firstLive = 10;
+        using var cancel = new CancellationTokenSource();
+        var cancelledCalls = new List<Task>();
+        for (var index = 0; index < each; index++)
+        {
+            Request(expired, TimeSpan.FromMilliseconds(200));
+            Request(checked((byte)(firstLive + index)), TimeSpan.FromSeconds(30));
+            using var part = Message.From(new[] { cancelled });
+            cancelledCalls.Add(
+                requester
+                    .RequestToNodeDirectAsync(
+                        targetRid,
+                        [part],
+                        SendFlags.None,
+                        null,
+                        TimeSpan.FromSeconds(30),
+                        cancel.Token
+                    )
+                    .AsTask()
+            );
+        }
+        await WaitForTimeoutsAsync(each);
+        cancel.Cancel();
+        foreach (var call in cancelledCalls)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                call.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+        Assert.Equal(0, ReceiveArrived());
         paused.Dispose();
 
-        await WaitUntilAsync(() => ReceiveArrived() == 1);
-        // The ended requests came first. One more record lets any of them arrive.
-        Request(3, TimeSpan.FromSeconds(30));
-        await WaitUntilAsync(() => ReceiveArrived() == 2);
-        Assert.Equal(new byte[] { 2, 3 }, arrived);
+        await WaitUntilAsync(() => ReceiveArrived() >= each);
+        // One more record lets any ended request before it arrive.
+        Request(last, TimeSpan.FromSeconds(30));
+        await WaitUntilAsync(() => arrived.Contains(last) || ReceiveArrived() > each + 1);
+        Assert.Equal(
+            Enumerable.Range(firstLive, each).Select(static value => (byte)value).Prepend(last),
+            arrived.Order()
+        );
 
         async Task WaitForTimeoutsAsync(int count)
         {
@@ -3724,10 +3755,16 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(0UL, node.Status().PendingApplicationMessages);
         full.Dispose();
         var jobs = await ClaimMulticastChildrenAsync(node, ready, children);
-        Assert.Equal((ulong)children, applicationJobQueue.GetStatus().QueuedApplicationJobs);
-        // Header and payload count for each of them.
-        Assert.Equal(children * (4096UL + 2 * 1100), applicationJobQueue.JobMemoryBytes);
-        jobs.ForEach(static job => job.Dispose());
+        try
+        {
+            Assert.Equal((ulong)children, applicationJobQueue.GetStatus().QueuedApplicationJobs);
+            // Header and payload count for each of them.
+            Assert.Equal(children * (4096UL + 2 * 1100), applicationJobQueue.JobMemoryBytes);
+        }
+        finally
+        {
+            jobs.ForEach(static job => job.Dispose());
+        }
         Assert.Equal(0UL, applicationJobQueue.JobMemoryBytes);
     }
 
@@ -3995,6 +4032,7 @@ public sealed class ServiceRuntimeFoundationTests
         var controlStatus = applicationJobQueue.GetStatus();
         // RouteMesh does not count what it reserves, and a control record is no job.
         Assert.Equal(0UL, controlStatus.PeakPermitsInUse);
+        Assert.Equal(0U, target.Status().PendingApplicationMessages);
         Assert.Equal(0UL, controlStatus.ReservedSupplyPermits);
         Assert.Equal(0UL, controlStatus.QueuedApplicationJobs);
 
@@ -4007,6 +4045,7 @@ public sealed class ServiceRuntimeFoundationTests
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
         var malformedStatus = applicationJobQueue.GetStatus();
         Assert.Equal(0UL, malformedStatus.PeakPermitsInUse);
+        Assert.Equal(0U, target.Status().PendingApplicationMessages);
         Assert.Equal(0UL, malformedStatus.ReservedSupplyPermits);
         Assert.Equal(0UL, malformedStatus.QueuedApplicationJobs);
     }
@@ -4174,16 +4213,26 @@ public sealed class ServiceRuntimeFoundationTests
         // Spec 04 application job queue: the receive permit moves into the owner
         // mailbox with the first child, and each other child counts its own.
         var admitted = await ClaimMulticastChildrenAsync(target, ready, children);
-        Assert.Equal((ulong)children, applicationJobQueue.GetStatus().QueuedApplicationJobs);
-        for (var child = 0; child < children; child++)
+        try
         {
-            admitted[child].Dispose();
-            Assert.Equal(
-                (ulong)(children - child - 1),
-                applicationJobQueue.GetStatus().QueuedApplicationJobs
-            );
+            Assert.Equal((ulong)children, applicationJobQueue.GetStatus().QueuedApplicationJobs);
+            for (var child = 0; child < children; child++)
+            {
+                // The children wait for nothing. Only the source may wait, once, to receive.
+                Assert.InRange(applicationJobQueue.GetStatus().CapacityWaiters, 0UL, 1UL);
+                admitted[child].Dispose();
+                Assert.Equal(
+                    (ulong)(children - child - 1),
+                    applicationJobQueue.GetStatus().QueuedApplicationJobs
+                );
+            }
+        }
+        finally
+        {
+            admitted.ForEach(static child => child.Dispose());
         }
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().CapacityWaiters == 0);
+        await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
     }
 
     private static async Task<List<IDisposable>> ClaimMulticastChildrenAsync(
@@ -4195,33 +4244,43 @@ public sealed class ServiceRuntimeFoundationTests
         using var readyBatch = new MeshReadyBatch();
         using var receiveBatch = new MeshReceiveBatch();
         var children = new List<IDisposable>();
-        while (children.Count < count)
+        try
         {
-            Assert.True(
-                await ready.WaitAsync(TimeSpan.FromSeconds(3)),
-                "No multicast child reached an owner mailbox."
-            );
-            readyBatch.Reset();
-            await node.DrainReadyAsync(
-                MeshReadyDomains.Application,
-                readyBatch,
-                RecvFlags.DontWait
-            );
-            for (var index = 0; index < readyBatch.Count; index++)
+            while (children.Count < count)
             {
-                receiveBatch.Reset();
-                await readyBatch.TakeClaim(index).ReceiveAsync(receiveBatch, RecvFlags.DontWait);
-                for (var record = 0; record < receiveBatch.Count; record++)
+                Assert.True(
+                    await ready.WaitAsync(TimeSpan.FromSeconds(3)),
+                    "No multicast child reached an owner mailbox."
+                );
+                readyBatch.Reset();
+                await node.DrainReadyAsync(
+                    MeshReadyDomains.Application,
+                    readyBatch,
+                    RecvFlags.DontWait
+                );
+                for (var index = 0; index < readyBatch.Count; index++)
                 {
-                    if (receiveBatch[record].Kind != MeshRecordKind.SpotMulticast)
-                        continue;
-                    Assert.NotNull(receiveBatch.GetApplicationJobAdmission(record));
-                    children.Add(receiveBatch.TakePayloadOwner(record)!);
+                    receiveBatch.Reset();
+                    await readyBatch
+                        .TakeClaim(index)
+                        .ReceiveAsync(receiveBatch, RecvFlags.DontWait);
+                    for (var record = 0; record < receiveBatch.Count; record++)
+                    {
+                        if (receiveBatch[record].Kind != MeshRecordKind.SpotMulticast)
+                            continue;
+                        Assert.NotNull(receiveBatch.GetApplicationJobAdmission(record));
+                        children.Add(receiveBatch.TakePayloadOwner(record)!);
+                    }
                 }
+                receiveBatch.Reset();
             }
-            receiveBatch.Reset();
+            return children;
         }
-        return children;
+        catch
+        {
+            children.ForEach(static child => child.Dispose());
+            throw;
+        }
     }
 
     [Fact]

@@ -97,7 +97,85 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_lane")]
-    private static extern ref ZLinkStateLane GetQueueLane(ZLinkApplicationJobQueue queue);
+    internal static extern ref ZLinkStateLane GetQueueLane(ZLinkApplicationJobQueue queue);
+
+    // A granted permit reaches its requester. Once returned, the queue has its place back.
+    [Fact]
+    public async Task Granted_permit_reaches_its_requester_and_returns_to_the_queue()
+    {
+        var bound = TimeSpan.FromSeconds(10);
+        // Not in a using statement: its Dispose waits for the queue's turns without a bound.
+        var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        var lane = GetQueueLane(queue);
+        const ZLinkApplicationJobOrigin origin = ZLinkApplicationJobOrigin.RemoteWithoutPause;
+        var taken = await queue.ReserveOneAsync(CancellationToken.None, origin);
+        using var close = new CancellationTokenSource();
+
+        // Each step waits in the queue behind the one before it.
+        var beforeRequest = await HoldAsync();
+        var request = Run(() =>
+            queue.AcquireBatchAsync(1, close.Token, origin).AsTask().GetAwaiter().GetResult()
+        );
+        await QueuedAsync(1);
+        var beforeGrant = HoldAsync();
+        await QueuedAsync(2);
+        var grant = Run(() =>
+        {
+            taken.Dispose();
+            return true;
+        });
+        await QueuedAsync(3);
+        beforeRequest.TrySetResult();
+        var held = await beforeGrant.WaitAsync(bound);
+        // The grant, and the next turn of the request.
+        await QueuedAsync(2);
+        var cancel = Run(() =>
+        {
+            close.Cancel();
+            return true;
+        });
+        await QueuedAsync(3);
+        held.TrySetResult();
+
+        (await request.WaitAsync(bound)).Dispose();
+        await grant.WaitAsync(bound);
+        await cancel.WaitAsync(bound);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
+        queue.Dispose();
+
+        static Task<T> Run<T>(Func<T> work) =>
+            Task.Factory.StartNew(work, TaskCreationOptions.LongRunning);
+
+        async Task QueuedAsync(int turns)
+        {
+            using var guard = new CancellationTokenSource(bound);
+            while (lane.QueuedWorkCount != turns)
+                await Task.Delay(1, guard.Token);
+        }
+
+        // Ends when the turn has begun. The turn ends with the returned completion.
+        Task<TaskCompletionSource> HoldAsync()
+        {
+            var begun = new TaskCompletionSource<TaskCompletionSource>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = lane.RunAsync(
+                    (Func<ValueTask>)(
+                        () =>
+                        {
+                            begun.SetResult(end);
+                            return new ValueTask(end.Task);
+                        }
+                    )
+                )
+                .AsTask();
+            return begun.Task;
+        }
+    }
 
     [Theory]
     [InlineData(false)]
@@ -1773,18 +1851,23 @@ public sealed class ReceivePermitRuleTests
         var taken = queue.TryReserveBatch(1, Stream);
         Assert.Equal(1, taken);
         var job = new ZLinkApplicationJobQueueLease(queue, Stream, 0);
+        var lane = ApplicationJobQueueContractTests.GetQueueLane(queue);
+        var holders = new List<Task<ZLinkApplicationJobQueueReservation>>();
         foreach (var change in new Action[] { job.MarkQueued, job.Dispose })
         {
-            Task? holder = null;
             if (contended)
             {
                 // A new waiter reads the clock inside its queue turn and parks there.
                 entered.Reset();
                 resume.Reset();
                 time.Arm();
-                holder = Task.Factory.StartNew(
-                    () => queue.AcquireBatchAsync(1, CancellationToken.None, Stream).AsTask(),
-                    TaskCreationOptions.LongRunning
+                holders.Add(
+                    Task.Factory.StartNew(
+                            () =>
+                                queue.AcquireBatchAsync(1, CancellationToken.None, Stream).AsTask(),
+                            TaskCreationOptions.LongRunning
+                        )
+                        .Unwrap()
                 );
                 Assert.True(entered.Wait(Bound));
             }
@@ -1797,15 +1880,19 @@ public sealed class ReceivePermitRuleTests
             flow.Start();
             if (contended)
             {
-                Assert.False(flow.Join(TimeSpan.FromMilliseconds(50)));
+                // The change waits behind the turn that is parked.
+                Assert.True(SpinWait.SpinUntil(() => lane.QueuedWorkCount == 1, Bound));
                 resume.Set();
             }
             Assert.True(flow.Join(Bound));
-            if (holder is not null)
-                await holder.WaitAsync(Bound);
             lock (applied)
                 Assert.Equal(thread, applied[^1].Thread);
         }
+        // The job's place goes to the first of them, and from it to the second.
+        foreach (var holder in holders)
+            (await holder.WaitAsync(Bound)).Dispose();
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
         lock (applied)
             Assert.Equal(
                 [ReceiveFlowState.Running, ReceiveFlowState.Paused, ReceiveFlowState.Running],

@@ -325,12 +325,19 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         var requests = calls.Select(static call => call.Reply).ToArray();
 
         // Only memory stops this source. With it full, the loop cannot start another batch.
-        var full = jobs.CountHeld(ZLinkApplicationJobOrigin.Local, uint.MaxValue);
-        var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
-        await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
-        // This also outlasts the time budget of the held read batch, which is 1 ms.
-        await GiveTimeToEndEarlyAsync(shutdown);
-        loop.Release();
+        using var full = jobs.CountHeld(ZLinkApplicationJobOrigin.Local, uint.MaxValue);
+        Task<ZLinkDrainForceReason?> shutdown;
+        try
+        {
+            shutdown = ShutDownAsync(hosts.Client, LongDeadline);
+            await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
+            // This also outlasts the time budget of the held read batch, which is 1 ms.
+            await GiveTimeToEndEarlyAsync(shutdown);
+        }
+        finally
+        {
+            loop.Release();
+        }
 
         // Over its time budget the held batch read one request at most, and now the loop waits.
         await WaitUntilAsync(() => jobs.GetStatus().CapacityWaiters == 1);
@@ -353,10 +360,19 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             .Range(0, (int)jobs.GetStatus().PausePermitCount)
             .Select(_ => jobs.CountHeld(ZLinkApplicationJobOrigin.Local, 1_000_000))
             .ToArray();
-        Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, jobs.GetStatus().PressureState);
-        Assert.Equal("done", (await hosts.RequestAsync("echo", LongDeadline)).Value);
-        foreach (var job in held)
-            job.Dispose();
+        try
+        {
+            Assert.Equal(
+                ZLinkApplicationJobQueuePressureState.Paused,
+                jobs.GetStatus().PressureState
+            );
+            Assert.Equal("done", (await hosts.RequestAsync("echo", LongDeadline)).Value);
+        }
+        finally
+        {
+            foreach (var job in held)
+                job.Dispose();
+        }
     }
 
     // Spec 04 §3: a server reads what already arrived however many jobs wait.
@@ -377,12 +393,22 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             .Range(0, limit * 2)
             .Select(_ => jobs.CountHeld(ZLinkApplicationJobOrigin.Remote, 1))
             .ToArray();
-        Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, jobs.GetStatus().PressureState);
-        loop.Release();
-        foreach (var call in calls)
-            Assert.Equal("done", (await call.Reply.WaitAsync(Guard)).Value);
-        foreach (var job in waiting)
-            job.Dispose();
+        try
+        {
+            Assert.Equal(
+                ZLinkApplicationJobQueuePressureState.Paused,
+                jobs.GetStatus().PressureState
+            );
+            loop.Release();
+            foreach (var call in calls)
+                Assert.Equal("done", (await call.Reply.WaitAsync(Guard)).Value);
+        }
+        finally
+        {
+            loop.Release();
+            foreach (var job in waiting)
+                job.Dispose();
+        }
         await WaitUntilAsync(() => jobs.GetStatus().PermitsInUse == 0);
         Assert.Equal(0UL, jobs.JobMemoryBytes);
     }
