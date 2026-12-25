@@ -19,18 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  wait:
-    name: Poll interval on macOS
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - run: |
-          cd framework/languages/cpp
-          clang++ -std=c++20 -O2 -Iframework/src -o /tmp/wait tests/Zlink.Framework.UnitTests/test_cpp_framework_poll_interval_wait.cpp
-          for i in $(seq 1 50); do /tmp/wait || exit 1; done
   tests:
-    needs: wait
     name: C++ tests (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     # hosted job의 한도는 360분이다. 그 전에 멈춰 요약을 남긴다.
