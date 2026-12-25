@@ -41,7 +41,8 @@ constexpr std::string_view framework_creation_packet_name = "ZLinkFrameworkCreat
 
 namespace mesh_node_host_service_detail
 {
-std::optional<std::vector<std::byte>> decode_creation_intent (const std::vector<std::byte> &stored)
+std::optional<decoded_creation_intent_t>
+decode_creation_intent (const std::vector<std::byte> &stored)
 {
     try {
         std::vector<std::uint8_t> bytes;
@@ -56,7 +57,11 @@ std::optional<std::vector<std::byte>> decode_creation_intent (const std::vector<
         result.reserve (body.size ());
         for (const auto value : body)
             result.push_back (static_cast<std::byte> (value));
-        return result;
+        const auto content_type = application.content_type ();
+        return decoded_creation_intent_t{
+          content_type.empty () ? std::string (messaging::envelope_codec_t::default_content_type)
+                                : std::string (content_type),
+          std::move (result)};
     }
     catch (...) {
         return std::nullopt;

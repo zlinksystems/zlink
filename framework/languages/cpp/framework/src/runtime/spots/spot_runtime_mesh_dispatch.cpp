@@ -23,11 +23,13 @@ task_t<void> spot_node_runtime_t::run_actor_join_admission_task (
   std::string local_node_rid,
   service_provider_t *services,
   serializer_registry_t *serializers,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::string create_content_type)
 {
     join_result->joined.emplace (co_await runtime::await_result (runtime.run_actor_join_control (
       actor, control, join_spot_id, parts, request, remote_transfer, targets_entry_spot,
-      local_node_rid, *services, *serializers, &join_result->source_leave, deadline)));
+      local_node_rid, *services, *serializers, &join_result->source_leave, deadline,
+      std::move (create_content_type))));
 }
 
 bool spot_node_runtime_t::dispatch_mesh_record (
@@ -1172,12 +1174,13 @@ bool spot_node_runtime_t::dispatch_mesh_record (
        request = parts.empty () ? zlink::message_t{} : parts.front (),
        targets_entry_spot = join_dispatch_snapshot.targets_entry_spot,
        local_node_rid = join_dispatch_snapshot.local_node_rid, services = &services,
-       serializers = &serializers,
-       deadline = record.operation_deadline] () mutable -> task_t<void> {
+       serializers = &serializers, deadline = record.operation_deadline,
+       create_content_type = control.content_type] () mutable -> task_t<void> {
           return run_actor_join_admission_task (
             std::move (runtime), std::move (join_result), std::move (actor), std::move (control),
             std::move (join_spot_id), std::move (parts), remote_transfer, std::move (request),
-            targets_entry_spot, std::move (local_node_rid), services, serializers, deadline);
+            targets_entry_spot, std::move (local_node_rid), services, serializers, deadline,
+            std::move (create_content_type));
       },
       [join_result, settle_once] (result_t<void> rejected) {
           if (!join_result->joined)

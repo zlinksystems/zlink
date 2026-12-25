@@ -667,7 +667,7 @@ void verify_aggregate_saved_request_terminal_identity ()
       == zlink::framework::location_write_status_t::stored);
     target->configure_user_spot_operations (
       store,
-      [] (const auto &, const auto &, const auto &)
+      [] (const auto &, const auto &, const auto &, const auto &)
         -> zlink::framework::task_t<
           zlink::framework::runtime::host::user_spot_materialize_result_t> {
           co_return host::user_spot_materialize_result_t{};

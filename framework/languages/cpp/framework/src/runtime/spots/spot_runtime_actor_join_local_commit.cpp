@@ -128,7 +128,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
   const zlink::message_t &create_request,
   std::string operation_id,
   bool &authority_committed,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::string_view create_content_type)
 {
     authority_committed = false;
     struct commit_plan_t
@@ -190,10 +191,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
         const auto create_result =
           std::make_shared<std::optional<result_t<actor_create_response_t>>> ();
         const auto create_actor = [&] {
-            return store_create_result (admission.on_create_actor (plan.target_spot_instance.get (),
-                                                                   actor, create_request,
-                                                                   *plan.serializers),
-                                        create_result);
+            return store_create_result (
+              admission.on_create_actor (plan.target_spot_instance.get (), actor, create_request,
+                                         *plan.serializers, create_content_type),
+              create_result);
         };
         const bool caller_owns_target_turn =
           caller_owns_source_turn && plan.previous_context->_state.get () == context._state.get ();

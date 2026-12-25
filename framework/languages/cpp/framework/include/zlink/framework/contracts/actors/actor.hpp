@@ -720,18 +720,16 @@ class actor_context_t
     static task_t<void> run_deferred_spot_join (std::shared_ptr<actor_context_t> context,
                                                 spot_id_t spot_id,
                                                 zlink::message_t request,
-                                                std::string packet_name,
                                                 std::string content_type,
                                                 std::chrono::milliseconds timeout)
     {
-        (void) co_await context->join_spot_erased (
-          std::move (spot_id), request, std::move (packet_name), std::move (content_type), timeout);
+        (void) co_await context->join_spot_erased (std::move (spot_id), request,
+                                                   std::move (content_type), timeout);
         co_return;
     }
 
     actor_join_call_t join_spot_payload (spot_id_t spot_id,
                                          const zlink::message_t &request,
-                                         std::string packet_name = {},
                                          std::string content_type = {})
     {
         auto context = std::shared_ptr<actor_context_t> (
@@ -739,12 +737,12 @@ class actor_context_t
         context->_actor_ref = _actor_ref;
         return actor_join_call_t (
           actor_join_call_t::async_deferred_fn_t{
-            [context, spot_id = std::move (spot_id), request, packet_name = std::move (packet_name),
+            [context, spot_id = std::move (spot_id), request,
              content_type = std::move (content_type)] (
               std::chrono::milliseconds timeout) mutable -> task_t<void> {
                 return run_deferred_spot_join (std::move (context), std::move (spot_id),
-                                               std::move (request), std::move (packet_name),
-                                               std::move (content_type), timeout);
+                                               std::move (request), std::move (content_type),
+                                               timeout);
             }},
           [context] { return context->reserve_join_barrier (); });
     }
@@ -757,12 +755,9 @@ class actor_context_t
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "actor join spot requires a serializer registry");
         }
-        std::string packet_name;
-        auto raw_request = request.to_raw (*serializers, &packet_name);
-        const auto content_type =
-          request.typed () ? serializers->content_type (request._type) : std::string{};
-        return join_spot_payload (std::move (spot_id), std::move (raw_request),
-                                  std::move (packet_name), content_type);
+        return join_spot_payload (
+          std::move (spot_id), request.to_raw (*serializers),
+          request.knows_content_type () ? request.content_type (*serializers) : std::string{});
     }
 
     template <typename TRequest>
@@ -777,7 +772,7 @@ class actor_context_t
         const auto serializer = serializers->get<TRequest> ();
         return join_spot_payload (std::move (spot_id),
                                   detail::encoded_payload_to_raw (serializer.serialize (request)),
-                                  detail::message_name<TRequest> (), serializer.content_type ());
+                                  serializer.content_type ());
     }
 
     actor_join_call_t join_spot (spot_id_t spot_id)
@@ -786,7 +781,8 @@ class actor_context_t
     }
 
   private:
-    actor_join_call_t join_entry_spot_payload (const zlink::message_t &request);
+    actor_join_call_t join_entry_spot_payload (const zlink::message_t &request,
+                                               std::string content_type = {});
 
   public:
     actor_join_call_t join_entry_spot (const message_t &request)
@@ -796,7 +792,9 @@ class actor_context_t
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "actor join entry spot requires a serializer registry");
         }
-        return join_entry_spot_payload (request.to_raw (*serializers));
+        return join_entry_spot_payload (
+          request.to_raw (*serializers),
+          request.knows_content_type () ? request.content_type (*serializers) : std::string{});
     }
 
     template <typename TRequest>
@@ -808,8 +806,10 @@ class actor_context_t
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "actor join entry spot requires a serializer registry");
         }
+        const auto serializer = serializers->get<TRequest> ();
         return join_entry_spot_payload (
-          detail::encoded_payload_to_raw (serializers->get<TRequest> ().serialize (request)));
+          detail::encoded_payload_to_raw (serializer.serialize (request)),
+          serializer.content_type ());
     }
 
     actor_join_call_t join_entry_spot () { return join_entry_spot_payload (zlink::message_t{}); }
@@ -831,13 +831,13 @@ class actor_context_t
 
     task_t<detail::actor_join_reply_t> join_spot_erased (spot_id_t spot_id,
                                                          const zlink::message_t &request,
-                                                         std::string packet_name,
                                                          std::string content_type,
                                                          std::chrono::milliseconds timeout);
     result_t<std::shared_ptr<detail::deferred_barrier_t>> reserve_join_barrier () const;
     static task_t<detail::actor_join_reply_t>
     join_entry_spot_erased (std::shared_ptr<actor_context_t> context,
                             zlink::message_t request,
+                            std::string content_type,
                             std::chrono::milliseconds timeout,
                             bool completion_requested);
     serializer_registry_t *serializer_registry () const noexcept;

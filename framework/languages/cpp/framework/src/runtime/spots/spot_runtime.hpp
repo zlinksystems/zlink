@@ -1254,7 +1254,8 @@ class spot_node_runtime_t
                               std::uint64_t object_generation = 1,
                               std::string mesh_name = {},
                               std::uint64_t authority_owner_generation = 1,
-                              std::function<task_t<void> (bool)> *preparation_terminal = nullptr);
+                              std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
+                              std::string content_type = {});
     task_t<zlink::message_t> dispatch_instance_activation (
       const spot_id_t &spot_id,
       std::string packet_name,
@@ -1480,7 +1481,8 @@ class spot_node_runtime_t
       std::uint64_t completion_operation_id_high = 0,
       std::uint64_t completion_operation_id_low = 0,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave = nullptr,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+      std::string create_content_type = {});
     task_t<actor_join_reply_t> join_remote_actor_to_spot_erased (
       const actor_ref_t &actor_ref,
       spot_id_t spot_id,
@@ -1757,7 +1759,8 @@ class spot_node_runtime_t
       const std::optional<zlink::message_t> &actor_snapshot,
       actor_context_t actor_context,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave = nullptr,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+      std::string create_content_type = {});
     task_t<std::optional<zlink::message_t>>
     relay_actor_packet (const actor_ref_t &actor_ref,
                         actor_context_t actor_context,
@@ -1925,7 +1928,8 @@ class spot_node_runtime_t
                                    std::string local_node_rid,
                                    service_provider_t *services,
                                    serializer_registry_t *serializers,
-                                   std::optional<std::chrono::steady_clock::time_point> deadline);
+                                   std::optional<std::chrono::steady_clock::time_point> deadline,
+                                   std::string create_content_type = {});
     task_t<actor_join_reply_t> run_actor_join_control (
       const actor_ref_t &actor,
       const service::actor_control_t &control,
@@ -1938,7 +1942,8 @@ class spot_node_runtime_t
       service_provider_t &services,
       serializer_registry_t &serializers,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-      std::optional<std::chrono::steady_clock::time_point> deadline);
+      std::optional<std::chrono::steady_clock::time_point> deadline,
+      std::string create_content_type = {});
     // The runtime value lives in the coroutine frame; the call copies its inputs.
     static task_t<bool>
     materialize_relocation_state_in (spot_node_runtime_t self,
@@ -1963,7 +1968,8 @@ class spot_node_runtime_t
       std::uint64_t authority_owner_generation = 1,
       std::shared_ptr<runtime::serial_execution_queue_t> retained_queue = {},
       std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
-      std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {});
+      std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {},
+      std::string content_type = {});
     struct actor_join_state_snapshot_t
     {
         std::optional<spot_context_t> context;
@@ -1995,7 +2001,8 @@ class spot_node_runtime_t
       const zlink::message_t &create_request,
       std::string operation_id,
       bool &authority_committed,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+      std::string_view create_content_type = {});
     task_t<void> replay_actor_handoff_batch (actor_ref_t actor_ref,
                                              std::vector<handoff_packet_t> backlog,
                                              service_provider_t services,

@@ -775,7 +775,7 @@ bool verify_public_local_member_defer (bool fail_first,
     });
     fw::task_completion_source_t<detail::actor_join_reply_t> first, second;
     int started_a = 0, started_b = 0, suffix_a = 0, suffix_b = 0, reply = 0;
-    gateway.on_join_spot ([&] (const fw::actor_ref_t &actor, auto, const auto &, auto, auto, auto) {
+    gateway.on_join_spot ([&] (const fw::actor_ref_t &actor, auto, const auto &, auto, auto) {
         if (actor.actor_id ().value () == "a") {
             ++started_a;
             return first.task ();
@@ -1256,7 +1256,7 @@ bool verify_bulk_deferred_actor_joins ()
         return reserved;
     });
     actor_gateway.on_join_spot (
-      [&] (const auto &actor, const auto &spot_id, const auto &request, auto, auto,
+      [&] (const auto &actor, const auto &spot_id, const auto &request, auto,
            auto) -> zlink::framework::task_t<zlink::framework::detail::actor_join_reply_t> {
           ++completed_bulk_joins;
           completed_bulk_request_bytes += request.to_string ().size ();

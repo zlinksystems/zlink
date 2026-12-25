@@ -1061,7 +1061,7 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                 const auto created =
                   entry_plan.admission
                     ->on_create_actor (entry_plan.spot_instance.get (), actor_instance.get (),
-                                       create_request, serializers)
+                                       create_request, serializers, {})
                     .result ();
                 if (!created || !created.value ().accepted) {
                     _state->lane
