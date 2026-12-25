@@ -1903,8 +1903,7 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private streamLingerDeadline():
-    | { readonly wallTime: Date; readonly signal: AbortSignal }
-    | undefined {
+    { readonly wallTime: Date; readonly signal: AbortSignal } | undefined {
     return this.shutdownOperation === undefined
       ? undefined
       : {

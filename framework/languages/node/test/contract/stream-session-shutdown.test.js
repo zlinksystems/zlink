@@ -53,18 +53,26 @@ test(
       }
     };
     const logger = new LoggerProvider({
-      processors: [{
-        onEmit(record) {
-          diagnostics.push(record);
-          if (process.env.ZLINK_TEST_SESSION_CREATION_LOG) {
-            const { eventName, severityNumber, body, attributes } = record;
-            appendFileSync(process.env.ZLINK_TEST_SESSION_CREATION_LOG,
-              `${JSON.stringify({ eventName, severityNumber, body, attributes })}\n`);
+      processors: [
+        {
+          onEmit(record) {
+            diagnostics.push(record);
+            if (process.env.ZLINK_TEST_SESSION_CREATION_LOG) {
+              const { eventName, severityNumber, body, attributes } = record;
+              appendFileSync(
+                process.env.ZLINK_TEST_SESSION_CREATION_LOG,
+                `${JSON.stringify({ eventName, severityNumber, body, attributes })}\n`
+              );
+            }
+          },
+          forceFlush() {
+            return Promise.resolve();
+          },
+          shutdown() {
+            return Promise.resolve();
           }
-        },
-        forceFlush() { return Promise.resolve(); },
-        shutdown() { return Promise.resolve(); }
-      }]
+        }
+      ]
     });
     logs.setGlobalLoggerProvider(logger);
     t.after(async () => {
@@ -168,14 +176,18 @@ test(
     const observedFailure = Promise.allSettled([
       once(telemetry, 'disconnected', { signal: deadline }),
       once(telemetry, 'failed', { signal: deadline }),
-      assert.rejects(failing.request({}).packetName(packetName).timeout(2000).submit(),
-        (error) => error.error?.code === connector.ZlinkStreamErrorCode.RemoteError &&
-          error.error.cause?.code === 'internal_failure')
+      assert.rejects(
+        failing.request({}).packetName(packetName).timeout(2000).submit(),
+        (error) =>
+          error.error?.code === connector.ZlinkStreamErrorCode.RemoteError &&
+          error.error.cause?.code === 'internal_failure'
+      )
     ]);
     const outcomes = await observedFailure;
     const failures = [];
     for (const [index, step] of ['disconnect', 'flow outcome', 'InternalFailure reply'].entries()) {
-      if (outcomes[index].status === 'rejected') failures.push(`${step}: ${outcomes[index].reason}`);
+      if (outcomes[index].status === 'rejected')
+        failures.push(`${step}: ${outcomes[index].reason}`);
     }
     assert.deepEqual(failures, [], JSON.stringify(flowEvents));
     assert.equal(failing.closeReason, 'TransportError');
@@ -183,21 +195,30 @@ test(
     const lateReady = once(telemetry, 'failedPeerReady', { signal: deadline });
     monitorPaused = false;
     await lateReady;
-    assert.deepEqual(flowEvents.filter((event) => event.outcome === 'failed').map((event) => ({
-      surface: event.surface,
-      reason: event.reason,
-      errorType: event.error_type,
-      errorMessage: event.error_message
-    })), [{
-      surface: 'stream',
-      reason: 'session_creation_failed',
-      errorType: exception.name,
-      errorMessage: exception.message
-    }]);
+    assert.deepEqual(
+      flowEvents
+        .filter((event) => event.outcome === 'failed')
+        .map((event) => ({
+          surface: event.surface,
+          reason: event.reason,
+          errorType: event.error_type,
+          errorMessage: event.error_message
+        })),
+      [
+        {
+          surface: 'stream',
+          reason: 'session_creation_failed',
+          errorType: exception.name,
+          errorMessage: exception.message
+        }
+      ]
+    );
 
-    const errors = diagnostics.filter((record) =>
-      record.severityNumber >= SeverityNumber.ERROR &&
-      JSON.stringify([record.body, record.attributes]).includes(exception.message));
+    const errors = diagnostics.filter(
+      (record) =>
+        record.severityNumber >= SeverityNumber.ERROR &&
+        JSON.stringify([record.body, record.attributes]).includes(exception.message)
+    );
     assert.equal(errors.length, 1);
     assert.match(JSON.stringify([errors[0].body, errors[0].attributes]), /creation-failure/);
     assert.match(JSON.stringify([errors[0].body, errors[0].attributes]), /SessionFactory/);
@@ -333,10 +354,16 @@ test(
 );
 
 const net = require('node:net');
-const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
-const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const {
+  wrapSocket
+} = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { submitStreamRaw } = require('../../packages/framework/dist/runtime/streams/managed-stream');
-const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+const {
+  ZLinkSubmitStatus
+} = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
 async function startDrainNode(t, protocol, expected = 1) {
   let received = 0;
@@ -373,13 +400,16 @@ async function startDrainNode(t, protocol, expected = 1) {
 
 function drainRequest() {
   const wire = require('../../packages/framework/dist/internal');
-  return wire.encodeStreamFrame({
+  return wire.encodeStreamFrame(
+    {
       kind: wire.ZLinkStreamMessageKind.Send,
       codec: wire.ZLinkStreamCodec.Json,
       flags: wire.ZLinkStreamHeaderFlags.None,
       name: 'Prime',
       metadata: new Map()
-    }, Buffer.from('{}'));
+    },
+    Buffer.from('{}')
+  );
 }
 
 async function primeDrainClient(t, endpoint) {
@@ -388,20 +418,21 @@ async function primeDrainClient(t, endpoint) {
   if (url.protocol === 'tcp:' || url.protocol === 'tls:') {
     const wire = require('../../packages/framework/dist/internal');
     const options = { host: url.hostname, port: Number(url.port) };
-    const socket = url.protocol === 'tcp:'
-      ? net.connect(options)
-      : require('node:tls').connect({
-          ...options,
-          servername: 'localhost',
-          ca: require('node:fs').readFileSync(
-            require('node:path').resolve(__dirname, '../../../../../core/tests/certs/gen/ca.crt')
-          )
-        });
+    const socket =
+      url.protocol === 'tcp:'
+        ? net.connect(options)
+        : require('node:tls').connect({
+            ...options,
+            servername: 'localhost',
+            ca: require('node:fs').readFileSync(
+              require('node:path').resolve(__dirname, '../../../../../core/tests/certs/gen/ca.crt')
+            )
+          });
     t.after(() => socket.destroy());
     await once(socket, url.protocol === 'tcp:' ? 'connect' : 'secureConnect');
     const packets = [];
     let buffered = Buffer.alloc(0);
-    socket.on('data', chunk => {
+    socket.on('data', (chunk) => {
       buffered = Buffer.concat([buffered, chunk]);
       while (buffered.length >= 6) {
         const size = 6 + buffered.readUInt16BE(0) + buffered.readUInt32BE(2);
@@ -425,9 +456,13 @@ async function primeDrainClient(t, endpoint) {
   if (url.protocol === 'wss:') {
     const { Agent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
     const previous = getGlobalDispatcher();
-    const agent = new Agent({ connect: { ca: require('node:fs').readFileSync(
-      require('node:path').resolve(__dirname, '../../../../../core/tests/certs/gen/ca.crt')
-    ) } });
+    const agent = new Agent({
+      connect: {
+        ca: require('node:fs').readFileSync(
+          require('node:path').resolve(__dirname, '../../../../../core/tests/certs/gen/ca.crt')
+        )
+      }
+    });
     setGlobalDispatcher(agent);
     t.after(async () => {
       setGlobalDispatcher(previous);
@@ -453,34 +488,38 @@ async function primeDrainClient(t, endpoint) {
 }
 
 for (const protocol of ['tcp', 'tls', 'ws', 'wss']) {
-  test(`STREAM ${protocol} submits the final packet before ServerDrain`, { timeout: 15000 }, async t => {
-    const create = binding.createStreamSocket;
-    const values = [];
-    t.mock.method(binding, 'createStreamSocket', function (...args) {
-      const socket = create.apply(this, args);
-      const close = socket.close;
-      t.mock.method(socket, 'close', function () {
-        values.push(socket.options.linger);
-        return close.call(socket);
+  test(
+    `STREAM ${protocol} submits the final packet before ServerDrain`,
+    { timeout: 15000 },
+    async (t) => {
+      const create = binding.createStreamSocket;
+      const values = [];
+      t.mock.method(binding, 'createStreamSocket', function (...args) {
+        const socket = create.apply(this, args);
+        const close = socket.close;
+        t.mock.method(socket, 'close', function () {
+          values.push(socket.options.linger);
+          return close.call(socket);
+        });
+        values.push(() => socket.options.linger);
+        return socket;
       });
-      values.push(() => socket.options.linger);
-      return socket;
-    });
-    const { host, endpoint, submitted } = await startDrainNode(t, protocol);
-    assert.equal(values[0](), 1000);
-    const closed = await primeDrainClient(t, endpoint);
-    await submitted.promise;
-    const result = await host.shutdown({ deadlineMs: 5000 });
-    assert.deepEqual(result, {
-      outcome: ZLinkFrameworkTerminationOutcome.Stopped,
-      reason: ZLinkFrameworkTerminationReason.None
-    });
-    assert.equal(values[1], 1000);
-    assert.deepEqual(await closed.promise, ['Final', 'ServerDrain']);
-  });
+      const { host, endpoint, submitted } = await startDrainNode(t, protocol);
+      assert.equal(values[0](), 1000);
+      const closed = await primeDrainClient(t, endpoint);
+      await submitted.promise;
+      const result = await host.shutdown({ deadlineMs: 5000 });
+      assert.deepEqual(result, {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
+      assert.equal(values[1], 1000);
+      assert.deepEqual(await closed.promise, ['Final', 'ServerDrain']);
+    }
+  );
 }
 
-test('STREAM startup rollback clears the configured socket', async t => {
+test('STREAM startup rollback clears the configured socket', async (t) => {
   const create = binding.createStreamSocket;
   const observed = [];
   t.mock.method(binding, 'createStreamSocket', function (...args) {
@@ -500,7 +539,7 @@ test('STREAM startup rollback clears the configured socket', async t => {
   assert.deepEqual(observed, [1000, 0]);
 });
 
-test('STREAM direct stop clears linger on the bound socket', async t => {
+test('STREAM direct stop clears linger on the bound socket', async (t) => {
   const create = binding.createStreamSocket;
   const observed = [];
   t.mock.method(binding, 'createStreamSocket', function (...args) {
@@ -540,13 +579,23 @@ for (const [mode, budget] of [
       backend = wrapSocket(socket);
       manager.attachNodeForTesting('drain', {
         socket: {
-          get lingerMs() { return backend.lingerMs; },
-          set lingerMs(value) { backend.lingerMs = value; },
-          async dispose() { observed.push(socket.options.linger); }
+          get lingerMs() {
+            return backend.lingerMs;
+          },
+          set lingerMs(value) {
+            backend.lingerMs = value;
+          },
+          async dispose() {
+            observed.push(socket.options.linger);
+          }
         },
         meshName: 'drain',
         nativeSessionServices: [],
-        runtime: { async dispose() { observed.push(socket.options.linger); } },
+        runtime: {
+          async dispose() {
+            observed.push(socket.options.linger);
+          }
+        },
         monitor: {
           async dispose() {
             if (mode !== 'forced') socket.options.linger = 1000;
@@ -556,10 +605,13 @@ for (const [mode, budget] of [
       });
       socket.options.linger = 1000;
       if (mode === 'forced') manager.clearMeshLinger('drain');
-      const deadline = budget === undefined ? undefined : {
-        wallTime: new Date(now + budget),
-        signal: new AbortController().signal
-      };
+      const deadline =
+        budget === undefined
+          ? undefined
+          : {
+              wallTime: new Date(now + budget),
+              signal: new AbortController().signal
+            };
       await manager.dispose(undefined, deadline);
       assert.deepEqual(observed, mode === 'bounded' ? [350, 250] : [0, 0]);
     } finally {
@@ -594,8 +646,12 @@ for (const [scope, budget, expected] of [
       socket.options.linger = 1000;
       manager.attachNodeForTesting('drain', {
         socket: {
-          get lingerMs() { return backend.lingerMs; },
-          set lingerMs(value) { backend.lingerMs = value; },
+          get lingerMs() {
+            return backend.lingerMs;
+          },
+          set lingerMs(value) {
+            backend.lingerMs = value;
+          },
           async dispose() {}
         },
         meshName: scope === 'scoped' ? 'drain' : undefined,
@@ -607,10 +663,13 @@ for (const [scope, budget, expected] of [
         }
       });
       const signal = new AbortController().signal;
-      const deadline = budget === undefined ? undefined : {
-        wallTime: new Date(now + budget),
-        signal
-      };
+      const deadline =
+        budget === undefined
+          ? undefined
+          : {
+              wallTime: new Date(now + budget),
+              signal
+            };
       if (scope === 'scoped') await manager.notifyServerDrain('drain', deadline);
       else await manager.notifyUnscopedServerDrain(signal, deadline);
       assert.deepEqual(observed, [expected]);
@@ -642,9 +701,15 @@ test('STREAM dispose shares one deadline across two nodes', async (t) => {
       socket.options.linger = 1000;
       manager.attachNodeForTesting(name, {
         socket: {
-          get lingerMs() { return backend.lingerMs; },
-          set lingerMs(value) { backend.lingerMs = value; },
-          async dispose() { observed.push([name, socket.options.linger]); }
+          get lingerMs() {
+            return backend.lingerMs;
+          },
+          set lingerMs(value) {
+            backend.lingerMs = value;
+          },
+          async dispose() {
+            observed.push([name, socket.options.linger]);
+          }
         },
         nativeSessionServices: [],
         runtime: {
@@ -658,7 +723,10 @@ test('STREAM dispose shares one deadline across two nodes', async (t) => {
       wallTime: new Date(now + 350),
       signal: new AbortController().signal
     });
-    assert.deepEqual(observed, [['drain-b', 250], ['drain-a', 250]]);
+    assert.deepEqual(observed, [
+      ['drain-b', 250],
+      ['drain-a', 250]
+    ]);
   } finally {
     for (let index = 0; index < sockets.length; index++) {
       (backends[index] ?? sockets[index]).close();
@@ -667,29 +735,33 @@ test('STREAM dispose shares one deadline across two nodes', async (t) => {
   }
 });
 
-test('STREAM host shutdown limits linger before disconnecting a session', { timeout: 15000 }, async (t) => {
-  const create = binding.createStreamSocket;
-  const observed = [];
-  t.mock.method(binding, 'createStreamSocket', function (...args) {
-    const socket = create.apply(this, args);
-    const disconnectRid = socket.disconnectRid;
-    t.mock.method(socket, 'disconnectRid', function (...disconnectArgs) {
-      observed.push(socket.options.linger);
-      return disconnectRid.apply(this, disconnectArgs);
+test(
+  'STREAM host shutdown limits linger before disconnecting a session',
+  { timeout: 15000 },
+  async (t) => {
+    const create = binding.createStreamSocket;
+    const observed = [];
+    t.mock.method(binding, 'createStreamSocket', function (...args) {
+      const socket = create.apply(this, args);
+      const disconnectRid = socket.disconnectRid;
+      t.mock.method(socket, 'disconnectRid', function (...disconnectArgs) {
+        observed.push(socket.options.linger);
+        return disconnectRid.apply(this, disconnectArgs);
+      });
+      return socket;
     });
-    return socket;
-  });
-  const { host, endpoint, submitted } = await startDrainNode(t, 'tcp');
-  await primeDrainClient(t, endpoint);
-  await submitted.promise;
-  const result = await host.shutdown({ deadlineMs: 350 });
-  assert.deepEqual(result, {
-    outcome: ZLinkFrameworkTerminationOutcome.Stopped,
-    reason: ZLinkFrameworkTerminationReason.None
-  });
-  assert.equal(observed.length, 1);
-  assert.ok(observed[0] <= 350, `linger=${observed[0]}`);
-});
+    const { host, endpoint, submitted } = await startDrainNode(t, 'tcp');
+    await primeDrainClient(t, endpoint);
+    await submitted.promise;
+    const result = await host.shutdown({ deadlineMs: 350 });
+    assert.deepEqual(result, {
+      outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+      reason: ZLinkFrameworkTerminationReason.None
+    });
+    assert.equal(observed.length, 1);
+    assert.ok(observed[0] <= 350, `linger=${observed[0]}`);
+  }
+);
 
 test('STREAM shutdown with two nodes completes within deadline', { timeout: 15000 }, async (t) => {
   let received = 0;
@@ -727,8 +799,13 @@ test('STREAM shutdown with two nodes completes within deadline', { timeout: 1500
   });
   t.after(() => app.close());
   const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
-  const clients = [new net.Socket({ allowHalfOpen: true }), new net.Socket({ allowHalfOpen: true })];
-  t.after(() => { for (const client of clients) client.destroy(); });
+  const clients = [
+    new net.Socket({ allowHalfOpen: true }),
+    new net.Socket({ allowHalfOpen: true })
+  ];
+  t.after(() => {
+    for (const client of clients) client.destroy();
+  });
   for (const [index, name] of ['drain-a', 'drain-b'].entries()) {
     const endpoint = host.getListenerStatus('stream', name).endpoint;
     const ready = once(clients[index], 'connect');
@@ -747,17 +824,21 @@ test('STREAM shutdown with two nodes completes within deadline', { timeout: 1500
   assert.ok(elapsed <= 5000, `elapsed=${elapsed}`);
 });
 
-test('STREAM shutdown budget with 100 clients', { timeout: 20000 }, async t => {
+test('STREAM shutdown budget with 100 clients', { timeout: 20000 }, async (t) => {
   const durations = [];
   for (const count of [0, 100]) {
     const { host, endpoint, submitted } = await startDrainNode(t, 'tcp', count);
     const clients = Array.from({ length: count }, () => new net.Socket({ allowHalfOpen: true }));
-    t.after(() => { for (const client of clients) client.destroy(); });
-    await Promise.all(clients.map(client => {
-      const ready = once(client, 'connect');
-      client.connect(Number(new URL(endpoint).port), '127.0.0.1');
-      return ready;
-    }));
+    t.after(() => {
+      for (const client of clients) client.destroy();
+    });
+    await Promise.all(
+      clients.map((client) => {
+        const ready = once(client, 'connect');
+        client.connect(Number(new URL(endpoint).port), '127.0.0.1');
+        return ready;
+      })
+    );
     if (count > 0) {
       const request = drainRequest();
       for (const client of clients) client.write(request);
@@ -791,7 +872,7 @@ test('STREAM shutdown budget with 100 clients', { timeout: 20000 }, async t => {
   assert.ok(durations[1] - durations[0] <= 2000);
 });
 
-test('STREAM submission completes promptly after peer disconnect', { timeout: 5000 }, async t => {
+test('STREAM submission completes promptly after peer disconnect', { timeout: 5000 }, async (t) => {
   const context = binding.createContext();
   const socket = binding.createStreamSocket(context);
   const packet = new binding.StreamPacket();
