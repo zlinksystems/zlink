@@ -170,7 +170,8 @@ final class ZLinkSpotRoutedOutbound {
                         payload,
                         contentType,
                         metadata.values(),
-                        captureOutboundFlow());
+                        captureOutboundFlow(),
+                        operations.remainingTimeout(operation.id()));
         try {
             return channels.requestToSpotViaRouterChannel(
                             routerChannelId,

@@ -98,12 +98,20 @@ public final class ZLinkExecutionSubmission {
 
     public static <T> CompletableFuture<T> orTimeout(
             CompletableFuture<T> future, long delay, TimeUnit unit) {
+        return orTimeout(future, delay, unit, TimeoutException::new);
+    }
+
+    public static <T> CompletableFuture<T> orTimeout(
+            CompletableFuture<T> future,
+            long delay,
+            TimeUnit unit,
+            Supplier<? extends Throwable> timedOut) {
         if (!future.isDone()) {
             var deadline =
                     scheduleAfter(
                             () -> {
                                 if (!future.isDone()) {
-                                    future.completeExceptionally(new TimeoutException());
+                                    future.completeExceptionally(timedOut.get());
                                 }
                             },
                             delay,

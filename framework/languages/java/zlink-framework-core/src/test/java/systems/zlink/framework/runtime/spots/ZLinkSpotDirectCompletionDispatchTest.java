@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTerminalProbe;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -363,21 +364,25 @@ final class ZLinkSpotDirectCompletionDispatchTest {
                                     if (method.getName().equals("requestToSpot")) return backend;
                                     throw new UnsupportedOperationException(method.getName());
                                 });
-        return systems.zlink.framework.execution.ZLinkSerialExecutionQueue.manageCurrent(
-                outbound.submitRequest(
-                        spot,
-                        RoutingId.from("target"),
-                        "spot",
-                        1L,
-                        0L,
-                        payload,
-                        Optional.empty(),
-                        null,
-                        systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.empty(),
-                        null,
-                        null,
-                        String.class,
-                        new CompletableFuture<>()));
+        try (var operations = new ZLinkServiceOperationRegistry()) {
+            return ZLinkSerialExecutionQueue.manageCurrent(
+                    outbound.submitRequest(
+                            spot,
+                            RoutingId.from("target"),
+                            "spot",
+                            1L,
+                            0L,
+                            payload,
+                            Optional.empty(),
+                            null,
+                            systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata
+                                    .empty(),
+                            operations,
+                            ZLinkServiceOperationRegistry.prepareOperation(
+                                    ZLinkServiceOperationIds.next()),
+                            String.class,
+                            new CompletableFuture<>()));
+        }
     }
 
     private static ZLinkSpotDirectOutbound outbound() {
