@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Configuration;
+
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 
 internal static class ZLinkBackendSocketOptionsMapper
@@ -11,7 +13,9 @@ internal static class ZLinkBackendSocketOptionsMapper
             options.SendBufferSize = config.SendBufferSize;
         if (config.ReceiveBufferSize > 0)
             options.ReceiveBufferSize = config.ReceiveBufferSize;
-        options.Linger = config.Linger;
+        options.Linger =
+            config.Linger
+            ?? (options is StreamSocketOptions ? ZLinkSocketConfig.DefaultStreamLinger : null);
         if (config.ReceiveTimeout is not null)
             options.ReceiveTimeout = config.ReceiveTimeout;
         if (config.ConnectTimeout is not null)

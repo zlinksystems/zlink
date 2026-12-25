@@ -18,6 +18,9 @@ import {
   type ZLinkLocationRuntimeStores,
   type ZLinkDomainLocationStore
 } from '../locations';
+import { ownerLeaseReleaseWaitMs } from '../locations/location-time-rules';
+import { ZLinkObjectRole } from '../../contracts/Locations/Rows';
+import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import type { ZLinkDetachedTaskRunner, ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 
@@ -94,12 +97,16 @@ export class ZLinkLocationRuntimeOwner {
       return undefined;
     }
     this.stores = stores;
+    const hostsObjects = [...this.options.registration.spotNodes.values()].some(
+      (node) => node.objectRole === ZLinkObjectRole.Server
+    );
     const runtime = new ZLinkLocationRuntime({
       stores,
       options: this.options.registration.locations.options,
       events: this.ensureEvents(),
       leaseTracker: this.leaseTracker(stores),
       monotonicNowMs: this.monotonicNowMs,
+      hostsObjects,
       metrics: this.options.metrics,
       meshNames: [...this.options.registration.spotNodes.keys()],
       leaseScopes: [
@@ -153,15 +160,19 @@ export class ZLinkLocationRuntimeOwner {
     if (stores === undefined) {
       return undefined;
     }
-    return new ZLinkStoreLocationResolvers({
+    const resolver = new ZLinkStoreLocationResolvers({
       diagnosticLease: this.options.diagnosticLease?.(),
       stores: { ...stores, authorityStore: stores.locationStore },
       leaseTracker: this.leaseTracker(stores),
       events: this.events,
       spotMeshNames,
       admissionOpen: () => this.runtime?.ownerAdmissionOpen !== false,
-      routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs
+      routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs,
+      isStoreReachable: () => this.runtime?.isStoreReachable ?? true,
+      hasStoreTimeReached: (storeTime) => this.hasStoreTimeReached(storeTime)
     });
+    this.runtime?.onStoreReplaced(() => resolver.clearCache());
+    return resolver;
   }
 
   createSpotRouteResolver(
@@ -175,15 +186,19 @@ export class ZLinkLocationRuntimeOwner {
     if (stores === undefined || spotMeshNames.length === 0) {
       return undefined;
     }
+    const rows = new ZLinkStoreLocationResolvers({
+      diagnosticLease: this.options.diagnosticLease?.(),
+      stores: { ...stores, authorityStore: stores.locationStore },
+      leaseTracker: this.leaseTracker(stores),
+      events: this.events,
+      admissionOpen: () => this.runtime?.ownerAdmissionOpen !== false,
+      routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs,
+      isStoreReachable: () => this.runtime?.isStoreReachable ?? true,
+      hasStoreTimeReached: (storeTime) => this.hasStoreTimeReached(storeTime)
+    });
+    this.runtime?.onStoreReplaced(() => rows.clearCache());
     return new ZLinkLocationSpotRouteResolver(
-      new ZLinkStoreLocationResolvers({
-        diagnosticLease: this.options.diagnosticLease?.(),
-        stores: { ...stores, authorityStore: stores.locationStore },
-        leaseTracker: this.leaseTracker(stores),
-        events: this.events,
-        admissionOpen: () => this.runtime?.ownerAdmissionOpen !== false,
-        routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs
-      }),
+      rows,
       spotMeshNames,
       spotRouterChannelIdByMesh,
       resolveLocalSpot
@@ -197,15 +212,19 @@ export class ZLinkLocationRuntimeOwner {
     if (stores === undefined) {
       return undefined;
     }
-    return new ZLinkStoreLocationResolvers({
+    const resolver = new ZLinkStoreLocationResolvers({
       diagnosticLease: this.options.diagnosticLease?.(),
       stores: { ...stores, authorityStore: stores.locationStore },
       leaseTracker: this.leaseTracker(stores),
       events: this.events,
       spotMeshNames,
       admissionOpen: () => this.runtime?.ownerAdmissionOpen !== false,
-      routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs
+      routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs,
+      isStoreReachable: () => this.runtime?.isStoreReachable ?? true,
+      hasStoreTimeReached: (storeTime) => this.hasStoreTimeReached(storeTime)
     });
+    this.runtime?.onStoreReplaced(() => resolver.clearCache());
+    return resolver;
   }
 
   ownerNodeRid(spotNodeRuntime?: ZLinkSpotNodeRuntimeManager): RoutingId {
@@ -282,6 +301,10 @@ export class ZLinkLocationRuntimeOwner {
 
   private createRuntimeStores(): ZLinkLocationRuntimeStores | undefined {
     const locations = this.options.registration.locations;
+    const releaseWaitMs = ownerLeaseReleaseWaitMs({
+      ...zlinkRuntimeDefaultLocationOptions,
+      ...locations.options
+    });
     if (locations.useInMemoryStores) {
       const provider = new ZLinkInMemoryProviderLocationStore();
       const store = new ZLinkLocationStoreRepository(
@@ -289,7 +312,9 @@ export class ZLinkLocationRuntimeOwner {
         undefined,
         this.options.metrics,
         this.monotonicNowMs,
-        locations.options.ownerLeaseFencingMarginMs
+        locations.options.ownerLeaseFencingMarginMs,
+        undefined,
+        releaseWaitMs
       );
       return {
         locationStore: store,
@@ -311,7 +336,8 @@ export class ZLinkLocationRuntimeOwner {
         this.options.metrics,
         this.monotonicNowMs,
         locations.options.ownerLeaseFencingMarginMs,
-        this.options.storeLifetime?.(provider)
+        this.options.storeLifetime?.(provider),
+        releaseWaitMs
       );
       return {
         locationStore: store,
@@ -341,10 +367,16 @@ export class ZLinkLocationRuntimeOwner {
     const tracker = new ZLinkOwnerLeaseTracker({
       store: stores.ownerLeaseStore,
       options: this.options.registration.locations.options,
-      monotonicNowMs: this.monotonicNowMs
+      monotonicNowMs: this.monotonicNowMs,
+      hasStoreTimeReached: (storeTime) => this.hasStoreTimeReached(storeTime)
     });
     this.leaseTrackerState = { stores, tracker };
     return tracker;
+  }
+
+  private hasStoreTimeReached(storeTime: Date): boolean {
+    const runtime = this.runtime as { hasStoreTimeReached?(time: Date): boolean } | undefined;
+    return runtime?.hasStoreTimeReached?.(storeTime) ?? false;
   }
 
   private ensureEvents(): ZLinkLocationEventSink | undefined {

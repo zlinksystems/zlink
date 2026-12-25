@@ -14,7 +14,7 @@ const ownerLeaseFencingMarginMs = ZLINK_OWNER_LEASE_FENCING_MARGIN_MS;
 export interface ZLinkLocationOptions {
   ownerLeaseRenewIntervalMs(value: number): this;
   ownerLeaseTtlMs(value: number): this;
-  storeOutageRetention(value: boolean): this;
+  ownerIsolationTimeoutMs(value: number): this;
   pollingIntervalMs(value: number): this;
   storeFailureGraceMs(value: number): this;
   ownerLeaseFencingMarginMs(value: number): this;
@@ -32,12 +32,17 @@ export type ZLinkLocationOptionOverrides = Partial<ZLinkLocationOptionValues> & 
   readonly listPageSize?: number;
 };
 
+/** Every option with its default. The isolation timeout stays absent when it follows the TTL. */
+export type ZLinkResolvedLocationOptions = Required<
+  Omit<ZLinkLocationOptionOverrides, 'ownerIsolationTimeoutMs'>
+> &
+  Pick<ZLinkLocationOptionOverrides, 'ownerIsolationTimeoutMs'>;
+
 export const zlinkRuntimeDefaultLocationOptions: Readonly<
   ZLinkLocationOptionValues & { readonly listPageSize: number }
 > = {
   ownerLeaseRenewIntervalMs,
   ownerLeaseTtlMs,
-  storeOutageRetention: false,
   pollingIntervalMs: 1000,
   listPageSize: 100,
   storeFailureGraceMs: 30000,

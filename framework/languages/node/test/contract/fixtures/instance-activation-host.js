@@ -19,9 +19,10 @@ const {
 } = require('../../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 const SPOT = 'unfinished-room';
-const LEASE_TTL_MS = 30_000;
-// The fixture uses a fencing margin of 1 ms, so the release wait is 3 ms on the injected clock.
-const RELEASE_WAIT_MS = 3;
+const LEASE_TTL_MS = 60_000;
+const FENCING_MARGIN_MS = 1_100;
+// Isolation timeout (TTL + 30 s) + fencing margin - TTL.
+const RELEASE_WAIT_MS = 30_000 + FENCING_MARGIN_MS;
 
 const touchesAuthority = (wanted) => (request) =>
   request.mutations.some(({ kind, key }) => kind === wanted && key.value.startsWith('authority\0'));
@@ -66,8 +67,8 @@ async function fixture(
   const clock = () => monotonicMs;
   const rows = new Provider(date);
   const store = provider
-    ? new ZLinkLocationStoreRepository(rows, date, undefined, clock, 1)
-    : new internal.ZLinkInMemoryLocationStore(date, clock, 1);
+    ? new ZLinkLocationStoreRepository(rows, date, undefined, clock, FENCING_MARGIN_MS)
+    : new internal.ZLinkInMemoryLocationStore(date, clock, FENCING_MARGIN_MS);
   const published = new Map();
   const runtimes = [];
   t.after(() => {
@@ -204,6 +205,7 @@ async function fixture(
       now += LEASE_TTL_MS + 1;
     },
     passReleaseWait() {
+      now += RELEASE_WAIT_MS;
       monotonicMs += RELEASE_WAIT_MS;
     },
     /** Authority records that were submitted, in order. */

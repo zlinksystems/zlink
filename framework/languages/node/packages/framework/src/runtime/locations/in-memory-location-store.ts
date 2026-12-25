@@ -4,6 +4,7 @@ import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import type { RoutingId } from '../../contracts/Common';
 import { ZLinkSpotKind } from '../../contracts';
 import { ZLINK_MAX_IDENTITY_TEXT_BYTES } from '../../contracts/Common/CoreTypes';
+import { defaultOwnerLeaseReleaseWaitMs } from './location-time-rules';
 import {
   isValidPublicWeight,
   ZLINK_MAX_PUBLIC_WEIGHT
@@ -82,8 +83,7 @@ import { ZLinkLocationKeyCodec } from './key-codec';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import {
   ZLinkOwnerLeaseReleaseDelay,
-  ZLinkOwnerLeaseReleaseDelayPendingError,
-  ownerLeaseReleaseDelayScope
+  ZLinkOwnerLeaseReleaseDelayPendingError
 } from './owner-lease-release-delay';
 const MAX_LOCATION_GENERATION = 0x7fff_ffff_ffff_ffffn;
 
@@ -139,10 +139,11 @@ export class ZLinkInMemoryLocationStore
   constructor(
     private readonly now: () => Date = () => new Date(),
     monotonicNowMs: () => number = () => performance.now(),
-    ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs
+    ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs,
+    ownerLeaseReleaseDelayMs?: number
   ) {
     this.ownerLeaseReleaseDelay = new ZLinkOwnerLeaseReleaseDelay(
-      3 * ownerLeaseFencingMarginMs,
+      ownerLeaseReleaseDelayMs ?? defaultOwnerLeaseReleaseWaitMs(ownerLeaseFencingMarginMs),
       monotonicNowMs
     );
     const isOwnerLive = (owner: ZLinkLocationOwnerToken): boolean =>
@@ -169,10 +170,6 @@ export class ZLinkInMemoryLocationStore
       now,
       this.ownerLeaseReleaseDelay
     );
-  }
-
-  get ownerLeaseReleaseDelayForTesting(): ZLinkOwnerLeaseReleaseDelay {
-    return this.ownerLeaseReleaseDelay;
   }
 
   async readAuthority(
@@ -303,10 +300,6 @@ export class ZLinkInMemoryLocationStore
   ): Promise<ZLinkLocationWriteResult> {
     validateMeshNodeDescriptor(descriptor);
     const key = meshNodeKey(descriptor.meshName, descriptor.rid);
-    const releaseDelayScope = ownerLeaseReleaseDelayScope.meshNode(
-      descriptor.meshName,
-      String(descriptor.rid)
-    );
     const current = this.meshNodes.rows.get(key);
     const lease = this.leases.get(descriptor.ownerId);
     const updatedAt = this.now();
@@ -319,12 +312,6 @@ export class ZLinkInMemoryLocationStore
     }
     if (current === undefined) {
       if (
-        intent === ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim &&
-        !this.ownerLeaseReleaseDelay.allows(releaseDelayScope, undefined)
-      ) {
-        throw new ZLinkOwnerLeaseReleaseDelayPendingError(false);
-      }
-      if (
         intent !== ZLinkLocationWriteIntent.NewClaim &&
         intent !== ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim &&
         intent !== ZLinkInternalMeshNodeWriteIntent.RecoveryClaim &&
@@ -334,29 +321,23 @@ export class ZLinkInMemoryLocationStore
       this.meshNodes.rows.set(key, { ...descriptor, updatedAt });
       this.meshNodes.generations.set(key, 1n);
       this.bump(ZLinkLocationKind.Peer, descriptor.meshName);
-      this.ownerLeaseReleaseDelay.clear(releaseDelayScope);
       return stored(1n, updatedAt);
     }
     const currentLease = this.leases.get(current.ownerId);
-    const currentOwner = {
-      ownerId: current.ownerId,
-      leaseGeneration: current.leaseGeneration
-    };
     const currentOwnerLive =
       currentLease !== undefined &&
       currentLease.token.leaseGeneration === current.leaseGeneration &&
       currentLease.leaseExpiresAt.getTime() > updatedAt.getTime();
     if (
       intent === ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim &&
-      current.ownerId !== descriptor.ownerId
-    ) {
-      const claimAllowed = this.ownerLeaseReleaseDelay.allows(
-        releaseDelayScope,
-        currentOwner,
-        currentOwnerLive
-      );
-      if (!currentOwnerLive && !claimAllowed) throw new ZLinkOwnerLeaseReleaseDelayPendingError();
-    }
+      current.ownerId !== descriptor.ownerId &&
+      !currentOwnerLive &&
+      !this.ownerLeaseReleaseDelay.allows(
+        { ownerId: current.ownerId, leaseGeneration: current.leaseGeneration },
+        updatedAt
+      )
+    )
+      throw new ZLinkOwnerLeaseReleaseDelayPendingError();
     if (
       canTakeOver(
         current.ownerId,
@@ -368,7 +349,6 @@ export class ZLinkInMemoryLocationStore
         updatedAt
       )
     ) {
-      this.ownerLeaseReleaseDelay.clear(releaseDelayScope);
       const next = (this.meshNodes.generations.get(key) ?? 0n) + 1n;
       this.meshNodes.rows.set(key, { ...descriptor, updatedAt });
       this.meshNodes.generations.set(key, next);
@@ -382,7 +362,6 @@ export class ZLinkInMemoryLocationStore
       descriptor.descriptorRevision === current.descriptorRevision &&
       meshNodeDescriptorFingerprint(current) === meshNodeDescriptorFingerprint(descriptor)
     ) {
-      this.ownerLeaseReleaseDelay.clear(releaseDelayScope);
       return stored(this.meshNodes.generations.get(key) ?? 1n, current.updatedAt);
     }
     if (

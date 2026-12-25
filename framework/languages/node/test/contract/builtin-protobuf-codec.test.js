@@ -533,7 +533,7 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
   async function start(nodeRid) {
     const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
       builder.addLocationStore(store);
-      builder.configureLocations().ownerLeaseFencingMarginMs(1).pollingIntervalMs(20);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
       builder.configureDispatch().messageFlow('normal');
       builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(nodeRid);
     });

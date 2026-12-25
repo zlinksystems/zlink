@@ -232,7 +232,7 @@ async function startMove(
       .pollingIntervalMs(20)
       .ownerLeaseRenewIntervalMs(200)
       .ownerLeaseTtlMs(15_000)
-      .ownerLeaseFencingMarginMs(500)
+      .ownerLeaseFencingMarginMs(1_100)
       .ownerLeaseRenewTimeoutMs(500);
     if (followMs !== undefined)
       builder.configureLocations().routeCacheMaxAgeMs(0).messageFollowDurationMs(followMs);

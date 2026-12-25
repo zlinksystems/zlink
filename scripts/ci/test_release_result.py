@@ -31,7 +31,7 @@ DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-
                 "examples-dotnet"]
 BINDING_BUILD = ["resolve-dotnet-binding", "prepare-dotnet-native", "build-dotnet-binding", "check-dotnet-binding"]
 BINDING = [*BINDING_BUILD, "publish-dotnet-binding"]
-CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp"]
+CPP_BUILD = ["test-cpp", "source-scan-cpp", "source-cpp", "prebuilt-cpp"]
 CPP_ALL_PLATFORMS = ["examples-cpp", "packages-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
