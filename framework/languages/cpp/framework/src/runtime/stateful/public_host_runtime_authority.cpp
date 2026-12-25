@@ -239,19 +239,21 @@ public_host_runtime_t::accepted_record_authority (
             && query.requested_object_generation == query.target.object_generation
             && query.requested_authority_owner_generation
                  != query.target.authority_owner_generation) {
-            if (query.direct_actor_message && owner && _local_lease_observation && sources
+            if (owner && _local_lease_observation && sources
                 && query.requested_authority_owner_generation
                      > query.target.authority_owner_generation)
                 return accept_committed_actor_message (std::move (query), *sources);
             // The committed generation reaches the object before the attempt that carries it.
             // The object's own evidence of this move decides what its source still relays.
-            auto relayed = _objects.accepts_relocated_source_async (
-              query.target, query.requested_authority_owner_generation,
+            auto relayed = _objects.resolve_route_async (
+              query.target.kind, query.target.key, query.requested_object_generation,
+              query.requested_authority_owner_generation,
               {{}, 0, query.source_node_routing_id, query.source_node_generation});
             return continue_task<authority_t> (
-              std::move (relayed), [self = shared_from_this (), query = std::move (query),
-                                    owner = std::move (owner), sources] (bool accepted) mutable {
-                  if (!accepted)
+              std::move (relayed),
+              [self = shared_from_this (), query = std::move (query), owner = std::move (owner),
+               sources] (std::optional<stateful::object_ref_t> current) mutable {
+                  if (current != query.target)
                       throw detail_make_boundary_exception (
                         detail::boundary_error_t::stale_generation,
                         "accepted target fence is stale");
@@ -351,6 +353,11 @@ public_host_runtime_t::accept_committed_actor_message (
       [&] () -> std::optional<stateful::relocation_restore_identity_t> {
           for (const auto &[key, attempt] : _relocation_target_attempts) {
               const auto &target = attempt.prepare.target;
+              // Only the move's own source relays the committed route on (§4.4).
+              if (!query.direct_actor_message
+                  && (attempt.prepare.source_node_routing_id != query.source_node_routing_id
+                      || attempt.prepare.source_node_generation != query.source_node_generation))
+                  continue;
               if (!staged_owner || attempt.phase == relocation_target_phase_t::waiting_cutover
                   || relocation_target_terminal (attempt)
                   || target.target_node_routing_id != query.target_node_routing_id

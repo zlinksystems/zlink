@@ -1002,9 +1002,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         const stateful::object_ref_t &)>;
     using native_spot_target_t =
       std::function<task_t<std::shared_ptr<runtime::serial_application_target_t>> (
-        std::string,
-        std::optional<protocol::spot_route_fence_t>,
-        const protocol::request_source_fence_t *)>;
+        std::string, std::optional<protocol::spot_route_fence_t>)>;
     void configure_relocation_gate (relocation_gate_t gate,
                                     native_spot_target_t target = {},
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});
@@ -1497,7 +1495,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     /* Cutover wait measured from the relay-ready reply
      * (relocation_cutover_wait_timeout snapshot, default 1000 ms). */
     std::chrono::milliseconds _relocation_cutover_wait{1000};
-    std::chrono::milliseconds _message_follow_duration{30000};
     std::shared_ptr<runtime::relocation_metrics_t> _relocation_metrics;
     std::map<std::string, std::shared_ptr<runtime::instance_spot_admission_metrics_t>>
       _instance_admission_metrics;

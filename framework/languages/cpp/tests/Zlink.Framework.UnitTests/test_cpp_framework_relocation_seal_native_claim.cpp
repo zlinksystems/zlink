@@ -113,7 +113,7 @@ TEST (FrameworkRelocationSealContract, native_preparation_outcomes_preserve_cont
                 expected->context = context;
                 unsigned preparations = 0;
                 host->configure_relocation_gate (
-                  {}, [&] (std::string, std::optional<protocol::spot_route_fence_t>, const auto *) {
+                  {}, [&] (std::string, std::optional<protocol::spot_route_fence_t>) {
                       ++preparations;
                       if (deferred)
                           return release.task ();
@@ -222,8 +222,8 @@ TEST (FrameworkRelocationSealContract, native_claim_target_failure_settles_only_
                     unsigned preparations = 0;
                     host->configure_relocation_gate (
                       {},
-                      [&] (std::string, std::optional<protocol::spot_route_fence_t>,
-                           const auto *) -> task_t<target_t> {
+                      [&] (std::string,
+                           std::optional<protocol::spot_route_fence_t>) -> task_t<target_t> {
                           if (++preparations == failed || (shutdown && preparations > failed)) {
                               if (deferred)
                                   return release.task ();
@@ -682,7 +682,7 @@ TEST (FrameworkRelocationSealContract, native_protocol_rejection_preserves_follo
     ASSERT_EQ (host->objects ().commit_create (created.attempt), stateful::stateful_error_t::none);
     unsigned preparations = 0;
     host->configure_relocation_gate (
-      {}, [&] (std::string, std::optional<protocol::spot_route_fence_t>, const auto *) {
+      {}, [&] (std::string, std::optional<protocol::spot_route_fence_t>) {
           ++preparations;
           return task_t<std::shared_ptr<serial_application_target_t>> (
             result_t<std::shared_ptr<serial_application_target_t>>::success (
@@ -743,7 +743,7 @@ TEST (FrameworkRelocationSealContract, native_pending_locator_retains_prepared_t
               EXPECT_EQ (object.object_generation, spot.object_generation);
               return release.task ();
           },
-          [&] (std::string key, std::optional<protocol::spot_route_fence_t> route, const auto *) {
+          [&] (std::string key, std::optional<protocol::spot_route_fence_t> route) {
               ++preparations;
               EXPECT_EQ (key, spot.key);
               EXPECT_TRUE (route);

@@ -938,8 +938,6 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     spot_id_t spot_id;
     std::uint64_t object_generation = 1;
     std::uint64_t authority_owner_generation = 1;
-    // Changes in the state lane turn that changes authority_owner_generation.
-    std::optional<runtime::stateful::relocated_source_t> relocated_source;
     std::string spot_name;
     user_spot_execution_mode_t execution_mode = user_spot_execution_mode_t::spot_wide;
     spot_relocation_coordination_mode_t relocation_coordination_mode =
@@ -1049,8 +1047,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
 
     bool
     accepts_route_fence (const runtime::protocol::spot_route_fence_t &target,
-                         const std::optional<location_owner_token_t> &owner_token,
-                         const runtime::protocol::request_source_fence_t *sender = nullptr) const;
+                         const std::optional<location_owner_token_t> &owner_token) const noexcept;
 
     std::uint64_t begin_idle_close_reservation ();
 
@@ -1676,11 +1673,9 @@ class spot_node_runtime_t
     // The execution queue that owns the Spot's application turns; null if not materialized.
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     spot_execution_queue (std::string spot_key) const;
-    // sender is the peer the route arrived from; the caller keeps it until completion.
     task_t<std::shared_ptr<runtime::serial_application_target_t>>
     prepare_spot_dispatch (std::string spot_key,
-                           std::optional<runtime::protocol::spot_route_fence_t> route,
-                           const runtime::protocol::request_source_fence_t *sender = nullptr) const;
+                           std::optional<runtime::protocol::spot_route_fence_t> route) const;
     task_t<bool> restore_spot_relocation_state (runtime::stateful::frozen_object_state_t frozen,
                                                 runtime::stateful::object_ref_t target,
                                                 std::stop_token cancellation = {});

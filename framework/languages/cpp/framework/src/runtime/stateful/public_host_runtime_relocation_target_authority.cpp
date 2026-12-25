@@ -57,14 +57,12 @@ public_host_runtime_t::submit_relocation_target_authority (
     if (target_owner.owner_id.empty () || target_owner.lease_generation <= 0)
         return relocation_target_settlement_t::retry;
 
-    // The commit is observed here, so the Message Follow period starts here (Location §7.3).
     const auto relocated_source = [&] (std::size_t index) {
         const auto &prepare = attempt.prepare;
-        return stateful::relocated_source_t{
-          {attempt.sources[index],
-           {prepare.coordinator.owner_id, prepare.coordinator.lease_generation,
-            prepare.source_node_routing_id, prepare.source_node_generation}},
-          std::chrono::steady_clock::now () + _message_follow_duration};
+        return stateful::retained_relocation_source_t{
+          attempt.sources[index],
+          {prepare.coordinator.owner_id, prepare.coordinator.lease_generation,
+           prepare.source_node_routing_id, prepare.source_node_generation}};
     };
     try {
         const auto adopt_store_fences = [&] {

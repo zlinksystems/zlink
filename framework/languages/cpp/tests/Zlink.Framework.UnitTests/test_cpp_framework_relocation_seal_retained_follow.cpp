@@ -136,8 +136,22 @@ TEST (FrameworkRelocationSealContract, source_fenced_relay_survives_target_autho
         host::public_host_runtime_test_access_t::stage_relay (*target_host, prepare, source,
                                                               target);
         EXPECT_EQ (accept (source_rid), stateful::stateful_error_t::none);
-        // The Store assigns an unrelated larger generation; the captured source route is unchanged.
+        // The Store assigns an unrelated larger generation; the captured source route is unchanged
+        // while the object keeps the source it was taken over from.
+        const stateful::relocation_restore_identity_t identity{"relocation/relay", 704};
+        const auto staged = target;
         target.authority_owner_generation = 19;
+        auto &objects = target_host->objects ();
+        ASSERT_EQ (
+          objects.restore_relocation ({.owner = source, .stable_type = "relay"}, staged, identity)
+            .result ()
+            .value (),
+          stateful::stateful_error_t::none);
+        ASSERT_EQ (
+          objects.reconcile_relocation_restore_authority (
+            staged, target, identity,
+            stateful::retained_relocation_source_t{source, {"source-owner", 7, source_rid, 1}}),
+          stateful::stateful_error_t::none);
         host::public_host_runtime_test_access_t::stage_relay (*target_host, prepare, source,
                                                               target);
         EXPECT_EQ (accept (source_rid), stateful::stateful_error_t::none);

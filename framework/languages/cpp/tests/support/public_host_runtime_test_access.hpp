@@ -3,6 +3,7 @@
 
 #include "raw_stateful_dispatch_test_access.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -77,6 +79,18 @@ struct public_host_runtime_test_access_t
     static stateful::authority_relocation_port_t &relocation_authority (public_host_runtime_t &host)
     {
         return *host._relocation_authority;
+    }
+
+    // Whether every relocation this host is the target of has opened dispatch or ended.
+    static bool relocation_targets_finished (public_host_runtime_t &host)
+    {
+        return host._relocation_session_terminal_lane
+          .run ([&] {
+              return std::ranges::all_of (host._relocation_target_attempts, [] (const auto &item) {
+                  return public_host_runtime_t::relocation_target_terminal (item.second);
+              });
+          })
+          .get ();
     }
 
     static task_t<bool> dispatch_owner (public_host_runtime_t &host,
@@ -247,6 +261,28 @@ struct public_host_runtime_test_access_t
         attempt.sources = {source};
         attempt.targets = {target};
         host._relocation_target_attempts[{1, 2, 1}] = std::move (attempt);
+    }
+
+    // What the host does with an Instance Spot send that peer relays to its staged attempt.
+    static bool accept_relayed_send (public_host_runtime_t &host,
+                                     const protocol::instance_spot_activation_header_t &header,
+                                     const protocol::application_payload_t &payload,
+                                     const std::vector<std::uint8_t> &peer,
+                                     std::uint64_t peer_generation)
+    {
+        const auto wire_ready = [&host] (std::chrono::steady_clock::time_point at) {
+            for (auto &[key, attempt] : host._relocation_target_attempts)
+                attempt.next_finalize_at = at;
+        };
+        wire_ready (std::chrono::steady_clock::time_point::max ());
+        const std::optional<std::map<std::string, std::string>> metadata;
+        const auto accepted =
+          host
+            .accept_relocated_instance_spot_send (header, metadata, payload, peer, peer_generation)
+            .result ()
+            .value ();
+        wire_ready ({});
+        return accepted;
     }
 
     // Defined in actor_maintenance_join_host_access.cpp.

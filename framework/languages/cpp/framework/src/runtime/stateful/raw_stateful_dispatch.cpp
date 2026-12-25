@@ -323,6 +323,28 @@ accepted_record_authority_resolver_t make_store_authority_resolver (location_rep
         return resolve_store_authority_t::run (reader, query);
     };
 }
+
+// The object's next move compares the target of an unstarted record with the generation its
+// owner has then, so a record accepted for another one takes the generation of its owner.
+void adopt_owner_generation (turn_record_t &turn, std::uint64_t generation) noexcept
+{
+    if (turn.application_record)
+        std::visit (
+          [generation] (auto &body) {
+              if constexpr (requires { body.route; })
+                  body.route.target.authority_owner_generation = generation;
+              else
+                  body.target.authority_owner_generation = generation;
+          },
+          turn.application_record->body);
+    else if (turn.frozen_record && turn.frozen_record->record.body ().has_case_14 ())
+        turn.frozen_record->record.mutable_body ()
+          ->mutable_case_14 ()
+          ->mutable_route ()
+          ->mutable_case_1 ()
+          ->mutable_authority ()
+          ->set_authority_owner_generation (generation);
+}
 } // namespace
 
 accepted_record_authority_resolver_t
@@ -367,8 +389,10 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
             admitted.error = stateful_error_t::not_found;
             return admitted;
         }
-        if (route && route->accepted_owner)
+        if (route && route->accepted_owner) {
             pending.owner = *route->accepted_owner;
+            adopt_owner_generation (turn, route->accepted_owner->authority_owner_generation);
+        }
         admitted.error = register_accepted_ingress (
           route && route->accepted_owner ? *route->accepted_owner : owner, turn, pending,
           collision_error, admission);
@@ -1284,10 +1308,26 @@ raw_stateful_dispatch_t::resolve_accepted_authority (
     if (retained) {
         // Location §7.3: the retained source owns the target Follow fence.
         // This newly received request still records its sender once (§9.3).
-        const auto matching = match_relocation_follow_source (
-          retained->owner, retained->fence, query.requested_object_generation,
-          query.requested_authority_owner_generation, query.target_node_routing_id,
-          query.target_node_generation, target_owner_lease_generation);
+        const auto match = [&] {
+            return match_relocation_follow_source (
+              retained->owner, retained->fence, query.requested_object_generation,
+              query.requested_authority_owner_generation, query.target_node_routing_id,
+              query.target_node_generation, target_owner_lease_generation);
+        };
+        auto matching = match ();
+        if (matching == stateful_error_t::generation_stale) {
+            // What the source of this node's own move accepted before that commit follows the
+            // object under this node's route.
+            const auto current = co_await _objects->resolve_route_async (
+              retained->owner.kind, retained->owner.key, query.requested_object_generation,
+              query.requested_authority_owner_generation,
+              {{}, 0, query.source_node_routing_id, query.source_node_generation});
+            if (current == retained->owner) {
+                query.requested_authority_owner_generation =
+                  retained->owner.authority_owner_generation;
+                matching = match ();
+            }
+        }
         if (matching != stateful_error_t::none)
             co_return std::pair{matching, std::nullopt};
     }
@@ -1407,7 +1447,8 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
   const object_ref_t &owner,
   turn_record_t turn,
   std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
-  const relocation_restore_identity_t *temporary)
+  const relocation_restore_identity_t *temporary,
+  ingress_route_t *route)
 {
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
@@ -1449,8 +1490,8 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
         auto outcome = co_await _objects->enqueue_admitted (
           owner,
           admit_accepted_ingress (owner, turn, pending, take, stateful_error_t::already_exists,
-                                  admission),
-          !temporary, nullptr, temporary);
+                                  admission, route),
+          !temporary, nullptr, temporary, route);
         co_return finish_accepted_ingress (owner, std::move (outcome), admission);
     }
     catch (...) {
