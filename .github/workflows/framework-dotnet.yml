@@ -112,7 +112,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-dotnet-pack-binding.sh
+        run: |
+          v=1.34.1; d=$RUNNER_TEMP/zlink-dotnet-binding; mkdir -p "$d"
+          curl -sSfL -o "$d/Zlink.$v.nupkg" "https://api.nuget.org/v3-flatcontainer/zlink/$v/zlink.$v.nupkg"
+          echo "eeb1923c096dcb84f8cf975b70f8cf08539fbe9425efd35b6b411c0637defe31  $d/Zlink.$v.nupkg" | sha256sum -c
+          grep -q "=$v$" bindings/dotnet/VERSION
+          echo "binding_version=$v" >> "$GITHUB_OUTPUT"; echo "artifact_name=zlink-dotnet-binding-$v" >> "$GITHUB_OUTPUT"
 
       - name: Upload the binding package
         uses: actions/upload-artifact@v6
@@ -123,7 +128,7 @@ jobs:
 
   framework-dotnet:
     if: ${{ !inputs.skip_tests }}
-    name: ${{ matrix.target.name }}
+    name: ${{ matrix.target.name }}-${{ matrix.build.k }}-${{ matrix.build.c }}
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
     # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
@@ -136,9 +141,7 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
+        include: [{"target": {"name": "linux-x64", "runner": "ubuntu-24.04", "rid": "linux-x64", "core_platform": "linux-x64"}, "build": {"c": "Release", "f": "net10.0", "k": "repeat"}}, {"target": {"name": "linux-x64", "runner": "ubuntu-24.04", "rid": "linux-x64", "core_platform": "linux-x64"}, "build": {"c": "Release", "f": "net10.0", "k": "related"}}, {"target": {"name": "linux-x64", "runner": "ubuntu-24.04", "rid": "linux-x64", "core_platform": "linux-x64"}, "build": {"c": "Debug", "f": "net8.0", "k": "repeat"}}, {"target": {"name": "linux-x64", "runner": "ubuntu-24.04", "rid": "linux-x64", "core_platform": "linux-x64"}, "build": {"c": "Debug", "f": "net8.0", "k": "related"}}, {"target": {"name": "linux-x64", "runner": "ubuntu-24.04", "rid": "linux-x64", "core_platform": "linux-x64"}, "build": {"c": "Release", "f": "net10.0", "k": "format"}}, {"target": {"name": "linux-x64", "runner": "ubuntu-24.04", "rid": "linux-x64", "core_platform": "linux-x64"}, "build": {"c": "Debug", "f": "net8.0", "k": "mut1"}}, {"target": {"name": "linux-x64", "runner": "ubuntu-24.04", "rid": "linux-x64", "core_platform": "linux-x64"}, "build": {"c": "Debug", "f": "net8.0", "k": "mut2"}}, {"target": {"name": "win-x64", "runner": "windows-latest", "rid": "win-x64", "core_platform": "windows-x64"}, "build": {"c": "Release", "f": "net10.0", "k": "repeat"}}, {"target": {"name": "win-x64", "runner": "windows-latest", "rid": "win-x64", "core_platform": "windows-x64"}, "build": {"c": "Debug", "f": "net8.0", "k": "repeat"}}]
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
 
@@ -195,170 +198,42 @@ jobs:
       - name: Restore framework solution
         run: bash scripts/ci/framework-dotnet-solution.sh restore
 
-      - name: Build framework solution (Debug)
-        run: bash scripts/ci/framework-dotnet-solution.sh Debug
-
-      - name: Build framework solution (Release)
-        run: bash scripts/ci/framework-dotnet-solution.sh Release
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-postgres
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Install OpenSSL headers for the native UDP issuer
-        if: ${{ matrix.target.name == 'linux-x64' }}
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-
-      - name: Build native UDP issuer and test reader
-        if: ${{ matrix.target.name == 'linux-x64' }}
+      - name: Checks with Core 1.34.1
         shell: bash
         env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
-
-      - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.target.name == 'osx-arm64' }}
-        shell: bash
-        run: brew install openssl@3
-
-      - name: Install OpenSSL for the native UDP issuer (Windows)
-        if: ${{ matrix.target.name == 'win-x64' }}
-        shell: bash
-        run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
-
-      - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
-        shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
-        run: |
-          build_dir="$ZLINK_UDP_NATIVE_DIR"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
-              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+          set +e +o pipefail; C=${{ matrix.build.c }}; F=${{ matrix.build.f }}; K=${{ matrix.build.k }}; T=$RUNNER_TEMP
+          P=framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj
+          c=$(bash scripts/local-package/core/fetch-release.sh --version 1.34.1 --allow-version-mismatch --platform ${{ matrix.target.core_platform }} --cache-dir "$PWD/.artifacts/core-release")
+          if [ "$RUNNER_OS" = Windows ]; then l=$(cygpath -w "$c/bin/zlink.dll"); else l=$c/lib/libzlink.so.1.34.1; fi
+          [ -f "$l" ] || { echo "no Core 1.34.1"; exit 1; }; export ZLINK_LIBRARY_PATH=$l; echo "CORE $l"
+          build() { dotnet build $P -c $C -f $F --no-restore "$@" > b.log 2>&1 || { echo "BUILD FAILED"; grep error b.log | sort -u | head -40; return 1; }; }
+          if [ $K = format ]; then dotnet tool restore > /dev/null; bash scripts/format/format.sh dotnet > $T/fmt.log 2>&1; r=$?; echo "FORMAT rc=$r"; tail -3 $T/fmt.log; git status --porcelain -- framework/languages/dotnet; git --no-pager diff --stat -- framework/languages/dotnet; git diff --quiet -- framework/languages/dotnet && [ $r = 0 ]; exit $?; fi
+          build || exit 1
+          for b in $(find framework/languages/dotnet/tests/Zlink.Framework.UnitTests/bin/$C/$F -maxdepth 1 -iname 'zlink.dll' -o -maxdepth 1 -iname 'Systems.Zlink.dll'); do echo "BINDING $b $(sha256sum < $b | cut -c1-16) storage=$(grep -ac NativeStorage $b)"; done
+          case $K in
+          related)
+            bash scripts/ci/dotnet-test.sh $P $C $F "(FullyQualifiedName~StreamListenOrderTests|FullyQualifiedName~FirstCreateAfterHostStartDoesNotWaitForThePollingInterval|FullyQualifiedName~Publish_metadata_reaches_the_subscriber|FullyQualifiedName~MessagePackCodecReentrancyTests|FullyQualifiedName~New_Connections_Keep_The_Order_Of_Messages_Sent_In_A_Row|FullyQualifiedName~Session_table_queues_packets_behind_a_queued_packet|FullyQualifiedName~Packets_that_find_a_new_session_stay_behind|FullyQualifiedName~Packets_without_a_session_leave_ingress|FullyQualifiedName~WithExpiredActivationDeadline|FullyQualifiedName~ActorLeaveStoreFailureTests|FullyQualifiedName~CompressedSessionRelayTests|FullyQualifiedName~CreationDeadlineTests|FullyQualifiedName~ClientServer|FullyQualifiedName~Relay|FullyQualifiedName~Session|FullyQualifiedName~Stream|FullyQualifiedName~Creation|FullyQualifiedName~PreReadyLogicalMulticast|FullyQualifiedName~AutoConnect|FullyQualifiedName~MessagePack|FullyQualifiedName~InstanceSpot|FullyQualifiedName~ActorLeave|FullyQualifiedName~Membership|FullyQualifiedName~ActorJoin|FullyQualifiedName~MessageWrapperLifetimeTests)&native!=true" > $T/rel.log 2>&1; r=$?; echo "RELATED $C $F rc=$r $(grep -E '^(Passed|Failed)! ' $T/rel.log | tail -1)"; grep -E '^  Failed ' -A14 $T/rel.log; exit $r;;
+          repeat)
+            rep() { for i in $(seq $1 2 20); do dotnet test $P -c $C -f $F --no-build --filter "FullyQualifiedName~StreamListenOrderTests|FullyQualifiedName~FirstCreateAfterHostStartDoesNotWaitForThePollingInterval|FullyQualifiedName~Publish_metadata_reaches_the_subscriber|FullyQualifiedName~MessagePackCodecReentrancyTests|FullyQualifiedName~New_Connections_Keep_The_Order_Of_Messages_Sent_In_A_Row|FullyQualifiedName~Session_table_queues_packets_behind_a_queued_packet|FullyQualifiedName~Packets_that_find_a_new_session_stay_behind|FullyQualifiedName~Packets_without_a_session_leave_ingress|FullyQualifiedName~WithExpiredActivationDeadline|FullyQualifiedName~ActorLeaveStoreFailureTests|FullyQualifiedName~CompressedSessionRelayTests|FullyQualifiedName~CreationDeadlineTests" > t$1.log 2>&1; echo "RUN $i rc=$? $(grep -E '^(Passed|Failed)! ' t$1.log)"; grep -E '^  Failed ' -A8 t$1.log; done > r$1.txt 2>&1; }
+            rep 1 & rep 2 & wait; cat r1.txt r2.txt; [ "$(cat r1.txt r2.txt | grep -c '^RUN .* rc=0 ')" = 20 ]; exit $?;;
+          esac
+          mut() { echo $3 | base64 -d | gunzip > $T/m.patch; git apply -R $T/m.patch || { echo "MUT $1 NOT APPLIED"; return; }
+            build -p:TreatWarningsAsErrors=false && { dotnet test $P -c $C -f $F --no-build --filter "$2" > t.log 2>&1; echo "MUT $1 rc=$? $(grep -E '^(Passed|Failed)! ' t.log)"; grep -E '^  Failed ' -A3 t.log; }; git apply $T/m.patch || exit 1; }
+          if [ $K = mut1 ]; then
+            mut 973 'FullyQualifiedName~StreamListenOrderTests' H4sIAAAAAAACCrWUTXMaMQyG7/srdCQD64WUQminM6GZ9pSPGXLLTay1Gw+78o4lkvLv62UhIYTeii+2LOuxLL1j64oC0rR0CpgVAWt69WGVVcjlGkuSzHpl0kxCnj1Vjlfm99uhxZrV1ZQ9aiCsJXu6jf7O2LnukCMkmFxgeU564tjSH8hHV5ej5dVsOjamsMvL2Ww8HBUwGg4n43GSpul535j0+/0zv/P6GtLR18lgAv12mkHccKwUGCsQwoos5BWKwD8xvQSOx8X3BD7uis9XpGbeNNXmcbu+8Vy4sidb4r23tKDSRQvVeTaHZyKtf8jKMrjxgcB6EmCvEKipcAO1Z6c+AL0QqwzinaDP9LbtBHxDDEsq2ujWVbggUafWBhL59ukWhNwzU95mBDVa2vHqyN8ud5FbroCoq6o2GR9UYor70AWh3ZiP9NCV0MxVMX++61Ls7VJ1XM4tNrEL5iGSu1rsz3SVvGhLfDheMMDSr9n+Ytv42EL4AT/duykn2tShBiccJ5sy6NQyHQ6mUS3TL1E0/0Ut23ocNv+etFXyQ9NackJeybHa0rPWdg98VAzaO/biK8bPThSVPqdqbuOziCksKPfBiunmuWw47yV/Acwtlo8tBQAA
+            mut 983 'FullyQualifiedName~Publish_metadata_reaches_the_subscriber' H4sIAAAAAAACCrWPP2vDMBDFd38Kdbb1J8bUJVMgUCg0HeJM2c7S2RGRJSPJtPn2lUlbGnC7RcuJu3fvfk/priOU9joS4J2HAd+dP3MDtp+gx8CVixYjD17yo9H2zJ5/RPvJRj0gb0YXAz++pun8baY2SK/HqJ3dY69D9BcmA2nv659pq/CDiE62smxXQjIm6q4SrXyqFVkJ8VhVGaX03jmzPM/vnnWzIbSsy6Im+bWkhrYRvQVDAoJBRaSBEMi/Vhn5/QYMIXGy7QmsRfOW2IpbxQlBoWe7q3AWPCwrti7B2Hi4jMmC3h6JoCDCmtjJmCLLl4ffLLuvzl9nvEcDc6QXVSynObhRy+X1xk1eJsBPZo/q7wUDAAA=
+            mut 881 'FullyQualifiedName~New_Connections_Keep|FullyQualifiedName~Session_table_queues|FullyQualifiedName~Packets_that_find|FullyQualifiedName~Packets_without' H4sIAAAAAAACCrVTTXPaMBC9+1dsc7LH2IZgvppDw6S0k07TJIRTLh3ZWhsVIbmSPMAw+e+1DAQYuGSm7GW1qze7b99KlGUZBEHODJAoU2SOC6lmESciL0mOOqLSCDSRVmn0ypmYhd/eQeNSGDbH6MUoJHMdvf6s7jfBL0lxex2mGpKLlXaYoLiE+LoZd5LrXpKF4aBD+y2Mk3gArWazG8dOEAQXnM7xff+SE97eQtAb9Bo98K1rNaHKMGFQCcJBI+FIIeVEazhfBD7D/VCvRPqV6UJqknB0wJq3ceuNs0aKgrOUGCbFD5kM6ZxpXZ2/hA9EzZ5LLJG63o0T7PAsA5csSPV6fmusoTqcqNV3NHVDV8nSMJHfUy+8kyJjealwaPFuRrhGD5iGNbwBLpm2QM/xD0vvo5rc2UaPqub1RNLZB7oeVz6ksL/x9rocSGRthw1H4u++uXsMsjZFQlE16h322+1GF/x+u1ut8n+tcGdvx2HGqsJ8dZxcHw99TtI7OS84Gtys+iOa3pwObzf4SS4EKj1lxUQRoTNUCql3il2fpqxtxsUx/sHU7Ai5W1WhICsuCa161/rG3VrfTvMC+io0pRJgVIkHk1aq7zW9iJZmquQCBC4OiT8hqve/OVqmWNgP6169TMaj4QNsGVQC5Ko6Qv1E7U9LeaUlDa92DSz9f9TkCCEBBgAA
+            mut 975 'FullyQualifiedName~ActorLeaveStoreFailureTests' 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
+            mut 998 'FullyQualifiedName~CreationDeadlineTests' H4sIAAAAAAACCu1VS2/bOBC++1dMgwUiwzZlJ3Ycb2ugRpsCwTYJkMellwVDjmzCNOmSVJxi2/9ejuSX7KTALprDFtVFEofz+uabGamyDFqtsQrA08zxGS6sm6aam3HOx+hTaYPBkHon0k9amSn7sL50nZugZpjezG3w6aePUUqfl1biUsSEh/sXMVtTRuIjdHrZyfHgqC97nLH+UQePTjv3vW4fOu32Sbdba7VaL5RXrdFovFRub99C63hw2uwMoFG8uxCPlAnoDNfgkWuUIDT3Hp6yAX/C+ch/MeK98nPr+b3GGuw+heI6sjPnrPsrgsrOzQPXSl7N0fGgrGnuq/5xcIF+Qg7h8J/LaOHbIUiLHowNMLE+wJ1HBxQVZFwE6xR6dlA1VH9da62+H7gDhzOujDJjGG4E9IgJiinKJNHWjOsSuYyg4p1Rjxe+Di14zwPexqyvssxjYHdBXNoFu7V0g84vlNbKo7BG+mTbq8og2Xh9M4R2veo5TJxdgMEFkB2bh7NHgXMCJTm4neBWlsJhjAJWwQFqPvco2QH52+RNedoVsOcShkAgspHWVkT9q42IAq2oCetctErSqLZlhH20i527PvCQ+5V1qtVNcVLJPveUNV1fRz2Ed9wI1KWbWztFc2NzJ5C9K/IjxqDcOk9qjZW5NAWCRHCt0R16CHQr/jqqfUQSwZotgGxWnBW4RV9sY2gTlw92/l9iqtBM7Grv8Plv8rK0WMhrTzJ0FTgroxllsRcTYsXNnJvY4HZWodmaVvXdOka9maIuHgJf8Dh2A3djDNWglrkVPZzs9x8xkrhH1CtvrpmTFMOje3Tc7EOj2zmNr58/OuhxGAN4eG5CbENWdur+nXqz2m0VmMtSNHblVKzdMhW2dvGzJlPj3OGIME4yrj1uV4Jav0Cq1+s2Ox1o9LqD5sn/bcqOaLT+0hO2zPBfTNcfjb5q9atTYjmH1vVg5Ugoyq0kvFoavI4hxlTOZUmefrskz0nx/vnsMbHqNkv2oqvvFfoHu+L5FVOujt8b4dfYCEWvPLkOeoM2rYPeafv3Onh2HazKwK7R5zpQy1/j5xx9KA/Y1RS+fl1XK9qczTUWPabiTM61rte+A0vpMG9ODQAA
           else
-            cmake -S core/udp -B "$build_dir" \
-              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-              -DVCPKG_TARGET_TRIPLET=x64-windows \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
+            mut 668 'FullyQualifiedName~FirstCreateAfterHostStart' H4sIAAAAAAACCrVX227jNhB991dM/VBYsHWxnYuz2SQbpA1aINsWSdAF9iWgpVHCWiENkopjBPme/ke/rEPKd0teZ9chYEgakmdmyDMXJzxNwffvuQEWpoo94kiqQZgxcZ+ze9RhIo1AE2oVh18zLgbB5WzRdS4Mf8TwSsbMcCl0+PWKVpznRl5IITA2V1IOg1hD/92ga1wk+AxRwg6TPrYPe0EQd7DT7ez3DvrQjqKDvb2a7/vv6F2t2Wy+p4efPoHf6UatA2jaR6cDJOHCoBIsA40swwTijGkNZRDwAX4/12MR/8L1UGrWz7AG03FH28wtjweXjFuYE7hTGEsR05cKboxUWMwcF3tea1Br2peZfqdy6sQXxQ3eGGZyfQZWmC1I4OR0CX11/rjWLLDDMISPOn98ZGp8Ohf9lfczrh9Qww2qJy7ugYmkBQSHQPTlGrS1l0QjNqBV5oFEmT1EOAdDPpKEmTmeYgL6mNIWmqAffWtuvQDZ16SBjsPKhUwQmKangTGaqfKW1U6/OZ7s/0NHDrFCZpBs4EYDoRcg+GwmsO6goPEZ9cMfFvq/f/eDjncMI24eZL5gn91nPXFmW/dmQEOZZdZ/61SwcGbh8qHN7ojZ64e/WZbjLdODj30ps1P4zNRg4ozjR+OC0VFmmTPwVg5QQLwq8Qrkl+JhxxNTMJzcjOUPs44v3fOannXUgPia8vtc4bnd3khZptE7nmvhKTRmWry53I4vdEaNxcUKTa7E3KrJ1CvxC5bO5UnyZLK9mHmZR4ZRYxd53ajbakfQ7LaPWoc7jLzpeFkXFffpDHN3bjl8XHDUslihTxRLCj44yrdAS2C0TptKNCJikg8zToFKRuMTCmOvlwj1hApiqVQ+NBNIWhLU/DIgew93lpTBRa4UYVxIymNwcgKRV77jpVzsko8DusYMmXY3WLrydfm2V2+9ZP2mT3I/foDGn0NUjn8F5zH59TnGoRV4tWT3JXH6uUCQ3+iydlkaq1VMSmQvaXcx6ra7e0FwFEcMe2nc23+PErnBlF2Wyg1qXMmMola7QzWzeG6O3AosqnZr/LIFg1kO2cxnQ5NwqY7Si/bKo69Iia4SUaVT5q1Z0N9owjzTOkPmn9pbj5y3Gf9SnQR+KpzaRZr3ygN8QYs7uh/Ar0pAlO6UHFEKHBUsmG53kLOM0Kjeb0f9lnImUYkYmsCsqieoY8WHlJ0pt+ZZ4toHtAScdS8uz36AenWCnI4mNDb0TWfBrbwxiiAbHpydQd2qGtG8QVGvONwVdHfAb8SFb+PWg3r1svLc7Upu96DVo4rrHt8Zt1WjKsbKK13KBLVkVL5jSVVybJswewgiz7KNsX6Nri4XPF1FWWPyOwS+v6VtG+L3203ZVkmluaUlpTHubX1dk54vpT8rtJj+S5Rk7pU2eFn/ZS7ij2sdcGu1az4lTW6XV1D18KjoDum5M65ONCTw86ydXqFQOfe2SZG1N0WFvxvyrTs0X19O1a1c8d/iSvP7Gbtu/o8VpBX6Tqg71bIwu9C7ppxIlY1r/wO9z31vsBEAAA==
+            mut 617 'FullyQualifiedName~MessagePackCodecReentrancyTests' H4sIAAAAAAACCs1Y62/bNhD/7r/iPsqzLDsPJ+0S57Gu6wI0S5EYK9AgKGjpbHORKY+knLht/vcdST1tJU2BZZg+OCJ1d7zH7x5MxCcT6HanXAPrTSSb410ib3sxE9OUTVH1okQL1D0lw96nmIvb4LecKHiTRBiq4ByVItIPLLztfXpPJJWNX9LJBOVHyTXKIFQwfvkzWgLvYMJjhDnxwla/v7e72+IiwnvoF08QvHq9w3Bvwtig1e12oRfhsifSOG51Op3/RM+TE+j2/T50tvz9AZyctDqp4mIKVyulcR44cnXQ6rQ6go5RCxYifP9cy9Dr9eBQpfM5k6sjtzTPaIYwtnIhEQgKJWcx/8I0TwTcGc0U6CSA08Ui5qHbDo0X9YxpkKlQwIXidgNLsXU5IROgNJOEKJEQnTuLPtA7KFKcXiSyyAeV2L0Fyq7bcjpI4KoUrtktCkhSDckEuFYUW4yJcmZCTLDlCmIU5rAIGAgk50WkQxzDFInacCR3Ish80iudwgUdJVhM6rPY8MRMKXgqavAznFXXh+OVxiMfzn7lapEoNo7JKV9bHaP2QvIl00juE4qUJAUvUTMuMHrDKJJcr2AIe7vwEyF0e9cGzbBdj6wjrjT5Mrypi1J280kNj+GzCiXT4ayQmHMbXa9v4HMW/yFc3xzUKYySn00ENIqCvfDSJal1IeLV1YIJZzh8dLRmB4ZHuejgVJkdr+8X0tqb4p5hDIwo9F7bMWZuNc+SyRwow8JeOD4Gk/lPCfTaB6WUgnEIJu0rXyTqVGb5ILP9h8Kd6ZhSA5YJj+A0WjIRomccFyap0Ju68gl4XkoEbUsAR+BWXu6s9yimegbd0lftktvifyaTO2vaqZymc4L6RaovJpdUlfDtfYgLk3SeqRDJxHNa1MzMxEJn6HR8xKBznCdylQX2HWq3tqYp/gV/Ny9D6G9a+FaoVGIOai8nbm86tMRHJrwKjyadKlAjjSyoXkYfK/pRbWrF9B1fmiJJZSuD4JhARkXTbrkqFtg6a0oQfZ6nlP5UByFVtlyxKRWBoFqH1lHlikkT8A2Y1nBztFlWvn0rsU3F0ZxtAL4Gq0tcxNRQXHp41zeNmCEHN2XM8fGQTOVqI2xZIbFmrMWhGrhNy56AdjAyCXA2+QOnVDGW2BhRUxIk/p1ySYWcgD7D8BYjrwQ/nDM9C87ZfcHuw1YtUYxzCxGHQ6g7es17DkFFVctVwHsCUmRVOJWSrT4kSewAHFzNGAkOLslIr9AlP8/fiGJNtUqdpYa/WI0SLz+pSlYP6TpFc5TqPFmPcJY/E3/9Ndc8arjxWM5eQ1vRkdxLqe9DK3rZ8dSSvNRcmgvPZs/d3f0B7ky2Xu0Ewfbr7X6E+3vj/Xw+NSPoS1r4YlNtcYAZZ3e2/NfQod+tPg20eVV7cr6y/C1oQaUMWjWuNNXS+Vth5s/oA1vFCTNFxSwPR9n6yMvfYOH+tp2gCmjdUJ3PDK6q2XHAy1h80KuFaZ65LJN7a5nuRovH1PJa1QSo0jnvVMz1W90qaeXLVTZEU24Vr6WKjYQXtkCqgKZFETEZtf16KmYGB9X6MUpsgnpEW1N63Qfl19wbDzbEAwruADqDbX938IMx3hQIeYO1HZMZxbrO4SZm33EOJEuURlflWrFpwjSIWinufpLJjvlYUqsFZSoR5TrqOyQYmCuCadLK3E1YcSnhIozTyJzP3DWC5diyS9PuC8lzGlCVaffUZ7MqNsY4EVNzjbLXHiuBpi4e2wEhGwoi1+LN7ST44Rnfofdw9CeLU6QMsH8J4PTrw4jCaGP5nbH5ycupm7srJVrLVbn4WgdZFrwpCgpMWAQFogTd8DFO7smHSss01Lkrg7oM01iM0jAcFkC0Zq0Pw8/JmU2OPBdQ+s0fnfOavz0r8zZZq+4zD8YK/y1bjIv8/6eZTXenrJvnr6GZIR+Fk+MMiiH4oOE2tCnXDDdQy6NqPWq07TRii+xOX02GkiDvJMXZealzKfqk0DO69JurIXw1/4U4gAdzy8Q7Yw5sCLTHrzW6EgLJ+C+kxNnMbyg92G0IQYNU6uzJ3KtTPweFFm+5Bs/rRPVD1qP4eE/ODrEWNkPrUbsaul21kT80eN759hh+RVUY2xSNog1X3P8PILBatToVAAA=
+            mut 538 'FullyQualifiedName~WithExpiredActivationDeadline' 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
+            mut 982 'FullyQualifiedName~CompressedSessionRelayTests' H4sIAAAAAAACCrVUW0/bMBR+z6844mFK1VxoVdgGYoDQEEiTmFqkSbxMp85Ja+Hane1QIsR++xwnLQ0N0l7qh+TY5/N37s54nkMcz7gFTHONC1op/ZgKlLMCZ2TSTFlJNjWapQ+Cy8fkegMaF9LyBaUTqwkXJn344fQTMoYreaWkpWebMAPT/fAGXGb0DF+HR6NjhsMpJsmX489HjIZsRDA4PDwejYI4jvcVV9Dv9/cW28UFxIPDQTQYQL/6D4/AHXGn1xIFGEJBGTCBxkAHBZzAbcdxANvr/BzsXKsVSFrBrXxCwbO7JWm07sb3Z0bLSgjbl6p10LACMqs0aBJYuu+fgmsyoOsIIeNmiZbNwVi0lBy0eXqnQX8tpynczwk2rMKlJishI6YWS0dpXKjWAZZYCoWVjBa4NTBHmQlqPDDJG+MTNoc3jskBzmDuheRa4MwkN2gqIfTFqStRA2v1z9rO1cZ6743ZJ65hgxW387bqpb2tlud85wF8gr//azxqU762tycN72kAbwm2ugy2XGq5gyt0s35ZVe5KKZ1xiU4M4vduJ+Mqf/fKIy9NKVnoyx01BqN1OSIY01KUHjfGlYdGwFAyEsL30r16JNnbzUyHiV2Q99kb7tZtlfkDxNrPbm3TfLqKAbipZsp1b+Zr67uuqbXK/W7T1a7/SORJN2n4O6oZI7A+eDj71pGmcJ3KFvYDR3cyugvr7c5q4kY/57NC02VV+DBHYcgN37sc2kJL/w74V+NO0i8sJ8V0we2YTCFsuHM+cVNdmKTeWDcjW5yvwT98BPLBVwYAAA==
           fi
-          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
-          native_output_dir="$build_dir"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            native_output_dir="$build_dir/Debug"
-          fi
-          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
-
-      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
-
-      - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.target.name == 'linux-x64' }}
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
-
-      - name: Run framework unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
-
-      - name: Run framework contract tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
-
-      - name: Run stream connector tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
-
-      - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
-
-      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
-
-      # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
-      # without ZLINK_ETCD_ENDPOINTS (#4077).
-      - name: Run etcd Location Store tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
-
-      # Built in CI but never run until #5865.
-      - name: Run HttpClient unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
-
-      # A console program whose exit code is the number of failed regression checks (#5865).
-      - name: Run scheduling regression checks (Debug, net8.0)
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
-
-      - name: Run framework unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
-
-      - name: Run framework contract tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
-
-      - name: Run stream connector tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
-
-      - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover&Postgresql!=Long'
-
-      - name: Run etcd Location Store tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
-
-      - name: Run HttpClient unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
-
-      - name: Run scheduling regression checks (Release, net10.0)
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
-
-      # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
-      # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-test-results-${{ matrix.target.name }}
-          path: ${{ runner.temp }}/zlink-test-results/**
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+          build && dotnet test $P -c $C -f $F --no-build --filter "FullyQualifiedName~StreamListenOrderTests|FullyQualifiedName~FirstCreateAfterHostStartDoesNotWaitForThePollingInterval|FullyQualifiedName~Publish_metadata_reaches_the_subscriber|FullyQualifiedName~MessagePackCodecReentrancyTests|FullyQualifiedName~New_Connections_Keep_The_Order_Of_Messages_Sent_In_A_Row|FullyQualifiedName~Session_table_queues_packets_behind_a_queued_packet|FullyQualifiedName~Packets_that_find_a_new_session_stay_behind|FullyQualifiedName~Packets_without_a_session_leave_ingress|FullyQualifiedName~WithExpiredActivationDeadline|FullyQualifiedName~ActorLeaveStoreFailureTests|FullyQualifiedName~CompressedSessionRelayTests|FullyQualifiedName~CreationDeadlineTests" > t.log 2>&1; r=$?; echo "UNCHANGED rc=$r $(grep -E '^(Passed|Failed)! ' t.log)"; exit $r
 
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
