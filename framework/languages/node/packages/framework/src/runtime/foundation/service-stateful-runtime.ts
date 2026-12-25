@@ -7024,8 +7024,8 @@ function parseStrictRfc3339Ms(value: string): number | undefined {
   ) {
     return undefined;
   }
-  const fracText: string | undefined = match[7];
-  const zFlag: string | undefined = match[8];
+  const fracText = match.at(7);
+  const zFlag = match.at(8);
   const frac = fracText === undefined ? 0 : Number(fracText.slice(0, 3).padEnd(3, '0'));
   let offsetMs = 0;
   if (zFlag === undefined) {
