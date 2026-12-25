@@ -102,6 +102,13 @@ expect_log "push $IMAGE-amd64 linux/amd64
 push $IMAGE-arm64 linux/arm64"
 pass 'the version tag is not written while the registry hides the package'
 
+new_registry
+touch "$TEST_ROOT/registry/${IMAGE//[\/:]/_}"
+publish 2 FAKE_HIDDEN=until-first-push
+expect_log "push $IMAGE-amd64 linux/amd64
+push $IMAGE-arm64 linux/arm64"
+pass 'a published version that the registry hid at first is not written again'
+
 for answer in 'dial tcp: lookup registry.example: no such host' \
     'unexpected status from HEAD request to https://registry.example/v2/: 500 Internal Server Error' \
     'unexpected status from HEAD request to https://registry.example/v2/: 429 Too Many Requests'; do
