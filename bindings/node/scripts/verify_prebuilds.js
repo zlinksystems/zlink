@@ -21,7 +21,7 @@ const provenance = fs.existsSync(provenancePath)
   : undefined;
 const coreVersion = process.env.ZLINK_CORE_VERSION || provenance?.version;
 if (!coreVersion || !/^\d+\.\d+\.\d+$/.test(coreVersion)) {
-  throw new Error('Core 1.34.2 package provenance or ZLINK_CORE_VERSION=X.Y.Z is required');
+  throw new Error('Core 1.34.3 package provenance or ZLINK_CORE_VERSION=X.Y.Z is required');
 }
 if (
   process.env.ZLINK_CORE_VERSION &&

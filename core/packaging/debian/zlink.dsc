@@ -2,7 +2,7 @@ Format: 3.0 (quilt)
 Source: zlink
 Binary: libzlink0, libzlink0-dev, libzlink0-dbg
 Architecture: any
-Version: 1.34.2-0.1
+Version: 1.34.3-0.1
 Maintainer: zlink Developers <zlink@zlink.systems>
 Homepage: https://github.com/zlinksystems/zlink
 Standards-Version: 3.9.8
