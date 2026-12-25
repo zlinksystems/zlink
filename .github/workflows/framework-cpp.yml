@@ -123,7 +123,7 @@ jobs:
     # ["self-hosted","linux","x64"]) moves this job to a self-hosted runner;
     # without it the job stays on the GitHub-hosted image. Mergify branches,
     # manual runs and main cache warming never run untrusted fork code.
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ["self-hosted", "linux", "x64", "zlink-ws"]
     steps:
       # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
       # translation units take up to about 5.6 GB each, so the self-hosted value
