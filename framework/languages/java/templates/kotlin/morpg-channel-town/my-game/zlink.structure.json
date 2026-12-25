@@ -65,7 +65,7 @@
     {
       "id": "location",
       "role": "location-store",
-      "title": "Redis",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],

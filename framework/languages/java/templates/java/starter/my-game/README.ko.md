@@ -10,14 +10,14 @@
 
 [English](README.md)
 
-Session 노드 하나가 STREAM 연결을 받고 Redis가 Location Store와 재배치 저장소를 맡습니다. 이 프로젝트는 노드 실행, 진단, 프로세스 제어와 E2E의 출발점입니다. 게임 패킷과 게임 상태는 새 프로젝트가 정의합니다.
+Session 노드 하나가 STREAM 연결을 받고 Location 서버가 Location Store를 맡습니다. 이 프로젝트는 노드 실행, 진단, 프로세스 제어와 E2E의 출발점입니다. 게임 패킷과 게임 상태는 새 프로젝트가 정의합니다.
 
 이 템플릿은 동작하는 참고 프로젝트입니다. 새 게임을 만들 때는 새 프로젝트를 만들고 이 템플릿의 구조와 규칙을 참고해 그 게임에 맞는 노드, Spot, Actor, 메시지를 설계합니다. 템플릿의 이름을 바꾸거나 이 자리에서 수정해 새 게임으로 전환하지 않습니다.
 
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|STREAM| Session["Session node"]
-    Session -->|Location / relocation store| Redis
+    Session -->|Location / lease| Location[(Location server)]
 ```
 
 ## 준비와 빌드
@@ -37,7 +37,7 @@ Docker와 Compose v2로 Linux 컨테이너를 실행합니다. Windows에서는 
 
 ## 로컬 서버
 
-프로젝트 루트에서 실행합니다. Redis는 Docker에서 실행합니다.
+프로젝트 루트에서 실행합니다. Location 서버는 Docker에서 실행합니다.
 
 ```sh
 ./run-server.sh
@@ -47,7 +47,7 @@ Docker와 Compose v2로 Linux 컨테이너를 실행합니다. Windows에서는 
 .\run-server.cmd
 ```
 
-Java 배포본을 빌드한 후 Redis와 노드를 시작합니다. `Server ready:` 뒤에 나온 WebSocket 주소로 클라이언트를 접속시킵니다. 서버는 전경에서 실행되며 Ctrl+C로 노드와 Redis를 종료합니다. 같은 프로젝트에서 이미 서버가 실행 중이면 두 번째 시작을 거부합니다.
+Java 배포본을 빌드한 후 Location 서버와 노드를 시작합니다. `Server ready:` 뒤에 나온 WebSocket 주소로 클라이언트를 접속시킵니다. 서버는 전경에서 실행되며 Ctrl+C로 노드와 Location 서버를 종료합니다. 같은 프로젝트에서 이미 서버가 실행 중이면 두 번째 시작을 거부합니다.
 
 별도 터미널에서 `./run-e2e.sh` 또는 `.\run-e2e.cmd`를 실행합니다. 서버가 실행 중이면 `.logs/server.json`으로 주소를 찾고 `Using the running server`를 출력한 뒤 연결합니다. 서버가 멈춰 있으면 격리된 Docker 환경을 시작합니다. 자동 연결 시 `connect`는 WebSocket 연결을 검사하고 Session을 유지하기 위해 drain 단계는 건너뜁니다.
 
@@ -57,7 +57,7 @@ Java 배포본을 빌드한 후 Redis와 노드를 시작합니다. `Server read
 
 Session의 `players` STREAM 리스너에 접속합니다. 기본 설정은 `ws://127.0.0.1:0`이며 포트 0은 운영체제가 가용 포트를 고르게 합니다. `READY`의 `streamEndpoint`가 실제 주소입니다. 브라우저, Unity WebGL, Cocos Creator 웹 클라이언트는 WebSocket 루트 경로(`/`)를 사용할 수 있습니다. HTTPS 페이지에서는 접근 가능한 `wss://` 주소를 사용합니다.
 
-루프백 주소는 같은 호스트나 네트워크 네임스페이스에서 사용할 수 있습니다. 배포 시 접근 가능한 인터페이스에 바인딩하고 클라이언트에 포트를 노출합니다. RouteMesh와 Redis에는 서버 내부 주소를 사용합니다.
+루프백 주소는 같은 호스트나 네트워크 네임스페이스에서 사용할 수 있습니다. 배포 시 접근 가능한 인터페이스에 바인딩하고 클라이언트에 포트를 노출합니다. RouteMesh와 Location 서버에는 서버 내부 주소를 사용합니다.
 
 ### 첫 패킷
 
@@ -124,7 +124,7 @@ public final class ConnectOnce {
 | --- | --- |
 | `connect` | 공개 STREAM 커넥터의 연결과 종료를 확인합니다. 격리 실행에서는 drain과 정상 종료도 확인합니다. |
 
-실행기는 선택한 시나리오별로 제목과 통과·실패를 출력하고 마지막 줄에 `Scenarios: k/n passed`를 표시합니다. 실패 시 상세 로그 경로를 함께 출력합니다. 구조만 검사할 때는 `--check-structure`를 사용합니다. 호스트 프로세스 디버깅은 서버를 종료한 후 `--local` 또는 `-Local`로 실행합니다. `--no-build` 또는 `-NoBuild`로 기존 배포본을 재사용할 수 있습니다. 격리 실행은 고유한 Redis 키와 가용 포트를 사용하며 실행기 소유 리소스를 종료 시 정리합니다.
+실행기는 선택한 시나리오별로 제목과 통과·실패를 출력하고 마지막 줄에 `Scenarios: k/n passed`를 표시합니다. 실패 시 상세 로그 경로를 함께 출력합니다. 구조만 검사할 때는 `--check-structure`를 사용합니다. 호스트 프로세스 디버깅은 서버를 종료한 후 `--local` 또는 `-Local`로 실행합니다. `--no-build` 또는 `-NoBuild`로 기존 배포본을 재사용할 수 있습니다. 격리 실행은 별도의 Location 서버와 가용 포트를 사용하며 실행기 소유 리소스를 종료 시 정리합니다.
 
 ## Framework 동작
 
@@ -140,7 +140,7 @@ Framework 0.34.2와 binding 1.26.0을 사용합니다. 실패하면 첫 노드 s
 
 ## 배포 순서
 
-Redis를 준비하고 Session 설정에 Redis 주소와 배포용 키 접두어를 지정한 뒤 Session 노드를 시작합니다. 이 템플릿은 클라이언트가 없는 호스트의 drain을 검사합니다. 각 노드에 실제 접속 가능한 Redis 주소와 배포용 키 접두어를 지정합니다. 각 역할의 `server/<role>/build/install/<role>/bin/` 실행기에 설정 파일을 전달합니다. Windows 실행기 확장자는 `.bat`입니다.
+Location 서버를 준비한 뒤 Session 노드를 시작합니다. 이 템플릿은 클라이언트가 없는 호스트의 drain을 검사합니다. 각 노드의 `locationEndpoint`에 실제 접속 가능한 Location 서버 주소를, `locationNamespace`에 서버와 같은 namespace를 지정합니다. 서버의 기본 namespace는 `zlink`입니다. 각 역할의 `server/<role>/build/install/<role>/bin/` 실행기에 설정 파일을 전달합니다. Windows 실행기 확장자는 `.bat`입니다.
 
 계획된 교체 시 노드 표준 입력에 `drain`을 보내고 `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 확인합니다. `shutdown` 뒤 `STOPPED`와 정상 종료를 확인한 다음 교체 노드를 시작합니다.
 
