@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,6 +21,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -227,7 +229,8 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                         }
                     });
 
-            // 1) Local request path: cancellation before rejection must still fail admission.
+            // 1) Local request path: cancellation before rejection ends the reply, and the
+            // caller's stage ends admission with the same cause.
             var operations = new ZLinkServiceOperationRegistry();
             var cancelledOp =
                     operations.register(Duration.ofSeconds(5)).toCompletableFuture().join();
@@ -253,20 +256,29 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                             return CompletableFuture.failedFuture(failure);
                         }
                     });
-            spots.requestToSpot(
-                    sourceSpot,
-                    localRid,
-                    "cancel-spot",
-                    1,
-                    localGen,
-                    MetadataFrame.getDefaultInstance(),
-                    List.of(Message.from("cancel-me")),
-                    operations,
-                    cancelledOp,
-                    cancelledAdmission);
-            assertTrue(
-                    cancelledAdmission.isCompletedExceptionally(),
-                    "request cancelled before submission must fail admission");
+            var cancelledRequest =
+                    ZLinkRequestStages.observe(
+                            spots.requestToSpot(
+                                    sourceSpot,
+                                    localRid,
+                                    "cancel-spot",
+                                    1,
+                                    localGen,
+                                    MetadataFrame.getDefaultInstance(),
+                                    List.of(Message.from("cancel-me")),
+                                    operations,
+                                    cancelledOp,
+                                    cancelledAdmission),
+                            cancelledAdmission);
+            assertSame(
+                    cancelledRequest
+                            .handle((ignored, failure) -> failure)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS),
+                    cancelledAdmission
+                            .handle((ignored, failure) -> failure)
+                            .get(5, TimeUnit.SECONDS),
+                    "a cancelled request ends its admission with the reply's cause");
 
             // 2) Local request path: forward installed between initial lookup and queue
             // rejection keeps parts intact and propagates forward failure to requestAdmission.

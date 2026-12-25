@@ -3425,18 +3425,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 Duration.ofSeconds(30),
                                 requestAdmission)
                         .whenComplete(
-                                (replyFrames, requestFailure) -> {
-                                    if (requestFailure != null && requestAdmission != null) {
-                                        requestAdmission.completeExceptionally(
-                                                unwrap(requestFailure));
-                                    }
-                                    forwardRelocationReply(
-                                            stale.correlation(),
-                                            requestTerminal(requestFailure),
-                                            replyFrames == null ? List.of() : replyFrames,
-                                            reply,
-                                            onFailure);
-                                });
+                                (replyFrames, requestFailure) ->
+                                        forwardRelocationReply(
+                                                stale.correlation(),
+                                                requestTerminal(requestFailure),
+                                                replyFrames == null ? List.of() : replyFrames,
+                                                reply,
+                                                onFailure));
             } else {
                 port.send(requireStarted(), target.targetNodeRid(), frames)
                         .whenComplete(

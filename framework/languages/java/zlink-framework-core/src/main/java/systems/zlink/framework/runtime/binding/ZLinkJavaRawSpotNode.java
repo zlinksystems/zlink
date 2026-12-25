@@ -5090,17 +5090,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         () -> {},
                         ZLinkChannelContentTypeFrame.decode(parts));
         ZLinkCompletionBridge.forwardCancellation(operation.completion(), completion);
-        if (requestAdmission != null) {
-            operation
-                    .completion()
-                    .whenComplete(
-                            (ignored, failure) -> {
-                                if (failure != null) {
-                                    requestAdmission.completeExceptionally(
-                                            ZLinkJavaRawMeshNode.unwrap(failure));
-                                }
-                            });
-        }
         Consumer<Throwable> fail =
                 failure -> {
                     if (terminal.tryWin(ZLinkTerminalWinner.Cause.FAILURE)) {
