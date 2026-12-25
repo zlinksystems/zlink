@@ -402,6 +402,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
                                                         .ownerId());
                                         yield null;
                                     }
+                                    case "markServiceReady" -> null;
                                     case "toString" -> "StubMeshNode";
                                     case "hashCode" -> System.identityHashCode(proxy);
                                     case "equals" -> proxy == args[0];
