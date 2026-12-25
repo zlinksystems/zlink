@@ -463,6 +463,177 @@ public sealed class BoundSessionCloseOrderTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    // Spec 04 §3: a packet that its session relays to an Actor on the same host is still a
+    // job of the STREAM, so an Actor that falls behind stops the STREAM at the job count.
+    // Each running handler has returned its permit at its first instruction.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task Relays_that_wait_for_an_Actor_stop_the_stream_at_the_job_count(
+        ZLinkUserSpotExecutionMode? room
+    )
+    {
+        const int limit = 2;
+        const int packets = 12;
+        var probe = DHoldProbe.Current = new DHoldProbe();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(o =>
+        {
+            o.DisableImplicitHandlerAutoRegistration();
+            o.ConfigureInboundDispatch().MaxQueuedApplicationJobs = limit;
+            o.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            if (room == ZLinkUserSpotExecutionMode.PerActor)
+                o.AddRelocationStore(new InMemoryRelocationStore());
+            var objects = o.AddRouteMesh("disconnect")
+                .Listen("tcp://127.0.0.1:0")
+                .Objects()
+                .Server();
+            objects.AddEntrySpot<DEntry>();
+            objects.AddActorFactory<DActor, DFactory>("actor", f => f.DisableRelocation());
+            if (room is { } mode)
+                objects.AddSpotFactory<DRoom>(
+                    "room",
+                    f =>
+                    {
+                        f.ExecutionMode(mode);
+                        if (mode == ZLinkUserSpotExecutionMode.PerActor)
+                            f.RecreateOnRelocation();
+                        else
+                            f.DisableRelocation();
+                    }
+                );
+            o.AddStreamNode("clients")
+                .Bind("tcp://127.0.0.1:0")
+                .EnableActorDispatch()
+                .AddSession<DHoldSession>();
+        });
+        using var app = builder.Build();
+        await app.StartAsync();
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var actors = app.Services.GetRequiredService<IZLinkActorClient>();
+            var manager = app.Services.GetRequiredService<IZLinkActorManager>();
+            var actor = "relay:" + Guid.NewGuid();
+            var created = await manager.Create(actor, "actor").InMesh("disconnect").Async();
+            probe.Actor = Assert.IsType<ZLinkActorCreateResult.Created>(created).Actor;
+            var idle = "idle:" + Guid.NewGuid();
+            await manager.Create(idle, "actor").InMesh("disconnect").Async();
+            var runtime = app.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var jobs = (await runtime.EnsureStartedStateAsync(deadline.Token)).ApplicationJobQueue;
+
+            var endpoint = new Uri(
+                app.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                    .GetListenerStatus(ZLinkListenerKind.Stream, "clients")
+                    .Endpoint
+            );
+            using var peer = new TcpClient();
+            await peer.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
+            var stream = peer.GetStream();
+            await SendRawRequestAsync(stream, new DLogin(actor), 1, deadline.Token);
+            await ReadRawResponseAsync(stream, 1, deadline.Token);
+            if (room is not null)
+            {
+                var name = "room:" + Guid.NewGuid();
+                await app
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate(name, "room")
+                    .InMesh("disconnect")
+                    .Async();
+                await SendRawRequestAsync(stream, new DMove(name), 2, deadline.Token);
+                await ReadRawResponseAsync(stream, 2, deadline.Token);
+                while (
+                    (await actors.RequestToActor(actor, new DWhere()).Async<DLocation>()).Spot
+                    != name
+                )
+                    await Task.Delay(5, deadline.Token);
+            }
+            await UntilAsync(() => jobs.GetStatus().PermitsInUse == 0);
+
+            for (var index = 0; index < packets; index++)
+                await SendRawAsync(stream, new DHold(index), deadline.Token);
+            // One handler runs and every other packet that the session relayed waits for it.
+            // A relay never waits, so the packet in the session's hands may pass the count.
+            await UntilAsync(() =>
+            {
+                var now = jobs.GetStatus();
+                return now.CapacityWaiters == 1
+                    && probe.Started == 1
+                    && now.QueuedApplicationJobs >= limit
+                    && now.QueuedApplicationJobs == (ulong)(probe.Dispatched - probe.Started);
+            });
+            var stopped = jobs.GetStatus();
+            Assert.InRange(stopped.QueuedApplicationJobs, (ulong)limit, (ulong)limit + 1);
+            var dispatched = probe.Dispatched;
+            // A call on this host is not a job of the STREAM.
+            await actors.RequestToActor(idle, new DWhere()).Async<DLocation>();
+            Assert.Equal(dispatched, probe.Dispatched);
+            Assert.Equal(stopped.QueuedApplicationJobs, jobs.GetStatus().QueuedApplicationJobs);
+
+            probe.Release.TrySetResult();
+            await UntilAsync(() => probe.Finished.Count == packets);
+            Assert.Equal(Enumerable.Range(0, packets), probe.Finished);
+            await UntilAsync(() => jobs.GetStatus().PermitsInUse == 0);
+            Assert.Equal(0UL, jobs.JobMemoryBytes);
+
+            async Task UntilAsync(Func<bool> condition)
+            {
+                while (!condition())
+                {
+                    if (deadline.IsCancellationRequested)
+                        Assert.Fail(
+                            $"dispatched={probe.Dispatched} started={probe.Started} "
+                                + $"finished={probe.Finished.Count} {jobs.GetStatus()}"
+                        );
+                    await Task.Delay(5);
+                }
+            }
+        }
+        finally
+        {
+            probe.Release.TrySetResult();
+            await app.StopAsync();
+        }
+    }
+
+    private static async Task ReadRawResponseAsync(
+        NetworkStream stream,
+        ulong sequence,
+        CancellationToken ct
+    )
+    {
+        while (true)
+        {
+            var frame = await ReadRawFrameAsync(stream, ct);
+            Assert.NotNull(frame);
+            if (frame.Value.Header.Kind is ZlinkStreamMessageKind.Control)
+                continue;
+            Assert.Equal(ZlinkStreamMessageKind.Response, frame.Value.Header.Kind);
+            Assert.Equal(new ZlinkStreamRequestSeq(sequence), frame.Value.Header.RequestSeq);
+            return;
+        }
+    }
+
+    private static async Task SendRawAsync<T>(NetworkStream stream, T message, CancellationToken ct)
+    {
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Send,
+            ZlinkStreamCodec.Json,
+            ZlinkStreamHeaderFlags.None,
+            null,
+            typeof(T).Name,
+            ZlinkStreamMetadata.Empty
+        );
+        await stream.WriteAsync(
+            ZLinkStreamFrameCodec.Encode(
+                ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                ZLinkFrameworkJsonPayloadCodec.Serialize(message)
+            ),
+            ct
+        );
+    }
+
     private static async Task SendRawRequestAsync<T>(
         NetworkStream stream,
         T message,
@@ -649,4 +820,81 @@ public sealed class DOrderedHandler
         }
         return new();
     }
+}
+
+public sealed record DHold(int Index);
+
+public sealed class DHoldProbe
+{
+    public static DHoldProbe Current { get; set; } = null!;
+    private int _dispatched;
+    private int _started;
+    public ActorRef Actor { get; set; }
+    public int Dispatched => Volatile.Read(ref _dispatched);
+    public int Started => Volatile.Read(ref _started);
+    public System.Collections.Concurrent.ConcurrentQueue<int> Finished { get; } = new();
+    public TaskCompletionSource Release { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void CountDispatched() => Interlocked.Increment(ref _dispatched);
+
+    public async ValueTask HoldAsync(int index)
+    {
+        Interlocked.Increment(ref _started);
+        await Release.Task;
+        Finished.Enqueue(index);
+    }
+}
+
+public sealed class DHoldSession(IZLinkSessionContext context) : IZLinkSession
+{
+    private readonly DHoldProbe _probe = DHoldProbe.Current;
+
+    public IZLinkSessionContext Context { get; } = context;
+
+    public ValueTask OnConnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnDisconnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public async ValueTask OnDispatchAsync(
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage message,
+        CancellationToken ct
+    )
+    {
+        if (dispatch.PacketName == nameof(DLogin))
+        {
+            await Context.Actors.BindAsync(_probe.Actor, ct);
+            await Context.Client.Reply(new Pong()).Async();
+            return;
+        }
+        if (dispatch.PacketName == nameof(DHold))
+            _probe.CountDispatched();
+        await Context.Actors.Bound.Single().RelayAsync(message);
+    }
+}
+
+public sealed class DEntryHoldHandler : IZLinkEntrySpotActorSendHandler<DEntry, DActor, DHold>
+{
+    public ValueTask HandleAsync(
+        DEntry entrySpot,
+        DActor actor,
+        IZLinkMessageContext context,
+        DHold message,
+        CancellationToken cancellationToken
+    ) => DHoldProbe.Current.HoldAsync(message.Index);
+}
+
+public sealed class DRoomHoldHandler : IZLinkSpotActorSendHandler<DRoom, DActor, DHold>
+{
+    public ValueTask HandleAsync(
+        DRoom spot,
+        DActor actor,
+        IZLinkMessageContext context,
+        DHold message,
+        CancellationToken cancellationToken
+    ) => DHoldProbe.Current.HoldAsync(message.Index);
 }

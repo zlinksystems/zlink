@@ -29,7 +29,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
@@ -158,7 +157,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         TARGET_RID,
                         "inproc://canonical-missing-target-" + UUID.randomUUID(),
                         new ZLinkInMemoryLocationStore(),
-                        new InMemoryRelocationStore(),
                         Duration.ofSeconds(1));
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var spots =
@@ -191,21 +189,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     void acceptedJoinWithoutPrepareIsReleasedByTargetShutdownOrExpiry(boolean shutdown)
             throws Exception {
         var locationStore = new ZLinkInMemoryLocationStore();
-        var relocationStore = new InMemoryRelocationStore();
         var targetOptions =
-                options(
-                        TARGET_RID,
-                        "inproc://join-no-prepare-target",
-                        locationStore,
-                        relocationStore,
-                        TIMEOUT);
+                options(TARGET_RID, "inproc://join-no-prepare-target", locationStore, TIMEOUT);
         var sourceOptions =
-                options(
-                        SOURCE_RID,
-                        "inproc://join-no-prepare-source",
-                        locationStore,
-                        relocationStore,
-                        TIMEOUT);
+                options(SOURCE_RID, "inproc://join-no-prepare-source", locationStore, TIMEOUT);
         try (var timer = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
                 var targetHost =
                         ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
@@ -474,7 +461,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         RESTORE_ENTERED.set(new CompletableFuture<>());
         RESTORE_GATE.set(CompletableFuture.completedFuture(null));
         var locationStore = new ZLinkInMemoryLocationStore();
-        var relocationStore = new InMemoryRelocationStore();
         var missingAuthority = new MissingAuthorityReadGate();
         var missingDeadline =
                 notice != null && notice.controlsDeadline() ? new MissingDeadline() : null;
@@ -490,14 +476,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         TARGET_RID,
                         "inproc://canonical-direct-target",
                         locationStore,
-                        relocationStore,
                         sourceRetention);
         var sourceOptions =
                 options(
                         SOURCE_RID,
                         "inproc://canonical-direct-source",
                         locationStore,
-                        relocationStore,
                         sourceRetention);
 
         var targetNow = new AtomicReference<>(latePrepare == null ? Instant.now() : Instant.EPOCH);
@@ -1826,14 +1810,11 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             RoutingId rid,
             String endpoint,
             ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
             Duration sourceRetention) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (currentScenario == Scenario.NEXT_DEFERRED_JOIN)
             options.configureInboundDispatch().setMaxQueuedApplicationJobs(1);
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         setMessageFollowDuration(options, sourceRetention);
         var mesh = options.addRouteMesh(MESH).setRoutingId(rid).listen(endpoint);
         mesh.channelName(MESH).server();

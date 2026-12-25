@@ -340,6 +340,18 @@ int zlink::xsub_t::xrecv (msg_t *msg_)
     }
 }
 
+zlink::pipe_t *zlink::xsub_t::xopen_record_source ()
+{
+    return _more_recv ? _fq.open_record_source () : NULL;
+}
+
+void zlink::xsub_t::xend_record ()
+{
+    _fq.end_record ();
+    _more_recv = false;
+    _recv_part_index = 0;
+}
+
 bool zlink::xsub_t::xhas_in ()
 {
     if (_recv_protocol_error_pending)

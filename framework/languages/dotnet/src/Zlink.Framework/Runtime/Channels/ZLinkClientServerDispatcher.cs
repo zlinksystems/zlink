@@ -8,7 +8,8 @@ internal sealed class ZLinkClientServerDispatcher(
     ZLinkCodecRegistryBuilder codecs,
     Func<bool> flowCaptureEnabled,
     ZLinkDispatchErrorReporter? dispatchErrors = null,
-    ILogger? logger = null
+    ILogger? logger = null,
+    TimeProvider? timeProvider = null
 )
 {
     private const string UnknownPeerValue = "(unknown)";
@@ -33,7 +34,8 @@ internal sealed class ZLinkClientServerDispatcher(
         DateTimeOffset? receivedAt = null,
         ZLinkClientServerServerIdentity? identity = null,
         Func<RoutingId, string?>? resolvePeerAddress = null,
-        bool? acceptedAtReceive = null
+        bool? acceptedAtReceive = null,
+        long receivedTimestamp = 0
     )
     {
         var serverRidHex = identity?.ServerRidHex;
@@ -63,7 +65,9 @@ internal sealed class ZLinkClientServerDispatcher(
                 replyGate,
                 protocolError.Header,
                 protocolError.Message,
-                serverRidHex
+                serverRidHex,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -77,7 +81,9 @@ internal sealed class ZLinkClientServerDispatcher(
                 replyGate,
                 header,
                 "ClientServer command envelope cannot carry a reply token.",
-                serverRidHex
+                serverRidHex,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -90,7 +96,9 @@ internal sealed class ZLinkClientServerDispatcher(
                 replyGate,
                 header,
                 "ClientServer request envelope requires a reply token.",
-                serverRidHex
+                serverRidHex,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -103,7 +111,9 @@ internal sealed class ZLinkClientServerDispatcher(
                 replyGate,
                 header,
                 $"ClientServer server cannot accept '{header.Kind}' envelopes.",
-                serverRidHex
+                serverRidHex,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -132,7 +142,9 @@ internal sealed class ZLinkClientServerDispatcher(
                 replyGate,
                 header,
                 identity?.IsFenced ?? false,
-                serverRidHex
+                serverRidHex,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -147,7 +159,9 @@ internal sealed class ZLinkClientServerDispatcher(
                     replyGate,
                     header,
                     identity.IsFenced,
-                    serverRidHex
+                    serverRidHex,
+                    receivedAt,
+                    receivedTimestamp
                 );
                 return;
             }
@@ -176,37 +190,56 @@ internal sealed class ZLinkClientServerDispatcher(
                             channelName,
                             payload,
                             header,
-                            (Self: this, replyGate, router, received, header),
+                            (
+                                Self: this,
+                                channelName,
+                                replyGate,
+                                router,
+                                received,
+                                header,
+                                receivedAt,
+                                receivedTimestamp,
+                                serverRidHex
+                            ),
                             static (s, replyHeader, reply, replyType) =>
                             {
-                                s.Self.Reply(
+                                _waitingReply = s.Self.Reply(
+                                    s.channelName,
                                     s.replyGate,
                                     s.router,
                                     s.received,
                                     s.header,
                                     replyHeader,
                                     reply,
-                                    replyType
+                                    replyType,
+                                    s.serverRidHex,
+                                    s.receivedAt,
+                                    s.receivedTimestamp
                                 );
                                 return ValueTask.CompletedTask;
                             },
                             static (s, errorHeader) =>
                             {
-                                s.Self.Reply(
+                                _waitingReply = s.Self.Reply(
+                                    s.channelName,
                                     s.replyGate,
                                     s.router,
                                     s.received,
                                     s.header,
                                     errorHeader,
                                     null,
-                                    null
+                                    null,
+                                    s.serverRidHex,
+                                    s.receivedAt,
+                                    s.receivedTimestamp
                                 );
                                 return ValueTask.CompletedTask;
                             },
                             cancellationToken,
                             metadata,
                             receivedAt: receivedAt,
-                            serverRid: serverRidHex
+                            serverRid: serverRidHex,
+                            waitingReply: static s => TakeWaiting(s.header)
                         )
                         .ConfigureAwait(false);
                     break;
@@ -355,7 +388,9 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkChannelReplyGate replyGate,
         ZLinkEnvelopeHeader request,
         string message,
-        string? serverRid = null
+        string? serverRid = null,
+        DateTimeOffset? receivedAt = null,
+        long receivedTimestamp = 0
     )
     {
         var canReply =
@@ -393,13 +428,17 @@ internal sealed class ZLinkClientServerDispatcher(
         if (!canReply)
             return;
         Reply(
+            channelName,
             replyGate,
             router,
             received,
             request,
             ZLinkChannelReplyWriter.CreateProtocolErrorHeader(channelName, request, message),
             null,
-            null
+            null,
+            serverRid,
+            receivedAt,
+            receivedTimestamp
         );
     }
 
@@ -414,7 +453,9 @@ internal sealed class ZLinkClientServerDispatcher(
             ZLinkMultipartPayloadView Payload
         )? decodedEnvelope = null,
         string? serverRid = null,
-        Func<RoutingId, string?>? resolvePeerAddress = null
+        Func<RoutingId, string?>? resolvePeerAddress = null,
+        DateTimeOffset? receivedAt = null,
+        long receivedTimestamp = 0
     )
     {
         var envelope = decodedEnvelope ?? ReadHeader(received);
@@ -450,7 +491,9 @@ internal sealed class ZLinkClientServerDispatcher(
                 request,
                 $"ClientServer channel '{channelName}' received an envelope for "
                     + $"'{request.ChannelName}'.",
-                serverRid
+                serverRid,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -462,6 +505,7 @@ internal sealed class ZLinkClientServerDispatcher(
         if (request.Kind == ZLinkMessageKind.Request && canReply)
         {
             Reply(
+                channelName,
                 replyGate,
                 router,
                 received,
@@ -476,7 +520,10 @@ internal sealed class ZLinkClientServerDispatcher(
                     )
                 ),
                 null,
-                null
+                null,
+                serverRid,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -507,7 +554,9 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkChannelReplyGate replyGate,
         ZLinkEnvelopeHeader request,
         bool fenced,
-        string? serverRid = null
+        string? serverRid = null,
+        DateTimeOffset? receivedAt = null,
+        long receivedTimestamp = 0
     )
     {
         var canReply =
@@ -518,6 +567,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 ? $"ClientServer server '{channelName}' is fenced."
                 : $"ClientServer server '{channelName}' is draining.";
             Reply(
+                channelName,
                 replyGate,
                 router,
                 received,
@@ -532,7 +582,10 @@ internal sealed class ZLinkClientServerDispatcher(
                     )
                 ),
                 null,
-                null
+                null,
+                serverRid,
+                receivedAt,
+                receivedTimestamp
             );
             return;
         }
@@ -558,81 +611,127 @@ internal sealed class ZLinkClientServerDispatcher(
         }
     }
 
-    private void Reply(
+    /// <summary>
+    /// The reply queue of one listener. The gate of the listener keeps it, so every reply
+    /// of that ROUTER meets the same queue.
+    /// </summary>
+    internal ZLinkClientServerReplyQueue Replies(
+        ZLinkChannelReplyGate replyGate,
+        string channelName,
+        IRouterSocket router,
+        string? serverRid = null,
+        IZLinkClientServerReplyMemory? memory = null
+    ) =>
+        replyGate.Replies
+        ?? replyGate.AddReplies(
+            new ZLinkClientServerReplyQueue(
+                channelName,
+                new ZLinkClientServerReplyRouter(router),
+                codecs,
+                dispatchErrors,
+                logger,
+                timeProvider,
+                memory,
+                serverRid: serverRid,
+                replyGate: replyGate
+            )
+        );
+
+    private static ZLinkClientServerReplyRequest CreateReplyRequest(
+        Received received,
+        ZLinkEnvelopeHeader header,
+        DateTimeOffset? receivedAt,
+        long receivedTimestamp
+    ) =>
+        new(
+            received.RoutingId.GetValueOrDefault(),
+            received.ReplyToken,
+            received.RouteGeneration,
+            header,
+            receivedAt,
+            receivedTimestamp
+        );
+
+    // The reply callbacks of the request pipeline return no value. The reply that began to wait
+    // reaches the Replied record of its request through this slot: the pipeline asks for it on
+    // the same thread, right after the callback.
+    [ThreadStatic]
+    private static ZLinkWaitingReply? _waitingReply;
+
+    private static ZLinkWaitingReply? TakeWaiting(ZLinkEnvelopeHeader request)
+    {
+        var waiting = _waitingReply;
+        _waitingReply = null;
+        return waiting is not null && ReferenceEquals(waiting.Request.Header, request)
+            ? waiting
+            : null;
+    }
+
+    // The turn of the caller ends here: a reply without room waits in the queue of its
+    // connection (client-server channel section 5.4). Returns the reply whose end the queue
+    // decides, and null when Core took it.
+    private ZLinkWaitingReply? Reply(
+        string channelName,
         ZLinkChannelReplyGate replyGate,
         IRouterSocket router,
         Received received,
         ZLinkEnvelopeHeader requestHeader,
         ZLinkEnvelopeHeader replyHeader,
         object? body,
-        Type? bodyType
+        Type? bodyType,
+        string? serverRid,
+        DateTimeOffset? receivedAt,
+        long receivedTimestamp
     )
     {
-        replyGate.TryInvoke(
-            static state =>
-            {
-                var (
-                    replyGate,
-                    router,
-                    received,
-                    requestHeader,
-                    replyHeader,
-                    body,
-                    bodyType,
-                    codecs
-                ) = state;
-                if (received.ReplyToken is null)
-                    return;
-
-                var reply = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
-                    replyHeader,
-                    body,
-                    bodyType,
-                    codecs
-                );
-                try
-                {
-                    if (replyGate.TryLimitSubmitWait(router))
-                        received.Reply().Message(reply).Submit();
-                }
-                catch (ZlinkSubmitException error) when (error.IsMessageTooLarge)
-                {
-                    // Spec 06-wire-protocol §4: when a reply exceeds the Client's
-                    // MaxMessageSize, return a Rejected error reply so the caller does not
-                    // wait until timeout.
-                    var rejected = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
-                        ZLinkChannelReplyWriter.CreateErrorHeader(
-                            requestHeader.ChannelName,
-                            requestHeader,
-                            ZLinkRequestFailureMapper.CreateClientServerSubmitException(
-                                error,
-                                $"ClientServer reply failed for '{requestHeader.ChannelName}'"
+        if (received.ReplyToken is null)
+            return null;
+        if (
+            replyGate.TryInvoke(
+                static state =>
+                    state
+                        .Self.Replies(
+                            state.replyGate,
+                            state.channelName,
+                            state.router,
+                            state.serverRid
+                        )
+                        .Submit(
+                            CreateReplyRequest(
+                                state.received,
+                                state.requestHeader,
+                                state.receivedAt,
+                                state.receivedTimestamp
+                            ),
+                            ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                                state.replyHeader,
+                                state.body,
+                                state.bodyType,
+                                state.codecs
                             )
                         ),
-                        null,
-                        null,
-                        codecs
-                    );
-                    try
-                    {
-                        if (replyGate.TryLimitSubmitWait(router))
-                            received.Reply().Message(rejected).Submit();
-                    }
-                    catch (ZlinkSubmitException)
-                    {
-                        // Even the small error reply could not be delivered.
-                    }
-                    finally
-                    {
-                        rejected.Dispose();
-                    }
-                }
-                finally
-                {
-                    reply.Dispose();
-                }
-            },
-            (replyGate, router, received, requestHeader, replyHeader, body, bodyType, codecs)
+                (
+                    Self: this,
+                    replyGate,
+                    channelName,
+                    router,
+                    serverRid,
+                    received,
+                    requestHeader,
+                    receivedAt,
+                    receivedTimestamp,
+                    replyHeader,
+                    body,
+                    bodyType,
+                    codecs
+                ),
+                out var waiting
+            )
+        )
+            return waiting;
+        // The listener no longer takes replies (section 6, step 4).
+        return replyGate.Replies?.Refuse(
+            CreateReplyRequest(received, requestHeader, receivedAt, receivedTimestamp)
         );
     }
 }

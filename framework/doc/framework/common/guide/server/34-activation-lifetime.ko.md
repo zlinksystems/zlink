@@ -37,7 +37,7 @@ instance를 고르거나 필요한 위치에 만든 뒤 **그 같은 메시지�
 저장소에서 생성 권한을 먼저 확보한 node 하나만 factory를 실행하고, 생성 확정 뒤에 메시지를
 처리한다. 이 보장은 해당 저장소의 위치 정보와 owner 자격을 기준으로 적용된다.
 서로 독립된 Location Store를 사용하는 배포를 하나의 직렬 실행 단위로 묶지는 않는다.
-Owner가 일정 기간 작업을 받을 자격은 갱신하는 owner lease로 확인한다.
+Owner는 자격을 owner lease로 얻고 주기적으로 갱신한다. Location Store가 멈춰 갱신하지 못하는 동안의 동작은 아래 표에 있다.
 
 단일 활성은 장애가 나도 계속 처리할 수 있다는 뜻이 아니다. 중복 생성 대신 대기하거나
 실패하는 경우를 함께 고려해야 한다.
@@ -47,7 +47,7 @@ Owner가 일정 기간 작업을 받을 자격은 갱신하는 owner lease로 �
 | 서로 다른 node에 같은 id의 첫 메시지가 동시에 도착 | 생성 권한을 얻은 node만 만든다. 경쟁에서 진 node의 request는 `Unavailable`로 끝나며, 원래 deadline이 끝났으면 timeout을 유지한다. 이미 송신 수락이 끝난 one-way send의 실패는 diagnostics에 기록한다. |
 | 같은 target에서 activation이 진행 중 | 뒤따른 요청은 같은 activation에 합류한다. `Ready` 뒤 도착 순서대로 queue에 들어가며, activation이 실패하면 원래 완료 계약으로 끝난다. Resolver가 생성 중인 위치를 발견한 호출도 activation을 기다린다. |
 | `Ready` owner가 강제 종료되거나 owner lease가 무효 | Owner lease가 무효이고 새 생성 의사가 있는 호출이면 [Location runtime §6.1](../../../common/spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 결과를 따른다. 회수 조건을 만족하면 이동 정책과 상관없이 해제를 commit한 뒤 일반 생성 절차로 새 incarnation을 만든다. 일반 호출은 authority를 회수하지 않는다. 새 incarnation은 이전 상태와 수락된 operation을 이어받지 않는다. |
-| Location Store 연결 또는 변경 응답 유실 | 변경 결과를 확인하기 전에는 성공을 추측하거나 다른 node를 만들어 처리하지 않는다. 기존 node 목록을 유지하는 유예 시간인 `StoreFailureGrace`는 owner 자격을 연장하지 않는다. 유효한 owner는 허용 시각까지 처리할 수 있지만, 그 시각을 넘으면 새 message·timer callback 시작과 상태 변경을 막는다. 이미 수락한 작업의 결과 처리와 정리는 진행할 수 있다. 결과 확인을 기다리는 request도 원래 timeout·취소·실패 완료 조건을 따른다. |
+| Location Store 연결 또는 변경 응답 유실 | 변경 결과를 확인하기 전에는 성공을 추측하거나 다른 node를 만들어 처리하지 않는다. Store가 멈춘 것만으로는 이미 실행 중인 Actor·Spot이 멈추지 않는다. 메시지와 timer를 시간 제한 없이 계속 처리하고, 새로 만들거나 위치를 처음 찾는 호출만 `Unavailable`로 끝난다. 다만 이어져 있는 node 가운데 같은 Location Store에서 받은 시각을 알려 준 node가 하나도 없으면, Store가 멈춘 것인지 자기만 떨어져 나간 것인지 알 수 없다. 이때 Actor·Spot을 실행하는 node는 마지막으로 성공한 갱신(아직 없으면 lease를 처음 얻은 요청)을 시작한 때부터 `OwnerIsolationTimeout`(기본 60초)이 지나면 새 작업을 `ShuttingDown`으로 거절하고, 그 상태가 15초 더 이어지면 실행 중이던 객체를 내린다. 객체를 이어받을 수 있는 다른 node가 배포에 없으면 닫지도 내리지도 않는다. 결과 확인을 기다리는 request도 원래 timeout·취소·실패 완료 조건을 따른다. |
 | 계획된 relocation 진행 중 | Source는 현재 callback을 마친 뒤 새 callback 실행을 멈춘다. 대기 작업과 새 메시지는 target으로 전달·보관하고, target은 복원과 owner 변경 확정 뒤 실행을 시작한다. 실패 시점에 따라 source를 유지하거나 작업이 실패하며, 두 node가 함께 handler를 실행하지 않는다. 상세 결과는 [Relocation](37-relocation.ko.md)이 다룬다. |
 
 `Missing`은 위치 정보가 없는 상태이며, 이 상태에서만 Instance intent 메시지로 새 instance를

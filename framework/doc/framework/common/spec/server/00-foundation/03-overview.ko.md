@@ -140,8 +140,8 @@ Framework는 메시지를 실제 상태를 소유하는 실행 단위로 전달�
 
 - **RouteMesh는 같은 MeshName의 MeshNode descriptor를 찾고, ClientServer client는 같은
   ChannelName의 전용 server descriptor를 찾는다.** 두 descriptor를 서로 대신 사용하지 않는다.
-- **Object Client·Server role이나 분산 discovery를 사용하는 host는 공식 Redis location store
-  instance를 명시적으로 등록한다.**
+- **Object Client·Server role이나 분산 discovery를 사용하는 host는 Location Store instance를
+  명시적으로 등록한다.**
 
 manual peer는 endpoint 또는 expected RID와 endpoint를 application이 제공하는 연결 intent다.
 

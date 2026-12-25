@@ -82,7 +82,6 @@ final class InstanceSpotColdActivationTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh("cold-test")
                 .listen("inproc://" + spotId)
                 .objects()
@@ -101,7 +100,7 @@ final class InstanceSpotColdActivationTest {
                         ZLinkHandlerActivator.reflection(),
                         null,
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .spotLocationStore(gate.repository)
+                                .hostLocationStore(gate.repository)
                                 .spotOperationAuthorityStore(gate.repository))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
@@ -283,7 +282,6 @@ final class InstanceSpotColdActivationTest {
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh("cold-test")
                 .listen("inproc://init-deadline-" + UUID.randomUUID())
                 .setDefaultRequestTimeout(activationTimeout)
@@ -640,7 +638,7 @@ final class InstanceSpotColdActivationTest {
                                         .ZLinkHandlerActivator.reflection(),
                                 null,
                                 new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                        .spotLocationStore(observer))) {
+                                        .hostLocationStore(observer))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(target)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
@@ -710,33 +708,16 @@ final class InstanceSpotColdActivationTest {
     }
 
     @Test
-    void firstMessageNeverTouchesTheRelocationStore() throws Exception {
+    void firstMessageRunsOnceAndLeavesNoPendingCreation() throws Exception {
         handled = new AtomicInteger();
         entered = new CompletableFuture<>();
         release = new CompletableFuture<>();
         initialized = new AtomicInteger();
         var store = new ZLinkInMemoryLocationStore();
-        var accesses = new java.util.concurrent.ConcurrentLinkedQueue<String>();
-        var observedStore =
-                (systems.zlink.framework.locationprovider.ZLinkRelocationStore)
-                        java.lang.reflect.Proxy.newProxyInstance(
-                                getClass().getClassLoader(),
-                                new Class<?>[] {
-                                    systems.zlink.framework.locationprovider.ZLinkRelocationStore
-                                            .class
-                                },
-                                (proxy, method, args) -> {
-                                    if (method.getDeclaringClass() == Object.class)
-                                        return method.invoke(accesses, args);
-                                    accesses.add(method.getName());
-                                    throw new AssertionError(
-                                            "Unexpected Store call " + method.getName());
-                                });
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
-        options.addRelocationStore(observedStore);
         options.addRouteMesh("cold-test")
                 .listen("inproc://cold-" + UUID.randomUUID())
                 .objects()
@@ -782,7 +763,6 @@ final class InstanceSpotColdActivationTest {
                 release.complete(null);
             }
         }
-        assertTrue(accesses.isEmpty(), accesses.toString());
     }
 
     public record Initial(String value) {}

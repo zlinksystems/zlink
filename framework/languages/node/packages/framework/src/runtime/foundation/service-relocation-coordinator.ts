@@ -25,7 +25,6 @@ export interface ServiceRelocationRestoreOwner<TStaging extends ServiceRelocatio
 
 export class ServiceRelocationPostCommitError extends Error {
   constructor(
-    readonly authority: ZLinkAuthoritySnapshot,
     readonly staging: ServiceRelocationStaging,
     readonly cause: unknown
   ) {

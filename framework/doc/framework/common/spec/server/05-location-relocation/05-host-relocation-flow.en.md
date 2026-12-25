@@ -75,11 +75,11 @@ cutover, and the handoff result. The node currently processing an Actor/Spot is 
 the [owner](../00-foundation/02-glossary.en.md#owner). The record by which multiple nodes together
 judge an Actor/Spot's owner and location is called
 [authority](../00-foundation/02-glossary.en.md#authority). The order in which the Framework uses
-authority and the two Stores is defined by
+authority and the Location Store is defined by
 [Location Runtime](01-location-runtime.en.md). The provider contract for the
 [Location Store](../00-foundation/02-glossary.en.md#location-store), which stores the current owner
 and location, is defined by
-[Location Store (Redis)](02-location-store-redis.en.md). The application state and
+[Location Store](02-location-store.en.md). The application state and
 unexecuted queue/timer payload being moved doesn't pass through a store — it's sent
 directly from source memory to the target, and that transfer contract is owned by
 [Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md). This document doesn't
@@ -808,6 +808,10 @@ memory — the same path as `Blocked/RelocationFailed` in the table above. If th
 list, it's an unrecoverable `DataLost` even on retry. It doesn't guess a previous list or
 roll back to the source.
 
+If the host finds that it can't reach the Location Store before it changes any descriptor, it
+changes nothing, ends as `Blocked/StoreUnavailable`, and stays `Serving`. The next paragraph
+applies only after a descriptor write was attempted.
+
 If some MeshNodes' `Relocating` descriptor write result can't be confirmed, every
 attempted descriptor is rolled back to `Serving`. Only once every rollback is confirmed
 is it `Blocked/StoreUnavailable`. If even one can't be confirmed, no new work is
@@ -860,7 +864,7 @@ the state needed to receive a late completion, and references no host, execution
 runtime. Before the handoff the framework ends the runtime continuation waiting on the call and
 any follow-up Store submission; after it, a late result never runs runtime code. Whether a late
 write committed is treated as the uncertain result of
-[Location Store §6](02-location-store-redis.en.md#6-cancellation-result-loss-and-errors).
+[Location Store §6](02-location-store.en.md#6-cancellation-result-loss-and-errors).
 Local teardown does not wait longer because a provider does not respond. After observing local
 resource cleanup, the runtime returns `ForceStopped/TeardownFailed` exactly once if it handed
 over a call, otherwise `ForceStopped/DeadlineExceeded`. No runtime callback remains after the

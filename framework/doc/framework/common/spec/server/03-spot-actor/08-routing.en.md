@@ -131,16 +131,16 @@ Location Store. This is called the positive route cache. This information
 isn't a separate authority replacing the Store's current authority — it's a
 snapshot of a recent lookup result. Round-tripping to the Location Store per
 message means most calls pay the cost of a hop to another process (such as
-Redis) on every call; this cache reduces that cost.
+etcd) on every call; this cache reduces that cost.
 
 | Item to check | Contract |
 |---|---|
 | Information kept in the cache | The [positive route cache](../00-foundation/02-glossary.en.md#positive-route-cache) keeps the global object ID, [`ObjectGeneration`](../00-foundation/02-glossary.en.md#objectgeneration) — a number distinguishing different incarnations of the same logical ID — [`AuthorityOwnerGeneration`](../00-foundation/02-glossary.en.md#authorityownergeneration) — a number marking the order in which the authority owner changed within the same incarnation — `StoreVersion`, owner lease, node lifecycle, and owner route. |
-| Usable duration | The cache entry is used only until the earlier of the current owner lease's local admission deadline and `RouteCacheMaxAge`. |
+| Usable duration | Up to `RouteCacheMaxAge`. [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner) defines the exception while the Store can't be reached, and removal on lease expiry. |
 | Reason it's kept | Caching only the route and dropping the fence would mean sending to a stale owner without knowing it — this is why the owner route and the fence values needed for the acceptance judgment are kept together. |
 | Default setting | `RouteCacheMaxAge` defaults to 15 seconds. `0` means the route cache isn't used. |
 | Results not stored | `Missing`, `Creating`, and Store failure aren't cached. A previous failure alone doesn't end the next call. Caching this state would turn a brief failure into an outage lasting as long as the cache lifetime. |
-| Conditions for immediate invalidation (ordinary cache; bound routes follow §3.2) | An entry is removed on confirming a larger `StoreVersion`, a stale-route result, a Store recovery event, owner-lease invalidation, or a **relay notification**. |
+| Conditions for immediate invalidation (ordinary cache; bound routes follow §3.2) | An entry is removed on confirming a larger `StoreVersion`, a stale-route result, owner-lease invalidation, or a **relay notification**. |
 | Relay notification | [Message Follow](../00-foundation/02-glossary.en.md#message-follow) forwards a message that still arrives at the previous owner after an Actor or Spot has moved to a different MeshNode to the new owner, then notifies the original sending runtime. The notified runtime removes that entry and re-queries the owner on the next call. |
 | Runtime setting change | The `RouteCacheMaxAge` runtime-change rule is defined by [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner). |
 
@@ -439,16 +439,14 @@ Once bind finishes, the following work uses the stored route.
 - A push from Actor to the bound Session
 
 Actor location isn't queried from the Location Store each time this work starts.
-The stored route's ordinary validity ends at the current owner lease's local admission
-deadline. Bound messaging during a short Store communication outage follows retained execution in
-[Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops).
-Do not remove an established binding route solely because the Actor owner lease or ordinary
-cache expires. The Session owner continues sending on that bound route; the receiving owner's
-existing gate decides retained execution. Invalidate immediately on a stale binding,
-another incarnation, or a Location runtime §6.1 release commit. Do not resend the same operation to a new
-owner. Fence refresh after recovery follows
+An established binding route isn't removed solely because the Actor owner lease or the ordinary cache
+expires. The Session owner keeps sending on that route, and the receiving owner's execution gate
+decides whether to accept by the execution right of
+[Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage).
+Invalidate the route immediately on confirming a stale binding, another incarnation, or a Location
+runtime §6.1 release commit. Do not resend the same operation to a new owner in this case.
+The fence refresh after the Session owner's lease changes follows
 [Session binding §5](../04-session/02-session-actor-binding.en.md#5-bind-and-relay).
-This does not extend the Store lease or ordinary route-cache lifetime.
 
 If the stored route is no longer valid, the original operation is either
 delivered exactly once via an active Message Follow route, or ends with
@@ -549,8 +547,8 @@ cancellation, or shutdown.
 
 ## 5. Implementation and Contract-Test Verification Requirements
 
-- Remove ordinary cache entries on lease expiry, while established bound routes keep delivering
-  to an owner eligible for retained execution. A stale binding, another incarnation, or Location runtime §6.1 release
+- Remove ordinary cache entries on confirmed lease expiry, while established bound routes stay in
+  use. Confirming a stale binding, another incarnation, or a Location runtime §6.1 release
   commit invalidates the bound route without resending the same operation to a new owner.
 
 Confirm the following using only the public surface — the Spot/Actor direct
@@ -565,9 +563,10 @@ the route resolver returns rather than the Location Store.
 - On a cache hit, the Location Store isn't read; the current Ready authority
   is queried after a cache miss or invalidation.
 - `Missing`, `Creating`, and Store failure aren't negative-cached.
-- The positive cache doesn't exceed the owner admission deadline and
-  `RouteCacheMaxAge`, and is removed immediately on a higher `StoreVersion`,
-  stale result, Store recovery, or lease invalidation.
+- The positive cache doesn't exceed `RouteCacheMaxAge` while the Store can be
+  reached, is still used after that while Store reads end in communication
+  failure, and is removed immediately on a higher `StoreVersion`, stale result,
+  or lease invalidation.
 - The resolver result returns `Missing` and `Unavailable` as distinct tags,
   connecting `Missing` only to the creation coordinator and `Unavailable`
   to the forwarding target of [Object lifecycle §3](09-object-lifecycle.en.md#3-when-to-build-a-missing-object) when an Instance intent meets `Creating`, an explicit Close, idle cleanup, or a steady `Ready` with an invalid owner lease, and otherwise to the terminal completion mapper.

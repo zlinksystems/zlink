@@ -15,8 +15,6 @@ import org.springframework.core.env.StandardEnvironment;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.spots.ZLinkSpotManager;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -80,12 +78,6 @@ public final class Program {
         return options -> {
             options.addLocationStore(locations);
             options.configureLocations();
-            options.addRelocationStore(
-                    new ZLinkRedisRelocationStore(
-                            new ZLinkRedisRelocationOptions()
-                                    .setConnectionString(topology.location().redisEndpoint())
-                                    .setKeyPrefix(
-                                            topology.location().redisKeyPrefix() + "relocation:")));
             options.addHandlersFromPackageOf(Program.class);
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             options.addClientServerChannel(SampleNames.ApiChannel).client();

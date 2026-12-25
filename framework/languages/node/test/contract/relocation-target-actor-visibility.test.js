@@ -174,6 +174,7 @@ for (const [changedVersion, departed] of [
       spotId,
       domain: {
         kind: 'user',
+        objectGeneration: 5n,
         executionMode: framework.ZLinkUserSpotExecutionMode.SpotWide,
         relocationCoordinationMode: framework.ZLinkSpotRelocationCoordinationMode.FrameworkManaged
       },

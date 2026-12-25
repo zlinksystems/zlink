@@ -21,23 +21,45 @@ final class ZLinkProviderOwnerLeaseRepository {
     static final ZLinkStoreKey OWNER_COUNTER = new ZLinkStoreKey(PREFIX + "owner-counter");
     private final ZLinkLocationStore provider;
     private final ZLinkAuthorityIsolation isolation;
+    private final ZLinkStoreIdRecord storeIds;
+    private final ZLinkStoreObservation observation;
 
     ZLinkProviderOwnerLeaseRepository(ZLinkLocationStore provider) {
+        this(provider, null);
+    }
+
+    /**
+     * @param observation tells a claim that the Store went back while it read it, or {@code null}
+     */
+    ZLinkProviderOwnerLeaseRepository(
+            ZLinkLocationStore provider, ZLinkStoreObservation observation) {
+        this.observation = observation;
         this.provider = Objects.requireNonNull(provider, "provider");
         this.isolation = new ZLinkAuthorityIsolation(provider);
+        this.storeIds = new ZLinkStoreIdRecord(this.provider);
     }
 
     CompletionStage<ZLinkOwnerLeaseClaimResult> claim(String ownerId, Duration leaseTtl) {
-        return claim(ownerId, leaseTtl, ZLinkProviderOwnerLeaseRepository::noHost);
+        requireOwner(ownerId);
+        requireRetention(leaseTtl);
+        return storeIds.readOrCreate(active())
+                .thenCompose(
+                        storeId ->
+                                claimLoop(
+                                        ownerId,
+                                        leaseTtl,
+                                        storeId,
+                                        ZLinkProviderOwnerLeaseRepository::noHost));
     }
 
     CompletionStage<ZLinkOwnerLeaseClaimResult> claim(
             String ownerId,
             Duration leaseTtl,
-            Function<Set<String>, CompletionStage<Void>> discard) {
+            ZLinkStoreId storeId,
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
         requireOwner(ownerId);
         requireRetention(leaseTtl);
-        return claimLoop(ownerId, leaseTtl, discard);
+        return claimLoop(ownerId, leaseTtl, Objects.requireNonNull(storeId, "storeId"), discard);
     }
 
     CompletionStage<ZLinkOwnerLeaseReadResult> read(String ownerId) {
@@ -83,7 +105,7 @@ final class ZLinkProviderOwnerLeaseRepository {
     CompletionStage<ZLinkOwnerLeaseRenewResult> renew(
             ZLinkLocationOwnerToken token,
             Duration leaseTtl,
-            Function<Set<String>, CompletionStage<Void>> discard) {
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
         Objects.requireNonNull(token, "token");
         requireRetention(leaseTtl);
         ZLinkStoreKey key = ownerKey(token.ownerId());
@@ -173,8 +195,10 @@ final class ZLinkProviderOwnerLeaseRepository {
     private CompletionStage<ZLinkOwnerLeaseClaimResult> claimLoop(
             String ownerId,
             Duration leaseTtl,
-            Function<Set<String>, CompletionStage<Void>> discard) {
+            ZLinkStoreId storeId,
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
         ZLinkStoreKey ownerKey = ownerKey(ownerId);
+        Object joined = observation == null ? null : observation.known();
         return provider.read(ownerKey, active())
                 .thenCompose(
                         owner -> {
@@ -184,6 +208,12 @@ final class ZLinkProviderOwnerLeaseRepository {
                             return provider.read(OWNER_COUNTER, active())
                                     .thenCompose(
                                             counter -> {
+                                                // A Store that went back issues its generations
+                                                // again, so this OwnerId takes no lease from it
+                                                // (Location Store §1).
+                                                if (observation != null && observation.left(joined))
+                                                    return completed(
+                                                            new ZLinkOwnerLeaseClaimStoreChanged());
                                                 long generation =
                                                         counter instanceof ZLinkStoreReadFound found
                                                                 ? ZLinkLocationStoreFormat
@@ -210,7 +240,10 @@ final class ZLinkProviderOwnerLeaseRepository {
                                                                 List.of(
                                                                         new ZLinkStoreMissingCondition(
                                                                                 ownerKey),
-                                                                        counterCondition),
+                                                                        counterCondition,
+                                                                        ZLinkStoreIdRecord
+                                                                                .condition(
+                                                                                        storeId)),
                                                                 List.of(
                                                                         new ZLinkStorePut(
                                                                                 ownerKey,
@@ -251,9 +284,10 @@ final class ZLinkProviderOwnerLeaseRepository {
                                                                             if (result
                                                                                     instanceof
                                                                                     ZLinkStoreWriteConflict) {
-                                                                                return claimLoop(
+                                                                                return retryClaim(
                                                                                         ownerId,
                                                                                         leaseTtl,
+                                                                                        storeId,
                                                                                         discard);
                                                                             }
                                                                             var applied =
@@ -274,8 +308,22 @@ final class ZLinkProviderOwnerLeaseRepository {
                         });
     }
 
+    /** The refused batch held the Store ID, so an emptied Store must not be claimed again. */
+    private CompletionStage<ZLinkOwnerLeaseClaimResult> retryClaim(
+            String ownerId,
+            Duration leaseTtl,
+            ZLinkStoreId storeId,
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
+        return storeIds.isCurrent(storeId, active())
+                .thenCompose(
+                        current ->
+                                current
+                                        ? claimLoop(ownerId, leaseTtl, storeId, discard)
+                                        : completed(new ZLinkOwnerLeaseClaimStoreChanged()));
+    }
+
     CompletionStage<ZLinkOwnerLeaseReadResult> confirm(
-            String ownerId, Function<Set<String>, CompletionStage<Void>> discard) {
+            String ownerId, Function<Set<String>, CompletionStage<Set<String>>> discard) {
         var key = ownerKey(ownerId);
         return provider.read(key, active())
                 .thenCompose(
@@ -302,7 +350,7 @@ final class ZLinkProviderOwnerLeaseRepository {
 
     private CompletionStage<ZLinkOwnerLeaseClaimResult> reconcileClaim(
             ZLinkLocationOwnerToken expected,
-            Function<Set<String>, CompletionStage<Void>> discard,
+            Function<Set<String>, CompletionStage<Set<String>>> discard,
             Throwable originalFailure) {
         return ZLinkExecutionSubmission.orTimeout(
                         confirm(expected.ownerId(), discard).toCompletableFuture(),
@@ -325,11 +373,11 @@ final class ZLinkProviderOwnerLeaseRepository {
         return ZLinkOwnerLeaseRecordCodec.key(ownerId);
     }
 
-    private static CompletionStage<Void> noHost(Set<String> isolated) {
+    private static CompletionStage<Set<String>> noHost(Set<String> isolated) {
         if (!isolated.isEmpty())
             throw new IllegalStateException(
                     "A host is required to acknowledge isolated authorities");
-        return completed(null);
+        return completed(Set.of());
     }
 
     private static void requireOwner(String ownerId) {

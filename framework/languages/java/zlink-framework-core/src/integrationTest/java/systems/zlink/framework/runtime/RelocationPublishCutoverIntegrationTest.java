@@ -293,12 +293,11 @@ final class RelocationPublishCutoverIntegrationTest {
         entrySpots.clear();
         rooms.clear();
         var store = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        try (var source = start(SOURCE, mode, store, relocations);
-                var client = start(CLIENT, mode, store, relocations)) {
+        try (var source = start(SOURCE, mode, store);
+                var client = start(CLIENT, mode, store)) {
             awaitPeer(client, SOURCE);
             await(source.spotManager().getOrCreate(SPOT_ID, "room").submit());
-            try (var target = start(TARGET, mode, store, relocations)) {
+            try (var target = start(TARGET, mode, store)) {
                 for (var runtime : List.of(source, client)) awaitPeer(runtime, TARGET);
                 for (var rid : List.of(SOURCE, CLIENT)) awaitPeer(target, rid);
                 var ingress =
@@ -329,13 +328,9 @@ final class RelocationPublishCutoverIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime start(
-            RoutingId rid,
-            ZLinkUserSpotExecutionMode mode,
-            ZLinkInMemoryLocationStore store,
-            InMemoryRelocationStore relocations) {
+            RoutingId rid, ZLinkUserSpotExecutionMode mode, ZLinkInMemoryLocationStore store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(relocations);
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         options.configureLocations().setMessageFollowDuration(Duration.ofSeconds(5));

@@ -12,7 +12,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
@@ -62,7 +61,6 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
         var evidence = new Observations();
         observations = evidence;
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var sourceStore = new SettlementStore(locations);
         var sourceBackend =
                 ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
@@ -109,15 +107,13 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
         logger.addHandler(listener);
         try (var source =
                         ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
-                                options(SOURCE, sourceStore, relocations),
+                                options(SOURCE, sourceStore),
                                 sourceBackend,
                                 ZLinkHandlerActivator.reflection(),
                                 null,
                                 new ZLinkFrameworkRuntimeTestAccess.Construction()
                                         .locationStores(sourceStore.recordAdmissions()));
-                var target =
-                        ZLinkFrameworkRuntimeTestAccess.start(
-                                options(TARGET, locations, relocations));
+                var target = ZLinkFrameworkRuntimeTestAccess.start(options(TARGET, locations));
                 AutoCloseable releaseGate =
                         () -> {
                             source.shutdown(STOP_BUDGET);
@@ -293,12 +289,9 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
         return stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
-    private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid, ZLinkLocationStore store, InMemoryRelocationStore relocations) {
+    private static DefaultZLinkFrameworkOptions options(RoutingId rid, ZLinkLocationStore store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh =
                 options.addRouteMesh(MESH)
@@ -351,9 +344,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
         }
 
         ZLinkRegisteredLocationStores recordAdmissions() {
-            var repository =
-                    new ZLinkProviderLocationRepository(
-                            this, System::nanoTime, Duration.ofNanos(1));
+            var repository = new ZLinkProviderLocationRepository(this);
             var observed =
                     (ZLinkLocationRepository)
                             Proxy.newProxyInstance(

@@ -630,6 +630,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 recovery.targetAuthorityOwnerGeneration()
                         == participant.sourceAuthorityOwnerGeneration(),
                 "target authority owner generation");
+        // The recorded content type names the multipart reply, not the codec of this part (§9).
         ZLinkMessage reply =
                 recovery.replyContentType() == null
                         ? ZLinkMessage.empty()

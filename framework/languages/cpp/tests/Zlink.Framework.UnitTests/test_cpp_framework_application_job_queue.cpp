@@ -5,6 +5,7 @@
 //  the named, filterable counterparts of the queue checks in
 //  test_cpp_framework_execution_dispatch_observation.cpp.
 
+#include "../support/application_job_queue_configurations.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/exception_payload.hpp"
@@ -47,7 +48,11 @@ namespace
 {
 
 using queue_t = zlink::framework::runtime::application_job_queue_t;
-
+using kind_t = queue_t::source_kind_t;
+using zlink::framework::test::base_job_bytes;
+using zlink::framework::test::limit_one_configuration;
+using zlink::framework::test::memory_one_configuration;
+using zlink::framework::test::pressure_configuration;
 using zlink::framework::test::scope_exit_t;
 
 
@@ -71,7 +76,7 @@ TEST (ApplicationJobQueue, WaiterRegistrationRacesHandlerCreditReturn)
                   granted = std::move (permit);
                   delivered.fetch_add (1);
               },
-              queue_t::origin_t::remote);
+              queue_t::origin_t::remote, kind_t::pausable);
             finished.arrive_and_wait ();
         }
     });
@@ -87,10 +92,11 @@ TEST (ApplicationJobQueue, WaiterRegistrationRacesHandlerCreditReturn)
         configuration.effective_max_queued_application_jobs = 4;
         configuration.pause_threshold_percent = 100;
         configuration.resume_threshold_percent = 0;
+        configuration.memory_limit_bytes = 4 * base_job_bytes;
         queue = std::make_unique<queue_t> (configuration);
         for (int index = 0; index < 4; ++index) {
-            auto permit = queue->try_reserve_supply ();
-            permit->mark_queued ();
+            auto permit = queue->try_reserve_supply (kind_t::pausable);
+            permit->mark_queued (0);
             held.push_back (std::move (*permit));
         }
         delivered.store (0);
@@ -98,7 +104,7 @@ TEST (ApplicationJobQueue, WaiterRegistrationRacesHandlerCreditReturn)
         finished.arrive_and_wait ();
         EXPECT_EQ (1u, delivered.load ());
         EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
-        EXPECT_EQ (4u, queue->snapshot ().permits_in_use);
+        EXPECT_EQ (3u, queue->snapshot ().permits_in_use);
         held.clear ();
         granted.reset ();
         (void) waiter.cancel ();
@@ -116,7 +122,7 @@ TEST (ApplicationJobQueue, PausePublicationRacesHandlerCreditReturn)
     std::thread reservation ([&] {
         for (std::size_t round = 0; round < rounds; ++round) {
             start.arrive_and_wait ();
-            reserved = queue->try_reserve_supply ();
+            reserved = queue->try_reserve_supply (kind_t::pausable);
             finished.arrive_and_wait ();
         }
     });
@@ -133,13 +139,13 @@ TEST (ApplicationJobQueue, PausePublicationRacesHandlerCreditReturn)
         configuration.pause_threshold_percent = 100;
         configuration.resume_threshold_percent = 50;
         queue = std::make_unique<queue_t> (configuration);
-        held = queue->try_reserve_supply ();
-        held->mark_queued ();
+        held = queue->try_reserve_supply (kind_t::pausable);
+        held->mark_queued (0);
         start.arrive_and_wait ();
         finished.arrive_and_wait ();
         EXPECT_TRUE (reserved);
         const auto observed = queue->snapshot ();
-        EXPECT_EQ (1u, observed.permits_in_use);
+        EXPECT_EQ (0u, observed.permits_in_use);
         EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
                    observed.pressure_state);
         held.reset ();
@@ -154,21 +160,21 @@ TEST (ApplicationJobQueue, TurnBudgetPreservesCapacityUntilEachHandlerStarts)
     zlink::framework::runtime::application_job_queue_configuration_t configuration;
     configuration.effective_max_queued_application_jobs = 4;
     queue_t queue (configuration);
-    auto budget = queue.try_reserve_supply_batch (64);
+    auto budget = queue.try_reserve_supply_batch (64, kind_t::unpausable);
     ASSERT_EQ (4u, budget.size ());
     auto first = budget.take ();
-    first.mark_queued ();
+    first.mark_queued (0);
     const auto occupied = queue.snapshot ();
     EXPECT_EQ (3u, occupied.reserved_supply_permits);
     EXPECT_EQ (1u, occupied.queued_application_jobs);
     EXPECT_EQ (4u, occupied.permits_in_use);
-    EXPECT_FALSE (queue.try_reserve_supply_batch (1));
+    EXPECT_FALSE (queue.try_reserve_supply_batch (1, kind_t::unpausable));
     budget.release_without_handler ();
     EXPECT_EQ (1u, queue.snapshot ().permits_in_use);
     first.release_for_handler_entry ();
     first.release_without_handler ();
     EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
-    auto replacement = queue.try_reserve_supply_batch (4);
+    auto replacement = queue.try_reserve_supply_batch (4, kind_t::unpausable);
     EXPECT_EQ (4u, replacement.size ());
 }
 
@@ -177,9 +183,9 @@ TEST (ApplicationJobQueue, UnusedTurnBudgetHandsCreditsToLiveWaitersInFifoOrder)
     zlink::framework::runtime::application_job_queue_configuration_t configuration;
     configuration.effective_max_queued_application_jobs = 4;
     queue_t queue (configuration);
-    auto budget = queue.try_reserve_supply_batch (4);
+    auto budget = queue.try_reserve_supply_batch (4, kind_t::unpausable);
     auto retained = budget.take ();
-    retained.mark_queued ();
+    retained.mark_queued (0);
     std::vector<int> order;
     std::vector<queue_t::permit_t> granted;
     auto add = [&] (int identity) {
@@ -189,14 +195,14 @@ TEST (ApplicationJobQueue, UnusedTurnBudgetHandsCreditsToLiveWaitersInFifoOrder)
               order.push_back (identity);
               granted.push_back (std::move (*permit));
           },
-          queue_t::origin_t::remote);
+          queue_t::origin_t::remote, kind_t::unpausable);
     };
     auto first = add (1);
     auto second = add (2);
     auto third = add (3);
     auto moved = std::move (budget);
     EXPECT_FALSE (budget);
-    EXPECT_FALSE (queue.try_reserve_supply_batch (4));
+    EXPECT_FALSE (queue.try_reserve_supply_batch (4, kind_t::unpausable));
     moved.release_without_handler ();
     EXPECT_EQ ((std::vector<int>{1, 2, 3}), order);
     EXPECT_EQ (4u, queue.snapshot ().permits_in_use);
@@ -210,11 +216,11 @@ TEST (ApplicationJobQueue, ConcurrentHandlerStartsKeepOneHostCreditLedger)
     zlink::framework::runtime::application_job_queue_configuration_t configuration;
     configuration.effective_max_queued_application_jobs = 128;
     queue_t queue (configuration);
-    auto budget = queue.try_reserve_supply_batch (128);
+    auto budget = queue.try_reserve_supply_batch (128, kind_t::pausable);
     std::vector<queue_t::permit_t> permits;
     for (int i = 0; i < 128; ++i) {
         auto permit = budget.take ();
-        permit.mark_queued ();
+        permit.mark_queued (0);
         permits.push_back (std::move (permit));
     }
     std::vector<std::thread> workers;
@@ -238,7 +244,7 @@ TEST (ApplicationJobQueue, WaitingSourcesReceiveWholeTurnBudgetsInFifoOrder)
     zlink::framework::runtime::application_job_queue_configuration_t configuration;
     configuration.effective_max_queued_application_jobs = 4;
     queue_t queue (configuration);
-    auto held = queue.try_reserve_supply_batch (4);
+    auto held = queue.try_reserve_supply_batch (4, kind_t::unpausable);
     std::vector<std::uint32_t> sizes;
     std::vector<queue_t::permit_batch_t> received;
     const auto callback = [&] (std::optional<queue_t::permit_batch_t> budget) {
@@ -246,9 +252,11 @@ TEST (ApplicationJobQueue, WaitingSourcesReceiveWholeTurnBudgetsInFifoOrder)
         sizes.push_back (budget->size ());
         received.push_back (std::move (*budget));
     };
-    auto first = queue.wait_for_supply_batch (callback, queue_t::origin_t::remote, 3);
-    auto second = queue.wait_for_supply_batch (callback, queue_t::origin_t::remote, 4);
-    EXPECT_FALSE (queue.try_reserve_supply_batch (1));
+    auto first =
+      queue.wait_for_supply_batch (callback, queue_t::origin_t::remote, 3, kind_t::unpausable);
+    auto second =
+      queue.wait_for_supply_batch (callback, queue_t::origin_t::remote, 4, kind_t::unpausable);
+    EXPECT_FALSE (queue.try_reserve_supply_batch (1, kind_t::unpausable));
     held.release_without_handler ();
     EXPECT_EQ ((std::vector<std::uint32_t>{3, 1}), sizes);
     EXPECT_EQ (4u, queue.snapshot ().permits_in_use);
@@ -263,7 +271,8 @@ TEST (ApplicationJobQueue, SupplySlotTransfersOneReservedTurnBudget)
     configuration.effective_max_queued_application_jobs = 5;
     auto queue = std::make_shared<queue_t> (configuration);
     int wakes = 0;
-    zlink::framework::runtime::application_supply_slot_t supply (queue, [&] { ++wakes; });
+    zlink::framework::runtime::application_supply_slot_t supply (
+      queue, [&] { ++wakes; }, kind_t::unpausable);
     supply.ensure_waiter (64);
     auto budget = supply.take_budget ();
     ASSERT_TRUE (budget);
@@ -287,16 +296,23 @@ TEST (ApplicationJobQueue, LocalBacklogWarnsOnceUntilAllLocalWaitersLeave)
     auto monitoring = std::make_shared<detail::monitoring_runtime_state_t> ();
     monitoring->diagnostics_logger = logging.create_logger ("zlink.framework.runtime");
     queue_t queue (
-      {application_job_queue_profile_t::balanced, std::uint32_t{3}, 1, 3}, {},
-      [monitoring] (std::uint64_t local, std::uint32_t maximum) {
+      {application_job_queue_profile_t::balanced, std::uint32_t{3}, 1, 3,
+       detail::application_job_queue_default_pause_threshold_percent,
+       detail::application_job_queue_default_resume_threshold_percent, 3 * base_job_bytes},
+      {}, [monitoring] (std::uint64_t local, std::uint32_t maximum) {
           detail::monitoring_runtime_t (monitoring).publish_local_job_backlog (local, maximum);
       });
     observed_queue = &queue;
     std::vector<queue_t::permit_t> held;
-    for (int i = 0; i < 3; ++i)
-        held.push_back (std::move (*queue.try_reserve_supply ()));
+    for (int i = 0; i < 3; ++i) {
+        auto permit = queue.try_reserve_supply (kind_t::pausable);
+        ASSERT_TRUE (permit);
+        permit->mark_queued (0);
+        held.push_back (std::move (*permit));
+    }
     auto add = [&] (queue_t::origin_t origin) {
-        return queue.wait_for_supply ([] (std::optional<queue_t::permit_t>) {}, origin);
+        return queue.wait_for_supply ([] (std::optional<queue_t::permit_t>) {}, origin,
+                                      kind_t::pausable);
     };
     std::vector<queue_t::waiter_t> remote;
     for (int i = 0; i < 4; ++i)
@@ -342,11 +358,15 @@ TEST (ApplicationJobQueue, LocalBacklogLoggerFailureDoesNotChangeWaitingOrGrant)
     auto monitoring = std::make_shared<detail::monitoring_runtime_state_t> ();
     monitoring->diagnostics_logger = logging.create_logger ("zlink.framework.runtime");
     queue_t queue (
-      {application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1}, {},
-      [monitoring] (std::uint64_t local, std::uint32_t maximum) {
+      {application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1,
+       detail::application_job_queue_default_pause_threshold_percent,
+       detail::application_job_queue_default_resume_threshold_percent, base_job_bytes},
+      {}, [monitoring] (std::uint64_t local, std::uint32_t maximum) {
           detail::monitoring_runtime_t (monitoring).publish_local_job_backlog (local, maximum);
       });
-    auto held = queue.try_reserve_supply ();
+    auto held = queue.try_reserve_supply (kind_t::pausable);
+    ASSERT_TRUE (held);
+    held->mark_queued (0);
     std::vector<queue_t::waiter_t> waiters;
     std::size_t granted = 0;
     for (int i = 0; i < 3; ++i) {
@@ -355,7 +375,7 @@ TEST (ApplicationJobQueue, LocalBacklogLoggerFailureDoesNotChangeWaitingOrGrant)
               if (permit)
                   ++granted;
           },
-          queue_t::origin_t::local));
+          queue_t::origin_t::local, kind_t::pausable));
     }
     EXPECT_EQ (1u, attempts);
     EXPECT_EQ (3u, queue.snapshot ().capacity_waiters);
@@ -363,22 +383,6 @@ TEST (ApplicationJobQueue, LocalBacklogLoggerFailureDoesNotChangeWaitingOrGrant)
     EXPECT_EQ (3u, granted);
     EXPECT_EQ (0u, queue.snapshot ().capacity_waiters);
     queue.stop ();
-}
-
-zlink::framework::runtime::application_job_queue_configuration_t limit_one_configuration ()
-{
-    return {zlink::framework::application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1};
-}
-
-zlink::framework::runtime::application_job_queue_configuration_t pressure_configuration (
-  std::uint32_t maximum, std::uint32_t pause_percent = 80, std::uint32_t resume_percent = 60)
-{
-    return {zlink::framework::application_job_queue_profile_t::balanced,
-            maximum,
-            1,
-            maximum,
-            pause_percent,
-            resume_percent};
 }
 
 std::shared_ptr<zlink::framework::runtime::host::public_host_runtime_t>
@@ -391,7 +395,8 @@ local_admission_host (const std::shared_ptr<queue_t> &queue)
                                 zlink::routing_id_t::from ("local-node").to_bytes (),
                               .lifecycle_generation = 1,
                               .descriptor_revision = 1,
-                              .advertised_endpoint = "tcp://127.0.0.1:0"},
+                              .advertised_endpoint = "tcp://127.0.0.1:0",
+                              .channels = {{"local", 0}}},
                .application_jobs = queue,
                .runtime_failures =
                  std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()},
@@ -402,6 +407,19 @@ local_admission_host (const std::shared_ptr<queue_t> &queue)
       });
     native->start ();
     return native;
+}
+
+std::size_t enter_every_handler (zlink::framework::runtime::host::public_host_runtime_t &native)
+{
+    std::size_t entered = 0;
+    const auto dispatch = [&] (const auto &, const auto &record, auto, auto permit) {
+        ++entered;
+        zlink::framework::runtime::handler_entry_t (record.before_application_handler,
+                                                    std::move (permit)) ();
+    };
+    while (native.dispatch_ready (dispatch).result ().value () != 0) {
+    }
+    return entered;
 }
 
 } // namespace
@@ -633,12 +651,13 @@ TEST (ZLinkFrameworkStatefulDispatch, DispatchFailureReportsCauseAndFailsOrigina
 TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsDoNotPublishWithoutSharedPermit)
 {
     namespace host = zlink::framework::runtime::host;
-    auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+    auto queue = std::make_shared<queue_t> (memory_one_configuration ());
     auto native = local_admission_host (queue);
     auto spot = native->get_or_create_spot ("local-spot");
     auto actor = native->create_actor ("player", "local-actor");
-    auto held = queue->try_reserve_supply ();
+    auto held = queue->try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (held);
+    held->mark_queued (0);
     const auto status = native->status ();
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from (std::string ("payload")));
@@ -682,6 +701,122 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsDoNotPublishWithoutSharedP
     EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
 }
 
+TEST (ZLinkFrameworkApplicationJobQueue, LocalJobCountsEveryPartBeforePeersPause)
+{
+    auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+    auto native = local_admission_host (queue);
+    auto actor = native->create_actor ("player", "local-actor");
+    std::vector<std::uint64_t> paused;
+    auto flow = queue->register_receive_flow_socket ([&] (auto state) {
+        if (state == zlink::framework::application_job_queue_pressure_state_t::paused)
+            paused.push_back (queue->memory_bytes_in_use ());
+        return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
+    });
+    std::vector<zlink::message_t> parts;
+    parts.push_back (zlink::message_t::from (std::string ("header")));
+    parts.push_back (zlink::message_t::from (std::string (1000, 'p')));
+    ASSERT_EQ (zlink::submit_result_t::ok,
+               native->send_to_actor (actor.ref (), parts).result ().value ());
+    EXPECT_EQ (1u, queue->snapshot ().queued_application_jobs);
+    EXPECT_EQ (std::vector<std::uint64_t>{base_job_bytes + 2 * 1006}, paused);
+    EXPECT_EQ (1u, enter_every_handler (*native));
+    EXPECT_EQ (0u, queue->memory_bytes_in_use ());
+    flow.close ();
+    native->close ();
+}
+
+TEST (ZLinkFrameworkApplicationJobQueue, SessionRelayCountsTowardStreamWithoutWaiting)
+{
+    namespace host = zlink::framework::runtime::host;
+    namespace foundation = zlink::framework::runtime::foundation;
+    const zlink::framework::runtime::protocol::actor_message_header_t::bound_session_source_t
+      session{zlink::routing_id_t::from ("relay-session").to_bytes (), 1, 1};
+    for (const bool request : {false, true}) {
+        SCOPED_TRACE (request);
+        auto configuration = limit_one_configuration ();
+        configuration.memory_limit_bytes = std::uint64_t{1} << 20;
+        auto queue = std::make_shared<queue_t> (configuration);
+        auto native = local_admission_host (queue);
+        auto actor = native->create_actor ("player", "local-actor");
+        // This job reaches both limits, so a job that waits for a permit waits now.
+        std::optional held{
+          queue->acquire_without_waiting (kind_t::unpausable, configuration.memory_limit_bytes)};
+        const auto full = queue->memory_bytes_in_use ();
+        const std::vector<zlink::message_t> ordinary;
+        ASSERT_EQ (zlink::submit_result_t::ok,
+                   native->send_to_actor (actor.ref (), ordinary).result ().value ());
+        EXPECT_EQ (1u, queue->snapshot ().capacity_waiters);
+        std::vector<zlink::message_t> parts;
+        parts.push_back (zlink::message_t::from (std::string (100, 's')));
+        host::pending_operation_t operation;
+        zlink::framework::task_completion_source_t<std::uint64_t> observed;
+        operation.receiver = [queue, &observed] (const auto &) {
+            observed.complete (
+              zlink::framework::result_t<std::uint64_t>::success (queue->memory_bytes_in_use ()));
+        };
+        const auto submitted =
+          request
+            ? native
+                ->request_to_actor (actor.ref (), parts, operation, std::chrono::seconds (1), {}, 0,
+                                    0, session)
+                .result ()
+                .value ()
+            : native->send_to_actor (actor.ref (), parts, {}, 0, 0, session).result ().value ();
+        ASSERT_EQ (zlink::submit_result_t::ok, submitted);
+        EXPECT_EQ (1u, queue->snapshot ().capacity_waiters);
+        EXPECT_EQ (2u, queue->snapshot ().queued_application_jobs);
+        EXPECT_EQ (full + base_job_bytes + 2 * 100, queue->memory_bytes_in_use ());
+        if (request) {
+            // The caller's end returns the permit before the caller sees its result.
+            auto caller = operation.completion->task ();
+            ASSERT_TRUE (native->transport ().fail_local_operation (
+              operation.id, foundation::operation_terminal_t::cancelled));
+            EXPECT_EQ (full, observed.task ().result ().value ());
+            EXPECT_FALSE (caller.result ());
+        }
+        held.reset ();
+        EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
+        // Until its handler starts, a relayed job keeps STREAM from reading and nothing else.
+        const auto stream = [&] { return bool (queue->try_reserve_supply (kind_t::unpausable)); };
+        EXPECT_EQ (request, stream ());
+        EXPECT_TRUE (queue->try_reserve_supply (kind_t::pausable));
+        EXPECT_EQ (2u, enter_every_handler (*native));
+        EXPECT_TRUE (stream ());
+        EXPECT_EQ (0u, queue->memory_bytes_in_use ());
+        native->close ();
+    }
+}
+
+TEST (ZLinkFrameworkApplicationJobQueue, PublishWaitsOnceForItsFirstLocalTarget)
+{
+    auto queue = std::make_shared<queue_t> (memory_one_configuration ());
+    auto native = local_admission_host (queue);
+    auto publisher = native->entry_spot ();
+    for (const auto *id : {"first", "second", "third"})
+        native->get_or_create_spot (id).set_subscription ("local", "wake");
+    auto held = queue->try_reserve_supply (kind_t::pausable);
+    ASSERT_TRUE (held);
+    held->mark_queued (0);
+    auto published =
+      publisher.publish ("local", "wake", {zlink::message_t::from (std::string (50, 'm'))});
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (queue->snapshot ().capacity_waiters == 0 && std::chrono::steady_clock::now () < deadline)
+        (void) native->wait_for_dispatch_activity (std::chrono::seconds (5), true, deadline);
+    EXPECT_EQ (1u, queue->snapshot ().capacity_waiters);
+    EXPECT_EQ (1u, queue->snapshot ().queued_application_jobs);
+    // The first job fills the memory limit again, and the other two count without waiting.
+    held.reset ();
+    EXPECT_TRUE (published.result ());
+    EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
+    EXPECT_EQ (1u, queue->snapshot ().capacity_wait_count);
+    EXPECT_EQ (3u, queue->snapshot ().queued_application_jobs);
+    EXPECT_EQ (3 * (base_job_bytes + 2 * 50), queue->memory_bytes_in_use ());
+    EXPECT_EQ (3u, enter_every_handler (*native));
+    EXPECT_EQ (0u, queue->memory_bytes_in_use ());
+    queue->stop ();
+    native->close ();
+}
+
 TEST (ZLinkFrameworkApplicationJobQueue, FailedLocalAdmissionIsReportedOnce)
 {
     namespace framework = zlink::framework;
@@ -691,7 +826,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, FailedLocalAdmissionIsReportedOnce)
         SCOPED_TRACE (mode);
         auto observations = std::make_shared<
           framework::test::telemetry_observations_t<framework::message_dispatch_error_event_t>> ();
-        auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+        auto queue = std::make_shared<queue_t> (memory_one_configuration ());
         host::host_options_t options{
           .mesh = {.descriptor = {.mesh_name = "local-admission-errors",
                                   .node_routing_id =
@@ -715,8 +850,9 @@ TEST (ZLinkFrameworkApplicationJobQueue, FailedLocalAdmissionIsReportedOnce)
         native->start ();
         std::optional<queue_t::permit_t> held;
         if (mode != 3) {
-            held = queue->try_reserve_supply ();
+            held = queue->try_reserve_supply (kind_t::pausable);
             ASSERT_TRUE (held);
+            held->mark_queued (0);
         }
         framework::runtime::host::local_application_dispatch_t dispatch;
         dispatch.record.kind = mode == 4   ? framework::runtime::host::record_kind_t::spot_request
@@ -761,12 +897,13 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsPreserveSubmissionOrderAcr
 {
     namespace host = zlink::framework::runtime::host;
     for (const bool actor_request : {false, true}) {
-        auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+        auto queue = std::make_shared<queue_t> (memory_one_configuration ());
         auto native = local_admission_host (queue);
         auto spot = native->get_or_create_spot ("local-spot");
         auto actor = native->create_actor ("player", "local-actor");
-        auto held = queue->try_reserve_supply ();
+        auto held = queue->try_reserve_supply (kind_t::pausable);
         ASSERT_TRUE (held);
+        held->mark_queued (0);
         std::vector<host::pending_operation_t> operations (64);
         const std::vector<zlink::message_t> parts;
         for (auto &operation : operations) {
@@ -815,7 +952,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, ImmediateLocalRequestPublishesOnItsOwni
 {
     namespace host = zlink::framework::runtime::host;
     for (const bool actor_request : {false, true}) {
-        auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+        auto queue = std::make_shared<queue_t> (memory_one_configuration ());
         auto native = local_admission_host (queue);
         auto spot = native->get_or_create_spot ("local-spot");
         auto actor = native->create_actor ("player", "local-actor");
@@ -861,12 +998,13 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalTerminalCleansAdmissionBeforeConti
     namespace foundation = zlink::framework::runtime::foundation;
     for (const bool actor_request : {false, true}) {
         for (const bool cancel : {false, true}) {
-            auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+            auto queue = std::make_shared<queue_t> (memory_one_configuration ());
             auto native = local_admission_host (queue);
             auto spot = native->get_or_create_spot ("local-spot");
             auto actor = native->create_actor ("player", "local-actor");
-            auto held = queue->try_reserve_supply ();
+            auto held = queue->try_reserve_supply (kind_t::pausable);
             ASSERT_TRUE (held);
+            held->mark_queued (0);
             host::pending_operation_t operation;
             zlink::framework::task_completion_source_t<std::uint64_t> observed;
             operation.receiver = [queue, &observed] (const auto &) {
@@ -909,11 +1047,12 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalTerminalCleansAdmissionBeforeConti
 
 TEST (ZLinkFrameworkApplicationJobQueue, TerminalReturnsGrantWhilePublicationIsPending)
 {
-    auto queue = std::make_shared<queue_t> (limit_one_configuration ());
-    auto held = queue->try_reserve_supply ();
+    auto queue = std::make_shared<queue_t> (memory_one_configuration ());
+    auto held = queue->try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (held);
+    held->mark_queued (0);
     std::latch granted (1), publish (1);
-    auto registration = queue->register_request_supply (
+    auto registration = queue->register_job (
       [&] (auto permit) {
           EXPECT_TRUE (permit);
           granted.count_down ();
@@ -921,42 +1060,43 @@ TEST (ZLinkFrameworkApplicationJobQueue, TerminalReturnsGrantWhilePublicationIsP
           if (permit)
               EXPECT_FALSE (static_cast<bool> (*permit));
       },
-      queue_t::origin_t::local);
+      0, true);
     auto lifetime = std::move (registration.waiter);
     std::thread grant ([&] { held.reset (); });
     granted.wait ();
     EXPECT_TRUE (lifetime.cancel ());
     EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
     EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
-    auto occupied = queue->try_reserve_supply ();
+    auto occupied = queue->try_reserve_supply (kind_t::pausable);
     EXPECT_TRUE (occupied);
     publish.count_down ();
     grant.join ();
-    EXPECT_EQ (1u, queue->snapshot ().permits_in_use);
+    EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
     occupied.reset ();
     EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
 }
 
-TEST (ZLinkFrameworkApplicationJobQueue, CallerReturnRacingQueueAdmissionDoesNotRestoreGrant)
+TEST (ZLinkFrameworkApplicationJobQueue, CallerReturnRacingHandlerEntryReturnsPermitOnce)
 {
     auto queue = std::make_shared<queue_t> (limit_one_configuration ());
     for (unsigned i = 0; i != 128; ++i) {
         std::optional<queue_t::permit_t> accepted;
-        auto registration = queue->register_request_supply (
-          [&] (auto permit) { accepted = std::move (permit); }, queue_t::origin_t::local);
+        auto registration =
+          queue->register_job ([&] (auto permit) { accepted = std::move (permit); }, 0, true);
         auto lifetime = std::move (registration.waiter);
         queue->deliver_immediate (registration, lifetime);
         ASSERT_TRUE (accepted);
         std::latch start (1);
-        std::thread admission ([&] {
+        std::thread handler ([&] {
             start.wait ();
-            accepted->mark_queued ();
+            accepted->release_for_handler_entry ();
         });
         start.count_down ();
-        EXPECT_TRUE (lifetime.cancel ());
-        admission.join ();
+        (void) lifetime.cancel ();
+        handler.join ();
         EXPECT_FALSE (static_cast<bool> (*accepted));
         EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
+        EXPECT_EQ (0u, queue->memory_bytes_in_use ());
         EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
         accepted.reset ();
         EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
@@ -970,7 +1110,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, QueuedLocalTerminalReturnsPermitBeforeC
     namespace foundation = zlink::framework::runtime::foundation;
     for (const bool actor_request : {false, true}) {
         for (const bool cancel : {false, true}) {
-            auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+            auto queue = std::make_shared<queue_t> (memory_one_configuration ());
             auto native = local_admission_host (queue);
             auto spot = native->get_or_create_spot ("local-spot");
             auto actor = native->create_actor ("player", "local-actor");
@@ -1039,16 +1179,16 @@ TEST (ZLinkFrameworkApplicationJobQueue, QueuedLocalTerminalReturnsPermitBeforeC
               .result ()
               .value ();
             EXPECT_EQ (1u, accepted);
-            auto occupied = queue->try_reserve_supply ();
+            auto occupied = queue->try_reserve_supply (kind_t::pausable);
             ASSERT_TRUE (occupied);
+            occupied->mark_queued (0);
             EXPECT_TRUE (target->try_post ("following", [&] { calls.emplace_back ("following"); }));
             finish ([] {});
             worker.run_all ();
-            EXPECT_TRUE (calls.empty ());
-            EXPECT_EQ (1u, queue->snapshot ().capacity_waiters);
-            occupied.reset ();
-            worker.run_all ();
+            // The accepted request takes its permit back without waiting for the occupied memory.
             EXPECT_EQ (calls, (std::vector<std::string>{"accepted", "following"}));
+            EXPECT_EQ (1u, queue->snapshot ().permits_in_use);
+            occupied.reset ();
             EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
             EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
             target->close ();
@@ -1065,12 +1205,13 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestTerminalRemovesPermitWaiter
     namespace host = zlink::framework::runtime::host;
     namespace foundation = zlink::framework::runtime::foundation;
     for (const bool cancel : {false, true}) {
-        auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+        auto queue = std::make_shared<queue_t> (memory_one_configuration ());
         auto native = local_admission_host (queue);
         auto spot = native->get_or_create_spot ("local-spot");
         auto actor = native->create_actor ("player", "local-actor");
-        auto held = queue->try_reserve_supply ();
+        auto held = queue->try_reserve_supply (kind_t::pausable);
         ASSERT_TRUE (held);
+        held->mark_queued (0);
         std::vector<host::pending_operation_t> operations (8);
         const std::vector<zlink::message_t> parts;
         for (std::size_t index = 0; index < operations.size (); ++index) {
@@ -1106,7 +1247,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestTerminalRemovesPermitWaiter
         EXPECT_FALSE (native->next_dispatch_activity_async ().result ().value ().first);
         EXPECT_EQ (0u, queue->snapshot ().capacity_waiters);
         held.reset ();
-        auto reusable = queue->try_reserve_supply ();
+        auto reusable = queue->try_reserve_supply (kind_t::pausable);
         ASSERT_TRUE (reusable);
         EXPECT_FALSE (native->next_dispatch_activity_async ().result ().value ().first);
         native->close ();
@@ -1136,12 +1277,12 @@ TEST (ZLinkFrameworkApplicationJobQueue, LimitOneHoldsNextOrdinaryRecordUntilHan
 {
     queue_t queue (limit_one_configuration ());
 
-    auto first = queue.try_reserve_supply ();
+    auto first = queue.try_reserve_supply (kind_t::unpausable);
     ASSERT_TRUE (first);
-    first->mark_queued ();
+    first->mark_queued (0);
 
     //  The next ordinary reservation must neither succeed immediately ...
-    EXPECT_FALSE (queue.try_reserve_supply ());
+    EXPECT_FALSE (queue.try_reserve_supply (kind_t::unpausable));
 
     //  ... nor complete through a waiter while the first job is still
     //  queued before its handler's first instruction.
@@ -1153,7 +1294,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, LimitOneHoldsNextOrdinaryRecordUntilHan
           if (permit)
               second.emplace (std::move (*permit));
       },
-      zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      zlink::framework::runtime::application_job_queue_t::origin_t::remote, kind_t::unpausable);
     EXPECT_FALSE (granted);
     const auto parked = queue.snapshot ();
     EXPECT_EQ (1u, parked.capacity_waiters);
@@ -1184,9 +1325,9 @@ TEST (ZLinkFrameworkApplicationJobQueue, PermitMovedIntoDeferredContinuationOutl
     {
         //  Parent call: reserve, mark queued, and move the permit into a
         //  continuation that runs only after this scope has exited.
-        auto permit = queue.try_reserve_supply ();
+        auto permit = queue.try_reserve_supply (kind_t::unpausable);
         ASSERT_TRUE (permit);
-        permit->mark_queued ();
+        permit->mark_queued (0);
         auto shared = std::make_shared<queue_t::permit_t> (std::move (*permit));
         deferred = [shared] { shared->release_for_handler_entry (); };
     }
@@ -1196,7 +1337,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, PermitMovedIntoDeferredContinuationOutl
     const auto held = queue.snapshot ();
     EXPECT_EQ (1u, held.permits_in_use);
     EXPECT_EQ (1u, held.queued_application_jobs);
-    EXPECT_FALSE (queue.try_reserve_supply ());
+    EXPECT_FALSE (queue.try_reserve_supply (kind_t::unpausable));
 
     //  The deferred handler entry releases the permit ...
     deferred ();
@@ -1209,9 +1350,9 @@ TEST (ZLinkFrameworkApplicationJobQueue, PermitMovedIntoDeferredContinuationOutl
     EXPECT_EQ (0u, settled.permits_in_use);
     EXPECT_EQ (0u, settled.reserved_supply_permits);
     EXPECT_EQ (0u, settled.queued_application_jobs);
-    auto reacquired = queue.try_reserve_supply ();
+    auto reacquired = queue.try_reserve_supply (kind_t::unpausable);
     EXPECT_TRUE (reacquired);
-    EXPECT_FALSE (queue.try_reserve_supply ());
+    EXPECT_FALSE (queue.try_reserve_supply (kind_t::unpausable));
 }
 
 //  §8: 1:N dispatch does not materialize more children than secured
@@ -1222,9 +1363,9 @@ TEST (ZLinkFrameworkApplicationJobQueue, OneToManyChildrenNeverExceedSecuredPerm
     queue_t queue (limit_one_configuration ());
     queue.reset_metrics ();
 
-    auto parent = queue.try_reserve_supply ();
+    auto parent = queue.try_reserve_supply (kind_t::unpausable);
     ASSERT_TRUE (parent);
-    parent->mark_queued ();
+    parent->mark_queued (0);
 
     std::vector<int> materialized;
     std::optional<queue_t::permit_t> child_two;
@@ -1236,7 +1377,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, OneToManyChildrenNeverExceedSecuredPerm
               child_two.emplace (std::move (*permit));
           }
       },
-      zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      zlink::framework::runtime::application_job_queue_t::origin_t::remote, kind_t::unpausable);
     auto third_waiter = queue.wait_for_supply (
       [&] (std::optional<queue_t::permit_t> permit) {
           if (permit) {
@@ -1244,7 +1385,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, OneToManyChildrenNeverExceedSecuredPerm
               child_three.emplace (std::move (*permit));
           }
       },
-      zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      zlink::framework::runtime::application_job_queue_t::origin_t::remote, kind_t::unpausable);
 
     //  Both children stay unmaterialized while the parent holds the only
     //  permit.
@@ -1255,7 +1396,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, OneToManyChildrenNeverExceedSecuredPerm
     EXPECT_EQ ((std::vector<int>{2}), materialized);
     ASSERT_TRUE (child_two);
     EXPECT_FALSE (child_three);
-    child_two->mark_queued ();
+    child_two->mark_queued (0);
     EXPECT_EQ (1u, queue.snapshot ().permits_in_use);
 
     child_two->release_for_handler_entry ();
@@ -1275,9 +1416,9 @@ TEST (ZLinkFrameworkApplicationJobQueue, StopReleasesParkedWaitersExactlyOnceAnd
 {
     queue_t queue (limit_one_configuration ());
 
-    auto held = queue.try_reserve_supply ();
+    auto held = queue.try_reserve_supply (kind_t::unpausable);
     ASSERT_TRUE (held);
-    held->mark_queued ();
+    held->mark_queued (0);
 
     int waiter_signals = 0;
     bool waiter_granted = false;
@@ -1286,7 +1427,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, StopReleasesParkedWaitersExactlyOnceAnd
           ++waiter_signals;
           waiter_granted = static_cast<bool> (permit);
       },
-      zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      zlink::framework::runtime::application_job_queue_t::origin_t::remote, kind_t::unpausable);
     EXPECT_EQ (0, waiter_signals);
     EXPECT_EQ (1u, queue.snapshot ().capacity_waiters);
 
@@ -1302,7 +1443,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, StopReleasesParkedWaitersExactlyOnceAnd
     EXPECT_EQ (1, waiter_signals);
 
     //  Post-stop admission is refused, immediately and terminally.
-    EXPECT_FALSE (queue.try_reserve_supply ());
+    EXPECT_FALSE (queue.try_reserve_supply (kind_t::unpausable));
     int late_signals = 0;
     bool late_granted = false;
     auto late = queue.wait_for_supply (
@@ -1310,7 +1451,7 @@ TEST (ZLinkFrameworkApplicationJobQueue, StopReleasesParkedWaitersExactlyOnceAnd
           ++late_signals;
           late_granted = static_cast<bool> (permit);
       },
-      zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      zlink::framework::runtime::application_job_queue_t::origin_t::remote, kind_t::unpausable);
     EXPECT_EQ (1, late_signals);
     EXPECT_FALSE (late_granted);
 
@@ -1362,15 +1503,23 @@ TEST (ZLinkFrameworkApplicationJobQueue, PressureHysteresisCountsReservedAndQueu
 
     std::vector<queue_t::permit_t> permits;
     for (int index = 0; index < 6; ++index) {
-        auto permit = queue.try_reserve_supply ();
+        auto permit = queue.try_reserve_supply (kind_t::pausable);
         ASSERT_TRUE (permit);
         permits.push_back (std::move (*permit));
     }
+    // Reserved supply permits do not contribute to PAUSED (§1, §6).
+    EXPECT_EQ (1u, applied.size ());
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
+               queue.snapshot ().pressure_state);
+
+    for (auto &permit : permits)
+        permit.mark_queued (0);
+    // mark_queued only updates counters and never calls sockets.
+    EXPECT_EQ (1u, applied.size ());
+    queue.publish_pressure ();
     ASSERT_EQ (2u, applied.size ());
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused, applied.back ());
 
-    for (auto &permit : permits)
-        permit.mark_queued ();
     const auto queued = queue.snapshot ();
     EXPECT_EQ (0u, queued.reserved_supply_permits);
     EXPECT_EQ (6u, queued.queued_application_jobs);
@@ -1416,10 +1565,13 @@ TEST (ZLinkFrameworkApplicationJobQueue,
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
                second_socket_states.back ());
 
-    auto first_permit = queue.try_reserve_supply ();
-    auto second_permit = queue.try_reserve_supply ();
+    auto first_permit = queue.try_reserve_supply (kind_t::pausable);
+    auto second_permit = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (first_permit);
     ASSERT_TRUE (second_permit);
+    first_permit->mark_queued (0);
+    second_permit->mark_queued (0);
+    queue.publish_pressure ();
 
     ASSERT_EQ (2u, first_socket_states.size ());
     ASSERT_EQ (2u, second_socket_states.size ());
@@ -1441,17 +1593,20 @@ TEST (ZLinkFrameworkApplicationJobQueue,
 TEST (ZLinkFrameworkApplicationJobQueue, CapacityWaiterAndPermitHandoffDoNotIncreasePressureCount)
 {
     queue_t queue (pressure_configuration (2, 100, 50));
-    auto first = queue.try_reserve_supply ();
-    auto second = queue.try_reserve_supply ();
+    auto first = queue.try_reserve_supply (kind_t::unpausable);
+    auto second = queue.try_reserve_supply (kind_t::unpausable);
     ASSERT_TRUE (first);
     ASSERT_TRUE (second);
+    first->mark_queued (0);
+    second->mark_queued (0);
+    queue.publish_pressure ();
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused,
                queue.snapshot ().pressure_state);
 
     std::optional<queue_t::permit_t> handed_off;
     auto waiter = queue.wait_for_supply (
       [&] (std::optional<queue_t::permit_t> permit) { handed_off = std::move (permit); },
-      zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      zlink::framework::runtime::application_job_queue_t::origin_t::remote, kind_t::unpausable);
     EXPECT_FALSE (handed_off);
     EXPECT_EQ (2u, queue.snapshot ().permits_in_use);
     EXPECT_EQ (1u, queue.snapshot ().capacity_waiters);
@@ -1459,7 +1614,10 @@ TEST (ZLinkFrameworkApplicationJobQueue, CapacityWaiterAndPermitHandoffDoNotIncr
     first->release_without_handler ();
     ASSERT_TRUE (handed_off);
     EXPECT_EQ (2u, queue.snapshot ().permits_in_use);
-    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused,
+    // The handed-off supply permit is reserved (not queued), so pressure count
+    // dropped to 1 (<= resume threshold 1) and pressure transitions to running.
+    EXPECT_EQ (1u, queue.snapshot ().queued_application_jobs);
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
                queue.snapshot ().pressure_state);
 
     handed_off->release_without_handler ();
@@ -1472,8 +1630,10 @@ TEST (ZLinkFrameworkApplicationJobQueue,
       SocketRegisteredWhilePausedReceivesCurrentAbsoluteStateBeforeExposure)
 {
     queue_t queue (pressure_configuration (1, 100, 0));
-    auto permit = queue.try_reserve_supply ();
+    auto permit = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (permit);
+    permit->mark_queued (0);
+    queue.publish_pressure ();
     ASSERT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused,
                queue.snapshot ().pressure_state);
 
@@ -1533,8 +1693,9 @@ TEST (ZLinkFrameworkApplicationJobQueue, RegistrationRetrySkipsDuplicateSameStat
         std::unique_lock lock (mutex);
         changed.wait (lock, [&] { return initial_running_entered; });
     }
-    auto permit = queue.try_reserve_supply ();
+    auto permit = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (permit);
+    permit->mark_queued (0);
     permit->release_without_handler ();
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
                queue.snapshot ().pressure_state);
@@ -1644,8 +1805,10 @@ TEST (ZLinkFrameworkApplicationJobQueue, StopDetachesReceiveFlowBeforeAQueuedPer
         applied.push_back (state);
         return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
     });
-    auto permit = queue.try_reserve_supply ();
+    auto permit = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (permit);
+    permit->mark_queued (0);
+    queue.publish_pressure ();
     ASSERT_EQ (2u, applied.size ());
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused, applied.back ());
 
@@ -1675,7 +1838,13 @@ TEST (ZLinkFrameworkApplicationJobQueue, StopDoesNotWaitForAnInFlightReceiveFlow
     });
 
     std::optional<queue_t::permit_t> permit;
-    std::thread reserve_thread ([&] { permit = queue.try_reserve_supply (); });
+    std::thread reserve_thread ([&] {
+        permit = queue.try_reserve_supply (kind_t::pausable);
+        if (permit) {
+            permit->mark_queued (0);
+            queue.publish_pressure ();
+        }
+    });
     {
         std::unique_lock lock (mutex);
         changed.wait (lock, [&] { return pause_entered; });
@@ -1732,7 +1901,13 @@ TEST (ZLinkFrameworkApplicationJobQueue, StopBlocksAStaleTransitionBeforeItsNext
     });
 
     std::optional<queue_t::permit_t> permit;
-    std::thread reserve_thread ([&] { permit = queue.try_reserve_supply (); });
+    std::thread reserve_thread ([&] {
+        permit = queue.try_reserve_supply (kind_t::pausable);
+        if (permit) {
+            permit->mark_queued (0);
+            queue.publish_pressure ();
+        }
+    });
     {
         std::unique_lock lock (mutex);
         changed.wait (lock, [&] { return first_pause_entered; });
@@ -1777,13 +1952,21 @@ TEST (ZLinkFrameworkApplicationJobQueue, ConcurrentTransitionsRejectAStaleOutOfO
         return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
     });
 
-    auto first = queue.try_reserve_supply ();
+    auto first = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (first);
+    first->mark_queued (0);
+    queue.publish_pressure ();
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
                queue.snapshot ().pressure_state);
 
     std::optional<queue_t::permit_t> second;
-    std::thread pause_thread ([&] { second = queue.try_reserve_supply (); });
+    std::thread pause_thread ([&] {
+        second = queue.try_reserve_supply (kind_t::pausable);
+        if (second) {
+            second->mark_queued (0);
+            queue.publish_pressure ();
+        }
+    });
     {
         std::unique_lock lock (mutex);
         changed.wait (lock, [&] { return pause_entered; });
@@ -1828,7 +2011,13 @@ TEST (ZLinkFrameworkApplicationJobQueue, DeregistrationWaitsForInFlightApplyBefo
     });
 
     std::optional<queue_t::permit_t> permit;
-    std::thread pause_thread ([&] { permit = queue.try_reserve_supply (); });
+    std::thread pause_thread ([&] {
+        permit = queue.try_reserve_supply (kind_t::pausable);
+        if (permit) {
+            permit->mark_queued (0);
+            queue.publish_pressure ();
+        }
+    });
     {
         std::unique_lock lock (mutex);
         changed.wait (lock, [&] { return pause_entered; });
@@ -1851,8 +2040,10 @@ TEST (ZLinkFrameworkApplicationJobQueue, DeregistrationWaitsForInFlightApplyBefo
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
                queue.snapshot ().pressure_state);
 
-    auto after_close = queue.try_reserve_supply ();
+    auto after_close = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (after_close);
+    after_close->mark_queued (0);
+    queue.publish_pressure ();
     after_close->release_without_handler ();
     std::lock_guard lock (mutex);
     EXPECT_TRUE (socket_closed);
@@ -1867,8 +2058,10 @@ TEST (ZLinkFrameworkApplicationJobQueue, MetricResetRetainsPausedStateAndCurrent
                  ? zlink::framework::runtime::receive_flow_state_apply_result_t::failed
                  : zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
     });
-    auto permit = queue.try_reserve_supply ();
+    auto permit = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (permit);
+    permit->mark_queued (0);
+    queue.publish_pressure ();
     std::this_thread::sleep_for (std::chrono::milliseconds (2));
     const auto before = queue.snapshot ();
     const auto metrics_before = queue.pressure_metrics_snapshot ();
@@ -1900,8 +2093,10 @@ TEST (ZLinkFrameworkApplicationJobQueue, FlowStateConfigFailureInvokesDiagnostic
                  : zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
     });
 
-    auto permit = queue.try_reserve_supply ();
+    auto permit = queue.try_reserve_supply (kind_t::pausable);
     ASSERT_TRUE (permit);
+    permit->mark_queued (0);
+    queue.publish_pressure ();
     EXPECT_EQ (1u, failure_count);
     EXPECT_EQ (1u, queue.pressure_metrics_snapshot ().flow_state_config_failure_count);
 }
@@ -1912,8 +2107,8 @@ TEST (ZLinkFrameworkApplicationJobQueue, ImmediateSupplyNeedsNoWakeAndWaitersRem
     auto queue = std::make_shared<queue_t> (limit_one_configuration ());
     int first_wakes = 0;
     int second_wakes = 0;
-    application_supply_slot_t first (queue, [&] { ++first_wakes; });
-    application_supply_slot_t second (queue, [&] { ++second_wakes; });
+    application_supply_slot_t first (queue, [&] { ++first_wakes; }, kind_t::unpausable);
+    application_supply_slot_t second (queue, [&] { ++second_wakes; }, kind_t::unpausable);
     first.ensure_waiter ();
     auto permit = first.take ();
     ASSERT_TRUE (permit);
@@ -1944,10 +2139,10 @@ TEST (ZLinkFrameworkApplicationJobQueue, SupplyArrivingAfterTakeSurvivesConsumed
 {
     using zlink::framework::runtime::application_supply_slot_t;
     auto queue = std::make_shared<queue_t> (limit_one_configuration ());
-    auto occupied = queue->try_reserve_supply ();
+    auto occupied = queue->try_reserve_supply (kind_t::unpausable);
     ASSERT_TRUE (occupied);
     bool wake_pending = false;
-    application_supply_slot_t supply (queue, [&] { wake_pending = true; });
+    application_supply_slot_t supply (queue, [&] { wake_pending = true; }, kind_t::unpausable);
     supply.ensure_waiter ();
     EXPECT_FALSE (supply.take ());
     EXPECT_FALSE (supply.has_supply ());
@@ -1975,21 +2170,24 @@ void check_supply_request_rotation_budget (queue_t &queue, Request &request)
     using namespace std::chrono_literals;
     if constexpr (requires {
                       request.take_batch (queue, 0ms, std::function<void ()>{},
-                                          queue_t::origin_t::remote, 64);
+                                          queue_t::origin_t::remote, 64, kind_t::pausable);
                   }) {
-        auto result = request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64);
+        auto result =
+          request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64, kind_t::pausable);
         ASSERT_TRUE (result);
         ASSERT_TRUE (*result);
-        EXPECT_EQ (64u, queue.snapshot ().permits_in_use);
+        EXPECT_EQ (0u, queue.snapshot ().reserved_supply_permits);
+        EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
         std::size_t count = 0;
         while (auto permit = (**result).take ())
             ++count;
         EXPECT_EQ (64u, count);
     } else {
-        auto result = request.take (queue, 0ms, {}, queue_t::origin_t::remote);
+        auto result = request.take (queue, 0ms, {}, queue_t::origin_t::remote, kind_t::pausable);
         ASSERT_TRUE (result);
         ASSERT_TRUE (*result);
-        EXPECT_EQ (64u, queue.snapshot ().permits_in_use);
+        EXPECT_EQ (0u, queue.snapshot ().reserved_supply_permits);
+        EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
     }
 }
 
@@ -2009,24 +2207,24 @@ TEST (ApplicationJobQueue, SupplyRequestSingleProjectionKeepsPendingAndStopBound
     using namespace std::chrono_literals;
     queue_t queue (limit_one_configuration ());
     queue_t::supply_request_t request;
-    auto first = request.take (queue, 0ms, {}, queue_t::origin_t::remote);
+    auto first = request.take (queue, 0ms, {}, queue_t::origin_t::remote, kind_t::unpausable);
     ASSERT_TRUE (first);
     ASSERT_TRUE (*first);
     EXPECT_EQ (1u, queue.snapshot ().permits_in_use);
 
-    EXPECT_FALSE (request.take (queue, 0ms, {}, queue_t::origin_t::remote));
+    EXPECT_FALSE (request.take (queue, 0ms, {}, queue_t::origin_t::remote, kind_t::unpausable));
     EXPECT_EQ (1u, queue.snapshot ().capacity_waiters);
-    EXPECT_FALSE (request.take (queue, 0ms, {}, queue_t::origin_t::remote));
+    EXPECT_FALSE (request.take (queue, 0ms, {}, queue_t::origin_t::remote, kind_t::unpausable));
     EXPECT_EQ (1u, queue.snapshot ().capacity_waiters);
     first.reset ();
-    auto resumed = request.take (queue, 0ms, {}, queue_t::origin_t::remote);
+    auto resumed = request.take (queue, 0ms, {}, queue_t::origin_t::remote, kind_t::unpausable);
     ASSERT_TRUE (resumed);
     ASSERT_TRUE (*resumed);
     EXPECT_EQ (1u, queue.snapshot ().permits_in_use);
     EXPECT_EQ (0u, queue.snapshot ().capacity_waiters);
     resumed.reset ();
     queue.stop ();
-    auto stopped = request.take (queue, 0ms, {}, queue_t::origin_t::remote);
+    auto stopped = request.take (queue, 0ms, {}, queue_t::origin_t::remote, kind_t::unpausable);
     ASSERT_TRUE (stopped);
     EXPECT_FALSE (*stopped);
     EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
@@ -2040,8 +2238,9 @@ TEST (ApplicationJobQueue, SupplyRequestBatchReturnsPartialReservationAndOnePend
     configuration.effective_max_queued_application_jobs = 5;
     queue_t queue (configuration);
     queue_t::supply_request_t request;
-    auto occupied = queue.try_reserve_supply_batch (2);
-    auto partial = request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64);
+    auto occupied = queue.try_reserve_supply_batch (2, kind_t::unpausable);
+    auto partial =
+      request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64, kind_t::unpausable);
     ASSERT_TRUE (partial);
     ASSERT_TRUE (*partial);
     EXPECT_EQ (5u, queue.snapshot ().permits_in_use);
@@ -2053,11 +2252,14 @@ TEST (ApplicationJobQueue, SupplyRequestBatchReturnsPartialReservationAndOnePend
         claimed.push_back (std::move (permit));
     }
     EXPECT_EQ (3u, claimed.size ());
-    EXPECT_FALSE (request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64));
-    EXPECT_FALSE (request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64));
+    EXPECT_FALSE (
+      request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64, kind_t::unpausable));
+    EXPECT_FALSE (
+      request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64, kind_t::unpausable));
     EXPECT_EQ (1u, queue.snapshot ().capacity_waiters);
     occupied = {};
-    auto resumed = request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64);
+    auto resumed =
+      request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 64, kind_t::unpausable);
     ASSERT_TRUE (resumed);
     ASSERT_TRUE (*resumed);
     EXPECT_EQ (0u, queue.snapshot ().capacity_waiters);
@@ -2071,31 +2273,98 @@ TEST (ApplicationJobQueue, SupplyRequestBatchReturnsPartialReservationAndOnePend
 
 TEST (ApplicationJobQueue, ImmediateBatchSupplyDoesNotNotifyWaitingIngress)
 {
-    using queue_t = zlink::framework::runtime::application_job_queue_t;
     using namespace std::chrono_literals;
     zlink::framework::runtime::application_job_queue_configuration_t configuration;
     configuration.effective_max_queued_application_jobs = 2;
     queue_t queue (configuration);
     queue_t::supply_request_t request;
     unsigned notifications = 0;
-    auto batch =
-      request.take_batch (queue, 0ms, [&] { ++notifications; }, queue_t::origin_t::remote, 2);
+    auto batch = request.take_batch (
+      queue, 0ms, [&] { ++notifications; }, queue_t::origin_t::remote, 2, kind_t::unpausable);
     ASSERT_TRUE (batch);
     ASSERT_TRUE (*batch);
     EXPECT_EQ (0u, notifications);
     EXPECT_EQ (2u, queue.snapshot ().permits_in_use);
-    EXPECT_FALSE (
-      request.take_batch (queue, 0ms, [&] { ++notifications; }, queue_t::origin_t::remote, 2));
+    EXPECT_FALSE (request.take_batch (
+      queue, 0ms, [&] { ++notifications; }, queue_t::origin_t::remote, 2, kind_t::unpausable));
     EXPECT_EQ (0u, notifications);
     batch.reset ();
-    auto filled =
-      request.take_batch (queue, 0ms, [&] { ++notifications; }, queue_t::origin_t::remote, 2);
+    auto filled = request.take_batch (
+      queue, 0ms, [&] { ++notifications; }, queue_t::origin_t::remote, 2, kind_t::unpausable);
     ASSERT_TRUE (filled);
     ASSERT_TRUE (*filled);
     EXPECT_EQ (1u, notifications);
     filled.reset ();
     queue.stop ();
-    auto stopped = request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 2);
+    auto stopped =
+      request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 2, kind_t::unpausable);
     ASSERT_TRUE (stopped);
     EXPECT_FALSE (*stopped);
+}
+
+TEST (ApplicationJobQueue, ReserveAndReleaseOnlyAtLimitOneCausesZeroTransitions)
+{
+    queue_t queue (pressure_configuration (1, 80, 60));
+    std::size_t socket_calls = 0;
+    auto registration = queue.register_receive_flow_socket ([&] (auto state) {
+        ++socket_calls;
+        EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running, state);
+        return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
+    });
+    for (int i = 0; i < 64; ++i) {
+        auto p = queue.try_reserve_supply (kind_t::pausable);
+        ASSERT_TRUE (p);
+        p->release_without_handler ();
+        auto u = queue.try_reserve_supply (kind_t::unpausable);
+        ASSERT_TRUE (u);
+        u->release_without_handler ();
+    }
+    EXPECT_EQ (1u, socket_calls);
+    const auto status = queue.snapshot ();
+    const auto metrics = queue.pressure_metrics_snapshot ();
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
+               status.pressure_state);
+    EXPECT_EQ (0u, metrics.paused_transition_count);
+    EXPECT_EQ (0u, metrics.running_transition_count);
+    EXPECT_EQ (0u, status.permits_in_use);
+    EXPECT_EQ (0u, queue.memory_bytes_in_use ());
+    EXPECT_EQ (0u, queue.unpausable_count_in_use ());
+}
+
+TEST (ApplicationJobQueue, PublishPressurePausesWithoutReleaseAndMarkQueuedNeverCallsSocket)
+{
+    queue_t queue (pressure_configuration (5, 80, 60));
+    std::vector<zlink::framework::application_job_queue_pressure_state_t> applied;
+    auto registration = queue.register_receive_flow_socket ([&] (auto state) {
+        applied.push_back (state);
+        return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
+    });
+    ASSERT_EQ (1u, applied.size ());
+
+    std::vector<queue_t::permit_t> held;
+    for (int i = 0; i < 4; ++i) {
+        auto p = queue.try_reserve_supply (kind_t::pausable);
+        ASSERT_TRUE (p);
+        p->mark_queued (10);
+        held.push_back (std::move (*p));
+    }
+    // No socket call happens inside mark_queued.
+    EXPECT_EQ (1u, applied.size ());
+    EXPECT_EQ (4u, queue.snapshot ().queued_application_jobs);
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
+               queue.snapshot ().pressure_state);
+
+    // Without releasing any permit, publish_pressure transitions to paused.
+    queue.publish_pressure ();
+    ASSERT_EQ (2u, applied.size ());
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused, applied.back ());
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused,
+               queue.snapshot ().pressure_state);
+
+    held.clear ();
+    EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
+    EXPECT_EQ (0u, queue.memory_bytes_in_use ());
+    EXPECT_EQ (0u, queue.unpausable_count_in_use ());
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
+               queue.snapshot ().pressure_state);
 }

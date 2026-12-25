@@ -71,7 +71,6 @@ final class InstanceSpotRuntimeIntegrationTest {
 
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
-        targetOptions.addRelocationStore(new InMemoryRelocationStore());
         targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         var targetNode = targetOptions.addRouteMesh("game");
         targetNode
@@ -364,7 +363,6 @@ final class InstanceSpotRuntimeIntegrationTest {
         }
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
-        targetOptions.addRelocationStore(new InMemoryRelocationStore());
         targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         if (failureStage == CloseScenario.CALLBACK || sealedBoundary || retainedBoundary) {
             targetOptions
@@ -1438,7 +1436,6 @@ final class InstanceSpotRuntimeIntegrationTest {
 
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
-        targetOptions.addRelocationStore(new InMemoryRelocationStore());
         targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         targetOptions
                 .addRouteMesh("game")
@@ -1538,7 +1535,6 @@ final class InstanceSpotRuntimeIntegrationTest {
 
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
-        targetOptions.addRelocationStore(new InMemoryRelocationStore());
         targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         var targetNode = targetOptions.addRouteMesh("game");
         targetNode

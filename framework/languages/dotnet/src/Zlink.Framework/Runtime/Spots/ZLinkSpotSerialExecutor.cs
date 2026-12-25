@@ -317,9 +317,12 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         if (_isDisposed())
             return ValueTask.CompletedTask;
         var (lane, claim) = AcquireActorApplicationAdmission(actorId);
+        // The turn runs in the lane's own execution context, and the handler's first
+        // instruction returns the permit of the record that this call dispatches.
+        var invocation = ZLinkApplicationJobQueueInvocation.CurrentScope;
         return RunClaimedAsync(
             lane,
-            ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
+            ct => ExecuteActorOperationAsync(actorId, operation, state, ct, invocation),
             claim,
             cancellationToken,
             transferred,
@@ -1430,6 +1433,82 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     internal long LastApplicationWorkCompletedAt =>
         Volatile.Read(ref _lastApplicationWorkCompletedAt);
 
+    internal Task? PendingClosingDecision =>
+        Volatile.Read(ref _relocationBarrier)?.ClosingDecision?.Task;
+
+    internal void CompleteClosingDecision(bool committed)
+    {
+        if (committed)
+            Volatile.Read(ref _relocationBarrier)?.ClosingDecision?.TrySetResult(true);
+    }
+
+    internal async ValueTask<ZLinkSpotExecutionRelocationSeal?> SealRelocationForRetireAsync(
+        bool allowActorClaims,
+        Func<int> reserveAcceptedSequencesAtBoundary,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentNullException.ThrowIfNull(reserveAcceptedSequencesAtBoundary);
+        ZLinkExecutionBarrierState? barrier;
+        while (true)
+        {
+            BarrierAttempt attempt;
+            try
+            {
+                attempt = await TryBeginRelocationBarrierAttemptAsync(
+                        ZLinkExecutionSealKind.Relocation,
+                        allowActorClaims
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+                when (_activation?.GetRelocationDecision().Eligibility
+                    == ZLinkRelocationEligibility.Skip
+                )
+            {
+                return null;
+            }
+            if (attempt.Barrier is { } acquired)
+            {
+                barrier = acquired;
+                break;
+            }
+            if (attempt.ClosingDecision is { } closingDecision)
+            {
+                await closingDecision.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (
+                    _activation?.GetRelocationDecision().Eligibility
+                    == ZLinkRelocationEligibility.Skip
+                )
+                    return null;
+                continue;
+            }
+            if (_activation?.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip)
+                return null;
+            throw new InvalidOperationException(
+                "SPOT execution lanes are already sealed for relocation."
+            );
+        }
+
+        ZLinkSerialRelocationSeal? queueSeal = null;
+        try
+        {
+            queueSeal = await _queue
+                .SealRelocationAsync(reserveAcceptedSequencesAtBoundary, cancellationToken)
+                .ConfigureAwait(false);
+            MarkBarrierBoundary(barrier.Generation);
+            await barrier.Quiescent.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new ZLinkSpotExecutionRelocationSeal(barrier.Generation, queueSeal);
+        }
+        catch
+        {
+            if (queueSeal is not null)
+                await _queue.TryAbortRelocationAsync(queueSeal).ConfigureAwait(false);
+            AbortBarrier(barrier.Generation);
+            throw;
+        }
+    }
+
     internal async ValueTask<ZLinkSpotExecutionRelocationSeal> SealRelocationAsync(
         CancellationToken cancellationToken
     ) =>
@@ -1713,11 +1792,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         string actorId,
         Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobQueueInvocation.Scope? invocation = null
     )
     {
         if (_isDisposed())
             return;
+        ZLinkApplicationJobQueueInvocation.ContinueOnTurn(invocation);
         using var _ = ZLinkSpotAmbientContext.Push(_activation);
         using var execution = PushExecutionScope(
             actorId,
@@ -2004,18 +2085,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             try
             {
                 item = lane.Post(
-                    async ct =>
-                    {
-                        try
-                        {
-                            if (!TrySkipClosingApplication(null))
-                                await operation(ct).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            await claim.ReleaseAsync().ConfigureAwait(false);
-                        }
-                    },
+                    ct => claim.RunAsync(operation, ct),
                     transferred,
                     cancellationToken,
                     ready,
@@ -2243,13 +2313,29 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             barrier.Quiescent.TrySetResult();
     }
 
-    private ValueTask<ZLinkExecutionBarrierState?> TryBeginRelocationBarrierAsync(
+    private readonly record struct BarrierAttempt(
+        ZLinkExecutionBarrierState? Barrier,
+        ZLinkExecutionSealKind? ExistingKind,
+        Task? ClosingDecision
+    );
+
+    private async ValueTask<ZLinkExecutionBarrierState?> TryBeginRelocationBarrierAsync(
+        ZLinkExecutionSealKind kind,
+        bool allowActorClaims,
+        ZLinkSpotCloseReason? closeReason = null
+    ) =>
+        (
+            await TryBeginRelocationBarrierAttemptAsync(kind, allowActorClaims, closeReason)
+                .ConfigureAwait(false)
+        ).Barrier;
+
+    private ValueTask<BarrierAttempt> TryBeginRelocationBarrierAttemptAsync(
         ZLinkExecutionSealKind kind,
         bool allowActorClaims,
         ZLinkSpotCloseReason? closeReason = null
     )
     {
-        return RunBarrierStateAsync<ZLinkExecutionBarrierState?>(() =>
+        return RunBarrierStateAsync<BarrierAttempt>(() =>
         {
             // Host shutdown closes every Spot after the relocation units have ended
             // (host-relocation §14 steps 3-4). A seal left by an uncertain commit has
@@ -2259,8 +2345,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 _relocationBarrier is not null && closeReason != ZLinkSpotCloseReason.HostShutdown
                 || _nextBarrierGeneration == ulong.MaxValue
             )
-                return null;
+                return new BarrierAttempt(
+                    null,
+                    _relocationBarrier?.Kind,
+                    _relocationBarrier?.ClosingDecision?.Task
+                );
 
+            var previous = _relocationBarrier;
             var created = new ZLinkExecutionBarrierState(
                 _nextBarrierGeneration++,
                 allowActorClaims
@@ -2271,7 +2362,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             );
             _relocationBarrier = created;
             _relocationAdmissionQueueOpened = false;
-            return created;
+            previous?.ClosingDecision?.TrySetResult(true);
+            return new BarrierAttempt(created, null, null);
         });
     }
 
@@ -2289,14 +2381,17 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     private void AbortBarrier(ulong generation)
     {
+        TaskCompletionSource<bool>? closing = null;
         RunState(() =>
         {
             if (_relocationBarrier?.Generation == generation)
             {
+                closing = _relocationBarrier.ClosingDecision;
                 _relocationAdmissionQueueOpened = false;
                 _relocationBarrier = null;
             }
         });
+        closing?.TrySetResult(false);
     }
 
     private readonly record struct ZLinkBarrierStateTurn<T>(T Result, Task? Retry)
@@ -2337,6 +2432,23 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     {
         private int _released;
 
+        // The claim knows its executor, so a queued call stores only the claim and its work.
+        public async ValueTask RunAsync(
+            Func<CancellationToken, ValueTask> operation,
+            CancellationToken cancellationToken
+        )
+        {
+            try
+            {
+                if (!owner.TrySkipClosingApplication(null))
+                    await operation(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await ReleaseAsync().ConfigureAwait(false);
+            }
+        }
+
         // Blocking compatibility surface for the synchronous admission paths.
         public void Release() => AwaitStateLane(ReleaseAsync());
 
@@ -2368,6 +2480,11 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
         public TaskCompletionSource Quiescent { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource<bool>? ClosingDecision { get; } =
+            kind is ZLinkExecutionSealKind.Close or ZLinkExecutionSealKind.Quiescent
+                ? new(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
     }
 }
 

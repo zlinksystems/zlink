@@ -144,7 +144,6 @@ zlink::options_t::options_t () :
     in_batch_size (default_read_batch_size),
     out_batch_size (default_write_batch_size),
     zero_copy (true),
-    monitor_event_version (1),
     can_send_hello_msg (false),
     can_recv_disconnect_msg (false),
     can_recv_hiccup_msg (false),

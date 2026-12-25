@@ -15,7 +15,6 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
@@ -76,7 +75,6 @@ class ZLinkFrameworkLocationRuntimeTest {
         ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
 
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(options, new MinimalBackend())) {
@@ -310,7 +308,6 @@ class ZLinkFrameworkLocationRuntimeTest {
         ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         RoutingId nodeRid = RoutingId.from("join-node");
         String spotId = "join-room";
         LocationActorFactory.last.set(null);

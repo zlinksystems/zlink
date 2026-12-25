@@ -135,6 +135,44 @@ final class StreamUnreliableKindSixTest {
         }
     }
 
+    @Test
+    void shutdownWithIdleClients() throws Exception {
+        long empty = shutdownNanos(0);
+        long connected = shutdownNanos(100);
+        System.out.printf("STREAM shutdown ns empty=%d clients100=%d%n", empty, connected);
+        assertTrue(Math.abs(connected - empty) <= TimeUnit.SECONDS.toNanos(2));
+    }
+
+    private static long shutdownNanos(int count) throws Exception {
+        var clients = new java.util.ArrayList<Socket>();
+        try (var runtime = start()) {
+            int port = StreamSessionTest.streamPort(runtime);
+            for (int i = 0; i < count; i++) {
+                var client = new Socket("127.0.0.1", port);
+                clients.add(client);
+                client.getOutputStream().write(send("Prime", false, 0, null, 0));
+            }
+            for (int i = 0; i < count; i++) {
+                assertEquals("Prime", DISPATCHED.poll(5, TimeUnit.SECONDS));
+            }
+            long start = System.nanoTime();
+            var result =
+                    runtime.shutdown(java.time.Duration.ofSeconds(30))
+                            .toCompletableFuture()
+                            .get(31, TimeUnit.SECONDS);
+            long elapsed = System.nanoTime() - start;
+            assertEquals(
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome.STOPPED,
+                    result.outcome());
+            assertEquals(
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason.NONE,
+                    result.reason());
+            return elapsed;
+        } finally {
+            for (Socket client : clients) client.close();
+        }
+    }
+
     private static ZLinkFrameworkRuntime start() {
         Zlink.version();
         DISPATCHED.clear();

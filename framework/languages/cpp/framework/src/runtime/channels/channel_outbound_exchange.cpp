@@ -938,9 +938,9 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             auto reply_header = envelope.decode_header_view (native_reply, false);
             if (!reply_header) {
                 co_return result_t<zlink::message_t>::failure (
-                  reply_header.error_kind (), reply_header.error ()
-                                                ? reply_header.error ()->what ()
-                                                : "channel reply header decode failed");
+                  detail::failure_kind (reply_header), reply_header.error ()
+                                                         ? reply_header.error ()->what ()
+                                                         : "channel reply header decode failed");
             }
             if (reply_header.value ().kind == runtime::messaging::message_kind_t::error) {
                 runtime::messaging::request_failure_mapper_t failure_mapper;

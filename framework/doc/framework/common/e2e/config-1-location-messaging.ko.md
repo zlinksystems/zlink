@@ -35,7 +35,7 @@ process 수를 바꾼다.
 
 | 역할 | 수 | 하는 일과 분리 이유 |
 |---|---:|---|
-| Redis Location Store | 1 | Provider의 MeshNode descriptor와 owner lease를 공유한다. 실행마다 다른 key prefix를 사용한다. |
+| Location Store | 1 | Provider의 MeshNode descriptor와 owner lease를 공유한다. 실행마다 새 Location 서버 container와 다른 namespace를 사용한다. |
 | provider A·B | 2 | `profile` Channel의 request와 send를 처리한다. 각 process는 payload, RID와 handler 횟수를 evidence로 남긴다. 서로 다른 process에서 discovery와 target 선택을 검증한다. |
 | consumer | 1 | HTTP로 받은 application 요청을 public Channel 또는 Node direct API로 실행한다. Public RouteMesh status도 HTTP 응답으로 제공한다. |
 | Object Client pair | 2 | 두 Object Client 사이에 peer connection이 필요한 조건만 RM-A3에서 검증한다. 다른 scenario와 process를 공유하지 않는다. |
@@ -59,7 +59,7 @@ Message payload는 모든 언어가 별도 codec 등록 없이 Framework의 기�
 
 ## 3. 공통 실행과 판정 방법
 
-Runner는 실행마다 port, RID prefix, Redis key prefix와 log 디렉토리를 새로 만든다. 이전 실행의
+Runner는 실행마다 port, RID prefix, Location Store namespace와 log 디렉토리를 새로 만든다. 이전 실행의
 process, connection이나 Store record를 다음 실행에서 재사용하지 않는다.
 
 Runner는 process의 port가 열렸다는 사실만으로 messaging 준비가 끝났다고 판단하지 않는다. Consumer가
@@ -95,8 +95,8 @@ Consumer는 provider endpoint를 알지 못한 채 시작한다. Provider가 Loc
 **검증 질문:** Consumer가 endpoint를 지정하지 않아도 Location Store에서 두 provider를 찾아 첫
 request의 reply를 받는가.
 
-- 시작 조건: Provider A와 B가 서로 다른 process에서 시작되었고 같은 실행의 Location Store key
-  prefix를 사용한다. Consumer 구성에는 provider endpoint가 없다.
+- 시작 조건: Provider A와 B가 서로 다른 process에서 시작되었고 같은 실행의 Location Store
+  namespace를 사용한다. Consumer 구성에는 provider endpoint가 없다.
 - 절차: Runner는 consumer status에서 두 provider가 `ready`이고 `profile` Channel의 ready target 수가
   2가 될 때까지 기다린다. Client는 consumer의 profile 조회 endpoint를 한 번 호출한다.
 - 검증: Client는 요청 marker와 선택된 provider RID가 들어 있는 `ProfileLookupRes`를 받는다. Provider
@@ -181,8 +181,8 @@ Automatic topology의 RID는 process lifecycle을 구분한다. 같은 applicati
 **검증 질문:** `profile-mesh`와 `workflow-mesh`가 같은 Store를 사용해도 각 request가 해당 Mesh의
 provider에서만 처리되는가.
 
-- 시작 조건: 두 MeshName의 provider와 두 Channel을 사용하는 consumer가 같은 Location Store key
-  prefix에 등록되어 있다.
+- 시작 조건: 두 MeshName의 provider와 두 Channel을 사용하는 consumer가 같은 Location Store
+  namespace에 등록되어 있다.
 - 절차: Runner는 두 RouteMesh가 각각 ready가 될 때까지 기다린다. Client는 profile과 workflow 업무
   endpoint를 한 번씩 호출한다. 그 뒤 profile provider 하나만 정상 종료하고 두 endpoint를 다시 호출한다.
 - 검증: 각 marker는 해당 Mesh의 provider evidence에만 기록된다. Profile provider 제거는
@@ -426,7 +426,7 @@ Handler의 시작을 기다리는 job이 경계에 닿으면 Provider는 상대�
   provider와 private record를 직접 호출하지 않는다.
 - 모든 대기는 public readiness, public status sequence, 역할 server의 public application marker 또는
   bounded evidence wait를 기준으로 끝낸다. Scenario 순서를 맞추기 위한 고정 sleep을 사용하지 않는다.
-- Redis key와 evidence marker는 실행별로 격리하고, 실행 종료 뒤 전용 key를 정리하거나 disposable
-  Redis instance를 폐기한다.
+- Location Store와 evidence marker는 실행별로 격리하고, 실행 종료 뒤 그 실행이 만든 Location 서버
+  container를 지운다.
 - 실패 시 client 결과, consumer public status와 provider application evidence를 보존한다. Structured
   log는 어느 process와 단계에서 실패했는지 조사하는 진단 자료로만 보존한다.

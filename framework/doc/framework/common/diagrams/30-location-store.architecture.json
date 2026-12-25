@@ -11,7 +11,7 @@
   "components": [
     { "id": "A", "type": "backend", "label": "서버 node", "sublabel": "자기 주소를 적는다", "row": 0, "col": 0 },
     { "id": "B", "type": "backend", "label": "서버 node", "sublabel": "자기 주소를 적는다", "row": 2, "col": 0 },
-    { "id": "S", "type": "database", "label": "Location Store", "sublabel": "Redis 등 외부 저장소", "row": 1, "col": 1 },
+    { "id": "S", "type": "database", "label": "Location Store", "sublabel": "Location 서버", "row": 1, "col": 1 },
     { "id": "C", "type": "frontend", "label": "호출 node", "sublabel": "주소를 읽어 연결", "row": 1, "col": 2 }
   ],
   "connections": [

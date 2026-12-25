@@ -90,8 +90,7 @@ Spot direct message를 전달한다.
 
 | Resource | 책임 | 준비 |
 |---|---|---|
-| Location Store | peer discovery, Spot authority와 generation | 실행별 공유 Redis |
-| Relocation Store | 최초 Instance activation envelope | Location Store와 분리한 provider·key prefix를 사용하는 실행별 Redis keyspace |
+| Location Store | peer discovery, Spot authority와 generation | 실행별 Location 서버 container |
 | QuestEventStore | (PlayerId, QuestId) event stream과 replay | shared durable store |
 | QuestReadModelStore | progress와 completion projection | event replay로 재생성 |
 | GameplayStateStore | kill, inventory와 mission fact | GameApi application storage |
@@ -122,8 +121,7 @@ state는 replay로 재구성하므로, application state 자체를 relocation으
 이 sample이 다루는 완료 조건은 여전히 Missing 상태의 cold activation과 explicit close 뒤 새
 generation이며, state handoff나 planned relocation 시연은 완료 조건으로 두지 않는다 — RecreateOnRelocation
 선택은 그 두 경로를 대체하지 않고, relocation이 실제로 발생했을 때 Spot 연속성을 보장하기 위한
-안전한 기본값이다. Relocation Store는 relocation 시연을 위해서가 아니라 최초 Instance activation
-record를 보존하기 위해 등록한다.
+안전한 기본값이다.
 
 ## 5. 사용하는 Framework 요소와 선택 이유
 
@@ -402,8 +400,8 @@ sleep을 성공 기준으로 사용하지 않는다.
 
 ## 10. Smoke 실행
 
-1. 실행별 Location Store, Relocation Store, QuestEventStore, QuestReadModelStore와 GameplayStateStore를
-   준비한다. 두 Framework store는 provider와 key prefix를 분리한다.
+1. 실행별 Location 서버 container와 QuestEventStore, QuestReadModelStore, GameplayStateStore를
+   준비한다.
 2. QuestMission 1·2를 시작하고 Instance factory readiness를 확인한다.
 3. GameApi 1·2를 시작하고 STREAM readiness를 확인한다.
 4. Client가 join, progress, completion, duplicate, reconnect와 reconcile scenario를 실행한다.

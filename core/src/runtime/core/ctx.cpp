@@ -369,9 +369,11 @@ bool zlink::ctx_t::pend_connection (const std::string &addr_,
     return _inproc_registry.pend_connection (addr_, endpoint_, pipes_);
 }
 
-void zlink::ctx_t::connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_)
+void zlink::ctx_t::connect_pending (const char *addr_,
+                                    zlink::socket_base_t *bind_socket_,
+                                    std::vector<socket_base_t *> *progress_peers_)
 {
-    _inproc_registry.connect_pending (addr_, bind_socket_);
+    _inproc_registry.connect_pending (addr_, bind_socket_, progress_peers_);
 }
 
 void zlink::ctx_t::release_pending_inproc (const std::string &addr_,

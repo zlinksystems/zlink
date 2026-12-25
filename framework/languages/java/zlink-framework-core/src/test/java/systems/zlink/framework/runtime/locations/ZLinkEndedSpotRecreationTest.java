@@ -16,6 +16,7 @@ import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.spots.ZLinkSpotKind;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -1037,7 +1038,14 @@ final class ZLinkEndedSpotRecreationTest {
     })
     void endedSpotRecreationRaceHasOneReservationWinner(
             String backend, ZLinkPlacementObjectKind kind) {
-        var fixture = fixture(backend, kind, ZLinkServiceAuthorityPayloadCodec.State.READY);
+        // The two reads may be handled in the other order, so Store time stands still.
+        var storeClock = Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneId.of("UTC"));
+        ZLinkLocationRepository store =
+                backend.equals("provider")
+                        ? new ZLinkProviderLocationRepository(
+                                new ZLinkInMemoryProviderLocationStore(storeClock))
+                        : new ZLinkInMemoryLocationStore(storeClock);
+        var fixture = fixture(store, kind, ZLinkServiceAuthorityPayloadCodec.State.READY);
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
         var request = request(fixture, fixture.newOwner, fixture.newDescriptor);
         var first =
@@ -1593,24 +1601,24 @@ final class ZLinkEndedSpotRecreationTest {
     void endedUserSpotAndAllMembersStartTheirReleaseWaitTogether() throws Exception {
         for (String backend : List.of("provider", "memory")) {
             var monotonicNanos = new AtomicLong();
-            var fencingMargin = Duration.ofNanos(5);
+            var releaseWait = Duration.ofNanos(15);
+            var storeClock =
+                    new ZLinkMonotonicClock(
+                            Instant.parse("2026-11-06T00:00:00Z"), monotonicNanos::get);
             ZLinkLocationRepository store =
                     backend.equals("provider")
                             ? new ZLinkProviderLocationRepository(
-                                    new ZLinkInMemoryProviderLocationStore(),
+                                    new ZLinkInMemoryProviderLocationStore(storeClock),
                                     monotonicNanos::get,
-                                    fencingMargin)
+                                    releaseWait)
                             : new ZLinkInMemoryLocationStore(
-                                    Clock.systemUTC(), monotonicNanos::get, fencingMargin);
+                                    storeClock, monotonicNanos::get, releaseWait);
             var fixture =
                     fixture(
                             store,
                             ZLinkPlacementObjectKind.USER_SPOT,
                             ZLinkServiceAuthorityPayloadCodec.State.READY,
-                            2,
-                            monotonicNanos,
-                            fencingMargin);
-            monotonicNanos.set(0);
+                            2);
             var firstMember = endedMember(fixture, "wait-member-a", true);
             var secondMember = endedMember(fixture, "wait-member-b", true);
             long spotsBefore = oldSpotSlots(fixture);
@@ -1629,7 +1637,7 @@ final class ZLinkEndedSpotRecreationTest {
             assertEquals(spotsBefore, oldSpotSlots(fixture));
             assertEquals(actorsBefore, oldSlots(fixture, true));
 
-            monotonicNanos.set(Duration.ofNanos(15).toNanos() - 1);
+            monotonicNanos.set(releaseWait.toNanos() - 1);
             assertUnavailableAndUnchanged(fixture);
             assertEquals(
                     firstBefore.storeVersion(),
@@ -2092,7 +2100,7 @@ final class ZLinkEndedSpotRecreationTest {
                         ? new ZLinkProviderLocationRepository(
                                 new ZLinkInMemoryProviderLocationStore())
                         : new ZLinkInMemoryLocationStore();
-        return fixture(store, kind, state, actorLimit, null, null, targetPolicy);
+        return fixture(store, kind, state, actorLimit, targetPolicy);
     }
 
     private static Fixture fixture(
@@ -2103,29 +2111,7 @@ final class ZLinkEndedSpotRecreationTest {
     }
 
     private static void claimInitialDescriptor(
-            ZLinkLocationRepository store,
-            ZLinkMeshNodeDescriptor descriptor,
-            AtomicLong monotonicNanos,
-            Duration fencingMargin) {
-        if (monotonicNanos != null) {
-            var failure =
-                    assertThrows(
-                            RuntimeException.class,
-                            () ->
-                                    store.updateMeshNode(
-                                                    descriptor,
-                                                    systems.zlink.framework.runtime.internal
-                                                            .locations.ZLinkDescriptorWriteIntent
-                                                            .FixedRidNewClaim.FIXED_RID_NEW_CLAIM)
-                                            .toCompletableFuture()
-                                            .join());
-            while (failure instanceof CompletionException && failure.getCause() != null)
-                failure = (RuntimeException) failure.getCause();
-            assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
-            monotonicNanos.addAndGet(fencingMargin.multipliedBy(3).toNanos());
-        }
+            ZLinkLocationRepository store, ZLinkMeshNodeDescriptor descriptor) {
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 store.updateMeshNode(
@@ -2143,7 +2129,7 @@ final class ZLinkEndedSpotRecreationTest {
             ZLinkPlacementObjectKind kind,
             ZLinkServiceAuthorityPayloadCodec.State state,
             int actorLimit) {
-        return fixture(store, kind, state, actorLimit, null, null);
+        return fixture(store, kind, state, actorLimit, ZLinkObjectMaintenancePolicyKind.DISABLED);
     }
 
     private static Fixture fixture(
@@ -2151,25 +2137,6 @@ final class ZLinkEndedSpotRecreationTest {
             ZLinkPlacementObjectKind kind,
             ZLinkServiceAuthorityPayloadCodec.State state,
             int actorLimit,
-            AtomicLong monotonicNanos,
-            Duration fencingMargin) {
-        return fixture(
-                store,
-                kind,
-                state,
-                actorLimit,
-                monotonicNanos,
-                fencingMargin,
-                ZLinkObjectMaintenancePolicyKind.DISABLED);
-    }
-
-    private static Fixture fixture(
-            ZLinkLocationRepository store,
-            ZLinkPlacementObjectKind kind,
-            ZLinkServiceAuthorityPayloadCodec.State state,
-            int actorLimit,
-            AtomicLong monotonicNanos,
-            Duration fencingMargin,
             ZLinkObjectMaintenancePolicyKind targetPolicy) {
         var oldOwner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -2187,8 +2154,8 @@ final class ZLinkEndedSpotRecreationTest {
         var newDescriptor =
                 ZLinkLocationDescriptorFixture.descriptor(
                         newOwner, newOwner.ownerId(), kind, 1, targetPolicy);
-        claimInitialDescriptor(store, oldDescriptor, monotonicNanos, fencingMargin);
-        claimInitialDescriptor(store, newDescriptor, monotonicNanos, fencingMargin);
+        claimInitialDescriptor(store, oldDescriptor);
+        claimInitialDescriptor(store, newDescriptor);
         String key = ZLinkAuthorityKeyCodec.spot("ended-spot");
         var initial =
                 new Fixture(

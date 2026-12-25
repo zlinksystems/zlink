@@ -486,7 +486,7 @@ options.handlers()
 Using automatic peer discovery looks up the same
 [MeshName](../../../00-foundation/02-glossary.en.md#meshname)'s MeshNode
 descriptor from a registered `location_store_t` provider. The official
-Redis package is one of the usable providers.
+provider is the etcd package.
 A manual peer is registered with `peer_connections().connect(endpoint)`
 or the overload that also takes an expected RID. A fanout subscriber's
 endpoint list is separate from RouteMesh peer intent.
@@ -517,7 +517,7 @@ Since send and publish have no reply path, `reply_error` can't be used
 for their unhandled policy.
 
 ```cpp
-options.add_location_store(redis_location_store);
+options.add_location_store(etcd_location_store);
 
 auto mesh = options.add_route_mesh(sample_names_t::application_mesh)
  .listen(7300)
@@ -567,7 +567,7 @@ configuration error.
 
 A MeshNode opens a ROUTER endpoint with `listen(...)` and selects a
 role after `channel(...)`. An automatic peer is configured with the
-Redis [descriptor](../../../00-foundation/02-glossary.en.md#descriptor), and a
+Location Store [descriptor](../../../00-foundation/02-glossary.en.md#descriptor), and a
 manual peer with `peer_connections()`. Node/Channel/Spot/Actor messages
 use the same MeshNode ROUTER.
 In fluent options, a value used as an identifier or connection address
@@ -754,10 +754,6 @@ public:
  zlink_framework_options_t &handler_coroutine_workers(
  std::size_t worker_count);
  std::size_t handler_coroutine_workers() const noexcept;
- zlink_framework_options_t &add_relocation_store(
- std::shared_ptr<relocation_store_t> store);
- template <typename TStore>
- typename TStore::options_builder_type add_relocation_store();
 };
 
 } // namespace zlink::framework
@@ -789,10 +785,9 @@ Building an `http_options_builder_t` snapshot and running validation are
 internal host-startup responsibilities, not public interfaces. An
 application configures HTTP only through the builder methods above.
 
-An application using location runtime configures connection details and the key prefix through the
-store options builder returned by `add_location_store<TStore>()`. The overload taking a prebuilt
-store instance remains for compatibility. The application registers exactly one Location Store.
-No factory needs a Relocation Store registration ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+An application using location runtime registers the store instance it built with `add_location_store(...)`. The official
+etcd Store is registered this way. `add_location_store<TStore>()` can be used only when `TStore` provides
+`options_builder_type`, and the settings are then written on that builder. The application registers exactly one Location Store.
 If the Location Store is missing or registered twice, the Framework terminates with a configuration
 error before socket bind.
 

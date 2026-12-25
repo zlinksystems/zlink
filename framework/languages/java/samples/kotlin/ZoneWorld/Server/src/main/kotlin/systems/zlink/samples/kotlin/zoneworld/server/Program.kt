@@ -21,8 +21,6 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
 import systems.zlink.framework.spots.ZLinkSpotManager
@@ -63,15 +61,6 @@ class Program {
                 .setCommandTimeout(Duration.ofMillis(500))
         )
 
-    @Bean
-    fun relocationStore(topology: SampleTopology) =
-        ZLinkRedisRelocationStore(
-            ZLinkRedisRelocationOptions()
-                .setConnectionString(topology.redisValue())
-                .setKeyPrefix("${topology.prefixValue()}relocation:")
-                .setCommandTimeout(Duration.ofMillis(500))
-        )
-
     @Bean(destroyMethod = "close")
     fun maintenanceStore(topology: SampleTopology) = MaintenanceStore(topology)
 
@@ -106,12 +95,10 @@ class Program {
     fun framework(
         topology: SampleTopology,
         locations: ZLinkRedisLocationStore,
-        relocation: ZLinkRedisRelocationStore,
     ): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         topology.validate()
         options.configureLocations()
         options.addLocationStore(locations)
-        options.addRelocationStore(relocation)
         options.addHandlersFromPackageOf<Program>()
         // --8<-- [start:doc-monitoring-flow]
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)

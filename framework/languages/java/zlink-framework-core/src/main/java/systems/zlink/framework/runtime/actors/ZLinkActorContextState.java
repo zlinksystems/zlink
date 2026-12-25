@@ -369,7 +369,9 @@ final class ZLinkActorContextState {
     }
 
     void reopenDestroyAdmission() {
-        destroyAdmissionClosed = false;
+        if (authorityEnd == null) {
+            destroyAdmissionClosed = false;
+        }
     }
 
     void closeDestroyAdmission(RoutingId entryNodeRid, String actorId, BooleanSupplier seal) {

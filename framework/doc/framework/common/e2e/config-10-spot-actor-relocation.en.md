@@ -7,8 +7,8 @@
 When an Actor Joins a different Spot, the Framework changes the Actor's membership and current
 location, and if it moves to a different node, also delivers state and not-yet-processed messages to
 the target runtime. The state-handoff payload is transferred directly over the source–target ordered
-mesh connection in chunks (with a manifest and CRC-32C checksum), without passing through the
-Relocation Store. The Application does not need to know the internal switchover moment between
+mesh connection in chunks (with a manifest and CRC-32C checksum) and is not stored in the
+Location Store. The Application does not need to know the internal switchover moment between
 source and target, or resend messages.
 
 This config verifies this behavior through the public Join/Relocate/message/binding API. It does not
@@ -41,7 +41,6 @@ failure, and the Application decides the next operation.
 | Session gateway | 2 | Opens a Stream Session and binds an Actor, providing relay and push. |
 | Relocation caller | 1 | Calls Join/Relocate/Actor messages through the role servers' public endpoints. |
 | Location Store | 1 | Provides public Actor/Spot location lookup and routing. |
-| Relocation Store | 1 | Preserves the Instance Spot cold-activation record and the post-relocation pending-request terminal record. It does not store the state-handoff payload. The E2E does not read internal records. |
 | Network proxy | 1 when needed | Creates connection delay/blocking; does not generate Framework messages. |
 | E2E client | per scenario | Uses only role server endpoints and the Stream connector. |
 
@@ -568,7 +567,7 @@ move the whole owner to target without a capacity blocker, then keep processing 
   the same state and generations. The no-candidate variant ends preflight with
   `Blocked/TargetUnavailable`; the selected-target state-mismatch variant ends before owner CAS with
   `Blocked/StateIncompatible`. Both keep owner, state, and generations at source. No variant sets
-  or expects a relocation-specific numeric cap, and none inspects the Relocation Store or a
+  or expects a relocation-specific numeric cap, and none inspects Location Store records or a
   temporary queue directly.
 - Contract basis: [Framework API](../spec/server/00-foundation/06-framework-api.en.md) and
   [Host Relocation Flow](../spec/server/05-location-relocation/05-host-relocation-flow.en.md)

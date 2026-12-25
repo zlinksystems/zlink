@@ -30,6 +30,7 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Zlink.Framework.Tests.Common;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -7927,6 +7928,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         }
 
         var seal = await pendingSeal.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(seal);
         Assert.False(activation.IsRelocationReady);
         await activation.CompleteRelocationReadyBeforeAbortAsync(seal, CancellationToken.None);
         Assert.False(activation.IsRelocationReady);
@@ -7936,6 +7938,44 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         );
         Assert.True(await activation.AbortRelocationAsync(seal));
         Assert.True(activation.IsRelocationReady);
+    }
+
+    [Fact]
+    public async Task Application_signaled_wait_ends_when_close_commits()
+    {
+        var services = new ServiceCollection().BuildServiceProvider();
+        var registration = new ZLinkFrameworkRegistration();
+        var runtime = new ZLinkFrameworkRuntime(
+            services,
+            new ThrowingBackendAdapterFactory(),
+            registration,
+            new ZLinkHandlerRegistry([]),
+            new ZLinkHandlerDispatcher(
+                services.GetRequiredService<IServiceScopeFactory>(),
+                registration
+            )
+        );
+        var activation = new ZLinkUserSpotActivation(
+            runtime,
+            services.CreateAsyncScope(),
+            new CapturingSpot(),
+            "app-signaled-close",
+            RoutingId.From("node"),
+            "node",
+            "channel",
+            TimeSpan.FromSeconds(1),
+            ZLinkUserSpotExecutionMode.SpotWide,
+            ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+        );
+        await using var cleanup = activation.ConfigureAwait(false);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var waiting = activation.WaitForRelocationReadyTurnAsync(deadline.Token);
+        Assert.False(waiting.IsCompleted);
+
+        activation.BeginCommittedClose("test");
+
+        Assert.Null(await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -17979,8 +18019,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ulong budgetBytes
         ) { }
 
-        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
-            throw new NotSupportedException();
+        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => EmptyCoreHwmBudget.Snapshot;
 
         public void ResetCoreHwmBudgetMetrics() => throw new NotSupportedException();
 

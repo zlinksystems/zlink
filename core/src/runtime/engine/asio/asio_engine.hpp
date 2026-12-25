@@ -162,7 +162,9 @@ class asio_engine_t : public i_engine
     {
         input_running,
         input_decoded_message_backpressure,
-        input_decoder_allocation_backpressure
+        input_decoder_allocation_backpressure,
+        //  The session pipe is ending. Nothing restarts the input.
+        input_ended
     };
 
     //  A decoded message must be retried through _process_msg, while a

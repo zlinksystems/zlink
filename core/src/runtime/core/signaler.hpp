@@ -42,6 +42,10 @@ class signaler_t
 #if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
     static void test_set_eventfd_read_hook (void (*hook_) (fd_t));
 #endif
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_WINDOWS
+    static void test_set_winsock_hooks (void (*before_send_) (fd_t),
+                                        void (*after_wouldblock_) (fd_t));
+#endif
 
     bool valid () const;
 
@@ -59,7 +63,7 @@ class signaler_t
     fd_t _r;
 
 #ifdef ZLINK_HAVE_WINDOWS
-    //  Avoid a nonblocking Winsock recv when no wakeup is pending.
+    //  Coalesces redundant send() notifications while a wakeup is pending.
     std::atomic<bool> _signaled;
     bool _coalescing;
     bool _event_only;

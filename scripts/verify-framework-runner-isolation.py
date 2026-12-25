@@ -159,8 +159,12 @@ README_PATHS = {
 
 TEMPLATE_PAIRS = (
     (
-        "framework/doc/framework/common/sample/runner-templates/redis-common.template.sh",
+        "framework/doc/framework/common/sample/runner-templates/location-common.template.sh",
         "framework/doc/framework/common/sample/runner-templates/run_sample.template.sh",
+    ),
+    (
+        "framework/doc/framework/common/e2e/runner-templates/location-common.template.sh",
+        "framework/doc/framework/common/e2e/runner-templates/run_e2e.template.sh",
     ),
 )
 
@@ -774,14 +778,14 @@ def main() -> int:
     for helper_path, runner_path in TEMPLATE_PAIRS:
         helper = ROOT / helper_path
         runner = ROOT / runner_path
-        require_once(helper, "zlink_redis_remove_by_id() {")
+        require_once(helper, "zlink_location_remove_by_id() {")
         require_once(
             helper,
             '[[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1',
         )
         require_once(
             runner,
-            'zlink_redis_remove_by_id "${REDIS_CONTAINER_ID}" || true',
+            'zlink_location_remove_by_id "${LOCATION_CONTAINER_ID}" || true',
         )
         if "docker rm" in runner.read_text(encoding="utf-8"):
             raise ValueError(

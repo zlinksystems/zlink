@@ -143,7 +143,9 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         CancellationToken cancellationToken
     )
     {
-        using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
+        using var operation = (
+            await runtime.AdmitOperationAsync(allowDuringRelocation: true).ConfigureAwait(false)
+        ).Enter();
         cancellationToken.ThrowIfCancellationRequested();
         var store = runtime.Registration.Locations.ResolveStore();
         if (store is null)

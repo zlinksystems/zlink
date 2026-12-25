@@ -254,6 +254,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     record: import('../../foundation/service-stateful-wire-codec').ServiceMessageFollowRecord
   ) => void;
   private dispatchErrors?: ZLinkDispatchErrorReporter;
+  private defaultRequestTimeoutMs?: number;
   private requestSourceAcceptance?: import('../contracts').ZLinkBackendRequestSourceAcceptance;
   private sessionOwnerDescriptors?: ServiceSessionOwnerDescriptors;
   private readonly peerDisconnectedHandlers = new Set<(endpoint: string) => void>();
@@ -330,6 +331,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   setDispatchErrorReporter(reporter: ZLinkDispatchErrorReporter): void {
     this.dispatchErrors = reporter;
     this.stateful?.setDispatchErrorReporter(reporter, this.meshName);
+  }
+
+  setDefaultRequestTimeoutMs(timeoutMs: number): void {
+    this.defaultRequestTimeoutMs = timeoutMs;
+    this.stateful?.setDefaultRequestTimeoutMs(timeoutMs);
   }
 
   setSessionOwnerDescriptors(source: ServiceSessionOwnerDescriptors): void {
@@ -502,6 +508,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
     if (this.dispatchErrors !== undefined) {
       this.stateful.setDispatchErrorReporter(this.dispatchErrors, this.meshName);
+    }
+    if (this.defaultRequestTimeoutMs !== undefined) {
+      this.stateful.setDefaultRequestTimeoutMs(this.defaultRequestTimeoutMs);
     }
     if (this.sessionOwnerDescriptors !== undefined) {
       this.stateful.setSessionOwnerDescriptors(this.sessionOwnerDescriptors);

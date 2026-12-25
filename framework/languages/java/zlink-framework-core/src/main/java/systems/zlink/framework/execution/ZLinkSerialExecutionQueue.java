@@ -801,6 +801,52 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     /**
+     * Enqueues a Spot {@code Close} transition, refusing immediately with {@code UNAVAILABLE} when
+     * a source relocation seal is active or already committed (spec 05-host-relocation-flow §12,
+     * 06-spot-address-messaging §7).
+     */
+    public CompletionStage<Void> enqueueCloseTransition(
+            Supplier<CompletionStage<Void>> operation,
+            Function<Object, CompletionStage<Void>> dispatch,
+            BooleanSupplier committed,
+            Predicate<Object> retains) {
+        EnqueueResult result;
+        synchronized (this) {
+            if (sourceRelocationSealedLocked()) {
+                return CompletableFuture.failedFuture(sealedForRelocationFailure());
+            }
+            Supplier<CompletionStage<Void>> guarded =
+                    () -> {
+                        synchronized (ZLinkSerialExecutionQueue.this) {
+                            if (sourceRelocationSealedLocked() && !committed.getAsBoolean()) {
+                                return CompletableFuture.failedFuture(sealedForRelocationFailure());
+                            }
+                        }
+                        return operation.get();
+                    };
+            result =
+                    enqueueBarrierNextLocked(
+                            new LifecycleTransition(guarded, dispatch, committed, retains), null);
+        }
+        scheduleDrainIfNeeded(result);
+        return result.result();
+    }
+
+    /**
+     * True when a source relocation seal or completed relocation owns this queue. A target staging
+     * queue keeps {@link #activationPreparation} active so a pre-Ready {@code Close} waits behind
+     * the staging seal until Ready (spec 06-spot-address-messaging §7).
+     */
+    private boolean sourceRelocationSealedLocked() {
+        return relocated || (relocation != null && activationPreparation == null);
+    }
+
+    private static RuntimeException sealedForRelocationFailure() {
+        return ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.UNAVAILABLE, "Spot is sealed for relocation");
+    }
+
+    /**
      * The original message is retained; its old handler closure is never replayed. The message's
      * retention intent remains available for admission after the Close transition has ended.
      */
@@ -2188,6 +2234,13 @@ public final class ZLinkSerialExecutionQueue {
                 || !lifecyclePending.isEmpty();
     }
 
+    private ActivationPreparation<?> activePreparation(ZLinkSerialExecutionQueue owner) {
+        Entry lifecycle = suspendedLifecycle == null ? active : suspendedLifecycle;
+        return lifecycle != null && lifecycle.operation instanceof ActivationPreparation<?> owned
+                ? owned
+                : owner.activationPreparation;
+    }
+
     private boolean applicationStartAllowed(Entry candidate) {
         ZLinkSerialExecutionQueue owner = timerOwner == null ? this : timerOwner;
         if (owner.executionPolicy
@@ -2197,29 +2250,31 @@ public final class ZLinkSerialExecutionQueue {
                                 availability
                 && availability.paused()) return false;
         if (timerOwner != null && owner.relocation != null) return false;
-        Entry lifecycle = suspendedLifecycle == null ? active : suspendedLifecycle;
-        ActivationPreparation<?> preparation =
-                lifecycle != null && lifecycle.operation instanceof ActivationPreparation<?> owned
-                        ? owned
-                        : owner.activationPreparation;
+        ActivationPreparation<?> preparation = activePreparation(owner);
         if (preparation != null) {
             return candidate != null
                     && preparation.admission.getNow(null) == candidate.turnOrigin();
         }
+        Entry lifecycle = suspendedLifecycle == null ? active : suspendedLifecycle;
         return lifecycle == null || !(lifecycle.operation instanceof LifecycleTransition);
     }
 
     /** One selection rule shared by capacity preparation and dequeue commit. */
     private Entry nextCandidate() {
-        if (!lifecyclePending.isEmpty()
-                && lifecyclePending.peekFirst().relocationBoundary != null
-                && suspendedContinuations() != 0
-                && continuationPending.isEmpty()) return null;
         Entry application = applicationPending.peekFirst();
         boolean applicationBlocked =
                 !applicationStartAllowed(application)
                         || (application != null
                                 && !ZLinkConfirmedReplay.ready(application.operation));
+        ZLinkSerialExecutionQueue owner = timerOwner == null ? this : timerOwner;
+        // The first message admitted by ActivationPreparation completes the preparation that a
+        // queued relocation boundary waits for.
+        boolean activationFirstReady = !applicationBlocked && activePreparation(owner) != null;
+        if (!lifecyclePending.isEmpty()
+                && lifecyclePending.peekFirst().relocationBoundary != null
+                && suspendedContinuations() != 0
+                && continuationPending.isEmpty()
+                && !activationFirstReady) return null;
         if (timerOwner != null && applicationBlocked) return null;
         if (applicationBlocked) application = null;
         if (suspendedLifecycle != null) {
@@ -2255,7 +2310,7 @@ public final class ZLinkSerialExecutionQueue {
                                 instanceof ActivationPreparation<?>))
             return continuationReady
                     ? continuationPending.peekFirst()
-                    : lifecyclePending.peekFirst();
+                    : activationFirstReady ? application : lifecyclePending.peekFirst();
         if (lifecycleReady && (!applicationReady || lifecycleStreak < lifecycleBurstLimit))
             return lifecyclePending.peekFirst();
         if (continuationReady && isLifecycleTurn(continuationPending.peekFirst()))

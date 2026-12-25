@@ -786,6 +786,92 @@ test(
   }
 );
 
+test(
+  'a member that arrives before its target Spot opens joins it and runs what the target holds',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'PerActorMember');
+    const { spotManager } = move.target.host;
+    const openSpot = deferred();
+    const publishSpot = spotManager.publishRelocationSpot.bind(spotManager);
+    spotManager.publishRelocationSpot = async (...args) => {
+      await openSpot.promise;
+      return publishSpot(...args);
+    };
+    move.relocate();
+    move.allowCommit();
+    const reached = await Promise.race([move.committed, wait(20_000)]);
+    openSpot.resolve();
+    assert.ok(reached, 'the member did not move before its Spot opened');
+    const resolveSpot = () => spotManager.activations.resolve(move.mesh, move.spotId);
+    await until(resolveSpot, 'the target Spot did not open');
+    const atTarget = move.target.log.length;
+    const reply = move.send('direct');
+    const received = await move.received(move.target, move.caller, atTarget);
+    move.publish();
+    move.open();
+    await move.complete();
+    await describe(t, 'PerActorMember', move, received, reply);
+    assert.deepEqual(move.steps, ['target:direct']);
+    assert.equal(resolveSpot().hasMembers, true);
+  }
+);
+
+test(
+  'a member does not join a staged Spot with another object generation',
+  { timeout: 60_000 },
+  async (t) => {
+    const move = await startMove(t, 'PerActorMember');
+    const { spotManager, serviceRelocation } = move.target.host;
+    const openSpot = deferred();
+    const publishSpot = spotManager.publishRelocationSpot.bind(spotManager);
+    spotManager.publishRelocationSpot = async (...args) => {
+      await openSpot.promise;
+      return publishSpot(...args);
+    };
+    const materialize = serviceRelocation.materializeTargetEnvelope.bind(serviceRelocation);
+    let checked = false;
+    let stagedSpot;
+    let hasMembersBeforeOpen;
+    let joinedBeforeOpen;
+    serviceRelocation.materializeTargetEnvelope = async (meshName, envelope, signal, source) => {
+      const result = await materialize(meshName, envelope, signal, source);
+      if (envelope.memberships.length > 0) {
+        stagedSpot = spotManager.resolveRelocationActivation(move.mesh, move.spotId);
+        const actor = stagedSpot?.resolveJoinedActor(move.actorId);
+        if (stagedSpot !== undefined && actor !== undefined) {
+          stagedSpot.commitActorDeparture(move.actorId);
+          const mismatched = envelope.memberships.map((membership) => ({
+            ...membership,
+            spotObjectGeneration: membership.spotObjectGeneration + 1n
+          }));
+          await result.target.restoreMemberships(result.staging.hidden, mismatched);
+          checked = true;
+          hasMembersBeforeOpen = stagedSpot.hasMembers;
+          joinedBeforeOpen = stagedSpot.resolveJoinedActor(move.actorId);
+          await result.target.restoreMemberships(result.staging.hidden, envelope.memberships);
+        }
+      }
+      return result;
+    };
+    try {
+      move.relocate();
+      move.allowCommit();
+      const reached = await Promise.race([move.committed, wait(20_000)]);
+      assert.ok(reached, 'the member did not move before its Spot opened');
+    } finally {
+      openSpot.resolve();
+    }
+    move.publish();
+    move.open();
+    await move.relocated();
+    assert.ok(stagedSpot, 'the staged Spot was not found');
+    assert.equal(checked, true);
+    assert.equal(hasMembersBeforeOpen, false);
+    assert.equal(joinedBeforeOpen, undefined);
+  }
+);
+
 for (const name of ['SpotWide', 'PerActor', 'Instance', 'EntryActor', 'SpotWideMember'])
   test(
     `a send that names the previous owner from another node is refused: ${name}`,
@@ -955,7 +1041,7 @@ for (const name of ['SpotWide', 'PerActor'])
     }
   );
 
-for (const name of ['SpotWide', 'PerActor', 'Instance', 'EntryActor', 'SpotWideMember'])
+for (const name of Object.keys(units))
   test(
     `every accepted send of a busy caller runs once: ${name}`,
     { timeout: 60_000 * loadRounds },
@@ -1118,10 +1204,22 @@ test(
     const admission = move.target.host.admission;
     const run = admission.run.bind(admission);
     let sealedOnce = false;
+    const refused = deferred();
     admission.run = (meshName, operation, work, kind, onRejected, receiver, context) => {
       if (!sealedOnce && meshName === move.mesh && operation === 'RouteMesh Spot dispatch') {
         sealedOnce = true;
         admission.seal(move.mesh);
+        try {
+          const result = run(meshName, operation, work, kind, onRejected, receiver, context);
+          void Promise.resolve(result).then(
+            () => refused.resolve(),
+            () => refused.resolve()
+          );
+          return result;
+        } catch (error) {
+          refused.resolve();
+          throw error;
+        }
       }
       return run(meshName, operation, work, kind, onRejected, receiver, context);
     };
@@ -1135,9 +1233,8 @@ test(
       () => move.target.host.serviceRelocation.targetStages.size === 0,
       'the target stage did not end'
     );
-    const drops = await until(async () => {
-      await telemetry.observed();
-      const found = telemetry.records
+    const readDrops = () =>
+      telemetry.records
         .filter(
           (entry) =>
             entry.eventId === 'zlink.dispatch_error' &&
@@ -1145,8 +1242,16 @@ test(
             (entry.meshName === move.mesh || entry.channelName === move.mesh)
         )
         .map((entry) => `${entry.surface}/${entry.reason}/${entry.action}`);
-      return found.length > 0 ? found : undefined;
+    await until(async () => {
+      await telemetry.observed();
+      return readDrops().length > 0;
     }, 'the Spot send admission failure was not reported');
+    await refused.promise;
+    const spot = move.target.host.spotManager.activations.resolve(move.mesh, move.spotId);
+    await spot?.serial.whenIdle();
+    await turn();
+    await telemetry.observed();
+    const drops = readDrops();
     await describe(t, 'SpotWide', move);
     assert.equal(sealedOnce, true);
     assert.deepEqual(move.steps, []);
@@ -1181,9 +1286,8 @@ test(
     } finally {
       queue.takeResident = takeResident;
     }
-    const drops = await until(async () => {
-      await telemetry.observed();
-      const found = telemetry.records
+    const readDrops = () =>
+      telemetry.records
         .filter(
           (entry) =>
             entry.eventId === 'zlink.dispatch_error' &&
@@ -1191,8 +1295,13 @@ test(
             (entry.meshName === move.mesh || entry.actorId === move.actorId)
         )
         .map((entry) => `${entry.surface}/${entry.reason}/${entry.action}`);
-      return found.length > 0 ? found : undefined;
+    await until(async () => {
+      await telemetry.observed();
+      return readDrops().length > 0;
     }, 'the Actor send preparation failure was not reported');
+    await move.complete();
+    await telemetry.observed();
+    const drops = readDrops();
     await describe(t, 'EntryActor', move);
     assert.deepEqual(move.steps, []);
     assert.deepEqual(drops, ['actor/stale_target/drop']);
@@ -1213,9 +1322,8 @@ test(
     move.publish();
     move.open();
     await move.complete();
-    const drops = await until(async () => {
-      await telemetry.observed();
-      const found = telemetry.records
+    const readDrops = () =>
+      telemetry.records
         .filter(
           (entry) =>
             entry.eventId === 'zlink.dispatch_error' &&
@@ -1223,8 +1331,13 @@ test(
             (entry.meshName === move.mesh || entry.actorId === move.actorId)
         )
         .map((entry) => `${entry.surface}/${entry.reason}/${entry.action}`);
-      return found.length > 0 ? found : undefined;
+    await until(async () => {
+      await telemetry.observed();
+      return readDrops().length > 0;
     }, 'the Actor send handler failure was not reported');
+    await move.complete();
+    await telemetry.observed();
+    const drops = readDrops();
     await describe(t, 'EntryActor', move);
     assert.deepEqual(move.steps, []);
     assert.equal(drops.length, 1);

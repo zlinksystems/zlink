@@ -55,6 +55,12 @@ const shapes = {
   'list value': (message) => [message],
   'list field': (message) => ({ items: [null, message] }),
   map: (message) => ({ items: { key: message } }),
+  'Map value': (message) => ({ items: new Map([['key', message]]) }),
+  'Map key': (message) => ({ items: new Map([[message, 'value']]) }),
+  'Set value': (message) => ({ items: new Set([message]) }),
+  'object inside Map': (message) => ({ items: new Map([['key', { body: message }]]) }),
+  'Map field': (message) => ({ items: Object.assign(new Map(), { body: message }) }),
+  'Set field': (message) => ({ items: Object.assign(new Set(), { body: message }) }),
   'two levels deep': (message) => ({ outer: { inner: { body: message } } })
 };
 
@@ -95,9 +101,22 @@ test('a schema does not hide a Protobuf message from the encoder', () => {
     properties: { body: { type: 'object', properties: {}, required: [] } },
     required: ['body']
   };
+  const collectionSchema = {
+    type: 'object',
+    properties: { items: { type: 'object', properties: {}, required: [] } },
+    required: ['items']
+  };
   for (const json of [nodeJson, portableJson]) {
     assert.throws(
       () => json.stringifyFrameworkJsonV1({ body: new ReflectionKept(fields) }, schema),
+      refusal
+    );
+    assert.throws(
+      () =>
+        json.stringifyFrameworkJsonV1(
+          { items: new Map([['key', new ReflectionKept(fields)]]) },
+          collectionSchema
+        ),
       refusal
     );
   }
@@ -108,6 +127,21 @@ test('plain objects and explicit conversions keep their JSON', () => {
   const expected = JSON.stringify(plain);
   assert.equal(nodeJson.stringifyFrameworkJsonV1(plain), expected);
   assert.equal(portableJson.stringifyFrameworkJsonV1(plain), expected);
+  const cyclicMap = new Map();
+  cyclicMap.set(cyclicMap, cyclicMap);
+  const cyclicSet = new Set();
+  cyclicSet.add(cyclicSet);
+  for (const value of [
+    new Map([['key', { nested: 1 }]]),
+    new Set(['value']),
+    { map: new Map([['key', 'value']]), set: new Set([1, 2]) },
+    cyclicMap,
+    cyclicSet
+  ]) {
+    const expectedJson = JSON.stringify(value);
+    assert.equal(nodeJson.stringifyFrameworkJsonV1(value), expectedJson);
+    assert.equal(portableJson.stringifyFrameworkJsonV1(value), expectedJson);
+  }
 
   class Ordinary {
     constructor() {
@@ -253,6 +287,17 @@ test('channel send and request reach nobody and a refused reply ends as an error
 
     await assert.rejects(async () => channel.sendToChannel('work', refused).submit(), refusal);
     await assert.rejects(async () => channel.requestToChannel('work', refused).submit(), refusal);
+    for (const collection of [
+      new Map([['key', new ReflectionKept(fields)]]),
+      new Map([[new ReflectionKept(fields), 'value']]),
+      new Set([new ReflectionKept(fields)]),
+      new Map([['key', { body: new ReflectionKept(fields) }]])
+    ]) {
+      await assert.rejects(
+        async () => channel.requestToChannel('work', new Carrier('refused', collection)).submit(),
+        refusal
+      );
+    }
     await assert.rejects(
       async () => channel.requestToChannel('work', new Carrier('refused reply')).submit(),
       (error) =>

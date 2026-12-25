@@ -203,6 +203,9 @@ export class ZLinkActorRuntimeState {
   private movingValue = false;
   private deferredJoinPendingValue = false;
   private destroyTask: ZLinkActorDestroyOperation | undefined;
+  private destroyDecision: Promise<boolean> | undefined;
+  private closingConfirmed = false;
+  private destroyAttempt = 0;
 
   constructor(
     readonly actorId: string,
@@ -325,6 +328,29 @@ export class ZLinkActorRuntimeState {
     return this.destroyTask !== undefined;
   }
 
+  get isClosingConfirmed(): boolean {
+    return this.closingConfirmed;
+  }
+
+  get destroyAttemptSequence(): number {
+    return this.destroyAttempt;
+  }
+
+  /**
+   * Waits for an in-flight Closing authority write without waiting for destroy teardown.
+   * Returns true when Closing is confirmed (or completed), false when the actor remains active.
+   */
+  async awaitClosingDecision(): Promise<boolean> {
+    while (this.destroyTask !== undefined) {
+      if (this.closingConfirmed) return true;
+      const current = this.destroyTask;
+      const decided = await this.destroyDecision;
+      if (decided === true) return true;
+      if (this.destroyTask === current) return false;
+    }
+    return this.closingConfirmed;
+  }
+
   /** True while a destroy that one of these turns started or joined is running. */
   isDestroyCalledFrom(turns: readonly object[]): boolean {
     return turns.some((turn) => this.destroyTask?.callerTurns.has(turn) === true);
@@ -417,10 +443,21 @@ export class ZLinkActorRuntimeState {
     }
 
     const operation = start(this.nativeActorDestroyed ? undefined : actorRef);
+    this.destroyAttempt += 1;
     this.destroyTask = operation;
-    void operation.accepted.catch(() => {
-      if (this.destroyTask === operation) this.destroyTask = undefined;
-    });
+    this.destroyDecision = operation.accepted.then(
+      () => {
+        if (this.destroyTask === operation) this.closingConfirmed = true;
+        return true;
+      },
+      () => {
+        if (this.destroyTask === operation) {
+          this.destroyTask = undefined;
+          this.destroyDecision = undefined;
+        }
+        return false;
+      }
+    );
     return operation;
   }
 
@@ -632,6 +669,8 @@ export class ZLinkActorRuntimeState {
     this.movingValue = false;
     this.deferredJoinPendingValue = false;
     this.destroyTask = undefined;
+    this.destroyDecision = undefined;
+    this.closingConfirmed = false;
   }
 
   prepareForRemoteReentry(): void {
@@ -654,6 +693,8 @@ export class ZLinkActorRuntimeState {
     this.movingValue = false;
     this.deferredJoinPendingValue = false;
     this.destroyTask = undefined;
+    this.destroyDecision = undefined;
+    this.closingConfirmed = false;
   }
 }
 

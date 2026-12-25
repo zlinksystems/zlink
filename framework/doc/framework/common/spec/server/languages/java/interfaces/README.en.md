@@ -33,8 +33,7 @@ mode-specified `Relocate` and `Shutdown` each own object relocation and
 host termination, and a partial termination operation taking a MeshName
 isn't provided. The Location provider provides read, version-conditional
 atomic batch, and bounded snapshot scan on the opaque record the
-framework creates. The Relocation provider stores an immutable blob at a
-reference the framework issued in advance.
+framework creates.
 
 `ZLinkTopologyState` represents the availability of a registered
 topology, and `ZLinkFrameworkRuntimeState` represents the whole host's

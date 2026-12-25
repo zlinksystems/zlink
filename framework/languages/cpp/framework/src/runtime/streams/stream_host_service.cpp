@@ -389,6 +389,15 @@ std::string stream_host_service_test_access_t::fallback_endpoint (stream_host_se
 }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+std::chrono::milliseconds
+stream_host_service_test_access_t::core_linger (const std::weak_ptr<void> &listener)
+{
+    const auto owner =
+      std::static_pointer_cast<stream_host_service_t::listener_t> (listener.lock ());
+    const std::lock_guard lock (owner->_core_socket_mutex);
+    return owner->_core_socket->options ().linger ();
+}
+
 std::size_t stream_host_service_test_access_t::active_session_count (stream_host_service_t &service)
 {
     return service.listener_snapshot ().at (0)->active_session_count ();
@@ -602,7 +611,8 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
         }
     }
     catch (...) {
-        stop_listeners (admission_t::inactive);
+        // A failed start gives the peers no time, even if a shutdown has fixed its deadline.
+        stop_listeners (admission_t::inactive, std::nullopt);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         probe_stream_startup (stream_startup_event_t::rollback_complete);
 #endif
@@ -647,6 +657,18 @@ void stream_host_service_t::notify_sessions_closing (stream_close_reason_t reaso
     }
 }
 
+void stream_host_service_t::force_close_sessions () noexcept
+{
+    // A forced stop gives the peers no time, even if some is left until the deadline.
+    const auto listeners = with_listeners ([this] (const listeners_t &owned) {
+        _shutdown_deadline.reset ();
+        return owned;
+    });
+    for (const auto &listener : listeners)
+        (void) _runtime_failures->capture ([&] { listener->apply_linger (std::nullopt); });
+    force_close_sessions (stream_close_reason_t::server_drain, "drain force stop");
+}
+
 void stream_host_service_t::force_close_sessions (stream_close_reason_t reason,
                                                   std::string_view diagnostic) noexcept
 {
@@ -673,6 +695,7 @@ bool stream_host_service_t::drain_sessions_until (
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
             probe_stream_startup (stream_startup_event_t::before_drain_listener, listener);
 #endif
+            listener->apply_linger (deadline);
             listener->begin_drain_sessions ();
         }
         catch (...) {
@@ -720,10 +743,12 @@ void stream_host_service_t::request_stop () noexcept
 
 void stream_host_service_t::stop () noexcept
 {
-    stop_listeners (admission_t::sealed);
+    stop_listeners (admission_t::sealed,
+                    with_listeners ([this] (const listeners_t &) { return _shutdown_deadline; }));
 }
 
-void stream_host_service_t::stop_listeners (admission_t next) noexcept
+void stream_host_service_t::stop_listeners (
+  admission_t next, std::optional<std::chrono::steady_clock::time_point> deadline) noexcept
 {
     auto listeners = request_listener_stop (next);
     if (_liveness_thread.joinable ())
@@ -732,8 +757,6 @@ void stream_host_service_t::stop_listeners (admission_t next) noexcept
         if (thread.joinable ())
             _runtime_failures->capture ([&] { thread.join (); });
     std::erase_if (_threads, [] (auto &thread) { return !thread.joinable (); });
-    const auto deadline =
-      with_listeners ([this] (const listeners_t &) { return _shutdown_deadline; });
     std::erase_if (listeners, [&] (const auto &listener) {
         const bool resources_closed =
           _runtime_failures->capture ([&] { listener->close_core_resources (deadline); });

@@ -5,6 +5,7 @@
 
 #include "transports/ipc/ipc_transport.hpp"
 
+#include "transports/asio/asio_closing_connections.hpp"
 #include "utils/env.hpp"
 #include "utils/err.hpp"
 #include <atomic>
@@ -258,7 +259,7 @@ ipc_transport_t::ipc_transport_t ()
 
 ipc_transport_t::~ipc_transport_t ()
 {
-    close ();
+    close (connection_close_t ());
 }
 
 bool ipc_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
@@ -302,13 +303,12 @@ bool ipc_transport_t::is_open () const
     return _socket && _socket->is_open ();
 }
 
-void ipc_transport_t::close ()
+void ipc_transport_t::close (const connection_close_t &how_)
 {
-    if (_socket) {
-        boost::system::error_code ec;
-        _socket->close (ec);
-        _socket.reset ();
-    }
+    const std::shared_ptr<boost::asio::local::stream_protocol::socket> socket = _socket;
+    _socket.reset ();
+    if (socket)
+        asio_closing_connections_t::close (std::move (*socket), how_);
 }
 
 void ipc_transport_t::async_read_some (unsigned char *buffer,

@@ -4,6 +4,7 @@
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO
 
 #include "engine/asio/asio_poller.hpp"
+#include "transports/asio/asio_closing_connections.hpp"
 #include "utils/likely.hpp"
 
 #include <algorithm>
@@ -463,6 +464,13 @@ void zlink::asio_poller_t::loop ()
     //  returned so deferred engine deletion and cancellation handlers drain.
     _io_context.restart ();
     _io_context.poll ();
+
+    //  A server that shuts down closes its connections right before this, and
+    //  their peers have yet to read the last messages.
+    const asio_closing_connections_t &closing =
+      boost::asio::use_service<asio_closing_connections_t> (_io_context);
+    while (!closing.empty () && _io_context.run_one () != 0) {
+    }
     ASIO_DBG ("loop: finished");
 }
 
