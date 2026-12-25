@@ -136,7 +136,7 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: [ {"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"} ]
+        target: [ {"name":"osx-arm64-reconn-on","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64","disable_reconnect":"0"}, {"name":"osx-arm64-reconn-off","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64","disable_reconnect":"1"} ]
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
@@ -184,7 +184,7 @@ jobs:
         run: bash scripts/ci/framework-dotnet-core-runtime.sh "${{ matrix.target.core_platform }}"
 
       - name: Build diagnostic Core (macos-arm64)
-        if: ${{ matrix.target.name == 'osx-arm64' }}
+        if: ${{ startsWith(matrix.target.name, 'osx-arm64') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -248,6 +248,7 @@ jobs:
           echo "$ZLINK_LIBRARY_PATH"
           failed=0
           export ZLINK_INPROC_TERM_DIAG=1
+          export ZLINK_TEST_DISABLE_RECONNECT="${{ matrix.target.disable_reconnect }}"
           export ZLINK_ROUNDS=1500
           pids=()
           for name in net8.0-a net8.0-b net10.0-a net10.0-b; do

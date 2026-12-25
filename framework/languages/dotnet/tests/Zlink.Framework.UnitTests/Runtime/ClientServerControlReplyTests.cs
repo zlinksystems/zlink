@@ -359,6 +359,9 @@ public sealed class ClientServerControlReplyTests
         for (var peer = 0; peer <= openRequests / perPeer + 1; peer++)
         {
             var client = await server.ConnectAsync($"client-{peer}");
+            var initGen = server.Routes
+                .FirstOrDefault(route => route.RoutingId == client.Rid)
+                .RouteGeneration;
             server.FillSendRoom(client);
             for (var probe = 1; probe <= perPeer; probe++)
                 _ = client.Probe((ulong)probe);
@@ -372,8 +375,11 @@ public sealed class ClientServerControlReplyTests
             {
                 if (!reported && elapsed.ElapsedMilliseconds >= 10000)
                 {
+                    var curGen = server.Routes
+                        .FirstOrDefault(route => route.RoutingId == client.Rid)
+                        .RouteGeneration;
                     Console.WriteLine(
-                        $"pending round={round} peer={peer} ms={elapsed.ElapsedMilliseconds}"
+                        $"pending round={round} peer={peer} ms={elapsed.ElapsedMilliseconds} initGen={initGen} curGen={curGen} sameGen={initGen == curGen}"
                     );
                     SampleThisProcess();
                     reported = true;
@@ -656,6 +662,8 @@ public sealed class ClientServerControlReplyTests
             _dealer.Options.ReceiveHighWaterMark = 1;
             _dealer.Options.SendHighWaterMark = 1 << 20;
             _dealer.Options.Linger = TimeSpan.Zero;
+            if (Environment.GetEnvironmentVariable("ZLINK_TEST_DISABLE_RECONNECT") == "1")
+                _dealer.Options.ReconnectInterval = null;
             _dealer.SetRoutingId(Rid);
             _poller.Add(_dealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
             _dealer.Connect(endpoint);

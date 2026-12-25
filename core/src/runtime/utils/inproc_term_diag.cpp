@@ -85,8 +85,15 @@ struct diag_state_t
 
     std::atomic<bool> watchdog_started;
     std::atomic<bool> stopping;
+    std::atomic<uint64_t> total_watches_registered;
+    std::atomic<uint64_t> total_router_terms;
 
-    diag_state_t () : ring_seq (0), watchdog_started (false), stopping (false)
+    diag_state_t () :
+        ring_seq (0),
+        watchdog_started (false),
+        stopping (false),
+        total_watches_registered (0),
+        total_router_terms (0)
     {
         std::memset (ring, 0, sizeof (ring));
         std::memset (watches, 0, sizeof (watches));
@@ -117,9 +124,26 @@ uint64_t current_tid ()
       std::hash<std::thread::id> () (std::this_thread::get_id ()));
 }
 
+FILE *open_diag_stream (bool *should_close_);
+
 void on_process_exit ()
 {
-    get_state ()->stopping.store (true, std::memory_order_release);
+    diag_state_t *const state = get_state ();
+    state->stopping.store (true, std::memory_order_release);
+    bool close_out = false;
+    FILE *const out = open_diag_stream (&close_out);
+    std::fprintf (
+      out,
+      "[zlink-diag] exit totals: watches_registered=%llu router_pipe_terms=%llu active_watches=%u\n",
+      static_cast<unsigned long long> (
+        state->total_watches_registered.load (std::memory_order_acquire)),
+      static_cast<unsigned long long> (
+        state->total_router_terms.load (std::memory_order_acquire)),
+      static_cast<unsigned int> (
+        g_watched_count.load (std::memory_order_acquire)));
+    std::fflush (out);
+    if (close_out)
+        std::fclose (out);
 }
 
 void rebuild_watched_mailboxes_locked (diag_state_t *state_)
@@ -522,6 +546,7 @@ void register_watch (pipe_t *router_pipe_,
         return;
     diag_state_t *const state = get_state ();
     ensure_watchdog_started (state);
+    state->total_watches_registered.fetch_add (1, std::memory_order_relaxed);
     const uint64_t now = steady_now_ms ();
     std::lock_guard<std::mutex> lock (state->table_mu);
     size_t target = watch_capacity;
@@ -560,6 +585,7 @@ void on_router_pipe_terminated (pipe_t *pipe_,
     trace_event ("router_xsocket_term", pipe_, router_socket_,
                  found_in_out_pipes_ ? 1 : 0, selected_route_lost_ ? 1 : 0, 0);
     diag_state_t *const state = get_state ();
+    state->total_router_terms.fetch_add (1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock (state->table_mu);
     bool changed = false;
     for (size_t i = 0; i < watch_capacity; ++i) {
