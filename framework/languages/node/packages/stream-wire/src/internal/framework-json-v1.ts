@@ -1,6 +1,7 @@
 import type { ZLinkJsonSchema } from './json-contract';
 import {
   protobufMessageTypes,
+  rejectProtobufAt,
   rejectProtobufEncode,
   type ProtobufMessageTypes
 } from './protobuf-message-type';
@@ -306,7 +307,7 @@ function frameworkJsonV1Value(source: unknown, item: unknown, policy: JsonValueP
     throw new TypeError('framework-json-v1 does not implicitly encode Date values.');
   }
   if (typeof source === 'object' && source !== null) {
-    rejectProtobufEncode(policy.protobufTypes.ofValue(source));
+    rejectProtobufAt(source, FRAMEWORK_JSON_V1_PROFILE, policy.protobufTypes);
     if (typeof (source as { readonly toJSON?: unknown }).toJSON === 'function') {
       throw new TypeError('framework-json-v1 does not implicitly invoke custom toJSON methods.');
     }

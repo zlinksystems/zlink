@@ -771,7 +771,7 @@ the return to the Entry Spot and destroy by
 
 ## 10. Running and Verifying
 
-One runner starts the Redis container, the server processes and the client scenario together.
+One runner starts the Location server container, the server processes and the client scenario together.
 
 === "C#/.NET"
 

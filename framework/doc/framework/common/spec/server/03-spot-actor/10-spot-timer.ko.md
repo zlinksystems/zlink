@@ -91,19 +91,12 @@ caller가 관찰하는 timing 계약이다.
 ## 3. Owner lease와 admission
 
 Spot timer의 새 tick queue 투입과 callback 시작은 service runtime이
-[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)의
-실행권을 기존 execution gate에서 확인한 뒤에만 허용한다. Store 통신 실패 중 짧은 장애에서
-보존 가능한 steady `Ready` Spot의 timer는 그 절의 조건으로 계속 실행한다.
+[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)의
+실행권을 기존 execution gate에서 확인한 뒤에만 허용한다. Store에 닿지 못하는 동안에도 실행권이 있으면 timer를 계속 실행한다.
 
-Admission 기한 뒤에는 그 절의 Store 통신 실패 중 보존 조건에서만 새 callback을 시작한다.
-`T` 시각의 폐기 기록 뒤에는 새 callback을 시작하지 않으며 peer 복구만으로 재개하지 않는다.
-Process 재개 시 새 turn gate도 같은 판정을 적용하며, callback 도중 재개와 suspend 중
-monotonic 정지의 한계는 Location runtime §5.1을 따른다.
-실행권을 잃었거나 폐기한 object·owner authority의 pending tick은 실행하지 않는다.
-[Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의
-기존 token의 유효성 확인·renew 또는 만료 뒤 같은 incarnation token 교체 CAS로 gate가
-다시 열린 객체의 timer와 pending tick은 그대로 유지한다. 새 lease 확보만으로
-폐기한 timer나 pending tick을 복원하지 않는다. 일반 overrun은 §2의 policy를 따른다.
+실행권을 잃었거나 폐기한 object·owner authority의 pending tick은 실행하지 않으며, peer나 Store가 돌아오거나 새 lease를 얻어도
+복원하지 않는다. 잠시 닫혔다가 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)로 다시 열린 객체의 timer와 pending tick은 그대로 유지한다.
+Callback 도중 멈췄다 재개한 경우의 한계는 [Location runtime §5.2](../05-location-relocation/01-location-runtime.ko.md#52-실행이-겹치지-않는-범위와-남는-위험)가 정한다. 일반 overrun은 §2의 policy를 따른다.
 
 ## 4. 공유 scheduler — 자원은 등록 수에 비례하지 않는다
 
@@ -203,10 +196,8 @@ batch로 처리한다.
 
 **Owner lease**
 
-- Store 통신 실패 중 Location runtime §5.1의 보존 조건에서는 callback을 계속 시작한다.
-  Mesh 연결 여부로 보존을 판정하지 않는다. `T` 시각에 폐기를 기록하고 callback을 막으며 peer
-  복구만으로 재개하지 않는다. Admission 기한 뒤 보존 조건 밖에서는 callback을 막는다.
-  Process 재개와 새 lease 확보만으로 폐기한 pending tick을 실행하지 않는다.
+- Store에 닿지 못하는 동안에도 Location runtime §5.1의 실행권이 있으면 callback을 계속 시작한다. 잠시 닫히면 새 callback을 시작하지
+  않고, 다시 열리면 pending tick을 한 번 실행한다. 폐기한 뒤에는 peer 복구나 새 lease 확보만으로 pending tick을 실행하지 않는다.
 
 ---
 

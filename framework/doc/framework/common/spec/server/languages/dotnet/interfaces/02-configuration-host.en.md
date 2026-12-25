@@ -21,7 +21,7 @@ per-feature documents in the
 | `Zlink.Framework.AspNetCore` | `IServiceCollection` registration and host lifecycle wiring |
 | `Zlink.Framework.Codecs.Protobuf` | Protobuf codec extension for the Stream Connector (servers use the built-in codec) |
 | `Zlink.Framework.Codecs.MessagePack` | Optional MessagePack codec extension |
-| `Zlink.Framework.Locations.Redis` | Redis location store extension |
+| `Zlink.Framework.Locations.Etcd` | etcd location store extension |
 
 ## 3. Host Registration
 
@@ -48,7 +48,7 @@ The framework root is registered once on one `IServiceCollection`. The
 
 Host startup completes normally once configuration validation and public
 listener preparation finish. When Location admission opens is defined by
-[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops). An
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage). An
 application callback only runs after the handler and owner queue are
 ready. Hosting stop calls `IZLinkFrameworkRuntime.ShutdownAsync(...)`. If
 the application needs logical continuity, it confirms the `Relocated`
@@ -99,7 +99,7 @@ detailed lifetime follows the [Spot Interface](05-spots.en.md).
 A host using automatic discovery, distributed Spot/Actor address,
 Instance Spot activation, or Actor relocation explicitly registers an
 `IZLinkLocationStore` implementation on the root. The code below is an
-example using the official Redis provider the framework provides. The
+example using the official etcd provider the framework provides. The
 application can also register a different provider implementing the same
 public interface.
 
@@ -107,14 +107,17 @@ public interface.
 services.AddZLinkFramework(options =>
 {
  options.AddLocationStore(
- new ZLinkRedisLocationStore(redisOptions)); // provides atomic batch on opaque location records.
+ new ZLinkEtcdLocationStore(o => // provides atomic batch on opaque location records.
+ {
+ o.Endpoints.Add("http://127.0.0.1:2379");
+ o.Namespace = "zlink";
+ }));
 });
 ```
 
-A Redis-specific registration helper isn't provided. The root's
+A registration helper for one provider isn't provided. The root's
 `AddLocationStore(...)` takes one interface instance. The Location instance provides direct read,
-conditional atomic batch, and bounded snapshot scan. No factory needs `AddRelocationStore(...)`
-([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+conditional atomic batch, and bounded snapshot scan.
 
 A [MeshNode](../../../00-foundation/02-glossary.en.md#meshnode) that only uses manual
 peers and doesn't use distributed location features can start without a

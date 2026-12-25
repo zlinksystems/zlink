@@ -2,9 +2,13 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "../support/manual_internal_scheduler.hpp"
+#include "../support/one_job_capacity.hpp"
 
 #include <gtest/gtest.h>
+#include <cstdint>
 #include <latch>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <thread>
@@ -22,11 +26,11 @@ void occupied_handler_capacity (bool durable)
     auto actor = std::make_shared<rt::serial_execution_queue_t> (worker);
     actor->attach_spot_gate (spot);
     auto jobs =
-      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
-    auto reserved = jobs->try_reserve_supply ();
+      std::make_shared<rt::application_job_queue_t> (zlink::framework::test::one_job_capacity ());
+    auto reserved = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (reserved);
     auto initial = std::make_shared<rt::application_job_queue_t::permit_t> (std::move (*reserved));
-    initial->mark_queued ();
+    initial->mark_queued (0);
     auto prefix = std::make_shared<rt::serial_application_record_t> ();
     prefix->admission.jobs = jobs;
     auto ordinary = std::make_shared<rt::serial_application_record_t> ();
@@ -84,7 +88,8 @@ void occupied_handler_capacity (bool durable)
                   finish ([] {});
               }
           },
-          rt::application_job_queue_t::origin_t::local));
+          rt::application_job_queue_t::origin_t::local,
+          rt::application_job_queue_t::source_kind_t::pausable));
         // The handler retains its turn until capacity arrives; it does not Yield.
     });
     if (!posted)
@@ -139,58 +144,124 @@ TEST (DurableHeadSupply, OrdinarySuffixKeepsInitialSupplyUntilHandlerEntry)
 {
     occupied_handler_capacity (false);
 }
-TEST (DurableHeadSupply, PendingActorTicketReleasesGateAndReconnectsOnSupply)
+// Saved records of one owner over both limits, on its own queue and behind a shared Spot gate.
+void saved_records_over_both_limits (bool shared, rt::application_job_queue_t::source_kind_t source)
 {
+    using queue_t = rt::application_job_queue_t;
+    using pressure_t = zlink::framework::application_job_queue_pressure_state_t;
+    constexpr std::uint64_t limit = std::uint64_t{1} << 20;
+    constexpr std::size_t payload_bytes = std::size_t{3} << 20;
+    constexpr auto charge = rt::application_job_memory_base_bytes + 2 * payload_bytes;
     zlink::framework::test::manual_internal_scheduler_t worker;
     auto spot = std::make_shared<rt::serial_execution_queue_t> (
       worker, rt::serial_execution_queue_options_t{},
       rt::serial_execution_queue_t::error_handler_t{}, rt::serial_lane_policy_t::spot_wide ());
     auto actor = std::make_shared<rt::serial_execution_queue_t> (worker);
-    actor->attach_spot_gate (spot);
-    auto jobs =
-      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
-    auto held = jobs->try_reserve_supply ();
-    ASSERT_TRUE (held);
-    auto record = std::make_shared<rt::serial_application_record_t> ();
-    record->admission.jobs = jobs;
-    int calls = 0;
-    rt::serial_prefix_work_t work;
-    work.name = "waiting-actor";
-    work.options.application_record = record;
-    work.work = [&] (auto complete) {
-        record->admission.enter_handler ();
-        ++calls;
-        complete ([] {});
-    };
-    auto adopted = actor->adopt_application_prefix (
-      [work] { return std::vector<rt::serial_prefix_work_t>{work}; });
+    if (shared)
+        actor->attach_spot_gate (spot);
+    rt::application_job_queue_configuration_t configuration;
+    configuration.effective_max_queued_application_jobs = 2;
+    configuration.memory_limit_bytes = limit;
+    auto jobs = std::make_shared<queue_t> (configuration);
+    // This job reaches the memory limit. Each record adds one more job, which reaches the count.
+    std::optional held{jobs->acquire_without_waiting (queue_t::source_kind_t::unpausable, limit)};
+    const auto held_bytes = jobs->memory_bytes_in_use ();
+    std::vector<std::uint64_t> paused, before_entry, after_entry;
+    auto flow = jobs->register_receive_flow_socket ([&] (pressure_t state) {
+        // The FIFO lock is free here, and the count is already complete.
+        (void) actor->pending_count ();
+        if (state == pressure_t::paused)
+            paused.push_back (jobs->memory_bytes_in_use ());
+        return rt::receive_flow_state_apply_result_t::applied;
+    });
+    std::vector<rt::serial_prefix_work_t> works;
+    for (int index = 0; index < 3; ++index) {
+        auto record = std::make_shared<rt::serial_application_record_t> ();
+        record->payload ().emplace ().payload = std::vector<std::uint8_t> (payload_bytes);
+        record->admission.jobs = jobs;
+        record->admission.retain_initial (
+          rt::handler_entry_t (jobs->acquire_without_waiting (source, payload_bytes)));
+        rt::serial_prefix_work_t work;
+        work.name = "saved";
+        work.options.application_record = record;
+        work.work = [&, record] (auto complete) {
+            before_entry.push_back (jobs->memory_bytes_in_use ());
+            record->admission.enter_handler ();
+            after_entry.push_back (jobs->memory_bytes_in_use ());
+            complete ([] {});
+        };
+        works.push_back (std::move (work));
+    }
+    auto adopted = actor->adopt_application_prefix ([&] { return works; });
+    // Saving a record returns the permit that it came with.
     worker.run_all ();
-    EXPECT_TRUE (adopted.result ().value ());
-    EXPECT_EQ (jobs->snapshot ().capacity_waiters, 1u);
-    EXPECT_EQ (calls, 0);
-    int unrelated_calls = 0;
-    EXPECT_TRUE (spot->try_post ("other-spot-work", [&] { ++unrelated_calls; }));
-    rt::serial_work_options_t lifecycle;
-    lifecycle.lane = rt::serial_work_lane_t::lifecycle;
-    EXPECT_TRUE (actor->try_post ("actor-lifecycle", [&] { ++unrelated_calls; }, lifecycle));
-    worker.run_all ();
-    EXPECT_EQ (unrelated_calls, 2);
-    EXPECT_EQ (calls, 0);
-    EXPECT_EQ (jobs->snapshot ().capacity_waiters, 1u);
+    ASSERT_TRUE (adopted.result ().value ());
+    EXPECT_EQ (std::vector<std::uint64_t> (3, held_bytes + charge), before_entry);
+    EXPECT_EQ (std::vector<std::uint64_t> (3, held_bytes), after_entry);
+    EXPECT_EQ (std::vector<std::uint64_t> (3, held_bytes + charge), paused);
+    EXPECT_EQ (0u, jobs->snapshot ().capacity_wait_count);
+    EXPECT_EQ (1u, jobs->snapshot ().permits_in_use);
     held.reset ();
-    worker.run_all ();
-    EXPECT_EQ (calls, 1);
-    EXPECT_EQ (jobs->snapshot ().capacity_waiters, 0u);
-    EXPECT_EQ (jobs->snapshot ().permits_in_use, 0u);
+    EXPECT_EQ (0u, jobs->memory_bytes_in_use ());
     actor->close ();
     worker.run_all ();
     actor->drain ();
     spot->close ();
     worker.run_all ();
     spot->drain ();
+    flow.close ();
     worker.retire ();
 }
 
+TEST (DurableHeadSupply, SavedRecordsExceedBothLimitsByOneJob)
+{
+    using kind_t = rt::application_job_queue_t::source_kind_t;
+    for (const bool shared : {false, true})
+        for (const auto source : {kind_t::pausable, kind_t::unpausable}) {
+            SCOPED_TRACE (shared);
+            saved_records_over_both_limits (shared, source);
+        }
+}
+
+TEST (DurableHeadSupply, SavedRecordCountsTowardTheSourceThatReceivedIt)
+{
+    using queue_t = rt::application_job_queue_t;
+    using kind_t = queue_t::source_kind_t;
+    for (const auto source : {kind_t::pausable, kind_t::unpausable}) {
+        zlink::framework::test::manual_internal_scheduler_t worker;
+        auto actor = std::make_shared<rt::serial_execution_queue_t> (worker);
+        auto jobs = std::make_shared<queue_t> (rt::application_job_queue_configuration_t{});
+        const auto stream_reads = [&] {
+            return bool (jobs->try_reserve_supply (kind_t::unpausable));
+        };
+        auto record = std::make_shared<rt::serial_application_record_t> ();
+        record->payload ().emplace ();
+        record->admission.jobs = jobs;
+        record->admission.retain_initial (
+          rt::handler_entry_t (jobs->acquire_without_waiting (source, 0)));
+        std::vector<bool> reads;
+        rt::serial_prefix_work_t work;
+        work.name = "saved";
+        work.options.application_record = record;
+        work.work = [&, record] (auto complete) {
+            reads.push_back (stream_reads ());
+            record->admission.enter_handler ();
+            reads.push_back (stream_reads ());
+            complete ([] {});
+        };
+        auto adopted = actor->adopt_application_prefix (
+          [&] { return std::vector<rt::serial_prefix_work_t>{work}; });
+        // The saved record left the combined count until it can run.
+        EXPECT_TRUE (stream_reads ());
+        worker.run_all ();
+        ASSERT_TRUE (adopted.result ().value ());
+        EXPECT_EQ ((std::vector<bool>{source == kind_t::pausable, true}), reads);
+        actor->close ();
+        worker.run_all ();
+        actor->drain ();
+        worker.retire ();
+    }
+}
 
 // A blocked owner callback prevents every queued import from running. The
 // producer returns on the test thread, outside that owner's execution context.
@@ -204,10 +275,10 @@ void acceptance_before_gate_import (bool durable)
     actor->attach_spot_gate (spot);
     auto jobs =
       std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
-    auto reserved = jobs->try_reserve_supply ();
+    auto reserved = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (reserved);
     auto initial = std::make_shared<rt::application_job_queue_t::permit_t> (std::move (*reserved));
-    initial->mark_queued ();
+    initial->mark_queued (0);
     int initial_releases = 0, native_releases = 0, owner_transfers = 0;
     int prefix_native_releases = 0, prefix_terminals = 0, ordinary_terminals = 0;
     int retained_releases = 0;
@@ -324,7 +395,7 @@ TEST (DurableHeadSupply, OrdinaryAcceptanceRetainsInitialSupplyBeforeGateImport)
     acceptance_before_gate_import (false);
 }
 
-TEST (DurableHeadSupply, RegistrationCallbackReplacesActorHeadBeforeSupplyCommit)
+TEST (DurableHeadSupply, PressureCallbackReplacesActorHeadBeforeItRuns)
 {
     zlink::framework::test::manual_internal_scheduler_t worker;
     auto spot = std::make_shared<rt::serial_execution_queue_t> (
@@ -357,8 +428,8 @@ TEST (DurableHeadSupply, RegistrationCallbackReplacesActorHeadBeforeSupplyCommit
         if (state == zlink::framework::application_job_queue_pressure_state_t::paused
             && !replaced) {
             replaced = true;
-            // register_supply calls this setter synchronously after reserving
-            // the original head's permit, before its reservation is installed.
+            // The FIFO counts the original head, then calls this setter before it
+            // takes that head.
             const auto adopted =
               actor
                 ->adopt_application_prefix ([&] {

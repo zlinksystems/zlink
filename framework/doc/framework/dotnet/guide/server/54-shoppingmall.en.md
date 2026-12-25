@@ -231,7 +231,8 @@ covered by [Activation and Lifetime](34-activation-lifetime.en.md), and planned 
 
 ## 8. Running and Verifying
 
-One runner starts the Redis container, the server processes and the client scenario together.
+One runner starts the Location server container, the server processes and the client scenario together.
+If a language's sample keeps its business data in Redis, the runner also starts a separate Redis container.
 
 ```bash
 framework/languages/dotnet/samples/ShoppingMall/run_sample.sh

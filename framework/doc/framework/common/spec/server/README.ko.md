@@ -17,7 +17,7 @@ Application이 관찰하는 동작을 정의하고, **구현 스펙** 층은 모
 
 같은 계약을 구현한 여러 언어의 sample과 E2E를 한 host에서 동시에 검증하는 runner 격리
 규칙은 이 스펙이 아니라 검증 환경이 소유한다 —
-[sample runner 격리 기준](../../sample/README.ko.md#샘플-실행-스크립트와-redis-격리-기준),
+[sample runner 격리 기준](../../sample/README.ko.md#샘플-실행-스크립트와-location-서버-격리-기준),
 [E2E runner 실행 계약](../../e2e/README.ko.md#27-run_e2e-실행-계약) 참고.
 
 ## 이 스펙이 답하는 것
@@ -153,8 +153,7 @@ Actor·Spot의 현재 위치를 찾고 relocation 뒤 완료되는 request의 �
 | 문서 | 답하는 질문 | 층 |
 |---|---|---|
 | [01. location-runtime](05-location-relocation/01-location-runtime.ko.md) | Framework는 object의 현재 위치를 어떻게 찾고 다른 node로 옮기는가 | 계약 |
-| [02. location-store-redis](05-location-relocation/02-location-store-redis.ko.md) | Location Store를 직접 구현하려면 무엇을 보장해야 하는가 | 계약 |
-| [03. relocation-store-redis](05-location-relocation/03-relocation-store-redis.ko.md) | relocation 관련 payload를 직접 저장하려면 무엇을 보장해야 하는가 | 계약 |
+| [02. location-store](05-location-relocation/02-location-store.ko.md) | Location Store를 직접 구현하려면 무엇을 보장해야 하는가 | 계약 |
 | [04. relocation-flow](05-location-relocation/04-relocation-flow.ko.md) | Actor·Spot을 다른 node로 옮기는 동안 owner와 message는 어떤 순서로 바뀌는가 | 계약+구현 |
 | [05. host-relocation-flow](05-location-relocation/05-host-relocation-flow.ko.md) | Host `Relocate`는 workload를 어떤 순서로 옮기고 `Shutdown`은 무엇을 정리하는가 | 계약 |
 | [06. failure-failover-policy](05-location-relocation/06-failure-failover-policy.ko.md) | 장애가 났을 때 Framework는 같은 작업을 자동으로 어디까지 계속하는가 | 계약 |
@@ -250,8 +249,7 @@ mkdocs build --strict   # doc/site에서 실행
 | `19-stream-session` | [session/01-stream-session](04-session/01-stream-session.ko.md) |
 | `20-session-actor-dispatch` | [session/02-session-actor-binding](04-session/02-session-actor-binding.ko.md) |
 | `21-location-runtime` | [05-location-relocation/01-location-runtime](05-location-relocation/01-location-runtime.ko.md) |
-| `22-location-store-redis` | [05-location-relocation/02-location-store-redis](05-location-relocation/02-location-store-redis.ko.md) |
-| `23-relocation-store-redis` | [05-location-relocation/03-relocation-store-redis](05-location-relocation/03-relocation-store-redis.ko.md) |
+| `22-location-store-redis` | [05-location-relocation/02-location-store](05-location-relocation/02-location-store.ko.md) |
 | `24-runtime-monitoring` | [06-observability/01-runtime-monitoring](06-observability/01-runtime-monitoring.ko.md) |
 | `25-runtime-metrics` | [06-observability/02-runtime-metrics](06-observability/02-runtime-metrics.ko.md) |
 | `26-message-flow-tracing` | [06-observability/03-message-flow-tracing](06-observability/03-message-flow-tracing.ko.md) |

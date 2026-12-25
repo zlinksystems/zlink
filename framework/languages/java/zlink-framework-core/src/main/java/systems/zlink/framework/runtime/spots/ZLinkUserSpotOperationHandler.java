@@ -28,6 +28,8 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace.UncertainClosingOutcome;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
@@ -498,8 +500,23 @@ final class ZLinkUserSpotOperationHandler
                 activation == null
                                 || activation.context.objectGeneration() != fence.objectGeneration()
                         ? closeOnLifecycle(null, fence, deadline)
-                        : activation.context.enqueueClose(
-                                () -> closeOnLifecycle(activation, fence, deadline));
+                        : activation
+                                .context
+                                .enqueueClose(() -> closeOnLifecycle(activation, fence, deadline))
+                                .exceptionallyCompose(
+                                        failure -> {
+                                            Throwable cause = unwrap(failure);
+                                            if (cause instanceof ZLinkFrameworkException typed
+                                                    && typed.kind()
+                                                            == ZLinkFrameworkErrorKind
+                                                                    .UNAVAILABLE) {
+                                                return CompletableFuture.failedFuture(
+                                                        closeConflict(
+                                                                FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
+                                                                typed.getMessage()));
+                                            }
+                                            return CompletableFuture.failedFuture(failure);
+                                        });
         return close.thenApply(ZLinkInternalMeshNode.UserSpotCloseResponse::new);
     }
 
@@ -858,12 +875,112 @@ final class ZLinkUserSpotOperationHandler
                                                                     activation.host
                                                                             .reportSpotLifecycleFailure(
                                                                                     fence.spotId(),
-                                                                                    failure)));
+                                                                                    failure),
+                                                            activation::markClosingCommitted));
                             coordinatorOwner.set(coordinator);
+                            coordinator.setUncertainResolver(
+                                    failedDecision ->
+                                            reconcileUncertainClose(
+                                                    activation,
+                                                    coordinator,
+                                                    failedDecision,
+                                                    key,
+                                                    fence,
+                                                    deadline,
+                                                    closingVersion));
                             return runClose(
                                     activation,
                                     new ZLinkSpotRuntime.RetainedClose(
                                             coordinator, fence, closingVersion::get, null));
+                        });
+    }
+
+    private CompletionStage<UncertainClosingOutcome> reconcileUncertainClose(
+            SpotActivation activation,
+            ZLinkSpotCloseCoordinator coordinator,
+            CompletableFuture<Boolean> failedDecision,
+            String key,
+            ZLinkServiceM6BWireCodec.UserSpotCloseFence fence,
+            Instant deadline,
+            AtomicReference<String> closingVersion) {
+        java.util.function.Predicate<ZLinkAuthoritySnapshot> extraMatch =
+                snapshot -> {
+                    var authority = authorities.decode(snapshot.payload()).orElse(null);
+                    return authority != null
+                            && authority.user().isPresent()
+                            && authority.spotId().equals(fence.spotId())
+                            && snapshot.authorityOwnerGeneration()
+                                    == fence.authorityOwnerGeneration();
+                };
+        return ZLinkRelocationClosingRace.resolveUncertainClosing(
+                        () -> authorityStore.read(key, OPEN),
+                        current ->
+                                ZLinkRelocationClosingRace.isClosingOrMissing(
+                                        ZLinkPlacementObjectKind.USER_SPOT,
+                                        fence.spotId(),
+                                        fence.objectGeneration(),
+                                        meshName,
+                                        node.status().routingId(),
+                                        node.status().lifecycleGeneration(),
+                                        false,
+                                        extraMatch,
+                                        current),
+                        current ->
+                                ZLinkRelocationClosingRace.isReadySameIncarnation(
+                                        ZLinkPlacementObjectKind.USER_SPOT,
+                                        fence.spotId(),
+                                        fence.objectGeneration(),
+                                        meshName,
+                                        node.status().routingId(),
+                                        node.status().lifecycleGeneration(),
+                                        extraMatch,
+                                        current))
+                .thenCompose(
+                        resolution -> {
+                            switch (resolution.outcome()) {
+                                case CLOSING -> {
+                                    if (coordinator.isDiscarded()) {
+                                        return CompletableFuture.completedFuture(
+                                                UncertainClosingOutcome.STILL_UNCERTAIN);
+                                    }
+                                    return recordClosing(key, resolution.snapshot(), closingVersion)
+                                            .thenApply(
+                                                    ignored -> {
+                                                        if (!coordinator.markCommitted()) {
+                                                            return UncertainClosingOutcome
+                                                                    .STILL_UNCERTAIN;
+                                                        }
+                                                        activation.context.enqueueClose(
+                                                                () ->
+                                                                        closeOnLifecycle(
+                                                                                activation,
+                                                                                fence,
+                                                                                deadline));
+                                                        return systems.zlink.framework.runtime
+                                                                .internal.relocation
+                                                                .ZLinkRelocationClosingRace
+                                                                .UncertainClosingOutcome.CLOSING;
+                                                    });
+                                }
+                                case READY -> {
+                                    if (coordinator.clearUncertainDecision(failedDecision)
+                                            && activation.clearUncommittedCloseIfIdle(
+                                                    coordinator)) {
+                                        var retained = retainedClose(fence);
+                                        if (retained != null
+                                                && retained.coordinator() == coordinator) {
+                                            runtime.releaseClosingCoordinator(retained);
+                                        }
+                                    }
+                                    return CompletableFuture.completedFuture(
+                                            UncertainClosingOutcome.READY);
+                                }
+                                case STILL_UNCERTAIN -> {
+                                    return CompletableFuture.completedFuture(
+                                            UncertainClosingOutcome.STILL_UNCERTAIN);
+                                }
+                            }
+                            throw new IllegalStateException();
                         });
     }
 
@@ -907,7 +1024,8 @@ final class ZLinkUserSpotOperationHandler
         boolean ownerChanged =
                 cause instanceof ZLinkUserSpotOperationException rejected
                         && rejected.failureCode() == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
-        if (coordinator.finished()
+        if (coordinator.isDiscarded()
+                || coordinator.finished()
                 || isDefinitelyUncommitted(coordinator, failure)
                 || ownerChanged) {
             runtime.releaseClosingCoordinator(retained);

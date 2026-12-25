@@ -217,6 +217,9 @@ void test_close_drops_pending_slots ()
 //  Models the engine: it parks after an empty take and sleeps until the
 //  producer reports a wake. A lost wake leaves the consumer asleep with a
 //  queued slot, which the deadline turns into a failure.
+//  Synchronizes two single-item park/wake cycles before running a concurrent
+//  burst where overwrites may occur, so both park/wake handshakes and final
+//  latest-per-channel delivery are checked reliably.
 void test_two_thread_park_wake_never_loses_a_slot ()
 {
     outbox_t outbox;
@@ -225,14 +228,31 @@ void test_two_thread_park_wake_never_loses_a_slot ()
     std::mutex mutex;
     std::condition_variable cv;
     uint64_t wakes = 0;
+    uint64_t parks = 0;
+    bool producer_failed = false;
+    bool consumer_done = false;
     std::vector<uint32_t> last_seen (channels, 0);
     std::vector<bool> seen_any (channels, false);
     bool ordered = true;
     bool timed_out = false;
+    bool park_wait_timed_out = false;
+    int submit_rc = 0;
     uint64_t taken = 0;
-    uint64_t parks = 0;
 
     std::thread consumer ([&] {
+        struct done_guard_t
+        {
+            std::mutex &mutex;
+            std::condition_variable &cv;
+            bool &done;
+            ~done_guard_t ()
+            {
+                std::lock_guard<std::mutex> lock (mutex);
+                done = true;
+                cv.notify_all ();
+            }
+        } guard{mutex, cv, consumer_done};
+
         uint64_t consumed_wakes = 0;
         for (;;) {
             std::vector<uint8_t> bytes;
@@ -263,44 +283,96 @@ void test_two_thread_park_wake_never_loses_a_slot ()
                     return;
                 continue;
             }
-            ++parks;
             std::unique_lock<std::mutex> lock (mutex);
+            ++parks;
+            cv.notify_all ();
             if (!cv.wait_for (lock, std::chrono::seconds (10),
-                              [&] { return wakes != consumed_wakes; })) {
+                              [&] { return wakes != consumed_wakes || producer_failed; })) {
                 timed_out = true;
                 return;
             }
+            if (producer_failed)
+                return;
             consumed_wakes = wakes;
         }
     });
 
-    for (uint32_t value = 0; value < per_channel; ++value) {
-        for (int channel = 0; channel < channels; ++channel) {
-            const uint8_t body[] = {'S',
-                                    uint8_t (channel),
-                                    uint8_t (value >> 24),
-                                    uint8_t (value >> 16),
-                                    uint8_t (value >> 8),
-                                    uint8_t (value)};
-            bool wake = false;
-            TEST_ASSERT_EQUAL_INT (
-              0, outbox.submit (uint8_t (channel), 0, 1, body, sizeof body, &wake));
-            if (wake) {
-                std::lock_guard<std::mutex> lock (mutex);
-                ++wakes;
-                cv.notify_one ();
-            }
+    const auto wait_for_park = [&] (uint64_t target_parks_) -> bool {
+        std::unique_lock<std::mutex> lock (mutex);
+        return cv.wait_for (lock, std::chrono::seconds (10),
+                            [&] { return parks >= target_parks_ || consumer_done; });
+    };
+
+    const auto submit_one = [&] (int channel_, uint32_t value_, bool *wake_out_) -> bool {
+        const uint8_t body[] = {'S',
+                                uint8_t (channel_),
+                                uint8_t (value_ >> 24),
+                                uint8_t (value_ >> 16),
+                                uint8_t (value_ >> 8),
+                                uint8_t (value_)};
+        bool wake = false;
+        submit_rc = outbox.submit (uint8_t (channel_), 0, 1, body, sizeof body, &wake);
+        if (wake_out_)
+            *wake_out_ = wake;
+        if (submit_rc != 0) {
+            std::lock_guard<std::mutex> lock (mutex);
+            producer_failed = true;
+            cv.notify_all ();
+            return false;
         }
-        if ((value & 1023) == 0)
-            std::this_thread::yield ();
+        if (wake) {
+            std::lock_guard<std::mutex> lock (mutex);
+            ++wakes;
+            cv.notify_all ();
+        }
+        return true;
+    };
+
+    const auto fail_park_wait = [&] {
+        park_wait_timed_out = true;
+        std::lock_guard<std::mutex> lock (mutex);
+        producer_failed = true;
+        cv.notify_all ();
+    };
+
+    bool pre_wakes[2] = {false, false};
+    if (!wait_for_park (1)) {
+        fail_park_wait ();
+    } else if (submit_one (0, 0, &pre_wakes[0])) {
+        if (!wait_for_park (2)) {
+            fail_park_wait ();
+        } else if (submit_one (0, 1, &pre_wakes[1])) {
+            if (!wait_for_park (3))
+                fail_park_wait ();
+        }
+    }
+
+    if (submit_rc == 0 && !park_wait_timed_out) {
+        for (uint32_t value = 0; value < per_channel; ++value) {
+            for (int channel = 0; channel < channels; ++channel) {
+                if (channel == 0 && value < 2)
+                    continue;
+                if (!submit_one (channel, value, NULL))
+                    break;
+            }
+            if (submit_rc != 0)
+                break;
+            if ((value & 1023) == 0)
+                std::this_thread::yield ();
+        }
     }
     consumer.join ();
 
+    TEST_ASSERT_EQUAL_INT (0, submit_rc);
+    TEST_ASSERT_FALSE_MESSAGE (park_wait_timed_out, "consumer did not park when empty");
     TEST_ASSERT_FALSE_MESSAGE (timed_out, "a parked consumer missed its wake");
+    TEST_ASSERT_TRUE (pre_wakes[0]);
+    TEST_ASSERT_TRUE (pre_wakes[1]);
     TEST_ASSERT_TRUE (ordered);
     TEST_ASSERT_TRUE (taken >= channels);
     TEST_ASSERT_TRUE (taken <= uint64_t (channels) * per_channel);
-    TEST_ASSERT_TRUE (parks > 0 || taken == uint64_t (channels) * per_channel);
+    TEST_ASSERT_TRUE (parks >= 3);
+    TEST_ASSERT_TRUE (wakes >= 2);
     for (int channel = 0; channel < channels; ++channel)
         TEST_ASSERT_EQUAL_UINT32 (per_channel - 1, last_seen[channel]);
 }

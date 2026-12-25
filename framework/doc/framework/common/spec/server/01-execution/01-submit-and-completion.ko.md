@@ -375,7 +375,9 @@ socket send timeout과 결합하지 않는다.
 **Outbound admission을 기다리는 동안 timeout이나 cancellation이 먼저 확정되면 Framework는 기다리던 전송도 거둔다.** 거둔
 request는 자리가 나도 전송하지 않는다. 거두지 않으면 자리가 날 때마다 caller가 이미 떠난 request가 먼저 나가고, target이 그것을
 실행하느라 새 request가 밀린다. 거두는 방법은 [binding의 취소](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)이며 Framework가 재제출을 대신하지 않는다.
-Caller에게 결과를 주는 것은 거두는 것이 확정된 뒤다. Core의 대기 토큰을 꺼내는 것은 기다리지 않는다.
+Caller에게 결과를 주는 것은 거두는 것이 확정된 뒤다. 거두는 것은 새 재제출이 더 시작되지 않게 된 때 확정된다. 그때 이미
+시작한 재제출이 있으면 그 결과를 기다릴지는 언어의 binding이 정하며, 기다리지 않는 언어에서는 caller가 결과를 받은 뒤에 그
+message가 전송될 수 있다. Core의 대기 토큰을 꺼내는 것은 기다리지 않는다.
 
 그래도 timeout이나 cancellation이 request가 전송되지 않았다는 뜻은 아니다 — 거두는 순간 binding이 이미 시작한 재제출은
 전송될 수 있고, binding이 닫힌 correlation에서 폐기한 reply는 Framework에 전달되지 않는다. Timeout·연결 실패 뒤 request의 재제출 경계는 [§5](#5-backpressure와-오류-분류)가 정의한다. §5의 연결 준비 대기는

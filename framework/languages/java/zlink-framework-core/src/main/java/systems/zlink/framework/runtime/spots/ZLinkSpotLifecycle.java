@@ -484,6 +484,7 @@ final class ZLinkSpotLifecycle {
             return CompletableFuture.completedFuture(null);
         recordSpotCount(activation.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
+        activation.discardCloseCoordinator();
         return context.closeResourcesAsync();
     }
 

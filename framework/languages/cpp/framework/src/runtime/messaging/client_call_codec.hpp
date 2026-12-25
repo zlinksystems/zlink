@@ -113,8 +113,9 @@ class client_call_codec_t
          * ambient submit flow) — skip their validation/materialization. */
         auto header = _codec.decode_header_view (reply, false);
         if (!header) {
-            return result_t<TReply>::failure (
-              header.error_kind (), header.error () ? header.error ()->what () : error_message);
+            return result_t<TReply>::failure (detail::failure_kind (header),
+                                              header.error () ? header.error ()->what ()
+                                                              : error_message);
         }
         if (header.value ().kind == message_kind_t::error) {
             const auto error = _failure_mapper.error_header_exception (
@@ -124,9 +125,9 @@ class client_call_codec_t
         }
         auto body = _codec.decode_body_view (reply);
         if (!body) {
-            return result_t<TReply>::failure (body.error_kind (), body.error ()
-                                                                    ? body.error ()->what ()
-                                                                    : "Reply body is missing.");
+            return result_t<TReply>::failure (detail::failure_kind (body),
+                                              body.error () ? body.error ()->what ()
+                                                            : "Reply body is missing.");
         }
         try {
             return result_t<TReply>::success (

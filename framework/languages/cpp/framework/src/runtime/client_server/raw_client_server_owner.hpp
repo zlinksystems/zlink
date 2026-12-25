@@ -87,6 +87,7 @@ struct received_application_record_t
 {
     mesh::service_mailbox_record_t record;
     std::shared_ptr<application_job_queue_t::permit_t> permit;
+    std::size_t payload_bytes = 0;
 };
 
 struct raw_client_server_server_options_t
@@ -117,6 +118,8 @@ class raw_client_server_server_t
     zlink::socket_monitor_t &monitor () const noexcept { return *_monitor; }
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
+    bool receive_pollin_differs (bool enabled);
+    void set_receive_pollin_enabled (bool enabled);
     void signal_activity () noexcept;
     void observe_monitor_event (const zlink::monitor_event_t &event);
     void set_descriptor_weight (std::uint32_t weight);
@@ -192,6 +195,7 @@ class raw_client_server_server_t
     task_t<client_server_pump_result_t> enqueue_application_record (
       detail::backend::raw_received_t received,
       messaging::envelope_header_t envelope,
+      std::size_t payload_bytes,
       std::shared_ptr<application_job_queue_t::permit_t> application_permit,
       std::vector<received_application_record_t> *application_records,
       const dispatch_options_t *dispatch_options);

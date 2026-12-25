@@ -331,7 +331,8 @@ void run_wire_rejection (const json &scenario, wire_transport_t transport)
     {
         // A malformed header closes the reader if it is decoded. Holding
         // the only permit must make the reader wait for supply first.
-        auto permit = jobs->try_reserve_supply ();
+        auto permit =
+          jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::unpausable);
         require (permit.has_value (), "unable to reserve the only ingress permit");
         wire_peer_t invalid (
           fw::tests::listener_endpoint (*listeners, fw::listener_kind_t::stream, second_name));
@@ -390,7 +391,8 @@ void run_wire_rejection (const json &scenario, wire_transport_t transport)
     pending["requestId"] = "cancel";
     send_fixture (first, runtime, pending);
     wait_for ([&] { return session.calls == 3; }, "cancellation handler did not enter");
-    auto unrelated_permit = jobs->try_reserve_supply ();
+    auto unrelated_permit =
+      jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::unpausable);
     require (unrelated_permit.has_value (), "unable to reserve unrelated application capacity");
     first.close ();
     wait_for (no_admissions, "peer close waited for an application permit");
@@ -658,7 +660,8 @@ class fixture_driver_t
             return;
         }
         const auto before = _jobs.snapshot ().permits_in_use;
-        auto permit = _jobs.try_reserve_supply ();
+        auto permit =
+          _jobs.try_reserve_supply (rt::application_job_queue_t::source_kind_t::unpausable);
         require (permit.has_value (), "application ingress permit was not available");
         const auto reserved = _jobs.snapshot ().permits_in_use;
         auto write_error = [&current, header] (const auto &result,

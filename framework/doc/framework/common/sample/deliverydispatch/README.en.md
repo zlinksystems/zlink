@@ -109,7 +109,7 @@ the §7 sequence diagrams.
 
 | Resource | Responsibility | Default Preparation |
 |---|---|---|
-| Location Store | Peer discovery and Actor/Spot authority | Shared Redis, per run |
+| Location Store | Peer discovery and Actor/Spot authority | Location server container, per run |
 | Delivery evidence store | Status events and Attempt results | Per-run store created by the runner |
 | Candidate source | Courier candidates and order | Dispatch Application configuration |
 | Session binding | Current STREAM route and binding token | Managed by the session owner through the Framework path |

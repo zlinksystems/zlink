@@ -18,7 +18,7 @@ ChannelName membership, manual peer와 runtime option의 정확한 시그니처�
 | `Zlink.Framework.AspNetCore` | `IServiceCollection` 등록과 host lifecycle 연결 |
 | `Zlink.Framework.Codecs.Protobuf` | Stream Connector용 Protobuf codec extension(서버는 내장 codec 사용) |
 | `Zlink.Framework.Codecs.MessagePack` | 선택 MessagePack codec extension |
-| `Zlink.Framework.Locations.Redis` | Redis location store extension |
+| `Zlink.Framework.Locations.Etcd` | etcd location store extension |
 
 ## 3. Host 등록
 
@@ -43,7 +43,7 @@ public static class ServiceCollectionExtensions
 [Topology configuration §2](03-configuration-topology.ko.md#2-등록-인터페이스)가 소유한다.
 
 Host startup은 구성 검증과 public listener 준비가 완료되면 정상 완료한다. Location admission이
-열리는 시점은 [Location runtime §5](../../../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)가
+열리는 시점은 [Location runtime §5](../../../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)가
 정한다. Application callback은 handler와 owner queue가 준비된 뒤에만 실행한다. Hosting stop은
 `IZLinkFrameworkRuntime.ShutdownAsync(...)`를 호출한다. Application이 logical continuity를 요구하면 stop 전에
 `RelocateAsync(...)`의 `Relocated` 결과를 확인한 뒤 `ShutdownAsync(...)`를 호출한다.
@@ -85,20 +85,24 @@ scope에서 resolve한다. Handler가 service를 사용할 때는 context를 ser
 ## 5. Location Store 등록
 
 자동 discovery, 분산 Spot·Actor address, Instance Spot activation 또는 Actor relocation을 사용하는 host는
-`IZLinkLocationStore` 구현을 root에 명시적으로 등록한다. 아래 코드는 Framework가 제공하는 공식 Redis
+`IZLinkLocationStore` 구현을 root에 명시적으로 등록한다. 아래 코드는 Framework가 제공하는 공식 etcd
 provider를 사용하는 예다. Application은 같은 public interface를 구현하는 다른 provider도 등록할 수 있다.
 
 ```csharp
 services.AddZLinkFramework(options =>
 {
  options.AddLocationStore(
- new ZLinkRedisLocationStore(redisOptions)); // Opaque location record의 atomic batch를 제공한다.
+ new ZLinkEtcdLocationStore(o => // Opaque location record의 atomic batch를 제공한다.
+ {
+ o.Endpoints.Add("http://127.0.0.1:2379");
+ o.Namespace = "zlink";
+ }));
 });
 ```
 
-Redis 전용 registration helper는 제공하지 않는다. Root의 `AddLocationStore(...)`는
+특정 provider 전용 registration helper는 제공하지 않는다. Root의 `AddLocationStore(...)`는
 interface instance를 하나 받는다. Location instance는 직접 read, conditional atomic batch와 bounded
-snapshot scan을 제공한다. `AddRelocationStore(...)`는 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
+snapshot scan을 제공한다.
 
 Manual peer만 사용하고 분산 location 기능을 사용하지 않는 [MeshNode](../../../00-foundation/02-glossary.ko.md#meshnode)는 [location store](../../../00-foundation/02-glossary.ko.md#location-store) 없이 시작할 수 있다.
 Manual peer도 [MeshName](../../../00-foundation/02-glossary.ko.md#meshname), RID, lifecycle generation, ChannelName set과 security identity admission을 통과한다.

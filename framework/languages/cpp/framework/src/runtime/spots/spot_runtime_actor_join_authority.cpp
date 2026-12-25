@@ -188,9 +188,10 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
         release_context_reservation (false);
         fail_handoff_backlog (_state,
                               _state->actor_transfer_coordinator->fail_commit (transfer_id, false));
-        return result_t<actor_join_reply_t>::failure (
-          location_claim.error_kind (), location_claim.error () ? location_claim.error ()->what ()
-                                                                : "actor location claim failed");
+        return result_t<actor_join_reply_t>::failure (detail::failure_kind (location_claim),
+                                                      location_claim.error ()
+                                                        ? location_claim.error ()->what ()
+                                                        : "actor location claim failed");
     }
 
     auto fail_target_commit = [&] (bool reconcile) {
@@ -224,7 +225,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
             if (!restored) {
                 fail_target_commit (false);
                 return result_t<actor_join_reply_t>::failure (
-                  restored.error_kind (),
+                  detail::failure_kind (restored),
                   restored.error () ? restored.error ()->what () : "actor restore failed");
             }
         }
@@ -265,9 +266,9 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
                         actor_gateway_runtime_t (actor_context._state).update_actor_ref (committed);
                       if (!updated) {
                           throw framework_exception_t (
-                            updated.error_kind (), updated.error () != nullptr
-                                                     ? updated.error ()->what ()
-                                                     : "target actor gateway ref update failed");
+                            detail::failure_kind (updated),
+                            updated.error () != nullptr ? updated.error ()->what ()
+                                                        : "target actor gateway ref update failed");
                       }
                       co_await plan.admission.on_actor_joined (target.spot_instance.get (),
                                                                actor.get ());
@@ -276,9 +277,9 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
             if (!completed) {
                 fail_target_commit (false);
                 return result_t<actor_join_reply_t>::failure (
-                  completed.error_kind (), completed.error () != nullptr
-                                             ? completed.error ()->what ()
-                                             : "spot actor joined callback failed");
+                  detail::failure_kind (completed), completed.error () != nullptr
+                                                      ? completed.error ()->what ()
+                                                      : "spot actor joined callback failed");
             }
         }
     }

@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobReceiveFlowController;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
@@ -892,17 +893,7 @@ final class ZLinkChannelSocketRegistry {
         if (deadlineNanos == null) {
             return DEFAULT_STOP_BUDGET;
         }
-        long remainingNanos = deadlineNanos - System.nanoTime();
-        if (remainingNanos <= 0L) {
-            return Duration.ZERO;
-        }
-        long millis =
-                Math.max(
-                        1L,
-                        Math.min(
-                                (long) Integer.MAX_VALUE,
-                                (remainingNanos + 999_999L) / 1_000_000L));
-        return Duration.ofMillis(millis);
+        return ZLinkDrainDeadline.lingerMillis(deadlineNanos - System.nanoTime());
     }
 
     private void registerReceiveFlow(ZLinkBackendRouterSocket socket) {

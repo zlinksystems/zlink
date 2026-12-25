@@ -609,7 +609,7 @@ export class DefaultZLinkSpotManager {
     meshName: string,
     spotId: RoutingId
   ): ZLinkSpotActivation | undefined {
-    return this.activations.resolve(meshName, spotId);
+    return this.activations.resolveRelocated(meshName, spotId);
   }
 
   async prepareRelocationSpot(

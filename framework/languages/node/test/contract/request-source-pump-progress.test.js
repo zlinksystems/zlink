@@ -11,9 +11,15 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
 const statefulWire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-const { zlink } = require('../../packages/framework/dist/runtime/protocol/generated/service-wire-v1');
-const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  encodeMultipartPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  zlink
+} = require('../../packages/framework/dist/runtime/protocol/generated/service-wire-v1');
+const {
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const payloadDescriptor = {
   packetName: constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   contentType: constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
@@ -62,7 +68,12 @@ for (const complete of [false, true]) {
             authorityOwnerGeneration: actor.authorityOwnerGeneration,
             ownerLeaseGeneration: localGeneration
           },
-          1n, undefined, undefined, undefined, 0, payloadDescriptor
+          1n,
+          undefined,
+          undefined,
+          undefined,
+          0,
+          payloadDescriptor
         ),
         encodeMultipartPayload([Buffer.from('header'), Buffer.from('{}')])
       ];
@@ -81,7 +92,11 @@ for (const complete of [false, true]) {
           sourceRid: 'other-peer',
           sourceRoute: Buffer.from('other-peer'),
           routeGeneration: 2n,
-          parts: serviceRecord([encodeServiceRecord('reject', { reason: zlink.framework.service.v1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH })]),
+          parts: serviceRecord([
+            encodeServiceRecord('reject', {
+              reason: zlink.framework.service.v1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH
+            })
+          ]),
           close() {
             controlClosed++;
           }
@@ -125,7 +140,8 @@ for (const complete of [false, true]) {
         }
         await pump.dispose();
         await f.backend.close();
-        assert.equal(signal?.aborted, true);
+        // Per-read stop signals detach when the read settles; only an in-flight read is aborted on dispose.
+        assert.equal(signal?.aborted, !complete);
         assert.equal(requestClosed, 1);
         assert.equal(f.runtime.applicationJobQueue.snapshot().permitsInUse, 0n);
         assert.equal(dispatched, complete ? 1 : 0);
