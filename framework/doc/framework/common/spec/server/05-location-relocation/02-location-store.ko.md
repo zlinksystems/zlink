@@ -309,8 +309,9 @@ Location Store 하나를 함께 쓰는 node는 모두 같은 저장 형식을 �
 
 `converted`에서 멈출 때의 오류는 할 일을 말한다: `The Location Store was used by Framework 0.36 or earlier. Stop
 every server, empty the store, and start again.` 0.36이 쓰던 record에는 이 판이 읽지 않는 것이 있으므로
-([Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법)) 옮기지 않고 비우게 한다. 0.36 이하의 node도 `single-store`를 모르는
-값으로 보고 멈추므로, 두 판이 같은 Store를 함께 쓰지 못한다.
+([Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법)) 옮기지 않고 비우게 한다. 0.36 이하의 node도 `single-store`를 읽으면
+모르는 값으로 보고 멈춘다. 다만 빈 Store에서 두 판이 동시에 시작하면 0.36의 Java·Kotlin node는 이 key를 쓰는 데 지고도 값을 다시 확인하지
+않아 함께 실행될 수 있다. 그래서 0.36 이하의 node를 모두 멈춘 뒤에 이 판을 시작한다.
 
 ## 9. 검증 요구
 
