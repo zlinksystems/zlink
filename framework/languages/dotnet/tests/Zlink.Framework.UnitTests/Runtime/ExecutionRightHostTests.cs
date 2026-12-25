@@ -213,6 +213,7 @@ public sealed class ExecutionRightHostTests
         runtime.ReportSameMeshObjectHosts(false);
         time.Advance(options.OwnerLeaseRenewInterval);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        await runtime.WaitForObjectHostScanAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
         store.FailAll = true;
         var isolation = ZLinkLocationTimeRules.IsolationTimeout(options);
@@ -253,6 +254,7 @@ public sealed class ExecutionRightHostTests
 
         time.Advance(options.OwnerLeaseRenewInterval);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        await runtime.WaitForObjectHostScanAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
         store.FailAll = true;
         elapsed = TimeSpan.Zero;

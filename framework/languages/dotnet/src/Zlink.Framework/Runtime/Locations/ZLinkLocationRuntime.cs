@@ -1137,6 +1137,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         return true;
     }
 
+    internal Task WaitForObjectHostScanAsync() =>
+        Volatile.Read(ref _objectHostScanTask) ?? Task.CompletedTask;
+
     private void StartObjectHostScanOutsideHeartbeat(CancellationToken heartbeatToken)
     {
         if (heartbeatToken.IsCancellationRequested)
