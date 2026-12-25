@@ -162,6 +162,58 @@ class blocking_send_wait_guard_t
     bool _acquired;
 };
 
+uint64_t send_parts_accounted_bytes (const zlink_msg_t *parts_,
+                                     size_t part_count_)
+{
+    uint64_t total = 0;
+    for (size_t i = 0; i != part_count_; ++i) {
+        const uint64_t frame = zlink::pipe_t::frame_accounted_bytes (
+          reinterpret_cast<const zlink::msg_t *> (&parts_[i]));
+        if (frame == UINT64_MAX || UINT64_MAX - total < frame)
+            return UINT64_MAX;
+        total += frame;
+    }
+    return total;
+}
+
+class record_credit_wait_withdraw_guard_t
+{
+  public:
+    record_credit_wait_withdraw_guard_t (
+      zlink::socket_base_t *socket_,
+      zlink::pipe_record_credit_wait_owner_t *owner_,
+      std::optional<zlink::socket_public_send_scope_t> *held_scope_ = NULL) :
+        _socket (socket_), _owner (owner_), _held_scope (held_scope_)
+    {
+    }
+
+    ~record_credit_wait_withdraw_guard_t ()
+    {
+        if (!_owner || !_owner->registered || _owner->owner_id == 0)
+            return;
+        if (_held_scope && *_held_scope && (*_held_scope)->acquired ()) {
+            const bool relocked = !(*_held_scope)->sync_locked ();
+            if (relocked)
+                (*_held_scope)->relock_sync ();
+            _socket->withdraw_record_credit_waits_in_scope (_owner->owner_id);
+            if (relocked)
+                (*_held_scope)->unlock_sync ();
+        } else {
+            _socket->withdraw_record_credit_waits (_owner->owner_id);
+        }
+    }
+
+  private:
+    record_credit_wait_withdraw_guard_t (
+      const record_credit_wait_withdraw_guard_t &);
+    record_credit_wait_withdraw_guard_t &operator= (
+      const record_credit_wait_withdraw_guard_t &);
+
+    zlink::socket_base_t *_socket;
+    zlink::pipe_record_credit_wait_owner_t *_owner;
+    std::optional<zlink::socket_public_send_scope_t> *_held_scope;
+};
+
 bool retryable_logical_send_errno (int err_)
 {
     return err_ == EAGAIN || err_ == ENOTCONN || err_ == EHOSTUNREACH;
@@ -170,6 +222,17 @@ bool retryable_logical_send_errno (int err_)
 }
 
 #ifdef ZLINK_BUILD_TESTS
+namespace
+{
+thread_local std::atomic<bool> *tls_blocking_send_wait_cancel_flag = NULL;
+}
+
+void zlink::socket_base_t::test_set_blocking_send_wait_cancel_flag (
+  std::atomic<bool> *flag_)
+{
+    tls_blocking_send_wait_cancel_flag = flag_;
+}
+
 void zlink::test_set_request_multipart_before_source_consume_hook (
   request_multipart_before_source_consume_test_hook_fn hook_, void *userdata_)
 {
@@ -223,10 +286,16 @@ struct zlink::socket_base_t::submit_timeout_budget_t
 
 struct zlink::socket_base_t::completion_submit_wait_context_t
 {
-    explicit completion_submit_wait_context_t (socket_base_t *socket_) :
+    completion_submit_wait_context_t (socket_base_t *socket_,
+                                      int sndtimeo_ms_) :
         socket (socket_),
-        timeout (&socket_->_clock, socket_->send_timeout_ms ()),
+        timeout (&socket_->_clock, sndtimeo_ms_),
         progress_owner (socket_)
+    {
+    }
+
+    explicit completion_submit_wait_context_t (socket_base_t *socket_) :
+        completion_submit_wait_context_t (socket_, socket_->send_timeout_ms ())
     {
     }
 
@@ -388,93 +457,20 @@ zlink::socket_base_t::try_completion_submit_selected_pipe_fast (
                             : completion_submit_fast_select_required;
 }
 
-int zlink::socket_base_t::wait_for_dealer_completion_submit_target (
-  completion_submit_wait_context_t &wait_,
-  std::optional<routed_send_target_key_t> *target_out_)
-{
-    // Selection is committed once, at FINAL. A never-handshaken endpoint may
-    // become eligible during the same entry budget; after selection, retries
-    // use only its configured endpoint.
-    while (true) {
-        const uint64_t observed_progress = observe_submit_progress ();
-        zlink_routed_submit_target_t resolved;
-        memset (&resolved, 0, sizeof (resolved));
-        std::optional<std::string> logical_endpoint;
-        int select_errno = 0;
-        {
-            socket_public_send_scope_t selection_scope (
-              lifecycle_coordinator (), true,
-              socket_send_admission_complete);
-            if (!selection_scope.acquired ())
-                return -1;
-            if (process_submit_commands () != 0)
-                return -1;
-            if (xselect_routed_submit_target (NULL, &resolved) == 0) {
-                std::vector<pipe_t *> attached;
-                snapshot_attached_pipes (&attached);
-                for (size_t i = 0; i != attached.size (); ++i) {
-                    pipe_t *const pipe = attached[i];
-                    if (!pipe
-                        || pipe->get_transport_lane ()
-                             != transport_lane_application
-                        || pipe->get_transport_pair_id ()
-                             != resolved.transport_pair_id
-                        || pipe->get_transport_pair_generation ()
-                             != resolved.transport_pair_generation)
-                        continue;
-                    try {
-                        logical_endpoint.emplace (
-                          pipe->get_endpoint_pair ().identifier ());
-                    } catch (...) {
-                        errno = ENOMEM;
-                        return -1;
-                    }
-                    break;
-                }
-                if (!logical_endpoint || logical_endpoint->empty ())
-                    select_errno = EHOSTUNREACH;
-            } else {
-                select_errno = errno;
-            }
-        }
-
-        if (logical_endpoint && !logical_endpoint->empty ()) {
-            try {
-                target_out_->emplace (
-                  resolved.peer_rid.data, resolved.peer_rid.size, 0, 0, 0,
-                  *logical_endpoint);
-            } catch (...) {
-                errno = ENOMEM;
-                return -1;
-            }
-            return 0;
-        }
-        if (!retryable_logical_send_errno (select_errno)) {
-            errno = select_errno;
-            return -1;
-        }
-        if (wait_.wait_for_progress (observed_progress) != 0)
-            return -1;
-    }
-}
-
 int zlink::socket_base_t::wait_for_completion_submit_admission (
   zlink_msg_t *parts_, size_t part_count_,
-  const routed_send_target_key_t *committed_dealer_target_or_null_,
   const zlink_routing_id_t *transient_routed_target_or_null_,
-  completion_submit_wait_context_t &wait_)
+  completion_submit_wait_context_t &wait_,
+  pipe_record_credit_wait_owner_t *wait_owner_or_null_)
 {
     const bool has_routed_target = transient_routed_target_or_null_ != NULL;
     bool transient_raw_target = has_routed_target;
     std::optional<routed_send_target_key_t> materialized_routed_target;
-    const routed_send_target_key_t *target =
-      committed_dealer_target_or_null_;
+    const routed_send_target_key_t *target = NULL;
 
     socket_blocking_send_runtime_t &wait_runtime = blocking_send_runtime ();
     blocking_send_wait_guard_t logical_wait (&wait_runtime);
-    if (target)
-        logical_wait.bind_target (target);
-    else if (!has_routed_target)
+    if (!has_routed_target)
         logical_wait.bind_target (&empty_routed_send_target);
     bool logical_wait_registered = false;
 
@@ -511,6 +507,9 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
                     errno = explicit_failure;
                     return -1;
                 }
+                std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+                if (wait_owner_or_null_)
+                    credit_scope.emplace (wait_owner_or_null_);
                 // The registered wait already owns this submission's first
                 // admission; a wake must not add another metric attempt.
                 admission_rc = try_admit_send_parts_scoped (
@@ -580,8 +579,24 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             }
             continue;
         }
+#ifdef ZLINK_BUILD_TESTS
+        if (tls_blocking_send_wait_cancel_flag
+            && tls_blocking_send_wait_cancel_flag->load (
+              std::memory_order_acquire)) {
+            errno = EAGAIN;
+            return -1;
+        }
+#endif
         if (wait_.wait_for_progress (observed_progress) != 0)
             return -1;
+#ifdef ZLINK_BUILD_TESTS
+        if (tls_blocking_send_wait_cancel_flag
+            && tls_blocking_send_wait_cancel_flag->load (
+              std::memory_order_acquire)) {
+            errno = EAGAIN;
+            return -1;
+        }
+#endif
     }
 }
 
@@ -597,21 +612,39 @@ int zlink::socket_base_t::send_completion_submit_blocking (
                   || type == ZLINK_CORE_SOCKET_DEALER
                   || type == ZLINK_CORE_SOCKET_ROUTER
                   || type == ZLINK_CORE_SOCKET_STREAM);
+    const int sndtimeo_ms = send_timeout_ms ();
+    const bool is_blocking = sndtimeo_ms != 0;
+    pipe_record_credit_wait_owner_t wait_owner (
+      is_blocking && part_count_ > 1
+        ? send_parts_accounted_bytes (parts_, part_count_)
+        : 0);
+    record_credit_wait_withdraw_guard_t withdraw_guard (
+      this, is_blocking ? &wait_owner : NULL);
+    pipe_record_credit_wait_owner_t *const active_wait_owner =
+      is_blocking ? &wait_owner : NULL;
+
     if (type == ZLINK_CORE_SOCKET_PAIR && part_count_ == 1
         && !socket_submit_retry_fault::pending ()) {
+        std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+        if (active_wait_owner)
+            credit_scope.emplace (active_wait_owner);
         const completion_submit_fast_result_t fast_result =
           try_completion_submit_selected_pipe_fast (parts_, part_count_, NULL);
+        credit_scope.reset ();
         if (fast_result == completion_submit_fast_failed)
             return -1;
         if (fast_result == completion_submit_fast_admitted)
             return 0;
     }
-    completion_submit_wait_context_t wait (this);
-    std::optional<routed_send_target_key_t> target;
+    completion_submit_wait_context_t wait (this, sndtimeo_ms);
 
     if (type == ZLINK_CORE_SOCKET_DEALER) {
+        std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+        if (active_wait_owner)
+            credit_scope.emplace (active_wait_owner);
         const completion_submit_fast_result_t fast_result =
           try_completion_submit_selected_pipe_fast (parts_, part_count_, NULL);
+        credit_scope.reset ();
         if (fast_result == completion_submit_fast_failed)
             return -1;
         if (fast_result == completion_submit_fast_admitted)
@@ -623,7 +656,7 @@ int zlink::socket_base_t::send_completion_submit_blocking (
         ? target_rid_or_null_
         : NULL;
     return wait_for_completion_submit_admission (
-      parts_, part_count_, NULL, transient_routed_target, wait);
+      parts_, part_count_, transient_routed_target, wait, active_wait_owner);
 }
 
 int zlink::socket_base_t::request_admission_submit (
@@ -801,49 +834,25 @@ int zlink::socket_base_t::commit_request_submit_target (
 
 int zlink::socket_base_t::prepare_request_submit_target (
   const zlink_routing_id_t *target_rid_or_null_,
-  submit_timeout_budget_t &timeout_,
-  request_submit_selection_t *selection_,
-  bool *owner_progress_held_)
+  request_submit_selection_t *selection_)
 {
-    while (true) {
-        if (options.type == ZLINK_CORE_SOCKET_DEALER
-            && !selection_->logical_endpoint)
-            selection_->logical_endpoint.emplace ();
-        const uint64_t observed_progress = observe_submit_progress ();
-        int selection_errno = 0;
-        {
-            socket_public_send_scope_t selection_scope (
-              lifecycle_coordinator (), true,
-              socket_send_admission_complete);
-            if (!selection_scope.acquired ())
-                return -1;
-            if (process_submit_commands () != 0)
-                return -1;
-            if (xselect_request_submit_target (
-                  target_rid_or_null_, &selection_->resolved,
-                  &selection_->transport_connection_id,
-                  &selection_->route_incarnation_id,
-                  selection_->logical_endpoint
-                    ? &*selection_->logical_endpoint
-                    : NULL)
-                == 0)
-                return commit_request_submit_target (selection_);
-            selection_errno = errno;
-        }
-
-        const bool dealer_wait =
-          options.type == ZLINK_CORE_SOCKET_DEALER
-          && selection_errno == ENOTCONN;
-        const int wait_ms = timeout_.refresh_timeout ();
-        if (!dealer_wait || wait_ms == 0) {
-            errno = selection_errno;
-            return -1;
-        }
-        const int wait_rc = wait_submit_progress (
-          observed_progress, wait_ms, owner_progress_held_);
-        if (wait_rc != 0 && errno != EAGAIN)
-            return -1;
-    }
+    socket_public_send_scope_t selection_scope (
+      lifecycle_coordinator (), true,
+      socket_send_admission_complete);
+    if (!selection_scope.acquired ())
+        return -1;
+    if (process_submit_commands () != 0)
+        return -1;
+    if (xselect_request_submit_target (
+          target_rid_or_null_, &selection_->resolved,
+          &selection_->transport_connection_id,
+          &selection_->route_incarnation_id,
+          selection_->logical_endpoint
+            ? &*selection_->logical_endpoint
+            : NULL)
+        == 0)
+        return commit_request_submit_target (selection_);
+    return -1;
 }
 
 int zlink::socket_base_t::wait_for_request_submit_admission (
@@ -852,7 +861,8 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
   pipe_write_observer_fn admission_observer_,
   void *admission_observer_userdata_,
   submit_timeout_budget_t &timeout_,
-  bool *owner_progress_held_)
+  bool *owner_progress_held_,
+  pipe_record_credit_wait_owner_t *wait_owner_or_null_)
 {
     while (true) {
         const uint64_t observed_progress = observe_submit_progress ();
@@ -868,9 +878,16 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
             errno = removed_errno;
             return -1;
         }
-        const int rc = try_admit_send_parts_scoped (
-          parts_, part_count_, *selection_.target, true, *physical_scope, true, true,
-          admission_observer_, admission_observer_userdata_, true);
+        int rc = -1;
+        {
+            std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+            if (wait_owner_or_null_)
+                credit_scope.emplace (wait_owner_or_null_);
+            rc = try_admit_send_parts_scoped (
+              parts_, part_count_, *selection_.target, true, *physical_scope,
+              true, true, admission_observer_, admission_observer_userdata_,
+              true);
+        }
         const int saved_errno = errno;
         physical_scope->unlock_sync ();
         if (rc == 0) {
@@ -921,7 +938,8 @@ int zlink::socket_base_t::wait_for_dealer_request_submit_admission (
   pipe_write_observer_fn admission_observer_,
   void *admission_observer_userdata_,
   submit_timeout_budget_t &timeout_,
-  bool *owner_progress_held_)
+  bool *owner_progress_held_,
+  pipe_record_credit_wait_owner_t *wait_owner_or_null_)
 {
     socket_blocking_send_runtime_t &wait_runtime = blocking_send_runtime ();
     blocking_send_wait_guard_t logical_wait (&wait_runtime);
@@ -958,6 +976,9 @@ int zlink::socket_base_t::wait_for_dealer_request_submit_admission (
                 return -1;
             }
             pipe_message_admission_t admission = pipe_message_admission_invalid;
+            std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+            if (wait_owner_or_null_)
+                credit_scope.emplace (wait_owner_or_null_);
             rc = xsend_request_record (parts_, part_count_, &admission,
                                        admission_observer_,
                                        admission_observer_userdata_);
@@ -1048,11 +1069,25 @@ int zlink::socket_base_t::request_admission_submit_blocking (
 
     mark_private_inbound_possible ();
     submit_timeout_budget_t timeout (&_clock, send_timeout_ms ());
+    const bool is_blocking = timeout.timeout_ms != 0;
+    pipe_record_credit_wait_owner_t wait_owner (
+      is_blocking ? send_parts_accounted_bytes (parts_, part_count_) : 0);
+    record_credit_wait_withdraw_guard_t withdraw_guard (
+      this, is_blocking ? &wait_owner : NULL, &send_scope_);
+    pipe_record_credit_wait_owner_t *const active_wait_owner =
+      is_blocking ? &wait_owner : NULL;
+
     request_submit_selection_t selection (&blocking_send_runtime ());
-    const request_admission_fast_result_t fast_result =
-      try_request_admission_submit_fast (
-        parts_, part_count_, target_rid_or_null_, admission_observer_,
-        admission_observer_userdata_, &selection, send_scope_);
+    request_admission_fast_result_t fast_result =
+      request_admission_fast_failed;
+    {
+        std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+        if (active_wait_owner)
+            credit_scope.emplace (active_wait_owner);
+        fast_result = try_request_admission_submit_fast (
+          parts_, part_count_, target_rid_or_null_, admission_observer_,
+          admission_observer_userdata_, &selection, send_scope_);
+    }
     if (fast_result == request_admission_fast_failed)
         return -1;
     if (fast_result == request_admission_fast_admitted)
@@ -1075,16 +1110,14 @@ int zlink::socket_base_t::request_admission_submit_blocking (
         return wait_for_dealer_request_submit_admission (
           parts_, part_count_, admission_observer_,
           admission_observer_userdata_, timeout,
-          progress_owner.held_state ());
+          progress_owner.held_state (), active_wait_owner);
     }
 
     if (!target_selected
-        && prepare_request_submit_target (target_rid_or_null_, timeout,
-                                          &selection,
-                                          progress_owner.held_state ())
-             != 0)
+        && prepare_request_submit_target (target_rid_or_null_, &selection) != 0)
         return -1;
     return wait_for_request_submit_admission (
       parts_, part_count_, selection, admission_observer_,
-      admission_observer_userdata_, timeout, progress_owner.held_state ());
+      admission_observer_userdata_, timeout, progress_owner.held_state (),
+      active_wait_owner);
 }

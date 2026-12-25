@@ -379,10 +379,6 @@ struct options_t
     // Use zero copy strategy for storing message content when decoding.
     bool zero_copy;
 
-    // Core-socket-owned monitor emission policy.
-    // This stays in the shared bag, but monitor sequencing interprets it.
-    int monitor_event_version;
-
     // Protocol-owned handshake payloads.
     // Session/pipe owners interpret these rather than the central bag.
     std::vector<unsigned char> hello_msg;

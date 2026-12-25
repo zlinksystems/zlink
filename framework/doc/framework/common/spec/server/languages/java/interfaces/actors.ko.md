@@ -58,7 +58,7 @@ public interface ZLinkActorRelocationAdapter<TActor extends ZLinkActor> {
 Actor adapter는 application state를 opaque `byte[]`로 capture·restore하며 relocation adapter 전용
 size 상한을 두지 않는다. Framework는 payload를 `relocationPayloadChunkLimitBytes` 이하의 chunk로 나눠
 source–target ordered mesh 연결로 직접 전송한다. Source memory가 복원 원본이며 handoff payload를
-Relocation Store에 저장하지 않는다. Public state DTO, `TState`, `stateContractId`, state class와
+저장소에 저장하지 않는다. Public state DTO, `TState`, `stateContractId`, state class와
 `ZLinkMessage`를 relocation surface에 두지 않는다. 배열의 소유권과 수명은 [공통 membership §6](../../../03-spot-actor/05-spot-actor-membership.ko.md#6-모든-이동-경로가-공유하는-relocation-policy)이 정한다. 길이가 0인 배열도 유효한 보존 state이며
 `recreateOnRelocation()`을 선택한 것으로 해석하거나 restore를 생략하지 않는다. Adapter는 owner claim, relocation envelope, generation과 recovery phase를
 받지 않는다.
