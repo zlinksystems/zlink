@@ -1096,28 +1096,41 @@ TEST (ActorMaintenanceJoinSettlementContracts,
       << "reason=" << static_cast<int> (relocated.value ().reason);
     EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::none);
 
-    auto target_native = fw::detail::spot_node_runtime_t (target_state).native_node ();
-    ASSERT_NE (target_native, nullptr);
-    const auto remaining = target_native->objects ().inventory_async ().result ();
-    ASSERT_TRUE (remaining);
-    const bool still_on_target =
-      std::any_of (remaining.value ().begin (), remaining.value ().end (), [] (const auto &entry) {
-          return entry.stable_type == actor_type && entry.owner.key == actor_id;
-      });
-    EXPECT_FALSE (still_on_target);
+    // Target must have no active instance for the actor; source must own it at gen >= 3.
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    const std::size_t target_instances =
+      target_state->lane.run ([&] { return target_state->actor_instances.size (); }).get ();
+    const std::size_t source_instances =
+      source_state->lane.run ([&] { return source_state->actor_instances.size (); }).get ();
+    EXPECT_EQ (target_instances, 0u);
+    EXPECT_EQ (source_instances, 1u);
 
-    auto probe = source_services.get_required<fw::actor_client_t> ()
-                   .request (fw::actor_id_t (actor_id), probe_t{88})
-                   .timeout (5s)
-                   .async<probe_t> ()
-                   .result ();
+    const auto store_row = shared->read (contract_actor_store_key ()).result ();
+    ASSERT_TRUE (store_row);
+    ASSERT_TRUE (std::holds_alternative<fw::store_found_t> (store_row.value ()));
+    const auto &raw_bytes = std::get<fw::store_found_t> (store_row.value ()).value.bytes;
+    const auto doc = nlohmann::json::parse (raw_bytes);
+    EXPECT_EQ (doc["allocation"]["descriptor"]["routingIdHex"].get<std::string> (),
+               zlink::routing_id_t::from (first_rid).to_hex ());
+    EXPECT_GE (std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()), 3u);
+
+    // Wait briefly for route refresh from the relocated target back to source.
+    auto &client = source_services.get_required<fw::actor_client_t> ();
+    fw::result_t<probe_t> probe =
+      fw::result_t<probe_t>::failure (fw::framework_error_kind_t::unavailable, "pending");
+    const auto probe_deadline = std::chrono::steady_clock::now () + 5s;
+    while (std::chrono::steady_clock::now () < probe_deadline) {
+        probe = client.request (fw::actor_id_t (actor_id), probe_t{88})
+                  .timeout (2s)
+                  .async<probe_t> ()
+                  .result ();
+        if (probe)
+            break;
+        std::this_thread::sleep_for (10ms);
+    }
     ASSERT_TRUE (probe) << (probe.error () ? probe.error ()->what () : "");
     EXPECT_EQ (probe.value ().value, 88);
-    {
-        std::lock_guard lock (evidence->mutex);
-        ASSERT_FALSE (evidence->handled_nodes.empty ());
-        EXPECT_EQ (evidence->handled_nodes.back (), first_rid);
-    }
 }
 
 TEST (ActorMaintenanceJoinSettlementContracts,

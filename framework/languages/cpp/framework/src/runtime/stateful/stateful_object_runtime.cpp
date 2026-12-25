@@ -1779,11 +1779,38 @@ stateful_object_runtime_t::try_begin_maintenance_inventory (
         co_return std::nullopt;
     std::exception_ptr failure;
     try {
-        co_return co_await _lane.run_task ([this, actors_only] {
-            auto inventory = inventory_on_lane (actors_only);
-            _maintenance_inventory_active = true;
-            return inventory;
-        });
+        for (;;) {
+            auto [snapshot, waiter] = co_await _lane.run_task ([this, actors_only] {
+                for (const auto &[_, object] : _objects) {
+                    if (actors_only && !is_inventory_actor_on_lane (object))
+                        continue;
+                    if (state_on_lane (object) == object_state_t::recovering) {
+                        auto next = std::make_shared<detail::lane_completion_waiter_t> ();
+                        _quiescence_waiters.push_back (next);
+                        return std::pair<std::optional<std::vector<object_inventory_t>>,
+                                         std::shared_ptr<detail::lane_completion_waiter_t>>{
+                          std::nullopt, std::move (next)};
+                    }
+                }
+                auto inventory = inventory_on_lane (actors_only);
+                _maintenance_inventory_active = true;
+                return std::pair<std::optional<std::vector<object_inventory_t>>,
+                                 std::shared_ptr<detail::lane_completion_waiter_t>>{
+                  std::move (inventory), {}};
+            });
+            if (snapshot)
+                co_return std::move (*snapshot);
+            if (deadline_at == std::chrono::steady_clock::time_point::max ()) {
+                co_await waiter->task ();
+            } else {
+                const auto waited = co_await observe_until (waiter->task (), deadline_at);
+                if (!waited) {
+                    co_await _lane.run_task (
+                      [this, waiter] { std::erase (_quiescence_waiters, waiter); });
+                    waited.value ();
+                }
+            }
+        }
     }
     catch (...) {
         failure = std::current_exception ();

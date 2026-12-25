@@ -677,7 +677,6 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 });
         }
 
-        readiness_meshes = begin_application_relocation_readiness (state);
         for (;;) {
             if (shutdown_requested ()) {
                 terminal.reason = relocation_reason_t::shutdown_requested;
@@ -689,6 +688,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 complete (terminal);
                 co_return;
             }
+            readiness_meshes = begin_application_relocation_readiness (state);
             inventory.clear ();
             for (const auto &mesh : readiness_meshes) {
                 if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh)) {
@@ -714,6 +714,11 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             if (!post_seal.blocker)
                 break;
             co_await release_inventory_seals ();
+            for (const auto &mesh_name : readiness_meshes) {
+                if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name))
+                    runtime->end_relocation_readiness ({});
+            }
+            readiness_meshes.clear ();
             if (post_seal.blocker != relocation_reason_t::target_unavailable) {
                 terminal.reason = *post_seal.blocker;
                 complete (terminal);
