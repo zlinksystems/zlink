@@ -559,6 +559,13 @@ class socket_base_t : public own_t,
     // request-reply submitter. The waiter check keeps ordinary transitions
     // out of the condition-variable mutex.
     void notify_submit_progress ();
+    // A blocking NONE submit ended. Ends only the credit wait owned by
+    // owner_id_, preserving waits held by DONTWAIT refusals or other waiting
+    // submits. The caller holds the socket turn for the first two forms.
+    void withdraw_record_credit_wait (pipe_t *pipe_, uint64_t owner_id_);
+    void withdraw_record_credit_waits_in_scope (uint64_t owner_id_);
+    // Takes the socket turn and keeps errno.
+    void withdraw_record_credit_waits (uint64_t owner_id_);
     int close ();
     int close (int handoff_timeout_ms_);
     // Reserve close before the public wrapper tears down request state.
@@ -1029,10 +1036,6 @@ class socket_base_t : public own_t,
     //  routing report ENOTSUP and the caller uses the general path.
     virtual int xselect_routed_submit_pipe (pipe_t **pipe_out_,
                                             bool request_only_);
-    // REQUEST route history is needed only if direct admission falls back to
-    // a configured-endpoint retry. Keep its string/map work off the selected
-    // pipe fast path.
-    virtual int xcommit_request_submit_pipe (pipe_t *pipe_);
     virtual int xsend_selected_pipe (pipe_t *pipe_, msg_t *msg_, int flags_,
                                      bool request_only_,
                                      pipe_message_admission_t *admission_out_,
@@ -1525,6 +1528,21 @@ class socket_base_t : public own_t,
         return _test_admit_send_parts_scoped_count.load (
           std::memory_order_acquire);
     }
+    void test_fail_blocking_send_waits_for_logical_target (
+      const zlink_routing_id_t *peer_rid_,
+      zlink_send_complete_result_t result_)
+    {
+        fail_blocking_send_waits_for_logical_target (peer_rid_, result_);
+    }
+    void test_fail_all_blocking_send_waits (int terminal_errno_)
+    {
+        fail_all_blocking_send_waits (terminal_errno_);
+        notify_submit_progress ();
+    }
+    void test_notify_submit_progress () { notify_submit_progress (); }
+    static void test_set_blocking_send_wait_cancel_flag (
+      std::atomic<bool> *flag_);
+    size_t test_record_credit_waiter_count () const;
     uint64_t test_send_attempt_part_copy_count () const
     {
         return _test_send_attempt_part_copy_count.load (
@@ -1544,7 +1562,8 @@ class socket_base_t : public own_t,
   private:
 #endif
     bool has_dealer_candidate (const std::string &excluded_endpoint_,
-                               endpoint_type_t excluded_type_) const;
+                               endpoint_type_t excluded_type_,
+                               const pipe_t *excluded_pipe_ = NULL) const;
     void fail_all_blocking_send_waits (int terminal_errno_);
     int try_admit_send_parts_scoped (
       zlink_msg_t *parts_, size_t part_count_,
@@ -1581,20 +1600,18 @@ class socket_base_t : public own_t,
     completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
       zlink_msg_t *parts_, size_t part_count_,
       std::optional<routed_send_target_key_t> *target_out_);
-    int wait_for_dealer_completion_submit_target (
-      completion_submit_wait_context_t &wait_,
-      std::optional<routed_send_target_key_t> *target_out_);
     int wait_for_completion_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
-      const routed_send_target_key_t *committed_dealer_target_or_null_,
       const zlink_routing_id_t *transient_routed_target_or_null_,
-      completion_submit_wait_context_t &wait_);
+      completion_submit_wait_context_t &wait_,
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_);
     int wait_for_dealer_request_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
       submit_timeout_budget_t &timeout_,
-      bool *owner_progress_held_);
+      bool *owner_progress_held_,
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_);
     request_admission_fast_result_t try_request_admission_submit_fast (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
@@ -1605,16 +1622,15 @@ class socket_base_t : public own_t,
     int commit_request_submit_target (request_submit_selection_t *selection_);
     int prepare_request_submit_target (
       const zlink_routing_id_t *target_rid_or_null_,
-      submit_timeout_budget_t &timeout_,
-      request_submit_selection_t *selection_,
-      bool *owner_progress_held_);
+      request_submit_selection_t *selection_);
     int wait_for_request_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
       const request_submit_selection_t &selection_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
       submit_timeout_budget_t &timeout_,
-      bool *owner_progress_held_);
+      bool *owner_progress_held_,
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_);
     static void reaper_mailbox_handler (void *arg_);
     static void reaper_mailbox_pre_post (void *arg_);
     static void async_mailbox_handler (void *arg_);
