@@ -198,14 +198,13 @@ void observe_infrastructure_request (
 
 template <typename Parts>
 bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_port_t> &port,
-                             foundation::operation_registry_t &operations,
-                             const foundation::call_id_t &operation,
                              const admitted_peer_t *peer,
                              std::span<const std::uint8_t> target_routing_id,
                              Parts &request_parts,
                              foundation::operation_registry_t::clock_t::time_point deadline,
                              const std::shared_ptr<task_completion_source_t<void>> &admitted,
-                             detail::backend::raw_request_callback_t completion)
+                             detail::backend::raw_request_callback_t completion,
+                             foundation::operation_submission_t submission)
 {
     if (!peer || !peer->ready)
         return false;
@@ -213,15 +212,8 @@ bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_po
       deadline - foundation::operation_registry_t::clock_t::now ());
     if (remaining <= std::chrono::milliseconds::zero ())
         return false;
-    auto waiting = port->request (target_routing_id, std::move (request_parts), remaining,
-                                  std::move (completion), peer->liveness, admitted);
-    // The registry decides deadline, cancellation and shutdown. A terminal taken
-    // during this submission had no submission to withdraw, so it ends here.
-    if (waiting && !operations.retain_waiting (operation, waiting))
-        waiting->withdraw (foundation::admission_failure (
-          foundation::operation_registry_t::clock_t::now () >= deadline
-            ? foundation::operation_terminal_t::timed_out
-            : foundation::operation_terminal_t::cancelled));
+    submission.end (port->request (target_routing_id, std::move (request_parts), remaining,
+                                   std::move (completion), peer->liveness, admitted));
     return true;
 }
 
@@ -279,7 +271,7 @@ task_t<void> run_request_admission (
         std::shared_ptr<const service_node_descriptor_t> expectation;
     } baseline;
     bool waiting = false;
-    while (operations->contains (operation)) {
+    while (auto submission = operations->begin_submission (operation)) {
         auto observation = observe_peer ();
         const auto *peer = observation.peer
                                && (target_lifecycle_generation == 0
@@ -320,8 +312,8 @@ task_t<void> run_request_admission (
                                     observe_infrastructure_request (std::move (result), operations,
                                                                     operation, decode_reply);
                                 };
-        if (start_admitted_request (port, *operations, operation, peer, target_routing_id,
-                                    request_parts, deadline, admitted, std::move (finish)))
+        if (start_admitted_request (port, peer, target_routing_id, request_parts, deadline,
+                                    admitted, std::move (finish), std::move (submission)))
             co_return;
         if (foundation::operation_registry_t::clock_t::now () >= deadline) {
             deliver_request_terminal (operations, operation,
@@ -989,15 +981,16 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                               ? std::vector<std::uint8_t>{}
                               : std::vector<std::uint8_t> (target_routing_id.begin (),
                                                            target_routing_id.end ());
+              foundation::operation_submission_t submission;
               value.registered =
                 registered_operation
                   ? operations->continue_operation (
                       value.operation, std::move (callback).with_admission (value.admitted),
-                      std::move (target))
+                      std::move (target), &submission)
                   : operations->register_operation (
                       value.operation, deadline,
                       std::move (callback).with_admission (value.admitted), std::move (target),
-                      std::move (request_metric), std::move (request), wait_owner);
+                      std::move (request_metric), std::move (request), wait_owner, &submission);
               if (value.registered) {
                   auto finish = [operations, operation = value.operation,
                                  correlation = value.correlation, request_command,
@@ -1005,9 +998,8 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                       observe_request (operations, operation, correlation, std::move (result),
                                        request_command, receiver);
                   };
-                  if (!start_admitted_request (port, *operations, value.operation, peer,
-                                               target_routing_id, wire, deadline, value.admitted,
-                                               finish)) {
+                  if (!start_admitted_request (port, peer, target_routing_id, wire, deadline,
+                                               value.admitted, finish, std::move (submission))) {
                       std::vector<std::uint8_t> target_owner (target_routing_id.begin (),
                                                               target_routing_id.end ());
                       auto peer_observer = observe_request_peer_on_lane (target_owner);

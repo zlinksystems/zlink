@@ -448,7 +448,7 @@ TEST (ChannelCoreAdmissionContract, ClientClassifiesByBindingTypedResultOnly)
 TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
 {
     constexpr auto request_budget = 50ms;
-    constexpr auto admission_observation = 200ms;
+    constexpr auto step_limit = 10s;
     auto context = std::make_shared<zlink::context_t> ();
     const std::string channel = "core-admission-request-budget";
     const auto endpoint = unique_inproc_endpoint ();
@@ -479,8 +479,9 @@ TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
                      .request (request_t{2})
                      .timeout (request_budget)
                      .async<reply_t> ();
-    // No server can admit the request yet, so its budget ends while it waits for admission.
-    const auto before_admission = pending.result_for (admission_observation);
+    // No server can admit the request yet, so only its own budget can end it. The server
+    // starts after that end, however late the deadline is served.
+    const auto before_admission = pending.result_for (step_limit);
     host.start (provider);
     // The expired request was withdrawn. A server that appears later answers new requests and
     // never receives the expired one. If it had stayed in line, it would have gone out before
@@ -593,15 +594,13 @@ TEST (ChannelCoreAdmission, RequestsThatEndEarlyReturnTheirPermitsOnce)
     EXPECT_EQ (104, next.value ().value);
     EXPECT_EQ ((std::vector<int>{1, 4}), handler.received ());
 
-    // The receive loop borrows free permits while it looks for the next record, so wait until
-    // all are back. A permit that is lost, or returned twice, never gives this number.
-    const auto free_permits = [&] { return jobs->try_reserve_supply_batch (permits + 1).size (); };
-    const auto limit = std::chrono::steady_clock::now () + 2s;
-    while (free_permits () != permits && std::chrono::steady_clock::now () < limit)
-        std::this_thread::yield ();
-    EXPECT_EQ (permits, free_permits ());
     EXPECT_EQ (0u, client_runtime.pending_count ());
+
+    // The receive loop borrows free permits while it looks for the next record, so count them
+    // after it has stopped. A permit that is lost leaves the count above zero, and one that is
+    // returned twice wraps it below.
     host.stop ();
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
 }
 #endif
 

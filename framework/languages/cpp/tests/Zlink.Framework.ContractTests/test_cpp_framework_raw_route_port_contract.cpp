@@ -761,21 +761,26 @@ void verify_backpressured_send_waits_for_admission ()
     assert (waiting->await_ready ());
     assert (waiting->result ().value () == zlink::submit_result_t::ok);
 
-    auto healthy = source_port.request (request_parts (), raw_route_fixture_timeout);
-    while (!healthy.await_ready () && std::chrono::steady_clock::now () < deadline) {
-        auto received =
-          target_port.receive_if_ready (target_port.poll (raw_route_fixture_poll_interval)
-                                          .value_or (zlink::poll_event_flag_t::none));
-        if (received && received->reply_token ()) {
-            assert (target_port.reply (*received, request_parts ()));
-            ++replies;
+    // If the expired request had stayed in line, it would go out before the source handles the
+    // first reply. The second request comes after it, so the target has counted it by then.
+    for (int expected = 1; expected <= 2; ++expected) {
+        const auto healthy_deadline = std::chrono::steady_clock::now () + raw_route_fixture_timeout;
+        auto healthy = source_port.request (request_parts (), raw_route_fixture_timeout);
+        while (!healthy.await_ready () && std::chrono::steady_clock::now () < healthy_deadline) {
+            auto received =
+              target_port.receive_if_ready (target_port.poll (raw_route_fixture_poll_interval)
+                                              .value_or (zlink::poll_event_flag_t::none));
+            if (received && received->reply_token ()) {
+                assert (target_port.reply (*received, request_parts ()));
+                ++replies;
+            }
+            zlink::poll_event_t event;
+            (void) source_poller.wait (&event, 1, raw_route_fixture_poll_interval);
         }
-        zlink::poll_event_t event;
-        (void) source_poller.wait (&event, 1, raw_route_fixture_poll_interval);
+        assert (healthy.await_ready ()
+                && healthy.result ().value ().terminal == zlink::request_result_t::ok);
+        assert (replies == expected);
     }
-    assert (healthy.await_ready ()
-            && healthy.result ().value ().terminal == zlink::request_result_t::ok);
-    assert (replies == 1);
     assert (terminals.load (std::memory_order_acquire) == 1);
     assert (!request.result ()
             && request.result ().error_kind ()

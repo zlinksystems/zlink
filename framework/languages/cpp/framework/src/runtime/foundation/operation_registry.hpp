@@ -15,7 +15,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -124,9 +123,6 @@ struct completion_payload_t
     std::variant<frame_t, protocol::operation_reply_t, sealed_t> _value;
 };
 
-// The failure an admission waiter observes when its operation ends first.
-std::exception_ptr admission_failure (operation_terminal_t terminal);
-
 // The pending entry carries the receiver and its admission phase together.
 // Copies share receiver ownership; synchronous codec projections add no task state.
 class completion_sink_t
@@ -186,6 +182,34 @@ class completion_sink_t
     std::shared_ptr<task_completion_source_t<void>> _admitted;
 };
 
+struct operation_completion_item_t;
+
+// Covers one submission of a registered operation, from before it starts until
+// the registry holds what it left waiting. A terminal taken meanwhile stays here
+// and is reported by end(), after the waiting submission is withdrawn. So no
+// caller observes a failure while its own submission can still start another one.
+class operation_submission_t
+{
+  public:
+    operation_submission_t () = default;
+    operation_submission_t (operation_submission_t &&other) noexcept :
+        _item (std::exchange (other._item, nullptr))
+    {
+    }
+    operation_submission_t &operator= (operation_submission_t &&) = delete;
+    ~operation_submission_t () { end (); }
+
+    explicit operator bool () const noexcept { return _item != nullptr; }
+    // `waiting` is set only when the submission still waits for admission.
+    void end (std::unique_ptr<waiting_submission_t> waiting = {}) noexcept;
+
+  private:
+    friend class operation_registry_state_t;
+    void begin (operation_completion_item_t &item) noexcept;
+    // Whoever ends later, this submission or the terminal, owns the item.
+    operation_completion_item_t *_item = nullptr;
+};
+
 class operation_registry_t
 {
   public:
@@ -213,20 +237,22 @@ class operation_registry_t
                                    std::function<void ()> deadline_changed = {});
     ~operation_registry_t () noexcept;
 
+    // A caller that submits right away passes `submission`; it begins together
+    // with the publication of the entry.
     bool register_operation (call_id_t id,
                              clock_t::time_point deadline,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id = {},
                              mesh_request_metric_t request_metric = {},
                              std::optional<request_identity_t> request = {},
-                             std::stop_token cancellation = {});
+                             std::stop_token cancellation = {},
+                             operation_submission_t *submission = nullptr);
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
-                             std::vector<std::uint8_t> target_routing_id = {});
-    // Keeps the waiting submission with its pending entry. The one terminal take
-    // withdraws it before the terminal is reported. Returns false, and leaves the
-    // submission to the caller, when that terminal is already taken.
-    bool retain_waiting (const call_id_t &id, std::unique_ptr<waiting_submission_t> &waiting);
+                             std::vector<std::uint8_t> target_routing_id = {},
+                             operation_submission_t *submission = nullptr);
+    // Empty when the operation's terminal is already taken.
+    operation_submission_t begin_submission (const call_id_t &id);
     std::optional<clock_t::time_point> deadline (const call_id_t &id) const;
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,

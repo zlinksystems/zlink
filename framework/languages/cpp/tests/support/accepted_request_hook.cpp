@@ -3,30 +3,46 @@
 
 #include <zlink.h>
 
-#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <utility>
 
 namespace
 {
-std::atomic<const std::function<void ()> *> pending_step{nullptr};
+// The hook object can go away as soon as its step ends, so what the two sides share lives here.
+struct hook_state_t
+{
+    std::mutex mutex;
+    std::condition_variable step_ended;
+    const std::function<void ()> *pending = nullptr;
+    const std::function<void ()> *running = nullptr;
+    zlink_submit_result_t after = ZLINK_SUBMIT_OK;
+};
+hook_state_t hook;
 }
 
 namespace zlink::framework::test
 {
-accepted_request_hook_t::accepted_request_hook_t (std::function<void ()> step) :
+accepted_request_hook_t::accepted_request_hook_t (std::function<void ()> step, after_t after) :
     _step (std::move (step))
 {
-    pending_step.store (&_step);
+    const std::lock_guard lock (hook.mutex);
+    hook.pending = &_step;
+    hook.after = after == after_t::accepted ? ZLINK_SUBMIT_OK : ZLINK_SUBMIT_BACKPRESSURED;
 }
 
 accepted_request_hook_t::~accepted_request_hook_t ()
 {
-    pending_step.store (nullptr);
+    std::unique_lock lock (hook.mutex);
+    if (hook.pending == &_step)
+        hook.pending = nullptr;
+    hook.step_ended.wait (lock, [this] { return hook.running != &_step; });
 }
 
-bool accepted_request_hook_t::ran () const noexcept
+bool accepted_request_hook_t::ran () const
 {
-    return pending_step.load () != &_step;
+    const std::lock_guard lock (hook.mutex);
+    return hook.pending != &_step && hook.running != &_step;
 }
 } // namespace zlink::framework::test
 
@@ -50,9 +66,15 @@ zlink_submit_result_t __wrap_zlink_request (void *socket,
 {
     const auto result = __real_zlink_request (socket, target, parts, part_count, flags, timeout_ms,
                                               user_context, completion_id);
-    if (result == ZLINK_SUBMIT_OK)
-        if (const auto *step = pending_step.exchange (nullptr))
-            (*step) ();
+    std::unique_lock lock (hook.mutex);
+    if (!hook.pending || result != hook.after)
+        return result;
+    hook.running = std::exchange (hook.pending, nullptr);
+    lock.unlock ();
+    (*hook.running) ();
+    lock.lock ();
+    hook.running = nullptr;
+    hook.step_ended.notify_all ();
     return result;
 }
 }

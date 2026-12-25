@@ -11,6 +11,8 @@
 #include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/backend/raw_route_port.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
+#include "runtime/foundation/operation_registry.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime_failure_fixture.hpp"
 
@@ -26,8 +28,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <latch>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -87,6 +91,18 @@ std::vector<std::uint8_t> bytes (const std::string &value)
     return {value.begin (), value.end ()};
 }
 
+// Returns after every completion that was handed to the dispatcher before this call has run:
+// all of its workers have to meet behind them.
+void drain_completions ()
+{
+    const auto workers =
+      static_cast<std::ptrdiff_t> (fw::detail::completion_dispatcher_worker_count ());
+    const auto met = std::make_shared<std::latch> (workers);
+    for (std::ptrdiff_t index = 0; index < workers; ++index)
+        fw::detail::dispatch_completion ([met] { met->arrive_and_wait (); }, false, met.get ());
+    met->wait ();
+}
+
 class link_t
 {
   public:
@@ -95,6 +111,15 @@ class link_t
     virtual bool block () = 0;
     virtual void resume () = 0;
     virtual call_ptr submit (std::string tag, std::chrono::milliseconds timeout) = 0;
+    // A request whose submission does not occupy what serves the deadlines, so that its
+    // deadline can be served while the submission still runs.
+    virtual call_ptr submit_beside_deadlines (std::string tag, std::chrono::milliseconds timeout)
+    {
+        return submit (std::move (tag), timeout);
+    }
+    virtual bool deadline_was_served () const = 0;
+    // The request submitted last, also while its submission still runs.
+    const call_t &latest () const { return *_latest; }
     virtual void pump_source () = 0;
     virtual void pump_target () = 0;
     virtual void close_source () = 0;
@@ -132,6 +157,13 @@ class link_t
   protected:
     static std::string wrap (const std::string &tag) { return "<tag:" + tag + ">"; }
 
+    call_ptr new_call (std::string tag)
+    {
+        _latest = std::make_shared<call_t> ();
+        _latest->tag = std::move (tag);
+        return _latest;
+    }
+
     void record_arrival (std::string_view body)
     {
         const auto begin = body.find ("<tag:");
@@ -163,6 +195,7 @@ class link_t
     bool _blocked = false;
 
   private:
+    call_ptr _latest;
     std::vector<std::string> _arrived;
     std::optional<fw::task_t<zlink::submit_result_t>> _waiting_send;
     std::size_t _one_way = 0;
@@ -218,8 +251,7 @@ class client_server_link_t final : public link_t
 
     call_ptr submit (std::string tag, std::chrono::milliseconds timeout) override
     {
-        auto call = std::make_shared<call_t> ();
-        call->tag = std::move (tag);
+        auto call = new_call (std::move (tag));
         struct body_t
         {
             std::vector<std::uint8_t> bytes;
@@ -244,6 +276,9 @@ class client_server_link_t final : public link_t
         call->observe_submission ();
         return call;
     }
+
+    // The port starts to watch a deadline only when the submission has returned.
+    bool deadline_was_served () const override { return true; }
 
     void pump_source () override
     {
@@ -372,20 +407,38 @@ class route_mesh_link_t final : public link_t
 
     call_ptr submit (std::string tag, std::chrono::milliseconds timeout) override
     {
-        auto call = std::make_shared<call_t> ();
-        call->tag = std::move (tag);
-        (void) _source->request_to_node (
-          _target_rid, payload (wrap (call->tag)), timeout,
-          [call] (foundation::operation_terminal_t terminal, auto) {
-              call->finish (
-                terminal == foundation::operation_terminal_t::completed   ? outcome_t::ok
-                : terminal == foundation::operation_terminal_t::timed_out ? outcome_t::timed_out
-                : terminal == foundation::operation_terminal_t::cancelled ? outcome_t::cancelled
-                                                                          : outcome_t::other);
-          },
-          std::nullopt, call->admitted);
+        auto call = new_call (std::move (tag));
+        (void) _source->request_to_node (_target_rid, payload (wrap (call->tag)), timeout,
+                                         finish_from_terminal (call), std::nullopt, call->admitted);
         call->observe_submission ();
         return call;
+    }
+
+    // The node submits an application request on its lane, where it serves the deadlines too.
+    // It submits an infrastructure request on the caller's thread.
+    call_ptr submit_beside_deadlines (std::string tag, std::chrono::milliseconds timeout) override
+    {
+        auto call = new_call (std::move (tag));
+        const auto source = _source->topology ().local_descriptor ();
+        const auto target = _target->topology ().local_descriptor ();
+        const auto unix_deadline = std::chrono::duration_cast<std::chrono::milliseconds> (
+          (std::chrono::system_clock::now () + timeout).time_since_epoch ());
+        _operations_before = _source->pending_operation_count ();
+        (void) _source->request_user_spot_close (
+          _target_rid,
+          {0,
+           {source.lifecycle_generation, 1},
+           source.node_routing_id,
+           source.lifecycle_generation,
+           {call->tag, 1, _target_rid, target.lifecycle_generation, 1, "store"},
+           static_cast<std::uint64_t> (unix_deadline.count ())},
+          std::chrono::steady_clock::now () + timeout, finish_from_terminal (call));
+        return call;
+    }
+
+    bool deadline_was_served () const override
+    {
+        return _source->pending_operation_count () == _operations_before;
     }
 
     void pump_source () override
@@ -428,6 +481,17 @@ class route_mesh_link_t final : public link_t
     }
 
   private:
+    static foundation::operation_registry_t::callback_t finish_from_terminal (call_ptr call)
+    {
+        return [call = std::move (call)] (foundation::operation_terminal_t terminal, auto) {
+            call->finish (
+              terminal == foundation::operation_terminal_t::completed   ? outcome_t::ok
+              : terminal == foundation::operation_terminal_t::timed_out ? outcome_t::timed_out
+              : terminal == foundation::operation_terminal_t::cancelled ? outcome_t::cancelled
+                                                                        : outcome_t::other);
+        };
+    }
+
     static fw::runtime::protocol::application_payload_t payload (const std::string &body)
     {
         return {"Question", "application/octet-stream", bytes (body)};
@@ -452,6 +516,7 @@ class route_mesh_link_t final : public link_t
     std::unique_ptr<mesh::raw_mesh_node_owner_t> _source;
     std::unique_ptr<mesh::raw_mesh_node_owner_t> _target;
     std::vector<std::uint8_t> _target_rid;
+    std::size_t _operations_before = 0;
 };
 
 bool all_ended (const std::vector<call_ptr> &calls)
@@ -669,13 +734,20 @@ TEST_P (RequestWithdrawal, CloseEndsWaitingRequests)
 
 // Resubmission, cancellation, deadline and close run at the same time. What a
 // resubmission still uses must outlive it, and nothing may outlive the link.
+// Two rounds of three stop and close when the first resubmission went out, the others right
+// after the resume. A round counts as met when a request went out while the stop or the close
+// ended one that had time left. One round of three makes sure of that on any machine: the
+// first resubmission holds the thread that runs them until another request has ended.
 TEST_P (RequestWithdrawal, CloseDuringTheRacesEndsEachRequestOnce)
 {
-    const auto spin_until = [] (std::chrono::steady_clock::time_point at) {
-        while (std::chrono::steady_clock::now () < at)
-            std::this_thread::yield ();
+    const auto went_out = [] (const call_ptr &call) {
+        const auto admitted = call->admitted->task ();
+        return admitted.await_ready () && admitted.result ().has_value ();
     };
-    for (int round = 0; round < 12; ++round) {
+    const auto has_time_left = [] (int index) { return index % 2 == 0; };
+    constexpr int rounds = 12;
+    int met = 0;
+    for (int round = 0; round < rounds; ++round) {
         if (round != 0)
             connect ();
         ASSERT_TRUE (link->block ()) << "round " << round;
@@ -686,28 +758,62 @@ TEST_P (RequestWithdrawal, CloseDuringTheRacesEndsEachRequestOnce)
             for (int index = 0; index < 6; ++index)
                 calls.push_back (link->submit (
                   "closing-" + std::to_string (index) + ".",
-                  index % 2 == 0 ? long_timeout : std::chrono::milliseconds (1 + index)));
+                  has_time_left (index) ? long_timeout : std::chrono::milliseconds (1 + index)));
         }
-        const auto resume_at = std::chrono::steady_clock::now () + 2ms;
+        const auto one_was_cut = [&] {
+            for (int index = 0; index < 6; ++index)
+                if (has_time_left (index) && calls[index]->terminals.load () != 0
+                    && !went_out (calls[index]))
+                    return true;
+            return false;
+        };
+        std::atomic_bool holds{round % 3 == 1};
+        for (const auto &call : calls) {
+            auto admitted = call->admitted->task ();
+            fw::detail::observe_task_terminal (admitted, [&] (const fw::result_t<void> &result) {
+                if (!result || !holds.exchange (false))
+                    return;
+                const auto limit = std::chrono::steady_clock::now () + step_limit;
+                while (!one_was_cut () && std::chrono::steady_clock::now () < limit)
+                    std::this_thread::yield ();
+            });
+        }
+        std::chrono::steady_clock::time_point cut_at;
+        std::latch threads (3);
+        std::latch cut (1);
         std::atomic_bool pumping{true};
         std::thread pump ([&] {
+            threads.arrive_and_wait ();
             while (pumping.load ()) {
                 link->pump_source ();
                 std::this_thread::yield ();
             }
         });
         std::thread stopper ([&] {
-            spin_until (resume_at + std::chrono::microseconds ((round % 4) * 100));
+            threads.arrive_and_wait ();
+            cut.wait ();
+            while (std::chrono::steady_clock::now ()
+                   < cut_at + std::chrono::microseconds ((round % 4) * 100))
+                std::this_thread::yield ();
             caller.request_stop ();
         });
+        threads.arrive_and_wait ();
         const auto stop_pump = [&] {
             pumping.store (false);
             if (pump.joinable ())
                 pump.join ();
         };
-        spin_until (resume_at);
         link->resume ();
-        spin_until (resume_at + std::chrono::microseconds ((round % 3) * 150));
+        const bool after_the_first = round % 3 != 0;
+        const auto first_limit = std::chrono::steady_clock::now () + step_limit;
+        while (after_the_first && std::none_of (calls.begin (), calls.end (), went_out)
+               && std::chrono::steady_clock::now () < first_limit)
+            link->pump_target ();
+        cut_at = std::chrono::steady_clock::now ();
+        cut.count_down ();
+        while (std::chrono::steady_clock::now ()
+               < cut_at + std::chrono::microseconds ((round % 5) * 75))
+            link->pump_target ();
         if (!link->closes_while_pumping ())
             stop_pump ();
         link->close_source ();
@@ -719,15 +825,86 @@ TEST_P (RequestWithdrawal, CloseDuringTheRacesEndsEachRequestOnce)
         EXPECT_EQ (0u, link->pending ()) << "round " << round;
         const bool tracks_messages = link->tracks_messages ();
         link.reset ();
-        for (const auto &call : calls) {
+        bool sent = false;
+        bool ended = false;
+        for (int index = 0; index < 6; ++index) {
+            const auto &call = calls[index];
             EXPECT_EQ (1, call->terminals.load ()) << "round " << round << ' ' << call->tag;
             EXPECT_TRUE (!tracks_messages || call->released.load ())
               << "round " << round << ' ' << call->tag;
+            sent = sent || went_out (call);
+            ended = ended || (has_time_left (index) && !went_out (call));
         }
+        ASSERT_TRUE (!after_the_first || sent) << "nothing went out in round " << round;
+        met += sent && ended;
     }
+    std::printf ("[ WITHDRAWAL ] %s close rounds=%d met=%d\n", GetParam (), rounds, met);
+    EXPECT_NE (0, met) << "no request ended beside a resubmission";
 }
 
 #ifdef ZLINK_TEST_ACCEPTED_REQUEST_HOOK
+// The cancellation comes when the request already has to wait, but its submission has not
+// returned yet and nobody can withdraw it. Its caller gets the result only after that.
+TEST_P (RequestWithdrawal, CancelDuringTheSubmissionEndsAfterTheWithdrawal)
+{
+    ASSERT_TRUE (link->block ());
+    std::stop_source caller;
+    int ended_early = 0;
+    call_ptr cancelled;
+    {
+        const fw::test::accepted_request_hook_t hook (
+          [&] {
+              std::thread ([&] { caller.request_stop (); }).join ();
+              drain_completions ();
+              ended_early = link->latest ().terminals.load ();
+          },
+          fw::test::accepted_request_hook_t::after_t::backpressured);
+        const fw::detail::ambient_context_scope_t scope (nullptr, nullptr, caller.get_token ());
+        cancelled = link->submit ("failed-0", long_timeout);
+        ASSERT_TRUE (hook.ran ());
+    }
+    EXPECT_EQ (0, ended_early) << "the caller had its result while the request could still go out";
+    ASSERT_TRUE (link->until ([&] { return cancelled->terminals.load () != 0; }));
+    EXPECT_EQ (outcome_t::cancelled, cancelled->outcome.load ());
+    const auto live = link->submit ("live", long_timeout);
+    ASSERT_TRUE (live->waited);
+    verify_only_live_requests_arrive ({cancelled}, live);
+}
+
+// The same with the deadline.
+TEST_P (RequestWithdrawal, DeadlineDuringTheSubmissionEndsAfterTheWithdrawal)
+{
+    ASSERT_TRUE (link->block ());
+    bool submitted = false;
+    bool served = false;
+    int ended_early = 0;
+    call_ptr expired;
+    // On a slow machine the deadline can pass before the submission starts. Try a longer one.
+    for (auto timeout = 20ms; !submitted; timeout *= 2) {
+        ASSERT_LT (timeout, step_limit);
+        const fw::test::accepted_request_hook_t hook (
+          [&] {
+              std::this_thread::sleep_for (timeout);
+              const auto limit = std::chrono::steady_clock::now () + step_limit;
+              while (!(served = link->deadline_was_served ())
+                     && std::chrono::steady_clock::now () < limit)
+                  std::this_thread::sleep_for (1ms);
+              drain_completions ();
+              ended_early = link->latest ().terminals.load ();
+          },
+          fw::test::accepted_request_hook_t::after_t::backpressured);
+        expired = link->submit_beside_deadlines ("failed-0", timeout);
+        submitted = hook.ran ();
+    }
+    EXPECT_TRUE (served);
+    EXPECT_EQ (0, ended_early) << "the caller had its result while the request could still go out";
+    ASSERT_TRUE (link->until ([&] { return expired->terminals.load () != 0; }));
+    EXPECT_EQ (outcome_t::timed_out, expired->outcome.load ());
+    const auto live = link->submit ("live", long_timeout);
+    ASSERT_TRUE (live->waited);
+    verify_only_live_requests_arrive ({expired}, live);
+}
+
 // The cancellation comes after Core accepted the resubmission and before the binding knows it.
 // The message goes out, and its reply meets a caller that already left.
 TEST_P (RequestWithdrawal, ReplyToACancelledRequestThatWentOutIsDropped)
@@ -763,6 +940,66 @@ INSTANTIATE_TEST_SUITE_P (Transport,
                           [] (const testing::TestParamInfo<const char *> &info) {
                               return std::string (info.param);
                           });
+
+// Whatever takes the terminal while a submission runs, the terminal is reported after the
+// submission has ended and what it left waiting is withdrawn.
+TEST (OperationSubmission, ATerminalTakenMeanwhileIsReportedAfterTheWithdrawal)
+{
+    using registry_t = foundation::operation_registry_t;
+    using events_t = std::vector<std::string>;
+    struct waiting_t final : foundation::waiting_submission_t
+    {
+        explicit waiting_t (events_t &events) : events (events) {}
+        void withdraw (std::exception_ptr) noexcept override { events.push_back ("withdraw"); }
+        events_t &events;
+    };
+    struct case_t
+    {
+        const char *name;
+        std::function<bool (registry_t &, registry_t::clock_t::time_point)> take;
+        events_t expected;
+    };
+    const foundation::call_id_t id{0, 1};
+    const std::vector<std::uint8_t> target{'n'};
+    const case_t cases[] = {
+      {"cancel",
+       [&] (auto &registry, auto) { return registry.cancel (id); },
+       {"withdraw", "terminal"}},
+      {"deadline",
+       [&] (auto &registry, auto deadline) {
+           return registry.expire (deadline).result ().value () == 1;
+       },
+       {"withdraw", "terminal"}},
+      {"target failure",
+       [&] (auto &registry, auto) {
+           return registry.fail_target (target, foundation::operation_terminal_t::route_unavailable)
+                  == 1;
+       },
+       {"withdraw", "terminal"}},
+      {"reply", [&] (auto &registry, auto) { return registry.complete (id, {}); }, {"terminal"}},
+      {"unregister", [&] (auto &registry, auto) { return registry.unregister (id); }, {}},
+    };
+    fw::completion_owner_t completions;
+    for (const auto &selected : cases) {
+        SCOPED_TRACE (selected.name);
+        // Each drain orders the dispatcher's writes before the reads that follow it.
+        events_t events;
+        registry_t registry;
+        const auto deadline = registry_t::clock_t::now () + 1h;
+        foundation::operation_submission_t submission;
+        ASSERT_TRUE (registry.register_operation (
+          id, deadline, [&] (auto, auto) { events.push_back ("terminal"); }, target, {}, {}, {},
+          &submission));
+        ASSERT_TRUE (submission);
+        ASSERT_TRUE (selected.take (registry, deadline));
+        EXPECT_FALSE (registry.begin_submission (id));
+        drain_completions ();
+        EXPECT_EQ (events_t{}, events);
+        submission.end (std::make_unique<waiting_t> (events));
+        drain_completions ();
+        EXPECT_EQ (selected.expected, events);
+    }
+}
 
 struct probe_admission_state_t final : zlink::detail::async_result_state_t<void>
 {
@@ -833,6 +1070,60 @@ TEST (RequestWithdrawalProbe, WithdrawWithoutAWaitingObserverDoesNothing)
     backend::request_withdrawal_t withdrawal;
     withdrawal.withdraw (fw::detail::make_cancellation_exception ("nothing waits"));
     EXPECT_FALSE (withdrawal.withdrawn ());
+}
+
+// The admission can end without a suspended observer in three ways. The reply then decides
+// the result, and neither a withdrawal nor a late wake touches the finished observer.
+TEST (RequestWithdrawalProbe, ObserverThatDidNotSuspendHasNothingToWithdraw)
+{
+    enum class admission_t
+    {
+        ready,
+        ends_before_suspension,
+        suspension_throws
+    };
+    for (const auto mode : {admission_t::ready, admission_t::ends_before_suspension,
+                            admission_t::suspension_throws}) {
+        SCOPED_TRACE (static_cast<int> (mode));
+        std::vector<std::string> events;
+        auto admission = std::make_shared<probe_admission_state_t> (events);
+        auto reply = std::make_shared<probe_reply_state_t> (events);
+        auto withdrawal = std::make_shared<backend::request_withdrawal_t> ();
+        const bool admitted = mode != admission_t::suspension_throws;
+        int on_admitted = 0;
+        int finished = 0;
+        bool ok = false;
+        admission->is_ready = mode == admission_t::ready;
+        admission->on_suspend = [&] (probe_admission_state_t &) -> bool {
+            if (!admitted)
+                throw std::logic_error ("the admission has a consumer");
+            return false;
+        };
+
+        backend::request_submission_stages_t stages{
+          zlink::detail::async_result_access_t::make<void> (admission),
+          zlink::detail::async_result_access_t::make<std::vector<zlink::message_t>> (reply)};
+        backend::observe_request_completion (
+          std::move (stages),
+          [&] (fw::result_t<backend::raw_request_completion_t> result) {
+              ++finished;
+              ok = result && result.value ().terminal == zlink::request_result_t::ok;
+          },
+          {}, {}, {}, {},
+          backend::request_waiting_t{withdrawal, [&] () noexcept { ++on_admitted; }});
+
+        EXPECT_EQ (mode == admission_t::ready ? 0 : 1, admission->suspend_calls);
+        EXPECT_EQ (1, finished);
+        EXPECT_EQ (admitted, ok);
+        EXPECT_EQ (admitted ? 1 : 0, on_admitted);
+        withdrawal->withdraw (fw::detail::make_cancellation_exception ("nothing waits"));
+        EXPECT_FALSE (withdrawal->withdrawn ());
+        bool resumed = false;
+        if (admission->scheduler)
+            admission->scheduler ([&] { resumed = true; });
+        EXPECT_FALSE (resumed);
+        EXPECT_EQ (1, finished);
+    }
 }
 
 TEST (RequestWithdrawalProbe, WakeWinsAndCompletesInlineDuringSuspend)

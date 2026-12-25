@@ -425,7 +425,8 @@ raw_route_port_t::request_impl (std::span<const std::uint8_t> target_routing_id,
             stages.emplace (submit_request_once (
               [&] { return std::move (operation).timeout (timeout).async (); }));
         }
-        // Everything that can fail to allocate comes before finish moves into the observer.
+        // Allocate the withdrawal before finish moves into the observer, so that a failure
+        // here still reaches it.
         std::shared_ptr<request_withdrawal_t> withdrawal;
         waiting_request_t waiting;
         if (stages->admission) {
