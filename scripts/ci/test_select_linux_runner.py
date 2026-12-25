@@ -848,6 +848,19 @@ class WorkflowStaticTest(unittest.TestCase):
                             self.assertIn("ZLINK_RUNNER_STATUS_TOKEN", body)
         self.assertGreater(checked, 0)
 
+    def test_no_workflow_or_template_readme_references_legacy_linux_runner_var(self):
+        checked_paths = sorted(WORKFLOWS.glob("*.yml")) + [
+            REPO / "scripts/templates/README.md",
+            REPO / "scripts/templates/README.ko.md",
+        ]
+        for path in checked_paths:
+            with self.subTest(path=str(path.relative_to(REPO))):
+                self.assertNotIn(
+                    "ZLINK_CPP_LINUX_RUNNER",
+                    path.read_text(encoding="utf-8"),
+                    f"{path.relative_to(REPO)} still references ZLINK_CPP_LINUX_RUNNER",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
