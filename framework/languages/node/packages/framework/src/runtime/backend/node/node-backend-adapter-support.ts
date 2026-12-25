@@ -1,5 +1,5 @@
 import { constants as osConstants } from 'node:os';
-import type { PendingOperation } from '../../foundation/operation-registry';
+import type { OperationHandle, PendingOperation } from '../../foundation/operation-registry';
 import { remainingRequestTimeout } from '../../messaging/request-deadline';
 import {
   requireClassicFanoutCompletion,
@@ -9,6 +9,8 @@ import { loadBinding } from '../node-backend-adapter';
 import { SubmitResult, ZLinkBackendResultError } from '../runtime-values';
 const nativeErrnoValues = osConstants.errno;
 const completedSend: Promise<void> = Promise.resolve();
+/** Set by the binding's CompletionOwner on a request submission that waits for room. */
+const WITHDRAW_REQUEST = Symbol.for('@zlink-systems/zlink:withdraw-request');
 
 export type ZLinkBindingModule = typeof import('@zlink-systems/zlink');
 export const zlink = loadBinding() as ZLinkBindingModule;
@@ -253,6 +255,16 @@ export function submitBindingRequest(
   bindingRequestReply(submission, receiver, pending, recordReceived, onAdmitted);
 }
 
+/** Lets the end of the operation take back its request while that waits for room. */
+export function withdrawWithOperation(
+  submission: import('@zlink-systems/zlink').RequestSubmission,
+  operation: Pick<OperationHandle<unknown>, 'withdraw'>
+): void {
+  operation.withdraw = (submission as { readonly [WITHDRAW_REQUEST]?: () => boolean })[
+    WITHDRAW_REQUEST
+  ];
+}
+
 export function bindingRequestReply(
   submission: import('@zlink-systems/zlink').RequestSubmission,
   receiver: import('../../foundation/operation-registry').OperationObserver<unknown, unknown>,
@@ -273,6 +285,7 @@ export function bindingRequestReply(
     (error) => receiver.operationFailed(pending.id, translateBindingResultError(error), undefined)
   );
   if (submission.result === SubmitResult.Backpressured) {
+    withdrawWithOperation(submission, pending);
     void submission.admitted.then(
       () => {
         try {
