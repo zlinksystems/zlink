@@ -196,6 +196,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
             var spots = (ZLinkJavaRawSpotNode) source.spotNode();
             var targetSpot = (ZLinkJavaRawSpot) spots.createSpot("moving-spot", 1);
             var sourceSpot = (ZLinkJavaRawSpot) spots.createSpot("caller-spot", 1);
+            spots.rememberSpotAuthority(localRid, "moving-spot", 1, 1, 1);
             var sourceFence =
                     new ZLinkServiceM6BWireCodec.SpotRouteFence(
                             "moving-spot", 1, localRid, localGen, 1, 1);
