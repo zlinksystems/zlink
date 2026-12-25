@@ -241,6 +241,9 @@
         <Compile Include="Runtime/ClientServerSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/RouteMeshSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/ClientServerShutdownReplyTimeoutTests.cs"/>
+        <Compile Include="Runtime/ClientServerReplyRecordLog.cs"/>
+        <Compile Include="Runtime/ClientServerReplyQueueTests.cs"/>
+        <Compile Include="Runtime/ClientServerReplyWaitTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>
         <Compile Include="Runtime/SingleDealerServerTests.cs"/>

@@ -1113,6 +1113,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 throw new ZLinkConfigurationException(
                         "MeshNode runtime is missing: " + registration.meshName());
             }
+            meshNode.setDefaultRequestTimeout(requestTimeoutOf(registration.meshName()));
             meshNode.spotNode()
                     .setSpotAdmissionResolver(
                             (spotId,
@@ -1491,6 +1492,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             snapshot.storeVersion()),
                                                     deadline)));
                         });
+    }
+
+    /** The default request timeout of this host's MeshNode for the Mesh. */
+    private Duration requestTimeoutOf(String meshName) {
+        return frameworkRegistration.meshNodes().stream()
+                .filter(node -> node.meshName().equals(meshName))
+                .map(node -> node.defaultRequestTimeout())
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(defaultRequestTimeout);
     }
 
     Instant defaultCloseDeadline(Instant startedAt) {
@@ -2638,15 +2649,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             @Override
             public long activationDeadline(String meshName) {
                 long started = instanceSpotActivationClock.millis();
-                String sourceMesh = resolveObjectMesh(meshName);
-                Duration activationTimeout =
-                        frameworkRegistration.meshNodes().stream()
-                                .filter(node -> node.meshName().equals(sourceMesh))
-                                .map(node -> node.defaultRequestTimeout())
-                                .filter(Objects::nonNull)
-                                .findFirst()
-                                .orElse(defaultRequestTimeout);
-                return started + activationTimeout.toMillis();
+                return started + requestTimeoutOf(resolveObjectMesh(meshName)).toMillis();
             }
 
             @Override
@@ -2734,9 +2737,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     systems.zlink.framework.runtime.internal.spots.SpotTransportAddress readyRoute,
                     SpotTransportAddressResolver resolver,
                     CompletableFuture<Void> requestAdmission) {
-                long deadlineUnixMs =
-                        System.currentTimeMillis()
-                                + operationOwner.remainingTimeout(operation.id()).toMillis();
+                Duration remaining = operationOwner.remainingTimeout(operation.id());
+                long deadlineUnixMs = System.currentTimeMillis() + remaining.toMillis();
                 MetadataFrame applicationMetadata =
                         systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.copyOf(
                                         metadata)
@@ -2749,7 +2751,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 contentType,
                                 metadata,
                                 systems.zlink.framework.runtime.internal.diagnostics
-                                        .ZLinkFlowContext.current());
+                                        .ZLinkFlowContext.current(),
+                                remaining);
                 return requestInstanceSpot(
                                 spotId,
                                 stableType,
@@ -3304,14 +3307,28 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                         envelope.targetSpotId());
         // A provider may throw cancellation before returning its stage.
-        return settleEndedSpotCreation(envelope.targetSpotId())
-                .thenCompose(
-                        settled -> store.read(key, envelope.request() ? cancellation : () -> false))
-                .exceptionallyCompose(
-                        failure ->
-                                CompletableFuture.failedFuture(
-                                        instanceSpotActivationFailure(
-                                                failure, envelope.deadlineUnixMs())));
+        var read =
+                settleEndedSpotCreation(envelope.targetSpotId())
+                        .thenCompose(
+                                settled ->
+                                        store.read(
+                                                key,
+                                                envelope.request() ? cancellation : () -> false))
+                        .exceptionallyCompose(
+                                failure ->
+                                        CompletableFuture.failedFuture(
+                                                instanceSpotActivationFailure(
+                                                        failure, envelope.deadlineUnixMs())))
+                        .toCompletableFuture();
+        // The activation deadline of a one-way send covers the activation, not this read
+        // (06-spot-address-messaging §5).
+        return ZLinkExecutionSubmission.orTimeout(
+                read,
+                envelope.request()
+                        ? envelope.deadlineUnixMs() - instanceSpotActivationClock.millis()
+                        : requestTimeoutOf(envelope.targetMeshName()).toMillis(),
+                TimeUnit.MILLISECONDS,
+                () -> instanceSpotActivationDeadlineFailure(null));
     }
 
     CompletionStage<

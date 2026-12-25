@@ -186,7 +186,13 @@ final class ZLinkSpotDirectOutbound {
                 });
         List<Message> requestParts =
                 messages.encodeRequest(
-                        "", packetName, payload, contentType, metadata.values(), outboundFlow);
+                        "",
+                        packetName,
+                        payload,
+                        contentType,
+                        metadata.values(),
+                        outboundFlow,
+                        operations.remainingTimeout(operation.id()));
         AtomicBoolean requestPartsClosed = new AtomicBoolean();
         Runnable closeRequestParts =
                 () -> {

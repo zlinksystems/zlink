@@ -227,7 +227,15 @@ final class ZLinkClientServerReplyWaitTest {
         try (var server = new Server(limit);
                 var slow = new Client(server.endpoint(), "slow")) {
             slow.requestBurst(null);
-            await(() -> server.jobs().jobMemoryBytes() >= limit, "the limit was not reached");
+            // Wait until the receive owner is already waiting or the handled burst holds far more
+            // than the limit in waiting replies.
+            long steadyMemory = (BURST / 2L) * 2L * REPLY_BYTES;
+            await(
+                    () ->
+                            server.jobs().snapshot().capacityWaiters() == 1
+                                    || (server.handled.get() == BURST
+                                            && server.jobs().jobMemoryBytes() >= steadyMemory),
+                    "the limit was not reached");
             // The burst may have arrived before the limit was reached. This one finds it reached.
             slow.request("at-the-limit", null);
             await(
@@ -565,6 +573,24 @@ final class ZLinkClientServerReplyWaitTest {
             slow.awaitReplies(BURST);
             await(() -> server.jobs().jobMemoryBytes() == 0L, "job memory was not returned");
             assertReceiveOwnerRests("after the replies went out");
+        }
+    }
+
+    @Test
+    void theReceiveOwnerRestsWhenNoReplyIsLeft() throws Exception {
+        try (var server = new Server(0)) {
+            // Every round starts with new waiting replies.
+            for (int round = 1; round <= 8; round++) {
+                int handled = round * BURST;
+                try (var client = new Client(server.endpoint(), "same-id")) {
+                    client.requestBurst(null);
+                    await(() -> server.handled.get() == handled, "the handlers did not run");
+                }
+                await(() -> server.jobs().jobMemoryBytes() == 0L, "job memory was not returned");
+                // The poll that began before may still run.
+                Thread.sleep(300);
+                assertReceiveOwnerRests("after the last reply of round " + round);
+            }
         }
     }
 

@@ -38,8 +38,6 @@ import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
@@ -191,30 +189,14 @@ public final class Program {
     }
 
     @Bean
-    ZLinkRedisRelocationStore relocationRelocationStore(HostArgs args) {
-        String redisEndpoint = args.option("redis-endpoint", null);
-        if (redisEndpoint == null || redisEndpoint.isBlank()) {
-            return null;
-        }
-        return new ZLinkRedisRelocationStore(
-                new ZLinkRedisRelocationOptions()
-                        .setConnectionString(redisEndpoint)
-                        .setKeyPrefix(
-                                args.option("redis-key-prefix", "zlink-cross-relocation")
-                                        + ":relocation"));
-    }
-
-    @Bean
     ZLinkFrameworkConfigurer crossLanguageFramework(
             HostArgs args,
             SealedJoinObservation sealedJoin,
-            ObjectProvider<ZLinkLocationStore> locationStoreProvider,
-            ObjectProvider<ZLinkRedisRelocationStore> relocationStoreProvider) {
-        // The store beans are null in modes without --redis-endpoint
-        // (spot-route, channel); ObjectProvider keeps them optional so those
+            ObjectProvider<ZLinkLocationStore> locationStoreProvider) {
+        // The store bean is null in modes without --redis-endpoint
+        // (spot-route, channel); ObjectProvider keeps it optional so those
         // modes can still wire this configurer.
         ZLinkLocationStore locationStore = locationStoreProvider.getIfAvailable();
-        ZLinkRedisRelocationStore relocationStore = relocationStoreProvider.getIfAvailable();
         return options -> {
             if (args.option("outage-control-prefix", null) != null) {
                 var locations = options.configureLocations();
@@ -242,7 +224,7 @@ public final class Program {
                 return;
             }
             if ("login-admission-queue-server".equals(mode)) {
-                LoginAdmissionQueue.configure(options, args, locationStore, relocationStore);
+                LoginAdmissionQueue.configure(options, args, locationStore);
                 return;
             }
             if ("entry-spot-source".equals(mode) || "entry-spot-target".equals(mode)) {
@@ -250,9 +232,6 @@ public final class Program {
                 String nodeRid = args.require("node-rid");
                 if (locationStore != null) {
                     options.addLocationStore(locationStore);
-                }
-                if (relocationStore != null) {
-                    options.addRelocationStore(relocationStore);
                 }
                 // Pure automatic discovery, no manual PeerConnections.connect
                 // anywhere: confirmed by direct repro against a .NET peer
@@ -297,9 +276,6 @@ public final class Program {
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 if (locationStore != null) {
                     options.addLocationStore(locationStore);
-                }
-                if (relocationStore != null) {
-                    options.addRelocationStore(relocationStore);
                 }
                 var mesh =
                         options.addRouteMesh(meshName)

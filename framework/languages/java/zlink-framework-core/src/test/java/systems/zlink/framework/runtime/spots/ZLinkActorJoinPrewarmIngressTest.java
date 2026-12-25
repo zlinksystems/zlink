@@ -19,7 +19,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
@@ -601,7 +600,6 @@ final class ZLinkActorJoinPrewarmIngressTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(
                 new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new InMemoryRelocationStore());
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingId(TARGET_RID)

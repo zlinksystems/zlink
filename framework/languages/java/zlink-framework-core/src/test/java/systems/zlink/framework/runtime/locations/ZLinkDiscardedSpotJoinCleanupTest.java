@@ -89,9 +89,6 @@ final class ZLinkDiscardedSpotJoinCleanupTest {
                         scheduler,
                         new ZLinkStateLane(Runnable::run));
         var options = new DefaultZLinkFrameworkOptions();
-        if (mode == ZLinkUserSpotExecutionMode.PER_ACTOR)
-            options.addRelocationStore(
-                    new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addLocationStore(store);
         var objects =
                 options.addRouteMesh("discard-join")
