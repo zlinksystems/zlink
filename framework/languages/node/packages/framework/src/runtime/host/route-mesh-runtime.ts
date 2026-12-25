@@ -666,6 +666,9 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
           )
         )
       );
+      await traceShutdownStep('accepted_work.await_membership', () =>
+        this.options.admission.awaitMembershipDrain(signal)
+      );
       // Host relocation flow §14 step 3: requests this host already sent finish before the
       // resources that carry their replies close.
       await traceShutdownStep('host.await_sent_requests', () =>
