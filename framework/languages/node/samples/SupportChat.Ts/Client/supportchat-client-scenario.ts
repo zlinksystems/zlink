@@ -110,6 +110,252 @@ class SupportChatClientScenario {
       'Sample scenario assertion failed.'
     );
 
+    // Complete conversation 2, conversation 3, and the capacity check before the agent joins
+    // conversation 1, because Node's Conversation.join() initializes lastMessageAtUnixMs and
+    // starts the idle timer as soon as conversation 1 becomes Active.
+    await customer2.connect(signal);
+    await request<AuthenticateRes>(
+      customer2,
+      PacketNames.authenticateReq,
+      authenticate('customer-2'),
+      undefined,
+      signal
+    );
+    const assigned2Task = wait<ConversationAssignedNotify>(
+      agent,
+      PacketNames.conversationAssignedNotify,
+      signal
+    );
+    const opened2 = await request<OpenConversationRes>(
+      customer2,
+      PacketNames.openConversationReq,
+      openConversation('cannot log in'),
+      undefined,
+      signal
+    );
+    const cid2 = opened2.conversationId;
+    zlinkStreamAssert.ensure(cid2 !== cid1, 'Sample scenario assertion failed.');
+    const assigned2 = await assigned2Task;
+    zlinkStreamAssert.ensure(
+      assigned2.payload.conversationId === cid2,
+      'Sample scenario assertion failed.'
+    );
+    const joinedCustomer2 = wait<ParticipantJoinedNotify>(
+      customer2,
+      PacketNames.participantJoinedNotify,
+      signal
+    );
+    const joinedAgent2 = wait<ParticipantJoinedNotify>(
+      agent,
+      PacketNames.participantJoinedNotify,
+      signal
+    );
+    const agentJoin2 = await request<JoinConversationRes>(
+      agent,
+      PacketNames.joinConversationReq,
+      joinConversation(cid2),
+      undefined,
+      signal
+    );
+    zlinkStreamAssert.ensure(agentJoin2.scheduled, 'Sample scenario assertion failed.');
+    const agentRoom2 = requireActor(agent, agentJoin2.actorId);
+    zlinkStreamAssert.ensure(
+      agentJoin2.state.status === ConversationStatuses.WaitingForAgent,
+      'Sample scenario assertion failed.'
+    );
+    const customer2Joined = await joinedCustomer2;
+    const agent2Joined = await joinedAgent2;
+    zlinkStreamAssert.ensure(
+      agent2Joined.actorId === agentRoom2.actorId,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      customer2Joined.payload.conversationId === cid2,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      customer2Joined.payload.actorId === 'agent-1',
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      customer2Joined.payload.role === SupportChatRoles.Agent,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      customer2Joined.payload.state.status === ConversationStatuses.Active,
+      'Sample scenario assertion failed.'
+    );
+    const greeting2Task = wait<ChatMessageNotify>(customer2, PacketNames.chatMessageNotify, signal);
+    const greeting2 = await request<SendChatMessageRes>(
+      agent,
+      PacketNames.sendChatMessageReq,
+      sendChatMessage('Let me check your account.'),
+      agentRoom2.actorId,
+      signal
+    );
+    zlinkStreamAssert.ensure(
+      greeting2.message.messageSeq === 1,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      greeting2.message.conversationId === cid2,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      greeting2.message.senderActorId === 'agent-1',
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      greeting2.message.text === 'Let me check your account.',
+      'Sample scenario assertion failed.'
+    );
+    const greeting2Push = await greeting2Task;
+    zlinkStreamAssert.ensure(
+      greeting2Push.payload.message.messageSeq === 1,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      greeting2Push.payload.conversationId === cid2,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      greeting2Push.payload.message.conversationId === cid2,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      greeting2Push.payload.message.senderActorId === 'agent-1',
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      greeting2Push.payload.message.text === 'Let me check your account.',
+      'Sample scenario assertion failed.'
+    );
+
+    await customer3.connect(signal);
+    await request<AuthenticateRes>(
+      customer3,
+      PacketNames.authenticateReq,
+      authenticate('customer-3'),
+      undefined,
+      signal
+    );
+    const assigned3Task = wait<ConversationAssignedNotify>(
+      agent,
+      PacketNames.conversationAssignedNotify,
+      signal
+    );
+    const opened3 = await request<OpenConversationRes>(
+      customer3,
+      PacketNames.openConversationReq,
+      openConversation('refund delayed'),
+      undefined,
+      signal
+    );
+    const cid3 = opened3.conversationId;
+    const assigned3 = await assigned3Task;
+    zlinkStreamAssert.ensure(
+      assigned3.payload.conversationId === cid3,
+      'Sample scenario assertion failed.'
+    );
+    const joinedCustomer3 = wait<ParticipantJoinedNotify>(
+      customer3,
+      PacketNames.participantJoinedNotify,
+      signal
+    );
+    const joinedAgent3 = wait<ParticipantJoinedNotify>(
+      agent,
+      PacketNames.participantJoinedNotify,
+      signal
+    );
+    const agentJoin3 = await request<JoinConversationRes>(
+      agent,
+      PacketNames.joinConversationReq,
+      joinConversation(cid3),
+      undefined,
+      signal
+    );
+    zlinkStreamAssert.ensure(agentJoin3.scheduled, 'Sample scenario assertion failed.');
+    const agentRoom3 = requireActor(agent, agentJoin3.actorId);
+    zlinkStreamAssert.ensure(
+      agentJoin3.state.status === ConversationStatuses.WaitingForAgent,
+      'Sample scenario assertion failed.'
+    );
+    await joinedCustomer3;
+    const agent3Joined = await joinedAgent3;
+    zlinkStreamAssert.ensure(
+      agent3Joined.payload.conversationId === cid3,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      agent3Joined.actorId === agentRoom3.actorId,
+      'Sample scenario assertion failed.'
+    );
+    zlinkStreamAssert.ensure(
+      agent3Joined.payload.state.status === ConversationStatuses.Active,
+      'Sample scenario assertion failed.'
+    );
+    const greeting3Task = wait<ChatMessageNotify>(customer3, PacketNames.chatMessageNotify, signal);
+    const greeting3 = await request<SendChatMessageRes>(
+      agent,
+      PacketNames.sendChatMessageReq,
+      sendChatMessage('I will check the refund.'),
+      agentRoom3.actorId,
+      signal
+    );
+    zlinkStreamAssert.ensure(
+      greeting3.message.messageSeq === 1,
+      'Sample scenario assertion failed.'
+    );
+    await greeting3Task;
+
+    await customer4.connect(signal);
+    await zlinkStreamAssert.expectFailure(async () => {
+      await request(
+        customer4,
+        PacketNames.openConversationReq,
+        openConversation('before auth'),
+        undefined,
+        signal
+      );
+    });
+    await zlinkStreamAssert.expectFailure(async () => {
+      await request(
+        customer4,
+        PacketNames.sendChatMessageReq,
+        sendChatMessage('before auth'),
+        undefined,
+        signal
+      );
+    });
+    send(customer4, PacketNames.setTypingMsg, setTyping(true));
+    await customer1.expectNone(PacketNames.typingChangedNotify).within(250).run(signal);
+    await request<AuthenticateRes>(
+      customer4,
+      PacketNames.authenticateReq,
+      authenticate('customer-4'),
+      undefined,
+      signal
+    );
+    const atCapacity = await request<OpenConversationRes>(
+      customer4,
+      PacketNames.openConversationReq,
+      openConversation('capacity wait'),
+      undefined,
+      signal
+    );
+    zlinkStreamAssert.ensure(
+      atCapacity.state.status === ConversationStatuses.WaitingForAgent,
+      'Sample scenario assertion failed.'
+    );
+    await agent.expectNone(PacketNames.conversationAssignedNotify).within(250).run(signal);
+
+    zlinkStreamAssert.ensure(
+      customer2.actor(customer1Auth.actorId) === undefined,
+      'Sample scenario assertion failed.'
+    );
+    send(customer2, PacketNames.setTypingMsg, setTyping(true));
+    await customer1.expectNone(PacketNames.typingChangedNotify).within(250).run(signal);
+
     const joinedCustomer1 = wait<ParticipantJoinedNotify>(
       customer1,
       PacketNames.participantJoinedNotify,
@@ -129,6 +375,10 @@ class SupportChatClientScenario {
     );
     zlinkStreamAssert.ensure(agentJoin1.scheduled, 'Sample scenario assertion failed.');
     const agentRoom1 = requireActor(agent, agentJoin1.actorId);
+    zlinkStreamAssert.ensure(
+      agentRoom2.actorId !== agentRoom1.actorId,
+      'Sample scenario assertion failed.'
+    );
     zlinkStreamAssert.ensure(
       agentJoin1.state.status === ConversationStatuses.WaitingForAgent,
       'Sample scenario assertion failed.'
@@ -155,7 +405,7 @@ class SupportChatClientScenario {
       'Sample scenario assertion failed.'
     );
     zlinkStreamAssert.ensure(
-      agent1Joined.actorId === agentRoom1.actorId,
+      agent1Joined.actorId === agentRoom1.actorId && agent2Joined.actorId !== agent1Joined.actorId,
       'Sample scenario assertion failed.'
     );
     zlinkStreamAssert.ensure(
@@ -263,234 +513,6 @@ class SupportChatClientScenario {
       'Sample scenario assertion failed.'
     );
 
-    await customer2.connect(signal);
-    await request<AuthenticateRes>(
-      customer2,
-      PacketNames.authenticateReq,
-      authenticate('customer-2'),
-      undefined,
-      signal
-    );
-    const assigned2Task = wait<ConversationAssignedNotify>(
-      agent,
-      PacketNames.conversationAssignedNotify,
-      signal
-    );
-    const opened2 = await request<OpenConversationRes>(
-      customer2,
-      PacketNames.openConversationReq,
-      openConversation('cannot log in'),
-      undefined,
-      signal
-    );
-    const cid2 = opened2.conversationId;
-    zlinkStreamAssert.ensure(cid2 !== cid1, 'Sample scenario assertion failed.');
-    const assigned2 = await assigned2Task;
-    zlinkStreamAssert.ensure(
-      assigned2.payload.conversationId === cid2,
-      'Sample scenario assertion failed.'
-    );
-    const joinedCustomer2 = wait<ParticipantJoinedNotify>(
-      customer2,
-      PacketNames.participantJoinedNotify,
-      signal
-    );
-    const joinedAgent2 = wait<ParticipantJoinedNotify>(
-      agent,
-      PacketNames.participantJoinedNotify,
-      signal
-    );
-    const agentJoin2 = await request<JoinConversationRes>(
-      agent,
-      PacketNames.joinConversationReq,
-      joinConversation(cid2),
-      undefined,
-      signal
-    );
-    zlinkStreamAssert.ensure(agentJoin2.scheduled, 'Sample scenario assertion failed.');
-    const agentRoom2 = requireActor(agent, agentJoin2.actorId);
-    zlinkStreamAssert.ensure(
-      agentRoom2.actorId !== agentRoom1.actorId,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      agentJoin2.state.status === ConversationStatuses.WaitingForAgent,
-      'Sample scenario assertion failed.'
-    );
-    const customer2Joined = await joinedCustomer2;
-    const agent2Joined = await joinedAgent2;
-    zlinkStreamAssert.ensure(
-      agent2Joined.actorId === agentRoom2.actorId && agent2Joined.actorId !== agent1Joined.actorId,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      customer2Joined.payload.conversationId === cid2,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      customer2Joined.payload.actorId === 'agent-1',
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      customer2Joined.payload.role === SupportChatRoles.Agent,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      customer2Joined.payload.state.status === ConversationStatuses.Active,
-      'Sample scenario assertion failed.'
-    );
-    const greeting2Task = wait<ChatMessageNotify>(customer2, PacketNames.chatMessageNotify, signal);
-    const greeting2 = await request<SendChatMessageRes>(
-      agent,
-      PacketNames.sendChatMessageReq,
-      sendChatMessage('Let me check your account.'),
-      agentRoom2.actorId,
-      signal
-    );
-    zlinkStreamAssert.ensure(
-      greeting2.message.messageSeq === 1,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      greeting2.message.conversationId === cid2,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      greeting2.message.senderActorId === 'agent-1',
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      greeting2.message.text === 'Let me check your account.',
-      'Sample scenario assertion failed.'
-    );
-    const greeting2Push = await greeting2Task;
-    zlinkStreamAssert.ensure(
-      greeting2Push.payload.message.messageSeq === 1,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      greeting2Push.payload.conversationId === cid2,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      greeting2Push.payload.message.conversationId === cid2,
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      greeting2Push.payload.message.senderActorId === 'agent-1',
-      'Sample scenario assertion failed.'
-    );
-    zlinkStreamAssert.ensure(
-      greeting2Push.payload.message.text === 'Let me check your account.',
-      'Sample scenario assertion failed.'
-    );
-
-    await customer3.connect(signal);
-    await request<AuthenticateRes>(
-      customer3,
-      PacketNames.authenticateReq,
-      authenticate('customer-3'),
-      undefined,
-      signal
-    );
-    const assigned3Task = wait<ConversationAssignedNotify>(
-      agent,
-      PacketNames.conversationAssignedNotify,
-      signal
-    );
-    const opened3 = await request<OpenConversationRes>(
-      customer3,
-      PacketNames.openConversationReq,
-      openConversation('refund delayed'),
-      undefined,
-      signal
-    );
-    const cid3 = opened3.conversationId;
-    const assigned3 = await assigned3Task;
-    zlinkStreamAssert.ensure(
-      assigned3.payload.conversationId === cid3,
-      'Sample scenario assertion failed.'
-    );
-    const joinedCustomer3 = wait<ParticipantJoinedNotify>(
-      customer3,
-      PacketNames.participantJoinedNotify,
-      signal
-    );
-    const agentJoin3 = await request<JoinConversationRes>(
-      agent,
-      PacketNames.joinConversationReq,
-      joinConversation(cid3),
-      undefined,
-      signal
-    );
-    zlinkStreamAssert.ensure(agentJoin3.scheduled, 'Sample scenario assertion failed.');
-    const agentRoom3 = requireActor(agent, agentJoin3.actorId);
-    zlinkStreamAssert.ensure(
-      agentJoin3.state.status === ConversationStatuses.WaitingForAgent,
-      'Sample scenario assertion failed.'
-    );
-    await joinedCustomer3;
-    const greeting3Task = wait<ChatMessageNotify>(customer3, PacketNames.chatMessageNotify, signal);
-    const greeting3 = await request<SendChatMessageRes>(
-      agent,
-      PacketNames.sendChatMessageReq,
-      sendChatMessage('I will check the refund.'),
-      agentRoom3.actorId,
-      signal
-    );
-    zlinkStreamAssert.ensure(
-      greeting3.message.messageSeq === 1,
-      'Sample scenario assertion failed.'
-    );
-    await greeting3Task;
-
-    await customer4.connect(signal);
-    await zlinkStreamAssert.expectFailure(async () => {
-      await request(
-        customer4,
-        PacketNames.openConversationReq,
-        openConversation('before auth'),
-        undefined,
-        signal
-      );
-    });
-    await zlinkStreamAssert.expectFailure(async () => {
-      await request(
-        customer4,
-        PacketNames.sendChatMessageReq,
-        sendChatMessage('before auth'),
-        undefined,
-        signal
-      );
-    });
-    send(customer4, PacketNames.setTypingMsg, setTyping(true));
-    await customer1.expectNone(PacketNames.typingChangedNotify).within(250).run(signal);
-    await request<AuthenticateRes>(
-      customer4,
-      PacketNames.authenticateReq,
-      authenticate('customer-4'),
-      undefined,
-      signal
-    );
-    const atCapacity = await request<OpenConversationRes>(
-      customer4,
-      PacketNames.openConversationReq,
-      openConversation('capacity wait'),
-      undefined,
-      signal
-    );
-    zlinkStreamAssert.ensure(
-      atCapacity.state.status === ConversationStatuses.WaitingForAgent,
-      'Sample scenario assertion failed.'
-    );
-    await agent.expectNone(PacketNames.conversationAssignedNotify).within(250).run(signal);
-
-    zlinkStreamAssert.ensure(
-      customer2.actor(customer1Auth.actorId) === undefined,
-      'Sample scenario assertion failed.'
-    );
-    send(customer2, PacketNames.setTypingMsg, setTyping(true));
-    await customer1.expectNone(PacketNames.typingChangedNotify).within(250).run(signal);
     const typingTask = wait<TypingChangedNotify>(
       customer1,
       PacketNames.typingChangedNotify,
