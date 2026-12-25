@@ -8,6 +8,12 @@ import type { Message } from '../../contracts/Common/Message';
 import { isZLinkMessage, readZLinkMessageDeclaredType } from '../../contracts/Common/ZLinkMessage';
 import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-storage';
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
+import {
+  ZLinkDispatchErrorSurface,
+  ZLinkDispatchMessageKind
+} from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkDispatchErrorReporter } from '../channels';
+import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
 import { ZLinkEncodedActorReply } from '../messaging/encoded-actor-reply';
@@ -51,6 +57,7 @@ export interface ZLinkStreamFrameMessageFactoryOptions {
   readonly streamPayloadCodec?: ZLinkStreamFramePayloadCodec;
   readonly streamCompression?: ZLinkStreamCompressionOptions;
   readonly flowCreationEnabled?: () => boolean;
+  readonly dispatchErrors?: ZLinkDispatchErrorReporter;
 }
 
 export interface ZLinkStreamFrameMessageFactorySource {
@@ -85,7 +92,9 @@ export class ZLinkStreamFrameMessageFactory {
     requestSeq: bigint | undefined,
     payload: unknown,
     correlationId?: string,
-    actorSlot?: number
+    actorSlot?: number,
+    streamSessionId?: string,
+    actorId?: string
   ): Message {
     const flow = this.outboundFlow();
     return this.createJsonFrameMessageWithHeader(
@@ -107,17 +116,21 @@ export class ZLinkStreamFrameMessageFactory {
         flowId: flow?.flowId,
         flowOrigin: flow?.flowOrigin,
         actorSlot
-      })
+      }),
+      streamSessionId,
+      actorId
     );
   }
 
   createJsonSendFrame(
     packetName: string,
     metadata: ReadonlyMap<string, string>,
-    payload: unknown
+    payload: unknown,
+    streamSessionId?: string,
+    actorId?: string
   ): ZLinkUnencodedStreamFrame {
     const flow = this.outboundFlow();
-    const encoded = this.encodePayload(payload, packetName, 'Send');
+    const encoded = this.encodePayload(payload, packetName, 'Send', streamSessionId, actorId);
     return {
       header: streamWireHeader({
         kind: ZLinkStreamMessageKind.Send,
@@ -167,9 +180,14 @@ export class ZLinkStreamFrameMessageFactory {
     compressed: boolean,
     packetName: string,
     direction: 'Request' | 'Response' | 'Error' | 'Send',
-    createHeader: (codec: ZLinkStreamCodec, flags: ZLinkStreamHeaderFlags) => ZLinkStreamFrameHeader
+    createHeader: (
+      codec: ZLinkStreamCodec,
+      flags: ZLinkStreamHeaderFlags
+    ) => ZLinkStreamFrameHeader,
+    streamSessionId?: string,
+    actorId?: string
   ): Message {
-    const encoded = this.encodePayload(payload, packetName, direction);
+    const encoded = this.encodePayload(payload, packetName, direction, streamSessionId, actorId);
     let body = encoded.payload;
     if (compressed) {
       body = compressStreamPayload(body, this.compressionCodec);
@@ -199,6 +217,34 @@ export class ZLinkStreamFrameMessageFactory {
   }
 
   private encodePayload(
+    payload: unknown,
+    packetName: string,
+    direction: 'Request' | 'Response' | 'Error' | 'Send',
+    streamSessionId?: string,
+    actorId?: string
+  ): { readonly codec: ZLinkStreamCodec; readonly payload: Uint8Array } {
+    try {
+      return this.serializePayload(payload, packetName, direction);
+    } catch (error) {
+      // A reply that cannot be encoded ends as a handler failure of its request.
+      if (direction === 'Send') {
+        this.options.dispatchErrors?.reportEncodeFailure(
+          markPayloadEncodeFailure(error),
+          payload,
+          packetName,
+          {
+            surface: ZLinkDispatchErrorSurface.StreamSession,
+            messageKind: ZLinkDispatchMessageKind.Send,
+            streamSessionId,
+            actorId
+          }
+        );
+      }
+      throw error;
+    }
+  }
+
+  private serializePayload(
     payload: unknown,
     packetName: string,
     direction: 'Request' | 'Response' | 'Error' | 'Send'
