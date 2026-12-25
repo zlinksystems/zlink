@@ -142,8 +142,15 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         await _sessions.RequestStopAsync().ConfigureAwait(false);
     }
 
-    internal ValueTask<bool> DrainSessionsAsync(CancellationToken cancellationToken) =>
-        _sessions.DrainSessionsAsync(cancellationToken);
+    internal ValueTask<bool> DrainSessionsAsync(
+        CancellationToken cancellationToken,
+        TimeSpan? closeDeadline = null
+    )
+    {
+        if (closeDeadline is { } deadline)
+            LimitLinger(deadline);
+        return _sessions.DrainSessionsAsync(cancellationToken);
+    }
 
     internal ValueTask SealSessionAdmissionAsync(CancellationToken cancellationToken) =>
         _sessions.SealAdmissionAsync(cancellationToken);
@@ -153,15 +160,22 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 
     public ValueTask DisposeAsync() => DisposeAsync(CancellationToken.None);
 
-    /// <summary>Disposes the node; the token is the host shutdown deadline that forces session cleanup.</summary>
-    internal ValueTask DisposeAsync(CancellationToken deadline)
+    internal void LimitLinger(TimeSpan closeDeadline) =>
+        Socket.LimitLinger(
+            closeDeadline - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
+        );
+
+    internal ValueTask DisposeAsync(CancellationToken deadline, TimeSpan closeDeadline = default)
     {
         return new ValueTask(
-            ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, () => DisposeCoreAsync(deadline))
+            ZLinkRuntimeTaskRunner.RunDisposal(
+                ref _disposeTask,
+                () => DisposeCoreAsync(deadline, closeDeadline)
+            )
         );
     }
 
-    private async Task DisposeCoreAsync(CancellationToken deadline)
+    private async Task DisposeCoreAsync(CancellationToken deadline, TimeSpan closeDeadline)
     {
         var sessions = await _sessions.StopAsync().ConfigureAwait(false);
         var failures = new List<Exception>();
@@ -187,6 +201,14 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             .ConfigureAwait(false);
 
         var socketDisposed = false;
+        try
+        {
+            LimitLinger(closeDeadline);
+        }
+        catch (Exception exception)
+        {
+            failures.Add(exception);
+        }
         try
         {
             await Socket.DisposeAsync().ConfigureAwait(false);

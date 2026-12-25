@@ -64,7 +64,7 @@ export async function stopRuntimeParts(parts: ZLinkRuntimeStopParts): Promise<vo
   );
   await runShutdownStep(
     errors,
-    () => parts.streamRuntime?.dispose(parts.shutdownSignal),
+    () => parts.streamRuntime?.dispose(parts.shutdownSignal, parts.listenerLingerDeadline),
     'transport_cleanup.streams'
   );
   await runShutdownStep(
