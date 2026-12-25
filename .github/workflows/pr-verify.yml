@@ -121,6 +121,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/dev/tests/upload-central-bundle-test.sh
 
+      - name: Location server image scripts
+        if: ${{ !cancelled() }}
+        run: |
+          bash scripts/dev/tests/location-server-image-test.sh
+          python3 scripts/local-package/tests/location_server_version_test.py
+
       - name: Actions cache prune script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
@@ -145,6 +151,14 @@ jobs:
       - name: Framework license headers
         if: ${{ !cancelled() }}
         run: bash scripts/dev/check-spdx-licenses.sh
+
+      - name: Fetch zlink-wire
+        if: ${{ !cancelled() }}
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Store specs against the provider test cases
+        if: ${{ !cancelled() }}
+        run: node scripts/etcd/validate-fixtures.mjs
 
       - name: Whitespace check
         if: ${{ !cancelled() }}
