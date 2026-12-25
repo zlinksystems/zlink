@@ -799,7 +799,7 @@ jobs:
                 if time.monotonic() >= deadline:
                   return False
                 versions = json.loads(b"".join(chunks).decode("utf-8")).get("versions", [])
-                return any(str(v).lower() == ver_low for v in versions)
+                return any(str(v).lower() == ver_low for v in versions) and time.monotonic() < deadline
             except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError):
               return False
 
@@ -815,7 +815,7 @@ jobs:
               if not is_indexed(pkg_id, pkg_ver):
                 next_pending.append((pkg_id, pkg_ver))
             pending = next_pending
-            if not pending:
+            if not pending and time.monotonic() < deadline:
               print(f"All {len(packages)} .NET framework packages are indexed on nuget.org")
               sys.exit(0)
             remaining = deadline - time.monotonic()
@@ -826,8 +826,11 @@ jobs:
             print(f"attempt {attempt}: still waiting for {missing}; waiting {sleep_sec:.0f}s")
             time.sleep(sleep_sec)
 
-          missing = ", ".join(f"{i} {v}" for i, v in pending)
-          print(f"::error::Packages not indexed on nuget.org after 30 minutes: {missing}", file=sys.stderr)
+          if pending:
+            missing = ", ".join(f"{i} {v}" for i, v in pending)
+            print(f"::error::Packages not indexed on nuget.org after 30 minutes: {missing}", file=sys.stderr)
+          else:
+            print("::error::NuGet indexing verification exceeded 30-minute deadline", file=sys.stderr)
           sys.exit(1)
           PYEOF
 
