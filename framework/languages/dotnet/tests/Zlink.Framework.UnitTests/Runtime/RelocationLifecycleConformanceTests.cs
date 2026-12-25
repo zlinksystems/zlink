@@ -876,6 +876,23 @@ public sealed class RelocationLifecycleConformanceTests
             .Async<BehaviorAck>();
         await joinDone.WaitAsync(DefaultTimeout);
 
+        // Zero source placement weight before starting target so remoteActorId is placed on target.
+        source
+            .Services.GetRequiredService<IZLinkRouteMeshRuntimeOptions>()
+            .Mesh(RelocationBehaviorHost.MeshName)
+            .PlacementWeight = 0;
+        var weightRepo = new ZLinkProviderLocationRepository(store);
+        await WaitUntilAsync(async () =>
+        {
+            var nodes = await weightRepo.ListMeshNodesAsync(
+                RelocationBehaviorHost.MeshName,
+                default
+            );
+            return nodes.Items.Any(item =>
+                item.Rid == source.LocalNodeRid && item.PlacementWeight == 0
+            );
+        });
+
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
@@ -945,7 +962,7 @@ public sealed class RelocationLifecycleConformanceTests
                 source.Services.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
             );
 
-            // 1. create Spot rejected with Unavailable (PR #1229)
+            // 1. create Spot rejected with Unavailable (host relocation §7)
             var spotEx = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await source
                     .Services.GetRequiredService<IZLinkSpotManager>()
