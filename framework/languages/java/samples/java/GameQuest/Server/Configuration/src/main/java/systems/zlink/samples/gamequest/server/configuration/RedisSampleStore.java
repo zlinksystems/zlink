@@ -20,9 +20,9 @@ public final class RedisSampleStore implements AutoCloseable {
     private final String keyPrefix;
 
     public RedisSampleStore(SampleTopology topology) {
-        SampleTopology.Location location = topology.location();
-        keyPrefix = location.redisKeyPrefix();
-        client = RedisClient.create(redisUri(location.redisEndpoint()));
+        SampleTopology.Redis settings = topology.redis();
+        keyPrefix = settings.keyPrefix();
+        client = RedisClient.create(redisUri(settings.endpoint()));
         connection = client.connect();
         redis = connection.sync();
     }

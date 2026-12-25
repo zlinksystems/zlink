@@ -9,8 +9,8 @@
 |------|-----------|------|------|------|
 | `framework/doc/framework/common/sample/event/shoppingmall.ko.md` | 이 inventory와 Java sample source | scenario | done | Java `run_sample.sh`가 성공, 멱등, 실패 보상, projection 재생, API/Workflow scale-out self-check를 검증한다. |
 | `.NET: ShoppingMall.csproj` | `build.gradle.kts` | build | done | Java root Gradle project와 역할별 project를 추가했다. |
-| `.NET: run_sample.sh` | `run_sample.sh` | runner | done | CommerceApi 2개, OrderWorkflow 2개, Client, 전용 Redis를 실행하고 marker를 확인한다. |
-| `.NET: run_sample.ps1` | `run_sample.ps1` | runner | done | shell runner와 같은 topology, Redis, marker 검증을 PowerShell에서도 제공한다. |
+| `.NET: run_sample.sh` | `run_sample.sh` | runner | done | CommerceApi 2개, OrderWorkflow 2개, Client, 전용 Location 서버와 Redis를 실행하고 marker를 확인한다. |
+| `.NET: run_sample.ps1` | `run_sample.ps1` | runner | done | shell runner와 같은 topology, Location 서버, Redis, marker 검증을 PowerShell에서도 제공한다. |
 | `.NET: README.ko.md` | `README.ko.md` | docs | done | Java 실행 방법, role 책임, 성공 marker를 설명한다. |
 
 ## Client
@@ -35,7 +35,7 @@
 |------|-----------|------|------|------|
 | `.NET: Server/Configuration/SampleNames.cs` | `Server/Configuration/src/main/java/.../configuration/SampleNames.java` | config | done | OrderWorkflow Instance Spot type, RouteMesh와 runner marker를 모은다. |
 | `.NET: Server/Configuration/SampleFlowLog.cs` | Framework standard logger | evidence | done | runner가 role stdout의 `message flow` marker를 확인한다. |
-| common: 공유 location store | Redis location store config | runtime-config | done | CommerceApi와 OrderWorkflow가 같은 Redis prefix로 location store를 사용한다. CommerceApi channel client는 workflow endpoint를 받지 않고 framework가 location store에서 발견한다. |
+| common: 공유 location store | Location Store config | runtime-config | done | CommerceApi와 OrderWorkflow가 같은 namespace로 Location Store를 사용한다. CommerceApi channel client는 workflow endpoint를 받지 않고 framework가 location store에서 발견한다. |
 
 ## CommerceApi Role
 

@@ -639,8 +639,9 @@ test(
         );
         assert.ok(writes >= 4n && writes <= 7n, `clock writes in 6.5 seconds: ${writes}`);
         assert.ok(current.value > initial.value);
+        // One write adds at most one second and never catches up.
         assert.ok(
-          current.value - initial.value <= 7579n,
+          current.value - initial.value <= writes * 1000n,
           `clock advance ${current.value - initial.value}`
         );
         for (const running of active) assert.equal((await stopRunner(running)).code, 0);

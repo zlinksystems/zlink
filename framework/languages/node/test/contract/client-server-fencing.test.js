@@ -86,6 +86,7 @@ test('ZLinkLocationRuntime fires onOwnerAdmissionChanged(false) at fencing deadl
     options: {
       ownerLeaseTtlMs: 3_000,
       ownerLeaseRenewIntervalMs: 1_000,
+      ownerLeaseRenewTimeoutMs: 500,
       ownerLeaseFencingMarginMs: 500
     }
   });
@@ -94,6 +95,7 @@ test('ZLinkLocationRuntime fires onOwnerAdmissionChanged(false) at fencing deadl
   const unsubscribe = runtime.onOwnerAdmissionChanged((open) => transitions.push(open));
   try {
     await runtime.start('host-fencing');
+    runtime.confirmOwnerPublication(runtime.currentOwnerToken);
     assert.equal(runtime.ownerAdmissionOpen, true);
     assert.deepEqual(transitions, [true]);
 
@@ -143,10 +145,12 @@ test('ClientServer server sets router.peerWeight=0 on fencing, preserves weight 
     options: {
       ownerLeaseTtlMs: 3_000,
       ownerLeaseRenewIntervalMs: 1_000,
+      ownerLeaseRenewTimeoutMs: 500,
       ownerLeaseFencingMarginMs: 500
     }
   });
   await runtime.start('host-cs-fencing');
+  runtime.confirmOwnerPublication(runtime.currentOwnerToken);
 
   const fakeRouter = {
     nativeInstance: {},

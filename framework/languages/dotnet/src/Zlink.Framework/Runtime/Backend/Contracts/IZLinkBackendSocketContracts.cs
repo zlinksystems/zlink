@@ -26,6 +26,8 @@ internal interface IZLinkBackendStreamSocket : IAsyncDisposable
             "The backend stream socket does not provide a receive poller."
         );
 
+    void LimitLinger(TimeSpan remaining) { }
+
     void ApplySocketConfig(IZLinkSocketConfig config) { }
 
     string GetLastEndpoint() => string.Empty;

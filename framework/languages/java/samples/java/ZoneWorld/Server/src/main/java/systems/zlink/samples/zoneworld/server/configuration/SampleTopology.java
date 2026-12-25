@@ -10,6 +10,8 @@ public record SampleTopology(
         String nodeId,
         String meshEndpoint,
         String streamEndpoint,
+        String locationEndpoint,
+        String locationNamespace,
         String redisEndpoint,
         String redisKeyPrefix,
         Boolean subscriberOnly,
@@ -52,6 +54,8 @@ public record SampleTopology(
     public void validateServer() {
         require(role, "sample.role");
         require(meshEndpoint, "sample.mesh-endpoint");
+        require(locationEndpoint, "sample.location-endpoint");
+        require(locationNamespace, "sample.location-namespace");
         require(redisEndpoint, "sample.redis-endpoint");
         require(redisKeyPrefix, "sample.redis-key-prefix");
         if (is("zone")) require(nodeId, "sample.node-id");

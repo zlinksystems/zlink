@@ -31,10 +31,13 @@ class ZLinkEtcdLiveTest {
     @Test
     void realEtcdConditionsExpirationMaximumBatchAndSnapshotPage() throws Exception {
         String endpoints = System.getenv("ZLINK_ETCD_ENDPOINTS");
-        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
         assumeTrue(
-                endpoints != null && namespace != null,
-                "Set ZLINK_ETCD_ENDPOINTS and initialize ZLINK_ETCD_NAMESPACE with the Node admin clock");
+                endpoints != null && !endpoints.isBlank(),
+                "Set ZLINK_ETCD_ENDPOINTS and initialize ZLINK_ETCD_NAMESPACE with the Store clock");
+        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
+        assertTrue(
+                namespace != null && !namespace.isBlank(),
+                "ZLINK_ETCD_NAMESPACE must be set when ZLINK_ETCD_ENDPOINTS is set");
         var options =
                 new ZLinkEtcdLocationOptions()
                         .setEndpoints(List.of(endpoints.split(",")))
@@ -185,10 +188,13 @@ class ZLinkEtcdLiveTest {
     @Test
     void concurrent128AddWritesNearLimitAcceptExactLimit() throws Exception {
         String endpoints = System.getenv("ZLINK_ETCD_ENDPOINTS");
-        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
         assumeTrue(
-                endpoints != null && namespace != null,
-                "Set ZLINK_ETCD_ENDPOINTS and initialize ZLINK_ETCD_NAMESPACE with the Node admin clock");
+                endpoints != null && !endpoints.isBlank(),
+                "Set ZLINK_ETCD_ENDPOINTS and initialize ZLINK_ETCD_NAMESPACE with the Store clock");
+        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
+        assertTrue(
+                namespace != null && !namespace.isBlank(),
+                "ZLINK_ETCD_NAMESPACE must be set when ZLINK_ETCD_ENDPOINTS is set");
         var options =
                 new ZLinkEtcdLocationOptions()
                         .setEndpoints(List.of(endpoints.split(",")))

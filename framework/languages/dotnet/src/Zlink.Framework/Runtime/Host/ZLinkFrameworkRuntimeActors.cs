@@ -2934,6 +2934,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
     }
 
+    // A stopping host still finishes the activations it accepted, so their jobs count until
+    // its state is gone. Before the start nothing arrives and there is no queue.
+    internal ZLinkApplicationJobQueue? ApplicationJobQueue =>
+        Volatile.Read(ref _state)?.ApplicationJobQueue;
+
     // Both a restored source and a committed target transfer record ownership
     // through this existing Actor FIFO admission. The returned Task is its
     // handler terminal, which the restoring lifecycle turn must not await.
@@ -2951,7 +2956,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             ?? throw new ZLinkRelocationDataLostException(
                 "Actor reference is missing during FIFO admission."
             );
-        ZLinkApplicationJobQueueLease? prepared = null;
         var record = new ZLinkActorDurableRecord(
             async ct =>
             {
@@ -2959,7 +2963,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (frame.TargetAdmission is { IsCompletedSuccessfully: true, Result: false })
                     return;
                 using var dispatchScope = actorState.EnterDispatch();
-                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(prepared!);
+                // This host already holds the frame, so its permit does not wait (spec 04 §3).
+                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(
+                    hostQueue.CountHeld(frame.Origin, (long)frame.Header.Length + frame.Body.Length)
+                );
                 if (dispatch is not null)
                     await dispatch(frame).ConfigureAwait(false);
                 else if (actorState.LiveActivation is { } activation)
@@ -2984,16 +2991,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 await start.WaitAsync(ct).ConfigureAwait(false);
                 if (frame.TargetAdmission is { } authorization)
                     await authorization.WaitAsync(ct).ConfigureAwait(false);
-                var acquired = await hostQueue.AcquireAsync(ct, frame.Origin).ConfigureAwait(false);
-                Interlocked.Exchange(ref prepared, acquired);
-                if (ct.IsCancellationRequested)
-                {
-                    Interlocked.Exchange(ref prepared, null)?.Dispose();
-                    ct.ThrowIfCancellationRequested();
-                }
-                acquired.MarkQueued();
             },
-            () => Interlocked.Exchange(ref prepared, null)?.Dispose(),
             OnWithdrawable: withdraw => frame.Withdraw = withdraw,
             Ready: () => actorState.Handoff.DurablePrefixCanRun,
             ReportFailure: ErrorSink.CaptureGenerationReporter()

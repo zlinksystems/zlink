@@ -619,7 +619,8 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkChannelReplyGate replyGate,
         string channelName,
         IRouterSocket router,
-        string? serverRid = null
+        string? serverRid = null,
+        IZLinkClientServerReplyMemory? memory = null
     ) =>
         replyGate.Replies
         ?? replyGate.AddReplies(
@@ -630,6 +631,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 dispatchErrors,
                 logger,
                 timeProvider,
+                memory,
                 serverRid: serverRid,
                 replyGate: replyGate
             )

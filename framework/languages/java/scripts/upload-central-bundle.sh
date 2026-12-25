@@ -35,7 +35,7 @@ trap 'gpgconf --kill all || true; rm -rf -- "$work_dir"' EXIT
 
 # Gradle stages every module. Those in unpublished_ids stay out of the bundle; one in neither list
 # is refused here and by release-check.sh, so a new module cannot be forgotten.
-unpublished_ids=(zlink-framework-locations-postgresql)
+unpublished_ids=()
 artifact_ids=(
   zlink-framework-binding-internal
   zlink-framework-codec-msgpack
@@ -44,7 +44,6 @@ artifact_ids=(
   zlink-framework-json-internal
   zlink-framework-kotlin
   zlink-framework-locations-etcd
-  zlink-framework-locations-redis
   zlink-framework-provider-abstractions
   zlink-framework-spring-boot-starter
   zlink-framework-testkit

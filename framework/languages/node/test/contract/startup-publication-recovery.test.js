@@ -59,7 +59,7 @@ test('lost Preparing publication still prepares object authorities before Servin
     .zlinkFramework()
     .addLocationStore(provider)
     .addRelocationStore(new MemoryRelocationStore());
-  builder.configureLocations().ownerLeaseFencingMarginMs(1);
+  builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
   builder
     .addRouteMesh('play')
     .listen('tcp://127.0.0.1:0')

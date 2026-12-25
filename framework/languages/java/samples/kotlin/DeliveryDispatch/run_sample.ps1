@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force -Path $LogDir, $ConfigDir, $StateDir | Out-N
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
+$LocationContainer = $null
 $LogWaitAttempts = 300
 $LogWaitMilliseconds = 100
 
@@ -33,8 +33,8 @@ function Cleanup {
         $process = $Processes[$i]
         Stop-ZlinkSampleProcessTree -Process $process
     }
-    if ($RedisContainer) {
-        Remove-ZlinkSampleRedis $RedisContainer
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
 }
@@ -92,8 +92,8 @@ function Write-Config {
         "courierActorNode1SpotEndpoint=tcp://127.0.0.1:$CourierNode1SpotPort",
         "courierActorNode2SpotEndpoint=tcp://127.0.0.1:$CourierNode2SpotPort",
         "courierSessionSpotEndpoint=tcp://127.0.0.1:$CourierSessionSpotPort",
-        "redisEndpoint=$RedisEndpoint",
-        "redisKeyPrefix=$RedisKeyPrefix",
+        "locationEndpoint=$($location.Endpoint)",
+        "locationNamespace=$($location.Namespace)",
         "courierNode=$CourierNode",
         "logDirectory=$LogDir",
         "stateDirectory=$StateDir"
@@ -124,12 +124,8 @@ try {
     $CourierNode2SpotPort = $ports[10]
     $CourierSessionSpotPort = $ports[11]
 
-    $redis = Start-ZlinkSampleRedis "zlink-redis-kotlin-sample-deliverydispatch" "redis:7.2-alpine" -Language Kotlin
-    $RedisContainer = $redis.ContainerId
-    $RedisEndpoint = $redis.Endpoint
-    $redisPort = [int](($RedisEndpoint -replace '^redis://', '').Split(':')[-1])
-    Wait-Port "redis" $redisPort
-    $RedisKeyPrefix = "deliverydispatch:kotlin:${PID}:$([Guid]::NewGuid().ToString('N')):"
+    $location = Start-ZlinkSampleLocation "zlink-location-kotlin-sample-deliverydispatch" -Language Kotlin
+    $LocationContainer = $location.ContainerId
 
     $trackingConfig = Join-Path $ConfigDir "tracking.properties"
     $customerGatewayConfig = Join-Path $ConfigDir "customer-gateway.properties"
@@ -150,7 +146,7 @@ try {
         "--no-daemon", "--no-parallel", "--max-workers=1",
         ":zlink-framework-core:jar",
         ":zlink-framework-spring-boot-starter:jar",
-        ":zlink-framework-locations-redis:jar",
+        ":zlink-framework-locations-etcd:jar",
         ":zlink-stream-connector:jar",
         "--quiet")
     Invoke-ZlinkSampleGradleBuild -GradleExecutable $Gradle -SettingsPath "standalone.settings.gradle.kts" -Arguments @(

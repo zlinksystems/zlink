@@ -18,12 +18,11 @@ import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanItem;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
-import systems.zlink.framework.locations.redis.*;
+import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
-import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -33,7 +32,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -52,7 +50,7 @@ public class ZLinkEndedActorOwnerIntegrationTest {
     @Import(ZLinkFrameworkAutoConfiguration.class)
     public static class Config {
         @Bean
-        public ZLinkFrameworkConfigurer framework(ZLinkRedisLocationStore store) {
+        public ZLinkFrameworkConfigurer framework(ZLinkEtcdLocationStore store) {
             return options -> {
                 options.addLocationStore(store);
                 // The test waits for the lease and the release in real time. A short lease keeps
@@ -78,11 +76,11 @@ public class ZLinkEndedActorOwnerIntegrationTest {
         }
 
         @Bean(destroyMethod = "close")
-        public ZLinkRedisLocationStore store() {
-            return new ZLinkRedisLocationStore(
-                    new ZLinkRedisLocationOptions()
-                            .setConnectionString(System.getProperty("probe.redis"))
-                            .setKeyPrefix(System.getProperty("probe.prefix")));
+        public ZLinkEtcdLocationStore store() {
+            return new ZLinkEtcdLocationStore(
+                    new ZLinkEtcdLocationOptions()
+                            .setEndpoints(List.of(System.getProperty("probe.etcd")))
+                            .setNamespace(EtcdTestServer.NAMESPACE));
         }
     }
 
@@ -146,12 +144,7 @@ public class ZLinkEndedActorOwnerIntegrationTest {
         }
 
         private static ActorProcess start(
-                String redis,
-                String prefix,
-                String mode,
-                boolean hold,
-                boolean reclaim,
-                Path output)
+                String etcdEndpoint, String mode, boolean hold, boolean reclaim, Path output)
                 throws IOException {
             var command =
                     new ArrayList<>(
@@ -159,8 +152,7 @@ public class ZLinkEndedActorOwnerIntegrationTest {
                                     Path.of(System.getProperty("java.home"), "bin", "java")
                                             .toString(),
                                     "--enable-native-access=ALL-UNNAMED",
-                                    "-Dprobe.redis=" + redis,
-                                    "-Dprobe.prefix=" + prefix,
+                                    "-Dprobe.etcd=" + etcdEndpoint,
                                     "-Dprobe.reclaim=" + reclaim,
                                     "-cp",
                                     System.getProperty("zlink.test.classpath"),
@@ -235,22 +227,17 @@ public class ZLinkEndedActorOwnerIntegrationTest {
     @Test
     void disabledFactoryRecreatesActorFromEndedOwnerRecordsAfterNormalProcessExit()
             throws Exception {
-        String redis = ZLinkTestRedis.endpoint();
         var logs = Files.createTempDirectory("zlink-1570-public-");
         System.out.println("Ended Actor owner logs: " + logs);
-        String prefix = "actor-reclaim-" + UUID.randomUUID() + ":";
-        try (var store =
-                new ZLinkRedisLocationStore(
-                        new ZLinkRedisLocationOptions()
-                                .setConnectionString(redis)
-                                .setKeyPrefix(prefix))) {
+        try (var etcd = EtcdTestServer.running();
+                var store = new ZLinkEtcdLocationStore(etcd.options())) {
             long previous = 0;
             for (int index = 0; index < 3; index++) {
                 String mode = index == 1 ? "getOrCreate" : "create";
                 var output = logs.resolve("node-" + index + ".log");
                 ZLinkStoreKey ownerKey = null;
                 List<ZLinkStoreScanItem> retained = List.of();
-                var child = ActorProcess.start(redis, prefix, mode, index < 2, index > 0, output);
+                var child = ActorProcess.start(etcd.endpoint(), mode, index < 2, index > 0, output);
                 try (child) {
                     long generation = child.awaitCreated(previous);
                     previous = generation;
@@ -288,20 +275,15 @@ public class ZLinkEndedActorOwnerIntegrationTest {
 
     @Test
     void disabledFactoryRecreatesActorAfterOwnerProcessIsKilled() throws Exception {
-        String redis = ZLinkTestRedis.endpoint();
         var logs = Files.createTempDirectory("zlink-1570-public-");
         System.out.println("Actor crash logs: " + logs);
-        String prefix = "actor-reclaim-" + UUID.randomUUID() + ":";
-        try (var store =
-                new ZLinkRedisLocationStore(
-                        new ZLinkRedisLocationOptions()
-                                .setConnectionString(redis)
-                                .setKeyPrefix(prefix))) {
+        try (var etcd = EtcdTestServer.running();
+                var store = new ZLinkEtcdLocationStore(etcd.options())) {
             long previous = 0;
             for (int index = 0; index < 3; index++) {
                 String mode = index == 1 ? "getOrCreate" : "create";
                 var output = logs.resolve("node-" + index + ".log");
-                var child = ActorProcess.start(redis, prefix, mode, index < 2, index > 0, output);
+                var child = ActorProcess.start(etcd.endpoint(), mode, index < 2, index > 0, output);
                 try (child) {
                     long generation = child.awaitCreated(previous);
                     previous = generation;

@@ -14,8 +14,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMeshObjectServerBuilder;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -35,6 +35,8 @@ import systems.zlink.tutorial.server.spots.LobbySpot;
 import systems.zlink.tutorial.server.spots.MatchQueue;
 import systems.zlink.tutorial.shared.Contracts;
 
+import java.util.List;
+
 @EnableZLinkFramework
 @SpringBootApplication
 public class ServerApplication {
@@ -50,13 +52,13 @@ public class ServerApplication {
         return options -> {
             // --8<-- [start:location-store]
             // Rooms are addressed by id, not by host, so their current location is
-            // kept here. Every node reads and writes the same store under the same
-            // prefix.
+            // kept in the Location server. Every node names the namespace that the
+            // server serves; "zlink" is the server's default.
             var locationOptions =
-                    new ZLinkRedisLocationOptions()
-                            .setConnectionString("127.0.0.1:6379")
-                            .setKeyPrefix("zlink-tutorial-java:location:");
-            options.addLocationStore(new ZLinkRedisLocationStore(locationOptions));
+                    new ZLinkEtcdLocationOptions()
+                            .setEndpoints(List.of("http://127.0.0.1:2379"))
+                            .setNamespace("zlink");
+            options.addLocationStore(new ZLinkEtcdLocationStore(locationOptions));
             // --8<-- [end:location-store]
 
             // --8<-- [start:filter-register]
