@@ -122,6 +122,9 @@ export interface ZLinkActorJoinCoordinator {
    * identity as the Join that produced it.
    */
   messageFlow?(): import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
+  /** Records a Join request whose payload could not be encoded. */
+  dispatchErrors?():
+    import('../channels/dispatch-error-reporter').ZLinkDispatchErrorReporter | undefined;
   /**
    * Starts the internal packet handoff before a Deferred Join performs target
    * lookup. This is an internal ordering fence; it is not part of the public
