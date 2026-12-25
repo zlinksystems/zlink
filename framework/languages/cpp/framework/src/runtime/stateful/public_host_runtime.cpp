@@ -487,38 +487,61 @@ void public_host_runtime_t::configure_stateful_dispatch (
             -> task_t<std::optional<stateful::accepted_record_authority_t>> {
               using authority_t = std::optional<stateful::accepted_record_authority_t>;
               try {
-                  auto accepted =
-                    _relocation_session_terminal_lane.run_task ([&] () -> authority_t {
-                        for (const auto &[key, attempt] : _relocation_target_attempts) {
-                            const auto &prepare = attempt.prepare;
-                            if (prepare.source_node_routing_id != query.source_node_routing_id
-                                || prepare.source_node_generation != query.source_node_generation
-                                || prepare.target.target_node_routing_id
-                                     != query.target_node_routing_id
-                                || prepare.target.target_node_generation
-                                     != query.target_node_generation)
-                                continue;
-                            const auto target = std::find (attempt.targets.begin (),
-                                                           attempt.targets.end (), query.target);
-                            if (target == attempt.targets.end ())
-                                continue;
-                            const auto index = static_cast<std::size_t> (
-                              std::distance (attempt.targets.begin (), target));
-                            // A post-boundary relay can cross target CAS in flight (§4.4).
-                            // Its exact source attempt remains valid alongside the committed fence.
-                            if (query.requested_authority_owner_generation
-                                  != target->authority_owner_generation
-                                && (index >= attempt.sources.size ()
-                                    || query.requested_authority_owner_generation
-                                         != attempt.sources[index].authority_owner_generation))
-                                continue;
-                            return stateful::accepted_record_authority_t{
-                              {prepare.coordinator.owner_id, prepare.coordinator.lease_generation,
-                               prepare.source_node_routing_id, prepare.source_node_generation},
-                              prepare.target.target_owner_lease_generation};
-                        }
-                        return std::nullopt;
-                    });
+                  auto accepted = _relocation_session_terminal_lane.run_task ([&] ()
+                                                                                -> authority_t {
+                      for (const auto &[key, attempt] : _relocation_target_attempts) {
+                          const auto &prepare = attempt.prepare;
+                          if (prepare.source_node_routing_id != query.source_node_routing_id
+                              || prepare.source_node_generation != query.source_node_generation
+                              || prepare.target.target_node_routing_id
+                                   != query.target_node_routing_id
+                              || prepare.target.target_node_generation
+                                   != query.target_node_generation)
+                              continue;
+                          for (std::size_t index = 0; index != attempt.targets.size (); ++index) {
+                              const auto &target = attempt.targets[index];
+                              if (target.kind != query.target.kind || target.key != query.target.key
+                                  || target.object_generation != query.target.object_generation
+                                  || target.mesh_name != query.target.mesh_name
+                                  || target.node_id != query.target.node_id)
+                                  continue;
+                              if (query.requested_object_generation != 0
+                                  && query.requested_object_generation != target.object_generation)
+                                  continue;
+                              const auto source_ag =
+                                index < attempt.sources.size ()
+                                  ? attempt.sources[index].authority_owner_generation
+                                  : 0;
+                              const bool target_ag_matches =
+                                query.target.authority_owner_generation
+                                  == target.authority_owner_generation
+                                || (source_ag != 0
+                                    && (query.target.authority_owner_generation == source_ag
+                                        || (target.authority_owner_generation == source_ag
+                                            && query.target.authority_owner_generation
+                                                 > source_ag)));
+                              if (!target_ag_matches)
+                                  continue;
+                              // A post-boundary relay shares the source attempt fence with the
+                              // committed target fence (§4.4).
+                              if (query.requested_authority_owner_generation
+                                    != target.authority_owner_generation
+                                  && (source_ag == 0
+                                      || query.requested_authority_owner_generation != source_ag))
+                                  continue;
+                              stateful::accepted_record_authority_t authority{
+                                {prepare.coordinator.owner_id, prepare.coordinator.lease_generation,
+                                 prepare.source_node_routing_id, prepare.source_node_generation},
+                                prepare.target.target_owner_lease_generation};
+                              authority.committed_target =
+                                std::make_shared<const stateful::committed_target_ingress_t> (
+                                  stateful::committed_target_ingress_t{target,
+                                                                       attempt.restore_identity});
+                              return authority;
+                          }
+                      }
+                      return std::nullopt;
+                  });
                   // resolve_accepted_authority owns query until this task completes;
                   // the configured dispatch owns resolver for the same lifetime.
                   return continue_task<authority_t> (

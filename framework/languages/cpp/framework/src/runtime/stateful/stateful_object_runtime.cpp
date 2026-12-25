@@ -1231,10 +1231,17 @@ stateful_object_runtime_t::find_application_owner_on_lane (
   const relocation_restore_identity_t *temporary,
   stateful_error_t &error)
 {
+    const auto same_incarnation = [&] (const object_record_t &record) {
+        return record.reference.kind == owner.kind && record.reference.key == owner.key
+               && record.reference.object_generation == owner.object_generation
+               && record.reference.mesh_name == owner.mesh_name
+               && record.reference.node_id == owner.node_id;
+    };
     if (temporary) {
         const auto entry = _objects.find (key_for (owner));
-        if (entry != _objects.end ()
+        if (entry != _objects.end () && same_incarnation (entry->second)
             && (entry->second.restore_identity == *temporary
+                || entry->second.committed_restore_identity == *temporary
                 || (entry->second.state == object_state_t::ready
                     && same_exact_ref (entry->second.reference, owner))))
             return &entry->second;
@@ -1247,6 +1254,13 @@ stateful_object_runtime_t::find_application_owner_on_lane (
     // The current generation can accept immediately, or the same restore owns the hold.
     if (auto *current = find_record_locked (committed->target, error))
         return current;
+    if (!committed->restore.reference.empty ()) {
+        const auto entry = _objects.find (key_for (owner));
+        if (entry != _objects.end () && same_incarnation (entry->second)
+            && (entry->second.restore_identity == committed->restore
+                || entry->second.committed_restore_identity == committed->restore))
+            return &entry->second;
+    }
     auto *staged = find_record_locked (owner, error);
     if (staged && staged->state == object_state_t::recovering
         && staged->restore_identity == committed->restore)
