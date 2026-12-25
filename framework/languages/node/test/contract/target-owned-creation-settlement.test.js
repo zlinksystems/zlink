@@ -1928,12 +1928,14 @@ test('reserveTargetCreation clears prior in-flight write when store retries onRe
       tracker,
       request: {
         key: { kind: 'actor', globalId: 'actor-retry-cleanup' },
-        intent: { stableType: 'Player', meshName: MESH },
+        intent: { stableType: 'Player' },
         target: {
           descriptor,
           lifecycleGeneration: TARGET_GEN,
           owner
         },
+        creatingPayload: Buffer.from('creating'),
+        capacity: { actors: 1, spots: 0 },
         reservationId,
         operation: {
           sourceNodeRid: SOURCE_RID,
@@ -1978,12 +1980,14 @@ test('reserveTargetCreation throws TargetOutcomeUnconfirmedError when abort is u
         tracker,
         request: {
           key: { kind: 'actor', globalId: 'actor-abort-unconfirmed' },
-          intent: { stableType: 'Player', meshName: MESH },
+          intent: { stableType: 'Player' },
           target: {
             descriptor,
             lifecycleGeneration: TARGET_GEN,
             owner
           },
+          creatingPayload: Buffer.from('creating'),
+          capacity: { actors: 1, spots: 0 },
           reservationId: 'res-abort-unconfirmed',
           operation: {
             sourceNodeRid: SOURCE_RID,
