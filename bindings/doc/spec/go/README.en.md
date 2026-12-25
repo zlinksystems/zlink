@@ -161,8 +161,12 @@ publish provides `Flags(SendFlags)`, on a separate `PublishOp`. The
 
 - A Context canceled or past its deadline before the call fails with `context.Canceled` or
   `context.DeadlineExceeded` without starting a native operation.
-- Context cancellation after successful submit ends only the caller wait. The runtime continues draining
-  the native completion and does not deliver the request result again.
+- **The `ctx` of `Admitted(ctx)` and `Reply(ctx)` ends only that wait.** It does not withdraw a message that waits
+  for resubmission as `BACKPRESSURED` either; the message is sent when there is room. Calling the same method again
+  returns the result.
+- **Go has no action that withdraws a waiting message.** A waiting message ends when Core admits it, when its target
+  is gone, or when the socket or context closes. The withdrawal on cancellation in
+  [async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation) therefore does not apply to Go.
 - Parts of multipart records submitted concurrently on the same socket do not interleave. When the public
   API preserves a caller message, binding staging restores it; the binding creates no retransmission queue.
 - Only no-data from non-blocking receive is represented as `false, nil`; every other receive failure is

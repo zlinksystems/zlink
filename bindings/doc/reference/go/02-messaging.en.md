@@ -200,8 +200,9 @@ returns `ctx.Err()` before native submission.
 
 **Completion result.** For send and request, `Result()` reports the initial submit outcome.
 The caller closes each part returned by `Reply(ctx)`. Once a builder attempts native
-submission, a second submit returns an error. Canceling the context can end the Go
-wait after submission. The completion owner continues to drain Core completions.
+submission, a second submit returns an error. Canceling the context of `Admitted(ctx)` or
+`Reply(ctx)` ends only that wait, and a waiting message is still sent when there is room.
+Call the method again to get the result.
 
 **When to use.** Handle the immediate result of `Submit(ctx)` first. When a public poller
 is registered for `PollCompletion`, drive it in a separate goroutine while waiting for

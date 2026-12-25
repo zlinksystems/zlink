@@ -149,8 +149,10 @@ Send와 request의 `Submit(context.Context)`는 Core `DONTWAIT`로 한 번 제�
 
 - 호출 전에 취소됐거나 deadline이 지난 Context는 native operation을 시작하지 않고
   `context.Canceled` 또는 `context.DeadlineExceeded`로 실패한다.
-- Successful submit 뒤 Context cancellation은 caller wait만 끝낸다. Native completion은 runtime이
-  계속 drain하며 request result를 다시 전달하지 않는다.
+- **`Admitted(ctx)`와 `Reply(ctx)`의 `ctx`는 그 기다림만 끝낸다.** `BACKPRESSURED`로 재제출을 기다리는 message도 거두지 않으며, 자리가
+  나면 전송한다. 같은 메서드를 다시 부르면 남은 결과를 받는다.
+- **Go에는 기다리는 message를 거두는 동작이 없다.** 기다리는 message는 Core가 받아들이거나, 대상이 없어지거나, socket이나 context를
+  닫을 때 끝난다. 그래서 [비동기 실행 모델 §6](../async-execution-model.ko.md#6-caller-wait-cancellation)의 "취소하면 전송도 거둔다"는 Go에 해당하지 않는다.
 - 같은 socket에 동시에 제출한 multipart record의 part는 서로 섞이지 않는다. Public API가
   caller message를 보존하는 경우 binding staging으로 복구하며 재전송 queue는 만들지 않는다.
 - Non-blocking receive의 no-data만 `false, nil`로 표현하고 다른 receive 실패는 error다.

@@ -61,10 +61,11 @@ The raw `ZLINK_OPT_PENDING_MAX_MSGS` and `ZLINK_OPT_PENDING_MAX_BYTES` values
 remain ABI-stable but are ignored; the Go binding does not expose them as
 options.
 
-If a managed send or request context is canceled while a wait token is live,
-the caller receives the context error and the retained packet is released. A
-payload-free entry remains until that exact native token is pulled, and the
-canceled packet is not retransmitted.
+Canceling the context of `Admitted(ctx)` or `Reply(ctx)` ends only that wait
+with the context error. The binding keeps the packet and still sends it when
+Core has room. Call the method again to get the result. A waiting packet cannot
+be withdrawn; it ends when Core admits it, when its target is gone, or when the
+socket or context closes.
 
 - `ConnectionAttemptsSnapshot()` on every raw socket except STREAM returns one row per
   outbound connection; register `PollConnect` on a Poller to learn when to read it,
