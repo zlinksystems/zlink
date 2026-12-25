@@ -5,8 +5,10 @@
 #include <uv.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <process.h>
 #else
 #include <dlfcn.h>
+#include <pthread.h>
 #endif
 #include "addon_core_options.h"
 #include "addon_monitor_status_values.h"
@@ -16,6 +18,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -48,14 +52,136 @@ enum owned_kind_t
     owned_kind_count
 };
 
+// Non-throwing pointer set backed by calloc/free so insertion failure can be
+// reported cleanly when C++ exceptions are disabled.
+class handle_set_t
+{
+  public:
+    handle_set_t () : slots_ (NULL), capacity_ (0), size_ (0) {}
+    ~handle_set_t () { std::free (slots_); }
+
+    handle_set_t (const handle_set_t &) = delete;
+    handle_set_t &operator= (const handle_set_t &) = delete;
+
+    bool insert (void *handle)
+    {
+        if (!handle)
+            return false;
+        if (contains (handle))
+            return true;
+        if (size_ * 2 >= capacity_ && !grow (capacity_ ? capacity_ * 2 : 16))
+            return false;
+        place (handle);
+        ++size_;
+        return true;
+    }
+
+    void erase (void *handle)
+    {
+        if (!handle || capacity_ == 0)
+            return;
+        size_t idx = hash (handle) & (capacity_ - 1);
+        for (;;) {
+            void *cur = slots_[idx];
+            if (!cur)
+                return;
+            if (cur == handle)
+                break;
+            idx = (idx + 1) & (capacity_ - 1);
+        }
+        // Backward-shift deletion preserves probe chains without tombstones.
+        size_t hole = idx;
+        size_t scan = (hole + 1) & (capacity_ - 1);
+        while (slots_[scan]) {
+            const size_t home = hash (slots_[scan]) & (capacity_ - 1);
+            const bool between = (hole <= scan)
+              ? (hole < home && home <= scan)
+              : (hole < home || home <= scan);
+            if (!between) {
+                slots_[hole] = slots_[scan];
+                hole = scan;
+            }
+            scan = (scan + 1) & (capacity_ - 1);
+        }
+        slots_[hole] = NULL;
+        --size_;
+    }
+
+    void clear ()
+    {
+        if (slots_)
+            std::memset (slots_, 0, capacity_ * sizeof (*slots_));
+        size_ = 0;
+    }
+
+    template <typename Fn> void for_each (Fn &&fn) const
+    {
+        for (size_t i = 0; i < capacity_; ++i) {
+            if (slots_[i])
+                fn (slots_[i]);
+        }
+    }
+
+  private:
+    static size_t hash (void *ptr)
+    {
+        uintptr_t x = reinterpret_cast<uintptr_t> (ptr);
+        return static_cast<size_t> (
+          ((x >> 3) * static_cast<uintptr_t> (2654435761u)) ^ (x >> 16));
+    }
+
+    bool contains (void *handle) const
+    {
+        if (capacity_ == 0)
+            return false;
+        size_t idx = hash (handle) & (capacity_ - 1);
+        while (slots_[idx]) {
+            if (slots_[idx] == handle)
+                return true;
+            idx = (idx + 1) & (capacity_ - 1);
+        }
+        return false;
+    }
+
+    void place (void *handle)
+    {
+        size_t idx = hash (handle) & (capacity_ - 1);
+        while (slots_[idx])
+            idx = (idx + 1) & (capacity_ - 1);
+        slots_[idx] = handle;
+    }
+
+    bool grow (size_t next_capacity)
+    {
+        void **next = static_cast<void **> (
+          std::calloc (next_capacity, sizeof (*next)));
+        if (!next)
+            return false;
+        void **old = slots_;
+        const size_t old_capacity = capacity_;
+        slots_ = next;
+        capacity_ = next_capacity;
+        for (size_t i = 0; i < old_capacity; ++i) {
+            if (old[i])
+                place (old[i]);
+        }
+        std::free (old);
+        return true;
+    }
+
+    void **slots_;
+    size_t capacity_;
+    size_t size_;
+};
+
 // The addon has one instance per Node environment. Only environments that
 // request the shared context hold a reference to the process-wide Core handle.
 struct env_state_t
 {
     bool main_thread = false;
     bool shared_context_attached = false;
-    std::unordered_set<void *> owned[owned_kind_count];
-    std::unordered_set<void *> contexts;
+    handle_set_t owned[owned_kind_count];
+    handle_set_t contexts;
     // Readable watches whose uv handles are not all closed yet. The
     // environment must outlive their close callbacks.
     size_t open_watches = 0;
@@ -73,11 +199,25 @@ env_state_t *get_env_state (napi_env env)
     return static_cast<env_state_t *> (state);
 }
 
+void destroy_owned_handle (owned_kind_t kind, void *handle);
+
 napi_value create_owned_handle (napi_env env, owned_kind_t kind, void *handle)
 {
-    get_env_state (env)->owned[kind].insert (handle);
+    env_state_t *state = get_env_state (env);
+    if (!state->owned[kind].insert (handle)) {
+        destroy_owned_handle (kind, handle);
+        napi_throw_error (env, NULL, "handle tracking failed");
+        return NULL;
+    }
     napi_value out;
-    napi_create_external (env, handle, NULL, NULL, &out);
+    if (napi_create_external (env, handle, NULL, NULL, &out) != napi_ok) {
+        state->owned[kind].erase (handle);
+        destroy_owned_handle (kind, handle);
+        bool pending = false;
+        if (napi_is_exception_pending (env, &pending) != napi_ok || !pending)
+            napi_throw_error (env, NULL, "handle wrap failed");
+        return NULL;
+    }
     return out;
 }
 
@@ -121,6 +261,12 @@ void terminate_context (void *context)
     zlink_ctx_term (context);
 }
 
+struct background_termination_t
+{
+    void *context;
+    background_termination_t *next;
+};
+
 // Context terminations that a Worker left to their own threads. Never freed:
 // such a thread can outlive every static object.
 struct background_terminations_t
@@ -128,6 +274,8 @@ struct background_terminations_t
     std::mutex sync;
     std::condition_variable idle;
     size_t running = 0;
+    background_termination_t *pending_head = NULL;
+    background_termination_t *pending_tail = NULL;
 };
 
 background_terminations_t &background_terminations ()
@@ -151,8 +299,74 @@ void wait_for_background_terminations ()
 }
 #endif
 
+void drain_background_terminations (background_termination_t *task)
+{
+    background_terminations_t &terminations = background_terminations ();
+    while (task) {
+        void *const context = task->context;
+        delete task;
+        terminate_context (context);
+        std::lock_guard<std::mutex> lock (terminations.sync);
+        task = terminations.pending_head;
+        if (task) {
+            terminations.pending_head = task->next;
+            if (!terminations.pending_head)
+                terminations.pending_tail = NULL;
+        } else {
+            --terminations.running;
+            terminations.idle.notify_all ();
+        }
+    }
+}
+
+#ifdef _WIN32
+unsigned __stdcall background_termination_main (void *arg)
+{
+    drain_background_terminations (
+      static_cast<background_termination_t *> (arg));
+    return 0;
+}
+#else
+void *background_termination_main (void *arg)
+{
+    drain_background_terminations (
+      static_cast<background_termination_t *> (arg));
+    return NULL;
+}
+#endif
+
+bool start_background_termination_thread (background_termination_t *task)
+{
+#ifdef _WIN32
+    const uintptr_t handle = _beginthreadex (
+      NULL, 0, background_termination_main, task, 0, NULL);
+    if (handle == 0)
+        return false;
+    CloseHandle (reinterpret_cast<HANDLE> (handle));
+    return true;
+#else
+    pthread_attr_t attr;
+    if (pthread_attr_init (&attr) != 0)
+        return false;
+    const int attr_rc =
+      pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    const int rc = attr_rc == 0
+      ? pthread_create (&thread, &attr, background_termination_main, task)
+      : attr_rc;
+    pthread_attr_destroy (&attr);
+    return rc == 0;
+#endif
+}
+
 void terminate_context_in_background (void *context)
 {
+    background_termination_t *task =
+      new (std::nothrow) background_termination_t {context, NULL};
+    if (!task) {
+        terminate_context (context);
+        return;
+    }
     background_terminations_t &terminations = background_terminations ();
     {
         std::lock_guard<std::mutex> lock (terminations.sync);
@@ -163,12 +377,27 @@ void terminate_context_in_background (void *context)
     static std::once_flag once;
     std::call_once (once, [] { atexit (wait_for_background_terminations); });
 #endif
-    std::thread ([context, &terminations] {
-        terminate_context (context);
+    if (start_background_termination_thread (task))
+        return;
+    bool terminate_inline = false;
+    {
         std::lock_guard<std::mutex> lock (terminations.sync);
         --terminations.running;
-        terminations.idle.notify_all ();
-    }).detach ();
+        if (terminations.running > 0) {
+            if (terminations.pending_tail)
+                terminations.pending_tail->next = task;
+            else
+                terminations.pending_head = task;
+            terminations.pending_tail = task;
+        } else {
+            terminations.idle.notify_all ();
+            terminate_inline = true;
+        }
+    }
+    if (terminate_inline) {
+        delete task;
+        terminate_context (context);
+    }
 }
 
 // Runs after JavaScript has ended and after every readable watch has closed.
@@ -180,26 +409,32 @@ void release_env_state (napi_env, void *data, void *)
     if (state->main_thread && !state->shared_context_attached)
         return;
     for (int kind = 0; kind < owned_kind_count; ++kind) {
-        for (void *handle : state->owned[kind])
+        state->owned[kind].for_each ([kind] (void *handle) {
             destroy_owned_handle (static_cast<owned_kind_t> (kind), handle);
+        });
     }
     if (state->main_thread)
         state->contexts.clear ();
+    void *shared_context = NULL;
     if (state->shared_context_attached) {
         std::lock_guard<std::mutex> lock (g_shared_context_mutex);
         if (--g_shared_context_refs == 0) {
-            state->contexts.insert (g_shared_context);
+            shared_context = g_shared_context;
             g_shared_context = NULL;
         }
     }
-    for (void *context : state->contexts) {
+    const bool main_thread = state->main_thread;
+    auto release_context = [main_thread] (void *context) {
         // Termination waits for each socket's linger, which has no limit by
         // default. An unread peer must not keep a Worker from ending.
-        if (state->main_thread)
+        if (main_thread)
             terminate_context (context);
         else
             terminate_context_in_background (context);
-    }
+    };
+    state->contexts.for_each (release_context);
+    if (shared_context)
+        release_context (shared_context);
 }
 
 void finish_env_cleanup_when_closed (env_state_t *state)
@@ -213,22 +448,26 @@ void finish_env_cleanup_when_closed (env_state_t *state)
 
 // A Worker drops its library reference when it ends, but Core threads that
 // serve the whole process or finish a context's linger still run its code.
-void keep_addon_loaded ()
+bool keep_addon_loaded ()
 {
     static std::once_flag once;
+    static bool pinned = false;
     std::call_once (once, [] {
 #ifdef _WIN32
         HMODULE module = NULL;
-        GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_PIN
-                              | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                            reinterpret_cast<LPCWSTR> (&g_shared_context),
-                            &module);
+        pinned = GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_PIN
+                                       | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                     reinterpret_cast<LPCWSTR> (&g_shared_context),
+                                     &module)
+                 != 0
+                 && module != NULL;
 #else
         Dl_info info;
-        if (dladdr (&g_shared_context, &info) != 0)
-            dlopen (info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+        if (dladdr (&g_shared_context, &info) != 0 && info.dli_fname != NULL)
+            pinned = dlopen (info.dli_fname, RTLD_LAZY | RTLD_NOLOAD) != NULL;
 #endif
     });
+    return pinned;
 }
 
 void close_readable_watches (napi_async_cleanup_hook_handle handle, void *data);
@@ -1665,15 +1904,30 @@ napi_value ctx_new (napi_env env, napi_callback_info info)
     void *ctx = zlink_ctx_new ();
     if (!ctx)
         return throw_last_error (env, "ctx_new failed");
-    get_env_state (env)->contexts.insert (ctx);
+    env_state_t *state = get_env_state (env);
+    if (!state->contexts.insert (ctx)) {
+        terminate_context (ctx);
+        napi_throw_error (env, NULL, "context tracking failed");
+        return NULL;
+    }
     napi_value ext;
-    napi_create_external (env, ctx, NULL, NULL, &ext);
+    if (napi_create_external (env, ctx, NULL, NULL, &ext) != napi_ok) {
+        state->contexts.erase (ctx);
+        terminate_context (ctx);
+        bool pending = false;
+        if (napi_is_exception_pending (env, &pending) != napi_ok || !pending)
+            napi_throw_error (env, NULL, "context handle wrap failed");
+        return NULL;
+    }
     return ext;
 }
 
 bool init_env_state (napi_env env)
 {
-    keep_addon_loaded ();
+    if (!keep_addon_loaded ()) {
+        napi_throw_error (env, NULL, "addon module pin failed");
+        return false;
+    }
     uv_loop_t *loop = NULL;
     if (napi_get_uv_event_loop (env, &loop) != napi_ok) {
         napi_throw_error (env, NULL, "Node event loop is unavailable");
@@ -1703,18 +1957,42 @@ bool init_env_state (napi_env env)
 napi_value ctx_shared (napi_env env, napi_callback_info)
 {
     env_state_t *state = get_env_state (env);
-    std::lock_guard<std::mutex> lock (g_shared_context_mutex);
-    if (!g_shared_context) {
-        g_shared_context = zlink_ctx_new ();
-        if (!g_shared_context)
-            return throw_last_error (env, "shared context creation failed");
-    }
-    if (!state->shared_context_attached) {
-        state->shared_context_attached = true;
-        ++g_shared_context_refs;
+    void *ctx = NULL;
+    bool attached_here = false;
+    {
+        std::lock_guard<std::mutex> lock (g_shared_context_mutex);
+        if (!g_shared_context) {
+            g_shared_context = zlink_ctx_new ();
+            if (!g_shared_context)
+                return throw_last_error (env, "shared context creation failed");
+        }
+        ctx = g_shared_context;
+        if (!state->shared_context_attached) {
+            state->shared_context_attached = true;
+            ++g_shared_context_refs;
+            attached_here = true;
+        }
     }
     napi_value ext;
-    napi_create_external (env, g_shared_context, NULL, NULL, &ext);
+    if (napi_create_external (env, ctx, NULL, NULL, &ext) != napi_ok) {
+        if (attached_here) {
+            void *to_terminate = NULL;
+            {
+                std::lock_guard<std::mutex> lock (g_shared_context_mutex);
+                state->shared_context_attached = false;
+                if (--g_shared_context_refs == 0) {
+                    to_terminate = g_shared_context;
+                    g_shared_context = NULL;
+                }
+            }
+            if (to_terminate)
+                terminate_context (to_terminate);
+        }
+        bool pending = false;
+        if (napi_is_exception_pending (env, &pending) != napi_ok || !pending)
+            napi_throw_error (env, NULL, "shared context handle wrap failed");
+        return NULL;
+    }
     return ext;
 }
 
@@ -2754,8 +3032,16 @@ napi_value socket_readable_watch_start (napi_env env, napi_callback_info info)
     }
 
     napi_value out;
-    napi_create_external (
-      env, watch, socket_readable_watch_finalize, NULL, &out);
+    if (napi_create_external (
+          env, watch, socket_readable_watch_finalize, NULL, &out)
+        != napi_ok) {
+        watch->finalized = true;
+        close_socket_readable_watch (watch);
+        bool pending = false;
+        if (napi_is_exception_pending (env, &pending) != napi_ok || !pending)
+            napi_throw_error (env, NULL, "socket readable watch wrap failed");
+        return NULL;
+    }
     readable_watches.emplace (socket, watch);
     return out;
 }
