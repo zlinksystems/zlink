@@ -130,25 +130,6 @@ class startup_store_t final : public location_store_t
         (void) store.write (std::move (remove)).result ().value ();
     }
 
-    static bool puts (const store_write_request_t &request, const store_key_t &key)
-    {
-        return std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
-            const auto *put = std::get_if<store_put_t> (&mutation);
-            return put && put->key.value == key.value;
-        });
-    }
-
-    std::map<std::string, std::vector<std::byte>> rows ()
-    {
-        std::map<std::string, std::vector<std::byte>> result;
-        const auto scanned = store.scan ({"", std::nullopt}).result ().value ();
-        const auto &page = std::get<store_scan_page_t> (scanned);
-        EXPECT_FALSE (page.next_cursor);
-        for (const auto &item : page.items)
-            result.emplace (item.key.value, item.value.bytes);
-        return result;
-    }
-
     void seed (std::string key, std::string_view value)
     {
         EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
