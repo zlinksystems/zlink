@@ -3739,7 +3739,7 @@ export class ZLinkFrameworkRuntimeHost
               throw new RangeError('Duplicate bind rejection message exceeds Text16 capacity.');
             }
             if (
-              record.replyFailure?.(RequestResult.Rejected, 0, {
+              record.replyFailure?.(RequestResult.Rejected, ServiceWireFrameworkErrorCode.requestRejected, {
                 kind: 'streamBindRejected',
                 rejectionMessage: decision
               }) !== SubmitResult.Ok
