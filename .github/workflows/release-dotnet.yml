@@ -788,7 +788,17 @@ jobs:
               with urllib.request.urlopen(index_url, timeout=min(15.0, remaining)) as resp:
                 if resp.status != 200:
                   return False
-                versions = json.loads(resp.read().decode("utf-8")).get("versions", [])
+                chunks = []
+                while True:
+                  if time.monotonic() >= deadline:
+                    return False
+                  chunk = resp.read(65536)
+                  if not chunk:
+                    break
+                  chunks.append(chunk)
+                if time.monotonic() >= deadline:
+                  return False
+                versions = json.loads(b"".join(chunks).decode("utf-8")).get("versions", [])
                 return any(str(v).lower() == ver_low for v in versions)
             except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError):
               return False
