@@ -1059,7 +1059,7 @@ export class ZLinkSpotActivationLifecycle {
       const cancelled = isAbortError(failure);
       if (cancelled) activation.serial.closeAdmission();
       try {
-        await this.cleanupActivation(activation, locationClaim.meshName, !cancelled);
+        await this.cleanupActivation(activation, locationClaim.meshName, false);
       } catch (cleanupError) {
         failure = new AggregateError(
           [failure, cleanupError],

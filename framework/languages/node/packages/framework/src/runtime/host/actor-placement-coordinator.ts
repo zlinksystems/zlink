@@ -12,6 +12,7 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { RequestResult } from '../backend/runtime-values';
+import { CREATION_TERMINAL_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
 import {
   ZLinkFrameworkException,
@@ -57,7 +58,7 @@ import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-consta
 import {
   TargetOutcomeUnconfirmedError,
   ZLinkUnconfirmedReservationTracker,
-  createTargetLeaseLostSignal,
+  createTargetSettlementStopSignal,
   decodeTerminalOrDataLost,
   readStoredCreationTerminalOnce,
   reserveTargetCreation,
@@ -86,6 +87,7 @@ export interface ZLinkActorPlacementTargetHost {
   readonly state: () => ZLinkFrameworkRuntimeState | undefined;
   readonly canHostActor: (stableType: string) => boolean;
   readonly subscribeLeaseEnded?: (onEnded: () => void) => () => void;
+  readonly shutdownSignal?: AbortSignal;
 }
 
 export interface ZLinkActorPlacementCoordinatorOptions {
@@ -674,9 +676,19 @@ export class ZLinkActorPlacementCoordinator {
 
     const creating = reserved.creating;
     const reservationId = reserved.reservationId;
-    const leaseSignal = createTargetLeaseLostSignal(ownsLive, host.subscribeLeaseEnded);
+    const leaseSignal = createTargetSettlementStopSignal(
+      ownsLive,
+      host.subscribeLeaseEnded,
+      signal,
+      host.shutdownSignal
+    );
     let local: Awaited<ReturnType<typeof materialize>> | undefined;
     let discardCreated: (() => Promise<void>) | undefined;
+    const discardOnce = async () => {
+      const fn = discardCreated;
+      discardCreated = undefined;
+      await fn?.().catch(() => undefined);
+    };
     try {
       signal.throwIfAborted();
       local = await awaitWithAbort(materialize(requestPayload, creating, signal), signal);
@@ -723,48 +735,70 @@ export class ZLinkActorPlacementCoordinator {
       meshName: host.meshName,
       nodeRid: host.nodeRid
     };
-    const terminalEnvelope = encodeActorTerminal(
-      local.result === 'created'
-        ? {
-            result: 'created',
-            actor: { ...local.actor, objectGeneration: creating.objectGeneration },
-            reply: local.reply
-          }
-        : local.result === 'rejected'
-          ? { result: 'rejected', actor: rejectedRef, reply: local.reply }
-          : { result: 'failed' }
-    );
-    const completionPayload =
-      local.result === 'created'
-        ? {
-            kind: 'created' as const,
-            readyPayload: encodeActorAuthorityIdentity({
-              actorType: record.stableType,
-              actor: { ...local.actor, objectGeneration: creating.objectGeneration },
-              meshName: creating.allocation.descriptor.meshName,
-              ownerNodeGeneration: creating.allocation.descriptorLifecycleGeneration,
-              owner: {
-                ownerId: creating.ownerId,
-                leaseGeneration: creating.ownerLeaseGeneration
-              },
-              spotId: local.entrySpotId,
-              spotGeneration: local.entrySpotGeneration,
-              spotKind: ZLinkSpotKind.Entry
-            }),
-            terminal: terminalPublication(record, terminalEnvelope)
-          }
-        : local.result === 'rejected'
-          ? {
-              kind: 'rejected' as const,
-              terminal: terminalPublication(record, terminalEnvelope)
-            }
-          : {
-              kind: 'failed' as const,
-              terminal: terminalPublication(record, terminalEnvelope)
-            };
-
+    let terminalEnvelope: Buffer;
+    let completionKind: 'created' | 'rejected' | 'failed' = local.result;
+    let completionError: unknown = local.result === 'failed' ? local.error : undefined;
     let settled;
     try {
+      try {
+        terminalEnvelope = encodeActorTerminal(
+          local.result === 'created'
+            ? {
+                result: 'created',
+                actor: { ...local.actor, objectGeneration: creating.objectGeneration },
+                reply: local.reply
+              }
+            : local.result === 'rejected'
+              ? { result: 'rejected', actor: rejectedRef, reply: local.reply }
+              : { result: 'failed' }
+        );
+        if (terminalEnvelope.byteLength > CREATION_TERMINAL_ENVELOPE_MAX_BYTES) {
+          throw new RangeError(
+            `Creation terminal envelope must not exceed ${CREATION_TERMINAL_ENVELOPE_MAX_BYTES} bytes.`
+          );
+        }
+      } catch (error) {
+        completionKind = 'failed';
+        completionError = createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+          `Actor creation reply could not be encoded: ${error instanceof Error ? error.message : String(error)}`,
+          false,
+          error
+        );
+        terminalEnvelope = ACTOR_CREATE_FAILED_TERMINAL;
+      }
+      if (completionKind === 'failed') {
+        await discardOnce();
+      }
+      const completionPayload =
+        completionKind === 'created' && local.result === 'created'
+          ? {
+              kind: 'created' as const,
+              readyPayload: encodeActorAuthorityIdentity({
+                actorType: record.stableType,
+                actor: { ...local.actor, objectGeneration: creating.objectGeneration },
+                meshName: creating.allocation.descriptor.meshName,
+                ownerNodeGeneration: creating.allocation.descriptorLifecycleGeneration,
+                owner: {
+                  ownerId: creating.ownerId,
+                  leaseGeneration: creating.ownerLeaseGeneration
+                },
+                spotId: local.entrySpotId,
+                spotGeneration: local.entrySpotGeneration,
+                spotKind: ZLinkSpotKind.Entry
+              }),
+              terminal: terminalPublication(record, terminalEnvelope)
+            }
+          : completionKind === 'rejected'
+            ? {
+                kind: 'rejected' as const,
+                terminal: terminalPublication(record, terminalEnvelope)
+              }
+            : {
+                kind: 'failed' as const,
+                terminal: terminalPublication(record, terminalEnvelope)
+              };
+
       settled = await settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,
@@ -781,21 +815,21 @@ export class ZLinkActorPlacementCoordinator {
             target,
             completion: completionPayload
           }),
-        isApplied: (res) => res.kind === local!.result
+        isApplied: (res) => res.kind === completionKind
       });
     } catch (error) {
-      await discardCreated?.().catch(() => undefined);
+      await discardOnce();
       throw error;
     } finally {
       leaseSignal.dispose();
     }
 
     if (settled.kind === 'leaseEnded') {
-      await discardCreated?.().catch(() => undefined);
+      await discardOnce();
       throw new TargetOutcomeUnconfirmedError();
     }
     if (settled.kind === 'reservationEnded') {
-      await discardCreated?.().catch(() => undefined);
+      await discardOnce();
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorLocationStale,
         `Actor '${record.actorId}' creation reservation ended before settlement.`,
@@ -805,6 +839,7 @@ export class ZLinkActorPlacementCoordinator {
     tracker?.finishReservation(reservationId);
     if (settled.kind === 'terminalFound') {
       const matchesOwnCreated =
+        completionKind === 'created' &&
         local.result === 'created' &&
         Buffer.compare(settled.terminalEnvelope, terminalEnvelope) === 0;
       if (matchesOwnCreated && local.result === 'created') {
@@ -818,15 +853,15 @@ export class ZLinkActorPlacementCoordinator {
           );
         }
       }
-      await discardCreated?.().catch(() => undefined);
+      await discardOnce();
       return remoteActorCreateResult(settled.terminalEnvelope, record.targetNodeRid);
     }
 
     // settled.kind === 'applied'
-    if (local.result === 'failed') {
-      throw local.error;
+    if (completionKind === 'failed') {
+      throw completionError;
     }
-    if (local.result === 'created') {
+    if (completionKind === 'created' && local.result === 'created') {
       const value = settled.value;
       if (value.kind === 'created' && local.onPublished !== undefined) {
         local.onPublished(value.ready);
@@ -837,7 +872,7 @@ export class ZLinkActorPlacementCoordinator {
         local.reply
       );
     }
-    return actorResult('rejected', rejectedRef, local.reply);
+    return actorResult('rejected', rejectedRef, local.result === 'rejected' ? local.reply : undefined);
   }
 }
 
@@ -925,6 +960,9 @@ function encodeActorTerminal(terminal: ActorTerminal): Buffer {
       failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
     });
   }
+  if (terminal.reply !== undefined && !(terminal.reply instanceof Uint8Array)) {
+    throw new TypeError('Actor creation reply must be bytes.');
+  }
   return encodeCreationOperationTerminal({
     terminalResult: RequestResult.Ok,
     failureCode: ServiceWireFrameworkErrorCode.none,
@@ -946,6 +984,8 @@ function encodeActorTerminal(terminal: ActorTerminal): Buffer {
         })
   });
 }
+
+const ACTOR_CREATE_FAILED_TERMINAL = encodeActorTerminal({ result: 'failed' });
 
 function remoteActorCreateResult(
   terminalEnvelope: Uint8Array,

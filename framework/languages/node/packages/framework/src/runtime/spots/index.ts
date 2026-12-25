@@ -489,7 +489,9 @@ export class DefaultZLinkSpotManager {
             `Spot '${String(activation.spotId)}' execution authority was discarded during creation.`
           );
         }
-        this.options.admission?.requireRequest('Spot Ready confirmation', activation.meshName);
+        if (this.options.admission?.isInMembershipOperation !== true) {
+          this.options.admission?.requireRequest('Spot Ready confirmation', activation.meshName);
+        }
         const lifecycle = this.options.locationLifecycle;
         const executionAllowed = {
           executionFailure: () => this.options.admission!.executionFailure(),
@@ -1729,7 +1731,9 @@ export class DefaultZLinkSpotManager {
   }
 
   async publishUserSpot(meshName: string, spotId: RoutingId): Promise<void> {
-    this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
+    if (this.options.admission?.isInMembershipOperation !== true) {
+      this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
+    }
     const published = this.activations.publish(meshName, spotId);
     if (published !== undefined)
       this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);

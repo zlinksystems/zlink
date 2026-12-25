@@ -924,7 +924,10 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         await waitForCreationRetry(signal);
         continue;
       }
-      if (existingState?.hasActorOrCreation !== true) {
+      if (
+        existingState?.hasActorOrCreation !== true &&
+        this.options.admission?.isInMembershipOperation !== true
+      ) {
         this.options.admission?.requireActorCreate(
           actorId,
           this.options.actorMeshNameProvider?.(actorType)

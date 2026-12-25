@@ -85,6 +85,10 @@ export class ZLinkRuntimeAdmissionGate {
     return this.inFlightMembership > 0;
   }
 
+  get isInMembershipOperation(): boolean {
+    return membershipTrackingContext.getStore()?.get(this)?.active === true;
+  }
+
   requireMembershipAdmission(operation: string): void {
     if (this.membershipOpen) return;
     throw createInternalFrameworkException(

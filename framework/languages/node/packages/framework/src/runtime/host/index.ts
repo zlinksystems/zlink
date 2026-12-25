@@ -2992,7 +2992,8 @@ export class ZLinkFrameworkRuntimeHost
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           state: () => runtimeStateFor(meshName),
           canHostActor: (stableType) => registrationAcceptsNewActor(registration, stableType),
-          subscribeLeaseEnded
+          subscribeLeaseEnded,
+          shutdownSignal: this.shutdownRequested.signal
         };
       },
       remoteCreate: (meshName, targetNodeRid, request, payload, timeoutMs) => {
@@ -3143,7 +3144,8 @@ export class ZLinkFrameworkRuntimeHost
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           state: () => runtimeStateFor(meshName),
           canHostSpot: (stableType) => factories.get(meshName)?.has(stableType) === true,
-          subscribeLeaseEnded
+          subscribeLeaseEnded,
+          shutdownSignal: this.shutdownRequested.signal
         };
       },
       joinPendingClose: (record, signal) =>
@@ -3409,18 +3411,32 @@ export class ZLinkFrameworkRuntimeHost
                       )
                     };
                   }
+                  const encodeActorReply = (value: unknown): Buffer | undefined => {
+                    if (value === undefined) return undefined;
+                    const encoded = encodeFrameworkPayloadMessage(
+                      value,
+                      this.options.registration.messageSerializers
+                    );
+                    try {
+                      return Buffer.from(encoded.data());
+                    } finally {
+                      encoded.close();
+                    }
+                  };
                   if (local.status === 'rejected') {
                     let reply: Buffer | undefined;
-                    if (local.reply !== undefined) {
-                      const encoded = encodeFrameworkPayloadMessage(
-                        local.reply,
-                        this.options.registration.messageSerializers
-                      );
-                      try {
-                        reply = Buffer.from(encoded.data());
-                      } finally {
-                        encoded.close();
-                      }
+                    try {
+                      reply = encodeActorReply(local.reply);
+                    } catch (error) {
+                      return {
+                        result: 'failed' as const,
+                        error: createInternalFrameworkException(
+                          ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                          'Actor creation reply could not be encoded.',
+                          false,
+                          error
+                        )
+                      };
                     }
                     return {
                       result: 'rejected' as const,
@@ -3437,16 +3453,21 @@ export class ZLinkFrameworkRuntimeHost
                     );
                   }
                   let reply: Buffer | undefined;
-                  if (local.reply !== undefined) {
-                    const encoded = encodeFrameworkPayloadMessage(
-                      local.reply,
-                      this.options.registration.messageSerializers
-                    );
-                    try {
-                      reply = Buffer.from(encoded.data());
-                    } finally {
-                      encoded.close();
-                    }
+                  try {
+                    reply = encodeActorReply(local.reply);
+                  } catch (error) {
+                    await actors
+                      .discardCreatedActor(record.actorId, authority.objectGeneration)
+                      .catch(() => undefined);
+                    return {
+                      result: 'failed' as const,
+                      error: createInternalFrameworkException(
+                        ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                        'Actor creation reply could not be encoded.',
+                        false,
+                        error
+                      )
+                    };
                   }
                   return {
                     result: 'created' as const,

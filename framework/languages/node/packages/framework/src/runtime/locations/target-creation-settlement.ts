@@ -10,6 +10,7 @@ import {
   internalFrameworkErrorKind
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from './authority-key-codec';
+import { StoreHandoffError } from './store-provider-lifetime';
 import type {
   ZLinkAuthorityKey,
   ZLinkAuthorityReadResult,
@@ -571,6 +572,9 @@ async function settleAttempt<R>(
     return { kind: 'applied', value: result! };
   }
   if (failure !== undefined && !isIndeterminateCreationError(failure)) {
+    if (ctx.leaseLost?.aborted === true) {
+      return { kind: 'leaseEnded' };
+    }
     throw failure;
   }
   return recoverSettlement(ctx, authorityKey, currentAuthority, delayMs);
@@ -796,7 +800,13 @@ function isDataLost(error: unknown): boolean {
 }
 
 export function isIndeterminateCreationError(error: unknown): boolean {
-  if (error instanceof TypeError || error instanceof RangeError) return false;
+  if (
+    error instanceof TypeError ||
+    error instanceof RangeError ||
+    error instanceof StoreHandoffError
+  ) {
+    return false;
+  }
   if (error instanceof ZLinkFrameworkException) {
     return (
       error.kind !== ZLinkFrameworkErrorKind.DataLost &&
@@ -832,6 +842,44 @@ export function createTargetLeaseLostSignal(
   return {
     signal: controller.signal,
     dispose: () => unsubscribe?.()
+  };
+}
+
+/**
+ * Combines owner lease/lifecycle loss with caller-ended host shutdown:
+ * - While the caller is still waiting (`callerSignal` not aborted), host `Draining`
+ *   does NOT stop creation settlement.
+ * - Once the caller already ended (`callerSignal` aborted), host `Shutdown` stops
+ *   detached retries immediately so admission drains without waiting for the stop deadline.
+ */
+export function createTargetSettlementStopSignal(
+  ownsLive: () => boolean,
+  subscribe?: (onLost: () => void) => () => void,
+  callerSignal?: AbortSignal,
+  shutdownSignal?: AbortSignal
+): { readonly signal: AbortSignal; dispose(): void } {
+  const controller = new AbortController();
+  const check = () => {
+    if (controller.signal.aborted) return;
+    if (!ownsLive()) {
+      controller.abort();
+      return;
+    }
+    if (callerSignal?.aborted === true && shutdownSignal?.aborted === true) {
+      controller.abort();
+    }
+  };
+  const unsubscribe = subscribe?.(check);
+  callerSignal?.addEventListener('abort', check, { once: true });
+  shutdownSignal?.addEventListener('abort', check, { once: true });
+  check();
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      unsubscribe?.();
+      callerSignal?.removeEventListener('abort', check);
+      shutdownSignal?.removeEventListener('abort', check);
+    }
   };
 }
 

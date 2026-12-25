@@ -153,7 +153,7 @@ export class ZLinkInMemoryLocationStore
       {
         isOwnerLive,
         readMeshNode: (key) => this.meshNodes.rows.get(meshNodeKey(key.meshName, key.rid)),
-        isTargetLive: (key, lifecycleGeneration, owner, generationTransition) => {
+        isTargetLive: (key, lifecycleGeneration, owner, generationTransition, allowDraining) => {
           const descriptor = this.meshNodes.rows.get(meshNodeKey(key.meshName, key.rid));
           return (
             descriptor !== undefined &&
@@ -163,7 +163,9 @@ export class ZLinkInMemoryLocationStore
             isOwnerLive(owner) &&
             (generationTransition === 'preserve' ||
               (descriptor.leaseGeneration === owner.leaseGeneration &&
-                descriptor.state === ZLinkFrameworkRuntimeState.Serving))
+                (descriptor.state === ZLinkFrameworkRuntimeState.Serving ||
+                  (allowDraining === true &&
+                    descriptor.state === ZLinkFrameworkRuntimeState.Draining))))
           );
         }
       },
