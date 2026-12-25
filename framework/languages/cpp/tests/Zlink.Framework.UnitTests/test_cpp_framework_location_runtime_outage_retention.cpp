@@ -186,7 +186,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
     const auto check_store_closed = [&] {
         const auto check = [] (const auto &result) {
             ASSERT_FALSE (result);
-            EXPECT_EQ (framework_error_kind_t::unavailable, result.error_kind ());
+            EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
         };
         check (store ().reserve ({}).result ());
         check (store ().read_authority (actor_authority_key ("rejoined-actor")).result ());
@@ -484,16 +484,20 @@ TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
             scheduler.run_all ();
             EXPECT_EQ (retained ? 1 : 0, handlers);
             provider.forbid_io = memory.forbid_io = true;
+            store_location_resolvers_t resolvers (store (), options);
             const auto check = [] (const auto &result) {
                 EXPECT_FALSE (result);
                 if (!result) {
                     EXPECT_NE (nullptr, result.error ());
                     if (result.error ())
-                        EXPECT_EQ (framework_error_kind_t::unavailable, result.error_kind ());
+                        EXPECT_EQ (framework_error_kind_t::shutting_down, result.error_kind ());
                 }
             };
             check (store ().read_authority ({"uncached-route"}).result ());
             check (store ().list_mesh_nodes ("uncached-mesh").result ());
+            check (resolvers.resolve_spot_address ("uncached-mesh", "uncached-spot").result ());
+            check (resolvers.resolve_actor_address ("uncached-actor").result ());
+            check (resolvers.list_live_mesh_nodes ("uncached-mesh").result ());
             check (store ().prepare_aggregate ({}).result ());
             check (store ().reserve ({}).result ());
             check (store ().commit ({}).result ());

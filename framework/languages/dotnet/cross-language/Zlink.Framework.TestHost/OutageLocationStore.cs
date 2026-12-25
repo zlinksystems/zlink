@@ -143,7 +143,6 @@ internal sealed class OutageLocationStore(
         location.OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(ProfileMs("fencingMarginMs"));
         location.OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(ProfileMs("renewTimeoutMs"));
         location.StoreFailureGrace = TimeSpan.FromMilliseconds(ProfileMs("storeFailureGraceMs"));
-        location.StoreOutageRetention = bool.Parse(Profile.Value["storeOutageRetention"]);
     }
 
     public ValueTask<ZLinkStoreReadResult> ReadAsync(

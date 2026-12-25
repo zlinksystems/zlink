@@ -2426,8 +2426,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var locations = options.ConfigureLocations();
             locations.OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(10);
             locations.OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(20);
-            locations.OwnerLeaseTtl = TimeSpan.FromSeconds(2);
-            locations.OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(100);
             options
                 .AddClientServerChannel("work")
                 .Server()

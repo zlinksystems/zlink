@@ -265,10 +265,8 @@ public sealed partial class EntrySpotActorDispatchTests
             }
             if (excludedCondition == "expired-owner")
             {
-                var owner = await store.ClaimLiveOwnerAsync(
-                    "expired-entry-owner",
-                    TimeSpan.FromSeconds(1)
-                );
+                var owner = await PeerLocationStore(runtime)
+                    .ClaimLiveOwnerAsync("expired-entry-owner", TimeSpan.FromSeconds(1));
                 var descriptor = CreateNodeDescriptor(
                     runtime.Registration,
                     AcceptingNodeRid,

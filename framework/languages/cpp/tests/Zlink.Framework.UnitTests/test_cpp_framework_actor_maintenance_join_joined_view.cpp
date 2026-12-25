@@ -109,4 +109,105 @@ TEST (ActorMaintenanceJoin, JoinedFirstViewReachesClientRemote)
 {
     joined_first_view_reaches_client (true);
 }
+
+TEST (ActorMaintenanceJoin, RelocatedActorPushesToLocalSessionOwnerAfterJoin)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t actor_host, session_host;
+
+    // Start the initial Actor owner first so the Actor is created away from the Session owner.
+    configure (actor_host, evidence, second_rid, store, relocations);
+    actor_host.start ();
+    ASSERT_TRUE (ready (actor_host));
+    auto actor_services = actor_host.app.advanced ().services ().build_provider ();
+    const auto created = actor_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (created);
+    ASSERT_TRUE (std::holds_alternative<fw::actor_create_created_t> (created.value ()));
+    EXPECT_EQ (std::get<fw::actor_create_created_t> (created.value ()).actor.node_rid ().value (),
+               second_rid);
+
+    // Start the Session owner and host the destination Spot on that same node.
+    configure (session_host, evidence, first_rid, store, relocations);
+    session_host.app.advanced ().services ().add_factory<relay_session_t> (
+      [evidence] (fw::service_provider_t &provider) {
+          return std::make_unique<relay_session_t> (provider.get_required<fw::actor_manager_t> (),
+                                                    evidence);
+      },
+      fw::service_lifetime_t::scoped);
+    session_host.app.add_zlink_framework ()
+      .add_stream_node (stream_name)
+      .bind ("tcp://127.0.0.1:0")
+      .register_session<relay_session_t> ();
+    session_host.start ();
+    ASSERT_TRUE (ready (session_host));
+    auto session_services = session_host.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (session_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (actor_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+    // Place the destination Spot on the Session owner node while the Actor lives on second_rid.
+    ASSERT_TRUE (set_published_placement_weight (actor_services, 0, &session_services));
+    const auto room = session_services.get_required<fw::spot_manager_t> ()
+                        .get_or_create (fw::spot_id_t (local_spot), room_type)
+                        .async ()
+                        .result ();
+    ASSERT_TRUE (room);
+    ASSERT_EQ (room.value ().state, fw::spot_create_state_t::created);
+    EXPECT_EQ (room.value ().spot.node_rid ().value (), first_rid);
+
+    view_client_t connection (session_services.get_required<fw::framework_runtime_t> ()
+                                .listener_status (fw::listener_kind_t::stream, stream_name)
+                                .endpoint);
+    ASSERT_TRUE (connection.connect ());
+    // Binds the Session on first_rid to the Actor living on second_rid and checks remote push.
+    ASSERT_TRUE (connection.view ().has_value ());
+
+    auto push_result = std::make_shared<fw::task_completion_source_t<std::string>> ();
+    evidence->on_join_completed_hook =
+      [push_result] (fw::actor_context_t &context,
+                     const fw::actor_join_completion_t &) -> fw::task_t<void> {
+        try {
+            co_await context.bound_session ().send (view_t{101}).async ();
+            push_result->complete (fw::result_t<std::string>::success (std::string{}));
+        }
+        catch (const std::exception &error) {
+            push_result->complete (fw::result_t<std::string>::success (error.what ()));
+        }
+    };
+
+    ASSERT_TRUE (session_services.get_required<fw::actor_client_t> ()
+                   .send (fw::actor_id_t (actor_id), move_t{local_spot})
+                   .async ()
+                   .result ());
+
+    const auto completed_push = push_result->task ().result_for (wait_budget);
+    ASSERT_TRUE (completed_push.has_value ());
+    ASSERT_TRUE (*completed_push);
+    EXPECT_EQ (completed_push->value (), "") << "push inside on_join_completed failed";
+
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                                 [&] { return !evidence->completions.empty (); }));
+        ASSERT_EQ (evidence->completions.size (), 1u);
+        EXPECT_TRUE (
+          std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions.front ()));
+        EXPECT_EQ (evidence->completion_owners.front (), first_rid);
+        EXPECT_EQ (evidence->completion_spots.front (), fw::spot_id_t (local_spot));
+    }
+
+    EXPECT_EQ (connection.wait_view (1), std::optional<int>{101});
+
+    ASSERT_TRUE (session_services.get_required<fw::actor_client_t> ()
+                   .send (fw::actor_id_t (actor_id), view_request_t{102})
+                   .async ()
+                   .result ());
+    EXPECT_EQ (connection.wait_view (2), std::optional<int>{102});
+
+    EXPECT_EQ (connection.probe (42), std::optional<int>{42});
+}
 } // namespace zlink::framework::test::actor_maintenance_join

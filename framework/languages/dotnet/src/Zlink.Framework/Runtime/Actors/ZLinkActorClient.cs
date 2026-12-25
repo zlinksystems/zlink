@@ -18,6 +18,27 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
         return new ZLinkActorRequestCall<TRequest>(this, actorId, request);
     }
 
+    internal IZLinkActorSendCall SendToActorExact<TMessage>(
+        string meshName,
+        ActorRef actor,
+        ulong targetNodeGeneration,
+        ulong authorityOwnerGeneration,
+        ulong ownerLeaseGeneration,
+        TMessage message
+    ) =>
+        new ZLinkActorSendCall<TMessage>(
+            this,
+            actor.ActorId,
+            message,
+            new ResolvedActorRoute(
+                meshName,
+                actor,
+                targetNodeGeneration,
+                authorityOwnerGeneration,
+                ownerLeaseGeneration
+            )
+        );
+
     internal IZLinkActorRequestCall RequestToActorExact<TRequest>(
         string meshName,
         ActorRef actor,
@@ -603,7 +624,8 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
     private sealed class ZLinkActorSendCall<TMessage>(
         ZLinkActorClient client,
         string actorId,
-        TMessage message
+        TMessage message,
+        ResolvedActorRoute? fixedRoute = null
     ) : IZLinkActorSendCall, IZLinkAdmittedCallClaim
     {
         private ZLinkCallMetadata? _metadata;
@@ -630,6 +652,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
                     ZLinkMessageNameResolver.ResolveFromMessage(message),
                     message,
                     _metadata,
+                    fixedRoute,
                     call: this
                 )
                 .EnsureAcceptedAsync("Actor send", ZLinkFrameworkErrorKind.NotFound);

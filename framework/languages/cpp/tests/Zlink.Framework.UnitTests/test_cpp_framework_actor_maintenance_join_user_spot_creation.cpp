@@ -235,7 +235,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
     }
     auto evidence = std::make_shared<observations_t> ();
     host_t host;
-    // Only the relocation-enabled case has an eligible placement target.
+    // Only the state-preserving case has an eligible placement target.
     configure (host, evidence, first_rid, view, std::make_shared<in_memory_relocation_store_t> (),
                default_follow_duration, 1, retained, entry_kind_t::member, retained ? 1 : 0);
     host.start ();
@@ -252,7 +252,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
     ASSERT_TRUE (std::holds_alternative<fw::authority_snapshot_t> (observed.value ()));
     fw::location_reclaim_test_access_t reclaim_clock;
     reclaim_clock.bind (source_repository);
-    if (!creating && !retained) {
+    if (!creating) {
         const auto waiting = services.get_required<fw::spot_manager_t> ()
                                .get_or_create (request.key.global_id, room_type)
                                .timeout (wait_budget)
@@ -273,18 +273,21 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
                           .timeout (wait_budget)
                           .async ()
                           .result ();
-    ASSERT_FALSE (result);
-    EXPECT_EQ (result.error_kind (), fw::framework_error_kind_t::unavailable);
     const auto current =
       original.read_authority (fw::runtime::spot_authority_key (request.key.global_id)).result ();
     ASSERT_TRUE (current);
-    if (!creating) {
-        const auto *kept = std::get_if<fw::authority_snapshot_t> (&current.value ());
-        ASSERT_NE (kept, nullptr);
-        EXPECT_EQ (kept->store_version,
-                   std::get<fw::authority_snapshot_t> (observed.value ()).store_version);
-    } else
+    if (retained) {
+        ASSERT_TRUE (result) << (result.error () ? result.error ()->what () : "no error");
+        EXPECT_EQ (result.value ().state, fw::spot_create_state_t::created);
+        EXPECT_GT (result.value ().spot.object_generation (), reserved->fence.object_generation);
+        const auto *next = std::get_if<fw::authority_snapshot_t> (&current.value ());
+        ASSERT_NE (next, nullptr);
+        EXPECT_EQ (next->object_generation, result.value ().spot.object_generation ());
+    } else {
+        ASSERT_FALSE (result);
+        EXPECT_EQ (result.error_kind (), fw::framework_error_kind_t::unavailable);
         EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (current.value ()));
+    }
     if (creating) {
         // The live owner's old descriptor ended; the released pending slot is
         // available to a replacement lifecycle through the normal reservation.
@@ -312,21 +315,150 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
           std::find_if (listed.value ().items.begin (), listed.value ().items.end (),
                         [&] (const auto &item) { return item.rid == descriptor.rid; });
         ASSERT_NE (old, listed.value ().items.end ());
-        EXPECT_EQ (old->capacity.spots.active, 1u);
+        EXPECT_EQ (old->capacity.spots.active, 0u);
         EXPECT_EQ (old->capacity.spots.reserved, 0u);
     }
     std::lock_guard lock (evidence->mutex);
-    EXPECT_EQ (evidence->room_factories, 0);
+    EXPECT_EQ (evidence->room_factories, retained ? 1 : 0);
 }
 
-TEST (UserSpotCreation, ExpiredReadyWithoutFactoryTargetKeepsAuthority)
+// Location runtime §6.1: the release is committed before a target is chosen.
+TEST (UserSpotCreation, ExpiredReadyWithoutFactoryTargetIsReleased)
 {
     user_spot_authority_qualification (user_spot_authority_case_t::expired_ready);
 }
 
-TEST (UserSpotCreation, ExpiredReadyWithRelocationRemainsUnavailable)
+TEST (UserSpotCreation, ExpiredReadyWithStatePreservationIsRecreated)
 {
     user_spot_authority_qualification (user_spot_authority_case_t::expired_retained);
+}
+
+// Location runtime §6.1: Create and GetOrCreate release an ended Actor before they choose a target.
+// Without a node that can take the Actor the record is already Missing.
+void ended_actor_creation (bool exclusive, bool has_target)
+{
+    using namespace fw::runtime;
+    constexpr auto id = "ended-actor";
+    auto store = std::make_shared<in_memory_location_store_t> ();
+    provider_location_repository_t original (*store);
+    const auto owner = std::get<fw::owner_lease_claimed_t> (
+                         original.claim_owner_lease ("ended-actor-owner", 60s).result ().value ())
+                         .token;
+    fw::mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = mesh_name;
+    descriptor.rid = zlink::routing_id_t::from ("ended-actor-node");
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.owner_id = owner.owner_id;
+    descriptor.lease_generation = owner.lease_generation;
+    descriptor.object_role = fw::object_role_t::server;
+    descriptor.state = fw::framework_runtime_state_t::serving;
+    descriptor.security_identity = "ended-actor-node";
+    descriptor.entry_spot_id = "ended-actor-entry";
+    descriptor.object_capabilities.push_back ({fw::placement_object_kind_t::actor, actor_type,
+                                               fw::maintenance_policy_kind_t::recreate, false, 0,
+                                               true});
+    descriptor.capacity.actors.limit = 1;
+    ASSERT_EQ (original.update_mesh_node (descriptor, fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               fw::location_write_status_t::stored);
+    fw::object_reserve_request_t request;
+    request.key = {fw::placement_object_kind_t::actor, id};
+    request.intent.stable_type = actor_type;
+    request.target = {mesh_name, fw::node_rid_t::from_string (descriptor.rid.to_string ()), 1,
+                      owner};
+    request.capacity_bundle.actor_slots = 1;
+    actor_authority_payload_t payload{.state = actor_authority_state_t::creating,
+                                      .stable_type = actor_type,
+                                      .actor_id = id,
+                                      .current_spot_id = "ended-actor-entry",
+                                      .current_spot_generation = 1,
+                                      .current_spot_kind = actor_authority_spot_kind_t::entry,
+                                      .owner_id = owner.owner_id,
+                                      .owner_lease_generation =
+                                        static_cast<std::uint64_t> (owner.lease_generation),
+                                      .mesh_name = mesh_name,
+                                      .node_rid = request.target.node_rid,
+                                      .node_generation = 1};
+    request.creating_payload = encode_actor_authority_payload (payload);
+    const auto reservation = original.reserve (request).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (reservation));
+    payload.state = actor_authority_state_t::ready;
+    ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
+      original
+        .commit ({request.key, std::get<fw::object_reserved_t> (reservation).fence,
+                  encode_actor_authority_payload (payload)})
+        .result ()
+        .value ()));
+    const auto key = actor_authority_key (id);
+    const auto before =
+      std::get<fw::authority_snapshot_t> (original.read_authority (key).result ().value ());
+    ASSERT_TRUE (std::holds_alternative<fw::owner_lease_released_t> (
+      original.release_owner_lease (owner).result ().value ()));
+
+    auto evidence = std::make_shared<observations_t> ();
+    host_t host;
+    configure (host, evidence, first_rid, store, std::make_shared<in_memory_relocation_store_t> (),
+               default_follow_duration, 0, false, entry_kind_t::member, has_target ? 1 : 0);
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &repository = services.get_required<fw::location_repository_t> ();
+    fw::location_reclaim_test_access_t clock;
+    clock.bind (repository);
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    const auto create = [&] {
+        return exclusive ? actors.create (fw::actor_id_t (id), actor_type)
+                             .timeout (wait_budget)
+                             .async ()
+                             .result ()
+                         : actors.get_or_create (fw::actor_id_t (id), actor_type)
+                             .timeout (wait_budget)
+                             .async ()
+                             .result ();
+    };
+    const auto waiting = create ();
+    ASSERT_FALSE (waiting);
+    EXPECT_EQ (waiting.error_kind (), fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (std::get<fw::authority_snapshot_t> (original.read_authority (key).result ().value ())
+                 .store_version,
+               before.store_version);
+    clock.advance (15s);
+    const auto created = create ();
+    const auto after = original.read_authority (key).result ().value ();
+    if (has_target) {
+        ASSERT_TRUE (created) << (created.error () ? created.error ()->what () : "no error");
+        EXPECT_TRUE (std::holds_alternative<fw::actor_create_created_t> (created.value ()));
+        EXPECT_GT (std::get<fw::authority_snapshot_t> (after).object_generation,
+                   before.object_generation);
+    } else {
+        ASSERT_FALSE (created);
+        EXPECT_EQ (created.error_kind (), fw::framework_error_kind_t::unavailable);
+        EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (after));
+    }
+    const auto nodes = original.list_mesh_nodes (mesh_name).result ().value ().items;
+    const auto old = std::find_if (nodes.begin (), nodes.end (),
+                                   [&] (const auto &node) { return node.rid == descriptor.rid; });
+    ASSERT_NE (old, nodes.end ());
+    EXPECT_EQ (old->capacity.actors.active, 0u);
+    EXPECT_EQ (old->capacity.actors.reserved, 0u);
+    std::lock_guard lock (evidence->mutex);
+    EXPECT_EQ (evidence->instances, has_target ? 1 : 0);
+}
+
+TEST (ActorCreation, EndedActorIsRecreatedByEitherOperation)
+{
+    ended_actor_creation (true, true);
+    ended_actor_creation (false, true);
+}
+
+TEST (ActorCreation, EndedActorIsReleasedWithoutATarget)
+{
+    ended_actor_creation (true, false);
+    ended_actor_creation (false, false);
 }
 
 TEST (UserSpotCreation, LiveOwnerCreatingReleasesEndedTargetReservation)

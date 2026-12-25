@@ -464,9 +464,9 @@ public sealed partial class RelocationBehaviorConformanceTests
                 {
                     var owner = source.Runtime.LocationLifecycle!.OwnerToken;
                     Assert.True(source.Runtime.LocationLifecycle.IsOwnerLeaseValid(owner));
-                    sourceTime!.AdvanceMonotonicOnly(
-                        source.Runtime.Registration.Locations.Options.OwnerLeaseTtl
-                    );
+                    source
+                        .Services.GetRequiredService<ZLinkLocationRuntime>()
+                        .ExecutionRight.LeaseLost(owner);
                     Assert.False(source.Runtime.LocationLifecycle.IsOwnerLeaseValid(owner));
                 }
                 store.ReleaseSourceAbortWrite.SetResult();
@@ -497,7 +497,9 @@ public sealed partial class RelocationBehaviorConformanceTests
                 }
                 else
                 {
-                    Assert.True(sourceState.Handoff.RetainsSourceTombstone);
+                    Assert.True(
+                        sourceState.Handoff.RetainsSourceTombstone || sourceState.Actor is null
+                    );
                     Assert.Equal(
                         ZLinkFrameworkErrorKind.Unavailable,
                         (

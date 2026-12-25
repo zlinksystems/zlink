@@ -401,10 +401,13 @@ The Entry Spot itself doesn't move. A source Entry Spot's Actor moves as an Acto
 the target node's Entry Spot. A `PerActor` User Spot also moves its Actors as the same
 unit without moving Spot application state.
 
-The source runtime first stops accepting new creates, Joins, and `LeaveActor` calls. For a Join, this moment is the
+Once the source runtime has secured a target, or has confirmed that there is no unit to move, it stops accepting new creates,
+Joins, and `LeaveActor` calls. It keeps accepting them while it waits for a target ([§5.1](#51-when-theres-no-target-yet)).
+A host with a create, Join, or `LeaveActor` in progress does not count as having no unit to move. For a Join, this moment is the
 `Relocate` seal, and a Join that obtained its claim before it counts as accepted. When everything accepted before that has reached a terminal state, it reads active state once, fixes the inventory, and moves the host to
 `Relocating`. It waits no longer than the deadline of `Relocate`. If the host does not become `Relocating` and stays
-`Serving`, acceptance opens again.
+`Serving`, acceptance opens again. If the target is gone after acceptance was closed and before the host becomes
+`Relocating`, the runtime opens acceptance again and waits as in §5.1.
 
 An Actor in a User Spot membership appears exactly
 once, either as a `PerActor` Actor unit or inside a `SpotWide` aggregate, according to
@@ -1066,7 +1069,10 @@ this section covers only items observable at the host level. Each item maps to o
 - While a unit of an earlier batch is still in progress, a destroy of an Entry Spot Actor of a later batch, or a `Close` of
   a `SpotWide` User Spot without members or of an Instance Spot, that returns `true` creates no such object on the target.
   Moving every other unit gives `Relocated/None`.
-- Destroying or closing the last object while waiting for a target ends with `Relocated/None` without waiting for the
+- When `Relocate` is called with an object to move and no target, creates, Joins, and `LeaveActor` calls started on this host
+  and new STREAM sessions are accepted as usual during the wait. When a target then becomes ready with enough time
+  left to finish the move and nothing else fails, the call ends with `Relocated/None`.
+- With no create, Join, or `LeaveActor` in progress, destroying or closing the last object while waiting for a target ends with `Relocated/None` without waiting for the
   deadline.
 - While `Capture` runs for an Actor or a Spot that preserves its state, a destroy or `Close` called on the owner node ends
   with `Unavailable`. When the move then succeeds, the object is on the target.

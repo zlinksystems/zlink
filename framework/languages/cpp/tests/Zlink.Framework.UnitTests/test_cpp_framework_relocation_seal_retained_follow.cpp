@@ -18,7 +18,6 @@
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
@@ -379,13 +378,10 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
        .mesh_name = owner.mesh_name,
        .node_rid = node_rid_t::from_string ("instance-new"),
        .node_generation = 1});
-    auto blobs = std::make_shared<runtime::in_memory_relocation_store_t> ();
-    auto repository = std::make_shared<runtime::provider_relocation_repository_t> (*blobs);
-    auto relocations = std::make_shared<stateful::public_relocation_store_adapter_t> (repository);
     auto deliveries =
-      std::make_shared<test::telemetry_observations_t<protocol::instance_activation_recovery_t>> ();
+      std::make_shared<test::telemetry_observations_t<protocol::instance_activation_message_t>> ();
     target->configure_instance_spot_operations (
-      locations, relocations, [target_owner] { return target_owner; },
+      locations, [target_owner] { return target_owner; },
       host::instance_spot_activation_materializer_t{
         [] (const auto &, const auto &, auto &) -> task_t<bool> { co_return true; },
         [deliveries] (auto command, auto,

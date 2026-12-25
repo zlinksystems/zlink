@@ -238,9 +238,6 @@ class actor_transfer_coordinator_t
                                      spot_id_t target_spot_id,
                                      std::chrono::steady_clock::time_point deadline,
                                      std::stop_token cancellation);
-    task_t<backlog_result_t> complete_commit_and_take_backlog_async (std::string transfer_id,
-                                                                     actor_ref_t source_actor,
-                                                                     spot_id_t target_spot_id);
     task_t<backlog_result_t> fail_commit_async (std::string transfer_id, bool reconcile);
 
     task_t<bool> try_seal_maintenance_inventory ();

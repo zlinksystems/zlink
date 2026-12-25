@@ -6,6 +6,10 @@ internal abstract class ZLinkLocationStoreTestDouble : IZLinkLocationRepository
 {
     public virtual Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
 
+    public virtual ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(
+        CancellationToken cancellationToken
+    ) => new(new ZLinkStorePreparationResult.Ready(default));
+
     public virtual ValueTask<ZLinkLocationWriteResult> UpdateMeshNodeAsync(
         ZLinkMeshNodeDescriptor descriptor,
         ZLinkLocationWriteIntent intent,

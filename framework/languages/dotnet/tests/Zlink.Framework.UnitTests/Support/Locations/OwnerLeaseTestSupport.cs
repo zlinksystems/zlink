@@ -1,7 +1,30 @@
+using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Locations;
+
 namespace Zlink.Framework.UnitTests;
 
 internal static class OwnerLeaseTestSupport
 {
+    /// <summary>
+    /// Stores a live owner lease and returns the condition that a batch of its host carries.
+    /// </summary>
+    internal static async ValueTask<ZLinkStoreCondition.Value> HoldOwnerLeaseAsync(
+        this IZLinkLocationStore store
+    )
+    {
+        var key = ZLinkProviderLocationRepository.OwnerKey("writer");
+        var lease = ZLinkProviderLocationRepository.EncodeOwnerLeaseRecordForGoldenTest(
+            "writer",
+            1
+        );
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new([], [new ZLinkStoreMutation.Put(key, lease, TimeSpan.FromMinutes(5))])
+            )
+        );
+        return new(key, lease);
+    }
+
     internal static async ValueTask<ZLinkLocationOwnerToken> ClaimLiveOwnerAsync(
         this IZLinkLocationRepository store,
         string ownerId,

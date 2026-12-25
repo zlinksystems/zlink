@@ -4,6 +4,7 @@
 
 namespace zlink::framework::test::actor_maintenance_join
 {
+void remote_join_backlog (bool successor);
 void next_join_suffix (bool remote,
                        bool request = false,
                        bool restore_source = false,
