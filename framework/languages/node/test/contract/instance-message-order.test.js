@@ -10,6 +10,10 @@ const {
 const {
   ApplicationIngressRecordOwner
 } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
+const {
+  ApplicationJobQueue,
+  resolveApplicationJobQueueConfiguration
+} = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const {
   decodeRouteMeshIngress
@@ -36,25 +40,14 @@ const ROUTE = {
   storeVersion: 'ready'
 };
 
-function ingressOwner() {
-  const permit = {
-    origin: 'remote',
-    markApplicationQueued() {},
-    detachForHandlerTurn() {},
-    releaseBeforeHandler() {},
-    releaseAfterInternalProcessing() {}
-  };
-  return ApplicationIngressRecordOwner.create(
-    { acquire: async () => permit },
-    permit,
-    { close() {} },
-    0
-  );
-}
+const RECORD_BYTES = 50;
+/** Execution §2: 4 KiB and twice the bytes of the record. */
+const JOB_MEMORY_BYTES = 4096 + 2 * RECORD_BYTES;
 
 /** One target node. `store` holds the Store calls that a test names. */
 function fixture(t) {
   const queued = [];
+  const jobs = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
   let ingress;
   let committed = false;
   const store = { heldReads: undefined, heldCommit: undefined };
@@ -75,9 +68,12 @@ function fixture(t) {
     TARGET.rid,
     TARGET.generation
   );
+  const finishAll = () => {
+    for (const record of queued.splice(0)) record.applicationJob.close();
+  };
   t.after(() => {
     runtime.close();
-    for (const record of queued) record.applicationJob.close();
+    finishAll();
   });
   runtime.registerAsyncInstanceActivationAuthority({
     async read() {
@@ -98,21 +94,34 @@ function fixture(t) {
       committed = true;
       store.committed?.resolve();
       await store.heldCommit?.promise;
+      if (store.commitFailure !== undefined) throw store.commitFailure;
       return { kind: 'committed', route: ROUTE };
     },
-    abort: async () => assert.fail('A successful activation is not released.')
+    async abort() {
+      assert.notEqual(store.commitFailure, undefined, 'A successful activation is not released.');
+    }
   });
 
   let operations = 0n;
-  const receive = (header) => {
+  const receive = async (header) => {
     const parts = [header, Buffer.from('{}')];
-    return ingress({
-      ...decodeRouteMeshIngress(parts, false),
-      sourceRoutingId: SOURCE.rid,
-      sourceNodeGeneration: SOURCE.generation,
-      parts,
-      applicationJobOwner: ingressOwner()
-    });
+    const applicationJobOwner = ApplicationIngressRecordOwner.create(
+      jobs,
+      await jobs.acquire(undefined, 'remote'),
+      { close() {} },
+      RECORD_BYTES
+    );
+    try {
+      return await ingress({
+        ...decodeRouteMeshIngress(parts, false),
+        sourceRoutingId: SOURCE.rid,
+        sourceNodeGeneration: SOURCE.generation,
+        parts,
+        applicationJobOwner
+      });
+    } finally {
+      applicationJobOwner.close();
+    }
   };
   const payload = (name) => ({ packetName: name, contentType: 'application/json' });
   return {
@@ -150,6 +159,11 @@ function fixture(t) {
           payload(name)
         )
       ),
+    waiting: () => ({
+      jobs: Number(jobs.snapshot().queuedApplicationJobs),
+      memory: jobs.jobMemoryBytes
+    }),
+    finishAll,
     order: () => queued.map((record) => record.stateful.payloadDescriptor.packetName)
   };
 }
@@ -186,3 +200,28 @@ test('a message to the Ready Spot stays behind the first message while its queue
   await settled();
   assert.deepEqual(f.order(), ['first', 'later']);
 });
+
+for (const [end, failure] of [
+  ['opens', undefined],
+  ['fails', new Error('Ready was not written.')]
+])
+  test(`messages that wait for a Spot that ${end} count as jobs of the host`, async (t) => {
+    const f = fixture(t);
+    f.store.committed = deferred();
+    f.store.heldCommit = deferred();
+    f.store.commitFailure = failure;
+    await f.receiveFirst('first');
+    assert.deepEqual(f.waiting(), { jobs: 1, memory: JOB_MEMORY_BYTES });
+    await f.store.committed.promise;
+    await f.receiveFirst('joined');
+    await f.receiveReady('later');
+    assert.deepEqual(f.waiting(), { jobs: 3, memory: 3 * JOB_MEMORY_BYTES });
+
+    f.store.heldCommit.resolve();
+    await settled();
+    const left = failure === undefined ? 3 : 0;
+    assert.equal(f.order().length, left);
+    assert.deepEqual(f.waiting(), { jobs: left, memory: left * JOB_MEMORY_BYTES });
+    f.finishAll();
+    assert.deepEqual(f.waiting(), { jobs: 0, memory: 0 });
+  });

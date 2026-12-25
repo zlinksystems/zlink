@@ -313,7 +313,8 @@ for (const mode of [
   });
 }
 
-test('Instance initialization Close waits for Ready and the first handler', async (t) => {
+for (const handled of [true, false])
+test(`Instance initialization Close waits for Ready and the end of the first message (handler=${handled})`, async (t) => {
   const {
     ZLinkInstanceActivationAuthority
   } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
@@ -473,25 +474,33 @@ test('Instance initialization Close waits for Ready and the first handler', asyn
   });
   assert.equal(settled, false);
   assert.equal(closing, false);
-  // The first request is already in memory, so activation admits it without a new permit.
+  // The first request is already in memory, so it counts now and is admitted without a new permit.
+  const waitingBytes = 4096 + 200;
+  assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+  assert.equal(queue.jobMemoryBytes, waitingBytes);
   const memory = holdJobMemory(queue);
-  const baseline = queue.jobMemoryBytes;
+  const heldBytes = queue.jobMemoryBytes;
   release.ready.resolve();
   const mailbox = await admitted.promise;
   assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
-  assert.equal(queue.jobMemoryBytes - baseline, 4096 + 200);
+  assert.equal(queue.jobMemoryBytes, heldBytes);
   assert.equal(queue.snapshot().capacityWaitCount, 0n);
   memory.releaseBeforeHandler();
-  const handlerEntered = deferred();
-  const handler = manager.executeOnSpot(Instance, 'cold-ready', async () => {
-    handlerEntered.resolve();
-    await release.handler.promise;
-  });
-  await handlerEntered.promise;
+  if (handled) {
+    const handlerEntered = deferred();
+    const handler = manager.executeOnSpot(Instance, 'cold-ready', async () => {
+      handlerEntered.resolve();
+      await release.handler.promise;
+    });
+    await handlerEntered.promise;
+    assert.equal(settled, false);
+    assert.equal(closing, false);
+    release.handler.resolve();
+    await handler;
+  }
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(settled, false);
   assert.equal(closing, false);
-  release.handler.resolve();
-  await handler;
   await mailbox.stateful.onTerminalCompletion();
   assert.equal(await close, true);
   assert.equal(closing, true);

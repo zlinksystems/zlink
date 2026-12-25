@@ -272,6 +272,7 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
         retain() {
           return this;
         },
+        countWaiting() {},
         close() {}
       };
       let ingress;

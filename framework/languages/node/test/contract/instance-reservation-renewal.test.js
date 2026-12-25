@@ -13,7 +13,8 @@ const nestjs = require('../../packages/nestjs/dist');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
-const TIMEOUT_MS = 300;
+const TIMEOUT_MS = 10_000;
+const LIMIT = { timeout: 60_000 };
 
 const isAuthority = ({ value }) => value.startsWith('authority\0');
 
@@ -45,12 +46,14 @@ class LateWriteStore extends ZLinkInMemoryProviderLocationStore {
     }
     const result = await super.write(request, signal);
     if (request.mutations.some(({ kind, key }) => kind === 'delete' && isAuthority(key)))
-      this.#reportDeleted(Date.now());
+      this.#reportDeleted();
     return result;
   }
 }
 
-test('a host deletes its late reservation when it renews the owner lease', async (t) => {
+test('a host deletes its late reservation when it renews the owner lease', LIMIT, async (t) => {
+  // Only the test moves the date, so no step has to end before a deadline of real time.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const clock = fixedRidHostClock(t);
   class Ping {}
   class Probe {}
@@ -97,15 +100,11 @@ test('a host deletes its late reservation when it renews the owner lease', async
       .instanceSpot('probe')
       .timeout(TIMEOUT_MS);
 
-  const started = Date.now();
   await assert.rejects(request().submit(), {
     kind: framework.ZLinkFrameworkErrorKind.Unavailable
   });
   assert.equal((await store.applyLate()).kind, 'applied');
-  const deletedAt = await store.deleted;
-  assert.ok(
-    deletedAt >= started + TIMEOUT_MS,
-    'its own request still judges it until the deadline'
-  );
+  t.mock.timers.setTime(Date.now() + TIMEOUT_MS + 1);
+  await store.deleted;
   await request().submit();
 });

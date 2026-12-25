@@ -131,6 +131,32 @@ test('a request that fails before its reservation leaves nothing', async (t) => 
   assert.equal(host.factories, 1);
 });
 
+for (const operationKind of ['send', 'request'])
+  test(`a ${operationKind} whose deadline passes while the Store is read submits no reservation`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const f = await fixture(t, true);
+    const host = await f.start('node-a', 'owner-1');
+    const reading = signal();
+    const answer = signal();
+    f.holdReads((key) => {
+      if (!key.value.startsWith('mesh-node\0')) return undefined;
+      reading.set();
+      return answer.arrived;
+    });
+    const { admitted, ended } = receiveAll(host, [host.record(SPOT, 'room', operationKind)]);
+    await reading.arrived;
+    t.mock.timers.tick(DEADLINE_MS + 1);
+    answer.set();
+    for (const { reason } of await ended) assert.equal(reason?.kind, deadlineExceeded.kind);
+    f.holdReads(undefined);
+
+    await host.receive(host.record(), () => void admitted.push('next'));
+    assert.deepEqual(admitted, ['next']);
+    assert.equal(host.factories, 1);
+    assert.equal(f.authorityWrites.filter(reservesSpot).length, 1);
+    assert.equal(host.authority.settleReservations(), undefined);
+  });
+
 test('a reservation applied after the deadline is deleted at a later lease renewal', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const f = await fixture(t, true);
@@ -185,6 +211,46 @@ test('a lease renewal deletes a reservation whose deletion failed', async (t) =>
   await host.authority.settleReservations();
   assert.equal((await f.read()).kind, 'missing');
   assert.equal(host.authority.settleReservations(), undefined);
+});
+
+test('a lease renewal deletes a reservation that its own deletion left in the Store', async (t) => {
+  const f = await fixture(t, true);
+  const host = await f.start('node-a', 'owner-1');
+  host.onFactory = async () => {
+    f.hideReads((key) => key.value.startsWith('mesh-node\0'));
+    throw new Error('factory failed');
+  };
+  await assert.rejects(host.activate(), /factory failed/);
+  f.hideReads(undefined);
+  assert.equal((await f.read()).allocation.state, 'reserved');
+  await host.authority.settleReservations();
+  assert.equal((await f.read()).kind, 'missing');
+  assert.equal(host.authority.settleReservations(), undefined);
+});
+
+test('an unreadable record does not keep a lease renewal from the other reservations', async (t) => {
+  const f = await fixture(t, true);
+  const host = await f.start('node-a', 'owner-1');
+  host.onFactory = async () => {
+    f.failNextWrite(() => true, 'write failed');
+    throw new Error('factory failed');
+  };
+  for (const spotId of ['damaged-room', SPOT])
+    await assert.rejects(host.activate(spotId), /factory failed/);
+  await f.rows.write({
+    conditions: [],
+    mutations: [
+      {
+        kind: 'put',
+        key: { value: 'authority\0spot\0damaged-room' },
+        bytes: Buffer.from('damaged')
+      }
+    ]
+  });
+  await assert.rejects(host.authority.settleReservations(), {
+    kind: ZLinkFrameworkErrorKind.DataLost
+  });
+  assert.equal((await f.read()).kind, 'missing');
 });
 
 test('the record decides a Ready write whose reply was lost', async (t) => {

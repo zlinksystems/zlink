@@ -27,6 +27,7 @@ import { selectRelocationRepresentativeAuthorityKey } from './authority-key-code
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { validateAuthorityMutation } from './in-memory-authority-store';
+import { throwIfOperationExpired } from './location-store-failure';
 import { macrotaskBoundary } from '../abort';
 import type { ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
@@ -2366,6 +2367,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         conditions.push({ kind: 'missing', key: requestKey });
         mutations.push({ kind: 'put', key: requestKey, bytes });
       }
+      // §7.1: the reads above can outlast the deadline, and nothing is submitted after it.
+      throwIfOperationExpired(signal, deadlineUnixMs);
       request.onReserving?.();
       const result = await this.provider.write({ conditions, mutations }, signal);
       if (result.kind === 'conflict') {
@@ -5927,16 +5930,6 @@ function requireOwnerInput(ownerId: string, leaseTtlMs: number): void {
   }
   if (!Number.isSafeInteger(leaseTtlMs) || leaseTtlMs < 1) {
     throw new RangeError('Owner lease TTL must be a positive safe integer.');
-  }
-}
-
-function throwIfOperationExpired(signal?: AbortSignal, deadlineUnixMs?: bigint): void {
-  signal?.throwIfAborted();
-  if (deadlineUnixMs !== undefined && Date.now() >= Number(deadlineUnixMs)) {
-    throw new ZLinkFrameworkException(
-      ZLinkFrameworkErrorKind.DeadlineExceeded,
-      'Operation deadline exceeded.'
-    );
   }
 }
 

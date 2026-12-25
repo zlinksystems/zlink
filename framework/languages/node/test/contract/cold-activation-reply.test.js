@@ -3,6 +3,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/operation-registry');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const deferred = require('./helpers/deferred.cjs');
 const { holdJobMemory } = require('./helpers/job-memory');
 const { RequestResult } = require('@zlink-systems/zlink');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
@@ -24,7 +25,7 @@ const {
 const TEST_APPLICATION_JOB_CAPACITY = 1n;
 const TEST_NATIVE_REQUEST_SEQUENCE = 1n;
 
-function ingressOwner() {
+function ingressOwner(onClosed = () => {}) {
   const permit = {
     origin: 'remote',
     markApplicationQueued() {},
@@ -33,12 +34,12 @@ function ingressOwner() {
     releaseAfterInternalProcessing() {}
   };
   return ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, {
-    close() {}
+    close: onClosed
   }, 0);
 }
 
 // Core Request supplies the inbound request sequence and opaque reply capability.
-function pair() {
+function pair({ commit } = {}) {
   const nodes = new Map();
   function node(rid, generation) {
     const queued = [];
@@ -53,6 +54,11 @@ function pair() {
       )
     );
     let ingress;
+    let openRecords = 0;
+    const countedOwner = () => {
+      openRecords++;
+      return ingressOwner(() => void openRecords--);
+    };
     let connected = true;
     const disconnect = new Set();
     const raw = {
@@ -73,7 +79,7 @@ function pair() {
       setServiceIngress(handler) {
         ingress = handler;
       },
-      reserveLocalIngress: async () => ingressOwner(),
+      reserveLocalIngress: async () => countedOwner(),
       mailbox: {
         tryEnqueue(record) {
           queued.push(record);
@@ -159,12 +165,20 @@ function pair() {
       replyDeliveries,
       applicationJobQueue,
       raw,
-      receive: (record) =>
-        ingress({
-          ...decodeRouteMeshIngress(record.parts, record.requestSequence !== undefined),
-          applicationJobOwner: ingressOwner(),
-          ...record
-        }),
+      /** Received records that nothing has released yet. */
+      openRecords: () => openRecords,
+      async receive(record) {
+        const applicationJobOwner = countedOwner();
+        try {
+          return await ingress({
+            ...decodeRouteMeshIngress(record.parts, record.requestSequence !== undefined),
+            applicationJobOwner,
+            ...record
+          });
+        } finally {
+          applicationJobOwner.close();
+        }
+      },
       disconnect(peer) {
         connected = false;
         for (const request of [...activeRequests]) {
@@ -219,8 +233,11 @@ function pair() {
       kind: 'reserved',
       reservation: { attempt: 3n, authorityOwnerGeneration: 4n, token: 'reservation' }
     }),
-    commit: async () => ({ kind: 'committed', route }),
-    abort: async () => assert.fail('Successful activation must not abort')
+    async commit() {
+      await commit?.();
+      return { kind: 'committed', route };
+    },
+    abort: async () => assert.notEqual(commit, undefined, 'Successful activation must not abort')
   };
   target.runtime.registerAsyncInstanceActivationAuthority(authority);
   const payload = {
@@ -232,6 +249,7 @@ function pair() {
     source,
     target,
     placement,
+    route,
     payload,
     close() {
       source.runtime.close();
@@ -418,4 +436,79 @@ test('source-local cold request uses the same logical pending completion without
   assert.equal((await pending.promise).terminalResult, RequestResult.Ok);
   assert.equal(p.target.runtime.pendingOperationCount, 0);
   assert.equal(p.target.sent.length, 0);
+});
+
+for (const written of [true, false]) {
+  test(`a node that closes while its Ready write ${written ? 'succeeds' : 'fails'} ends every waiting request once`, async (t) => {
+    const committing = deferred();
+    const answer = deferred();
+    const p = pair({
+      async commit() {
+        committing.resolve();
+        await answer.promise;
+        if (!written) throw new Error('Ready was not written.');
+      }
+    });
+    t.after(() => p.close());
+    const ended = [];
+    const firstOf = ({ runtime }) =>
+      runtime.requestToMissingInstanceSpot(p.placement, p.payload, 10000);
+    const requests = [
+      firstOf(p.source),
+      firstOf(p.source),
+      firstOf(p.target),
+      p.source.runtime.requestToInstanceSpot(p.route, p.payload, 10000)
+    ].map(({ promise }, index) =>
+      promise.then(
+        () => assert.fail('No handler ran.'),
+        () => void ended.push(index)
+      )
+    );
+    await committing.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(p.target.openRecords(), 4);
+
+    // The socket closes after the runtime, and a closed socket refuses every reply.
+    p.target.runtime.close();
+    p.target.raw.replyService = () => {
+      throw new Error('socket is closed');
+    };
+    p.source.disconnect('target');
+    await Promise.all(requests);
+    answer.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(ended.sort(), [0, 1, 2, 3]);
+    assert.equal(p.target.queued.length, 0);
+    assert.equal(p.target.openRecords(), 0);
+    assert.equal(p.source.runtime.pendingOperationCount, 0);
+    assert.equal(p.target.runtime.pendingOperationCount, 0);
+  });
+}
+
+test('a node that closes while an Instance object is made again sends no reply', async (t) => {
+  const making = deferred();
+  const answer = deferred();
+  const p = pair();
+  t.after(() => p.close());
+  p.target.runtime.registerInstanceIntent(p.placement.stableType, p.route);
+  p.target.runtime.registerInstanceApplicationLifecycle({
+    isMaterialized: () => false,
+    async materialize() {
+      making.resolve();
+      await answer.promise;
+      throw new Error('factory failed');
+    }
+  });
+  const pending = p.source.runtime.requestToInstanceSpot(p.route, p.payload, 10000);
+  const rejected = assert.rejects(pending.promise, /disconnected/);
+  await making.promise;
+  p.target.runtime.close();
+  p.target.raw.replyService = () => {
+    throw new Error('socket is closed');
+  };
+  p.source.disconnect('target');
+  await rejected;
+  answer.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(p.target.openRecords(), 0);
 });

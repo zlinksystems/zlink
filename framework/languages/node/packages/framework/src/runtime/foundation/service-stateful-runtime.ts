@@ -2823,7 +2823,7 @@ export class ServiceStatefulRuntime {
       }
     }
     if (record.activation === 'missing' && this.asyncInstanceAuthority !== undefined) {
-      const ownedIngress = shareIngressOwnership(ingress);
+      const ownedIngress = keepWaitingIngress(ingress);
       void this.continueMissingInstanceActivation(
         ownedIngress,
         record,
@@ -2838,7 +2838,7 @@ export class ServiceStatefulRuntime {
       record.activation === 'ready' &&
       this.needsInstanceApplicationMaterialization(ingress, record)
     ) {
-      const ownedIngress = shareIngressOwnership(ingress);
+      const ownedIngress = keepWaitingIngress(ingress);
       void this.continueReadyInstanceMaterialization(
         ownedIngress,
         record,
@@ -2888,7 +2888,7 @@ export class ServiceStatefulRuntime {
     const operation =
       record.operationKind === 'request' ? instanceOperationKey(record) : `${participants.size}`;
     if (participants.has(operation)) return true;
-    const ownedIngress = { ...shareIngressOwnership(ingress), onAdmitted: undefined };
+    const ownedIngress = { ...keepWaitingIngress(ingress), onAdmitted: undefined };
     void new Promise<void>((resolve, reject) => {
       participants.set(operation, {
         admit: () => {
@@ -2906,7 +2906,8 @@ export class ServiceStatefulRuntime {
         }
         const { terminalResult, failureCode } = failure(error);
         if (localReply !== undefined) localReply(terminalResult, failureCode);
-        else this.replyWire(ownedIngress, record.replyRouteId!, terminalResult, failureCode);
+        else if (!this.closed)
+          this.replyWire(ownedIngress, record.replyRouteId!, terminalResult, failureCode);
       })
       .finally(() => ownedIngress.applicationJobOwner?.close());
     ingress.onAdmitted?.();
@@ -3104,6 +3105,7 @@ export class ServiceStatefulRuntime {
         return;
       }
       if (
+        this.closed ||
         record.operationKind !== 'request' ||
         record.replyRouteId === undefined ||
         ingress.requestSequence === undefined
@@ -3172,7 +3174,12 @@ export class ServiceStatefulRuntime {
       const result = failure(error);
       if (localReply !== undefined) {
         localReply(result.terminalResult, result.failureCode);
-      } else if (ingress.requestSequence !== undefined && record.replyRouteId !== undefined) {
+      } else if (
+        // The closed connection already ended the request of its sender.
+        !this.closed &&
+        ingress.requestSequence !== undefined &&
+        record.replyRouteId !== undefined
+      ) {
         this.replyWire(ingress, record.replyRouteId, result.terminalResult, result.failureCode);
       }
       return;
@@ -6634,6 +6641,13 @@ function shareIngressOwnership(record: RawServiceIngressRecord): RawServiceIngre
   // queues retain the same record until the route decision completes.
   const applicationJobOwner = requireApplicationJobOwner(record).retain();
   return { ...record, applicationJobOwner };
+}
+
+/** Keeps a message until its Spot opens. It already counts as a waiting job of the host. */
+function keepWaitingIngress(record: RawServiceIngressRecord): RawServiceIngressRecord {
+  const owned = shareIngressOwnership(record);
+  owned.applicationJobOwner!.countWaiting();
+  return owned;
 }
 
 function requireApplicationJobOwner(

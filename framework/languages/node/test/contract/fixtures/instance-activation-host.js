@@ -43,12 +43,14 @@ async function fixture(
   let monotonicMs = 0;
   let interceptWrite;
   let failRead;
+  let hideRead;
   let holdRead;
   const authorityWrites = [];
   class Provider extends ZLinkInMemoryProviderLocationStore {
     async read(key, signal) {
       if (failRead?.(key) === true) throw new Error('read failed');
       await holdRead?.(key);
+      if (hideRead?.(key) === true) return { kind: 'missing', storeNow: date() };
       return super.read(key, signal);
     }
     async write(request, signal) {
@@ -217,6 +219,10 @@ async function fixture(
     },
     failReads(matches) {
       failRead = matches;
+    },
+    /** Reads of a matching key find nothing, although the row stays. */
+    hideReads(matches) {
+      hideRead = matches;
     },
     /** `hold` returns what the read of a key waits for. */
     holdReads(hold) {

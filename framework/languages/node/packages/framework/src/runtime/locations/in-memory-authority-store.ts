@@ -63,6 +63,7 @@ import type {
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
 import { encodeAuthorityKey } from './authority-key-codec';
+import { throwIfOperationExpired } from './location-store-failure';
 import { ZLinkOwnerLeaseReleaseDelay } from './owner-lease-release-delay';
 import { creationTerminalPreimage } from './opaque-record-key';
 import {
@@ -638,9 +639,10 @@ export class ZLinkInMemoryAuthorityStore {
 
   async reserve(
     request: ZLinkObjectReserveRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectReserveResult> {
-    signal?.throwIfAborted();
+    throwIfOperationExpired(signal, deadlineUnixMs);
     validateReserve(request);
     const { content, bytes } = describeCreationRequest(request);
     const key = creationKey(request.key);

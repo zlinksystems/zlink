@@ -335,7 +335,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     return { kind: 'committed', route };
   }
 
-  /** Ends the reservation. A lease renewal deletes it when the result of this call is not known. */
+  /** Ends the reservation. A lease renewal reads it again unless this call deleted it. */
   async abort(
     target: ServiceInstanceActivationTarget,
     reservation: ServiceInstanceActivationReservation
@@ -343,14 +343,13 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     const pending = this.pending.get(reservation.token);
     if (pending === undefined) return;
     this.pending.delete(reservation.token);
-    try {
-      await this.deleteReservation(
-        target,
-        pending.owner,
-        reservation.token,
-        pending.creating.storeVersion.value
-      );
-    } catch {
+    const deleted = await this.deleteReservation(
+      target,
+      pending.owner,
+      reservation.token,
+      pending.creating.storeVersion.value
+    ).catch(() => false);
+    if (!deleted) {
       this.unsettled.set(reservation.token, {
         target,
         owner: pending.owner,
@@ -373,16 +372,24 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   }
 
   private async deleteUnsettledReservations(): Promise<void> {
+    let unreadable: unknown;
     for (const [reservationId, entry] of [...this.unsettled]) {
       // Its own request still judges it.
       if (entry.deadlineUnixMs > BigInt(Date.now())) continue;
-      if (
-        !sameOwner(this.options.owner(), entry.owner) ||
-        (await this.deleteUnsettledReservation(reservationId, entry))
-      ) {
-        this.unsettled.delete(reservationId);
+      try {
+        if (
+          !sameOwner(this.options.owner(), entry.owner) ||
+          (await this.deleteUnsettledReservation(reservationId, entry))
+        ) {
+          this.unsettled.delete(reservationId);
+        }
+      } catch (error) {
+        // An unreadable record concerns only its own ID, so the other reservations still end.
+        if (!isDataLost(error)) throw error;
+        unreadable ??= error;
       }
     }
+    if (unreadable !== undefined) throw unreadable;
   }
 
   /** Returns whether no submitted write can leave this reservation in the Store any more. */
@@ -437,6 +444,12 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     }
     return pending;
   }
+}
+
+function isDataLost(error: unknown): boolean {
+  return (
+    error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost
+  );
 }
 
 function readInstanceAuthorityPayload(
