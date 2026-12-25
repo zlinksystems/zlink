@@ -229,15 +229,19 @@ class channel_host_service_t::server_loop_t
 
     bool receive ()
     {
+        bool supplied = true;
         while (!_stop->load (std::memory_order_acquire)) {
             apply_runtime_options ();
             drain_monitor_events ();
             try {
-                const auto readiness = _source->poll (std::chrono::milliseconds (-1));
+                // Without supply only a wake or management input ends the wait.
+                const auto readiness =
+                  _source->poll (std::chrono::milliseconds (-1), std::exchange (supplied, true));
                 if (!readiness || *readiness == zlink::poll_event_flag_t::none)
                     continue;
             }
             catch (...) {
+                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 break;
             }
             if (_stop->load (std::memory_order_acquire))
@@ -249,7 +253,7 @@ class channel_host_service_t::server_loop_t
               static_cast<std::uint32_t> (dispatch_limits::receive_batch_messages),
               application_job_queue_t::source_kind_t::pausable);
             if (!permit) {
-                (void) _source->poll (std::chrono::milliseconds (-1), false);
+                supplied = false;
                 continue;
             }
             if (!*permit)

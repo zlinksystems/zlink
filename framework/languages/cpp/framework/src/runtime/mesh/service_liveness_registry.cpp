@@ -210,26 +210,29 @@ bool service_liveness_registry_t::begin_receive_turn (bool readable, clock_t::ti
     return true;
 }
 
-void service_liveness_registry_t::received (peer_t &peer, clock_t::time_point now)
+bool service_liveness_registry_t::received (peer_t &peer, clock_t::time_point now)
 {
-    if (_receive_state.load (std::memory_order_acquire) == receive_state_t::reading)
+    if (_receive_state.load (std::memory_order_acquire) == receive_state_t::reading) {
         peer.record_received (now);
-    else
-        _lane.run_sync ([this, &peer, now] { received_owned (peer, now); });
+        return false;
+    }
+    return _lane.run_sync ([this, &peer, now] { return received_owned (peer, now); });
 }
 
-void service_liveness_registry_t::received_owned (peer_t &peer, clock_t::time_point now)
+bool service_liveness_registry_t::received_owned (peer_t &peer, clock_t::time_point now)
 {
     peer.record_received (now);
     if (_receive_state.load (std::memory_order_relaxed) != receive_state_t::first_read)
-        return;
-    if (std::exchange (peer._read_phase, _read_phase) == _read_phase) {
-        receive_drained_owned (now);
-        return;
-    }
+        return false;
     // The deadline is now a full timeout away, later than the next probe that
     // _next_due already covers.
     resume_owned (peer, now);
+    return std::exchange (peer._read_phase, _read_phase) == _read_phase;
+}
+
+void service_liveness_registry_t::restart_first_read_owned ()
+{
+    ++_read_phase;
 }
 
 void service_liveness_registry_t::receive_drained (clock_t::time_point now)

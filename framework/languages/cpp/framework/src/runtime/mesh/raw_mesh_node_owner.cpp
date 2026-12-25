@@ -2818,7 +2818,7 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
     zlink::poll_event_flag_t readiness = zlink::poll_event_flag_t::none;
     try {
         // Both callers of a turn read no record without supply. Withholding POLLIN here
-        // would also rebuild the poller twice in every such turn.
+        // would also rebuild the poller at every change of supply.
         readiness = waited ? *waited
                            : port->poll (std::chrono::milliseconds::zero ())
                                .value_or (zlink::poll_event_flag_t::none);
@@ -3297,8 +3297,10 @@ std::size_t raw_mesh_node_owner_t::apply_route_snapshot (zlink::poll_event_flag_
                     }
                     _routes = std::move (observed);
                 }
-                if (changes != 0)
+                if (changes != 0) {
+                    _liveness.restart_first_read_owned ();
                     submit_pending_hellos_on_lane ();
+                }
                 return changes;
             })
             .get ();

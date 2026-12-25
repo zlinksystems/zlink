@@ -420,18 +420,20 @@ void raw_route_port_t::request_impl (
     }
 }
 
-void raw_route_port_t::apply_interest_locked (bool accept_application_receive)
+void raw_route_port_t::set_pollin_enabled_locked (bool enabled)
 {
+    if (_pollin_enabled == enabled)
+        return;
     const auto completion_events =
       zlink::poll_event_flag_t::pollout | zlink::poll_event_flag_t::pollcompletion;
     // Without a supply permit only ordinary receive (pollin) is withheld;
     // route observation and completion progress stay armed.
-    const auto events = accept_application_receive
-                          ? _receive_events
-                          : static_cast<zlink::poll_event_flag_t> (
-                              static_cast<short> (_receive_events)
-                              & ~static_cast<short> (zlink::poll_event_flag_t::pollin));
+    const auto events = enabled ? _receive_events
+                                : static_cast<zlink::poll_event_flag_t> (
+                                    static_cast<short> (_receive_events)
+                                    & ~static_cast<short> (zlink::poll_event_flag_t::pollin));
     _poller->modify (*_socket, events | completion_events);
+    _pollin_enabled = enabled;
 }
 
 std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::milliseconds timeout,
@@ -441,20 +443,8 @@ std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::mil
     if (_socket == nullptr)
         return std::nullopt;
     zlink::poll_event_t events[3];
-    const bool suppress_pollin = !accept_application_receive && _pollin_enabled;
-    if (suppress_pollin)
-        apply_interest_locked (false);
-    std::size_t count;
-    try {
-        count = _poller->wait (events, 3, timeout);
-    }
-    catch (...) {
-        if (suppress_pollin)
-            apply_interest_locked (_pollin_enabled);
-        throw;
-    }
-    if (suppress_pollin)
-        apply_interest_locked (_pollin_enabled);
+    set_pollin_enabled_locked (accept_application_receive);
+    const auto count = _poller->wait (events, 3, timeout);
     auto readiness = zlink::poll_event_flag_t::none;
     bool wake = false;
     for (int index = 0; index < count; ++index) {
@@ -478,17 +468,17 @@ std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::mil
     return std::nullopt;
 }
 
-void raw_route_port_t::set_pollin_enabled (bool enabled) noexcept
+bool raw_route_port_t::pollin_differs (bool enabled)
 {
     std::lock_guard lock (_poller_mutex);
-    if (_socket == nullptr || _poller == nullptr || _pollin_enabled == enabled)
-        return;
-    try {
-        apply_interest_locked (enabled);
-        _pollin_enabled = enabled;
-    }
-    catch (...) {
-    }
+    return _socket != nullptr && _pollin_enabled != enabled;
+}
+
+void raw_route_port_t::set_pollin_enabled (bool enabled)
+{
+    std::lock_guard lock (_poller_mutex);
+    if (_socket != nullptr)
+        set_pollin_enabled_locked (enabled);
 }
 
 void raw_route_port_t::signal_activity () noexcept

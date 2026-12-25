@@ -3967,8 +3967,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_link_libraries(test_cpp_framework_manual_ingress_wait PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_manual_ingress_wait PRIVATE
-      "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_wait"
-      "LINKER:--wrap=zlink_set_router_option" "LINKER:--wrap=zlink_socket_monitor_recv")
+      "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_modify"
+      "LINKER:--wrap=zlink_poller_wait" "LINKER:--wrap=zlink_set_router_option"
+      "LINKER:--wrap=zlink_socket_monitor_recv")
   endif()
   add_zlink_framework_test(
     test_cpp_framework_manual_dispatch_owner
