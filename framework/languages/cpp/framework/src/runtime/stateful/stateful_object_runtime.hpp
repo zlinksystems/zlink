@@ -544,7 +544,9 @@ class stateful_object_runtime_t
     task_t<std::size_t> actor_count_async (
       std::function<bool (const object_ref_t &, std::string_view, object_state_t)> active) const;
     task_t<std::optional<std::vector<object_inventory_t>>>
-    try_begin_maintenance_inventory (bool actors_only = false);
+    try_begin_maintenance_inventory (bool actors_only = false,
+                                     std::chrono::steady_clock::time_point deadline_at =
+                                       std::chrono::steady_clock::time_point::max ());
     task_t<void> end_maintenance_inventory ();
     // If begin_capture was invoked, a failed attempt returns its seal token so
     // the caller can settle authority before releasing the source seal.

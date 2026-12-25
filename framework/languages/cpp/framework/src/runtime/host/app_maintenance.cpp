@@ -669,9 +669,21 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         readiness_meshes = begin_application_relocation_readiness (state);
         for (const auto &mesh : readiness_meshes) {
             if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh)) {
-                inventory.emplace (mesh, co_await runtime->begin_relocation_units ());
+                inventory.emplace (mesh, co_await runtime->begin_relocation_units (deadline_at));
                 sealed_meshes.push_back (mesh);
             }
+        }
+        if (shutdown_requested ()) {
+            co_await release_inventory_seals ();
+            terminal.reason = relocation_reason_t::shutdown_requested;
+            complete (terminal);
+            co_return;
+        }
+        if (std::chrono::steady_clock::now () >= deadline_at) {
+            co_await release_inventory_seals ();
+            terminal.reason = relocation_reason_t::deadline_exceeded;
+            complete (terminal);
+            co_return;
         }
         if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocating)) {
             co_await release_inventory_seals ();
@@ -912,9 +924,12 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         terminal.reason = relocation_reason_t::none;
     }
     catch (const framework_exception_t &error) {
-        terminal.reason = error.kind () == framework_error_kind_t::shutting_down
-                            ? relocation_reason_t::shutdown_requested
-                            : relocation_reason_t::store_unavailable;
+        if (error.kind () == framework_error_kind_t::shutting_down)
+            terminal.reason = relocation_reason_t::shutdown_requested;
+        else if (error.kind () == framework_error_kind_t::deadline_exceeded)
+            terminal.reason = relocation_reason_t::deadline_exceeded;
+        else
+            terminal.reason = relocation_reason_t::store_unavailable;
     }
     catch (...) {
         terminal.reason = relocation_reason_t::store_unavailable;

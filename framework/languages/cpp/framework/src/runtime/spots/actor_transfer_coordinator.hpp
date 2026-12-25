@@ -243,7 +243,8 @@ class actor_transfer_coordinator_t
                                                                      spot_id_t target_spot_id);
     task_t<backlog_result_t> fail_commit_async (std::string transfer_id, bool reconcile);
 
-    task_t<bool> try_seal_maintenance_inventory ();
+    task_t<bool> try_seal_maintenance_inventory (std::chrono::steady_clock::time_point deadline_at =
+                                                   std::chrono::steady_clock::time_point::max ());
     task_t<void> end_maintenance_inventory ();
     // The reservation may carry the transfer ID that the deferred join will
     // use, so packets preserved before transfer-out already emit their
@@ -253,7 +254,8 @@ class actor_transfer_coordinator_t
       std::function<task_t<std::shared_ptr<lane_completion_waiter_t>> ()> retired_source = {});
     std::shared_ptr<lane_completion_waiter_t>
     source_cleanup_completion (const std::string &actor_key, const std::string &transfer_id);
-    task_t<void> wait_for_source_completions ();
+    task_t<void> wait_for_source_completions (std::chrono::steady_clock::time_point deadline_at =
+                                                std::chrono::steady_clock::time_point::max ());
     result_t<void> try_reserve_source (const std::string &actor_key,
                                        std::string transfer_id = {},
                                        bool pending_relocation_request = false);
@@ -389,17 +391,20 @@ class actor_transfer_coordinator_t
                            const runtime::protocol::actor_route_fence_t &source_fence,
                            const runtime::protocol::actor_route_fence_t &target_fence);
 
+    using admission_rejection_t = std::function<std::optional<framework_error_kind_t> ()>;
     result_t<void> try_add_admission (std::string transfer_id,
                                       pending_actor_admission_t admission,
                                       std::string *displaced_transfer = nullptr,
                                       std::vector<handoff_packet_t> *discarded_backlog = nullptr,
-                                      const std::atomic_bool *admission_seal = nullptr);
+                                      const std::atomic_bool *admission_seal = nullptr,
+                                      admission_rejection_t relocation_rejection = {});
     task_t<result_t<void>>
     try_add_admission_async (std::string transfer_id,
                              pending_actor_admission_t admission,
                              std::string &displaced_transfer,
                              std::vector<handoff_packet_t> &discarded_backlog,
-                             const std::atomic_bool *admission_seal = nullptr);
+                             const std::atomic_bool *admission_seal = nullptr,
+                             admission_rejection_t relocation_rejection = {});
     std::optional<pending_actor_admission_t> admission (const std::string &transfer_id) const;
     // True iff transfer_id is still the move actor_key is tracking. A
     // caller that unlocks around external side effects (e.g. the joined
@@ -591,7 +596,11 @@ class actor_transfer_coordinator_t
     {
         pending_actor_admission_t admission;
         std::vector<handoff_packet_t> backlog;
+        std::shared_ptr<lane_completion_waiter_t> close_completion;
     };
+    static std::shared_ptr<lane_completion_waiter_t>
+    close_admission_completion_on_lane (admission_entry_t &entry);
+    static void complete_admission_on_lane (admission_entry_t &entry);
     std::map<std::string, admission_entry_t> _admissions;
     std::map<std::string, pending_actor_admission_t> _completed_admissions;
     std::map<std::string, std::vector<handoff_packet_t>> _backlogs;

@@ -429,17 +429,16 @@ struct leave_actor_scope_t
     {
         if (!node)
             return;
-        std::vector<std::shared_ptr<task_completion_source_t<void>>> waiters;
-        node->lane
-          .run ([&] {
-              if (node->active_leave_actors > 0)
-                  --node->active_leave_actors;
-              if (node->active_leave_actors == 0)
-                  waiters = std::exchange (node->leave_actor_drain_waiters, {});
-          })
-          .get ();
-        for (auto &waiter : waiters)
-            waiter->complete (result_t<void>::success ());
+        const auto lane = node;
+        (void) lane->lane.try_post ([node = std::move (node)] {
+            if (node->active_leave_actors > 0)
+                --node->active_leave_actors;
+            if (node->active_leave_actors != 0)
+                return;
+            auto waiters = std::exchange (node->leave_actor_drain_waiters, {});
+            for (auto &waiter : waiters)
+                waiter->complete (result_t<void>::success ());
+        });
     }
 };
 } // namespace
@@ -669,13 +668,18 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
     const auto submit_source_leave = [&] {
         if (!plan.source_leave)
             return;
+        auto callback_scope = admitted_scope;
+        if (!callback_scope) {
+            node->lane.run ([node] { ++node->active_leave_actors; }).get ();
+            callback_scope = std::make_shared<leave_actor_scope_t> (node);
+        }
         plan.source_state->run_serial_task_async (
           "spot-lifecycle-leave",
           [callback = plan.source_leave, spot = plan.source_spot_instance,
            actor_instance = plan.actor_instance, actor] {
               return callback (spot.get (), actor_instance ? actor_instance.get () : actor);
           },
-          [node, spot_id = plan.source_state->spot_id] (result_t<void> left) {
+          [node, spot_id = plan.source_state->spot_id, callback_scope] (result_t<void> left) {
               if (!left) {
                   report_spot_dispatch_trace (
                     node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,

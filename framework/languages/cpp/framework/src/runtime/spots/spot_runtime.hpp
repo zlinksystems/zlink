@@ -213,7 +213,7 @@ class spot_node_builder_state_t
     /* Host relocation §7.1 / §15: reject new create, Join (both directions), and
      * leaveActor once Relocating admission closes or the host enters
      * Relocating, Relocated, or Draining. */
-    bool relocation_admission_sealed = false;
+    std::atomic_bool relocation_admission_sealed{false};
     std::size_t active_leave_actors = 0;
     std::vector<std::shared_ptr<task_completion_source_t<void>>> leave_actor_drain_waiters;
     std::optional<framework_error_kind_t> host_relocation_admission_rejection () const noexcept
@@ -228,7 +228,7 @@ class spot_node_builder_state_t
                 || phase == framework_runtime_state_t::relocated)
                 return framework_error_kind_t::unavailable;
         }
-        if (relocation_admission_sealed)
+        if (relocation_admission_sealed.load (std::memory_order_acquire))
             return framework_error_kind_t::unavailable;
         return std::nullopt;
     }
@@ -1397,7 +1397,9 @@ class spot_node_runtime_t
     task_t<bool> relocation_ready_async () const;
     task_t<relocation_units_t> read_relocation_units () const;
     task_t<relocation_units_t> relocation_units () const;
-    task_t<relocation_units_t> begin_relocation_units () const;
+    task_t<relocation_units_t>
+    begin_relocation_units (std::chrono::steady_clock::time_point deadline_at =
+                              std::chrono::steady_clock::time_point::max ()) const;
     task_t<void> end_relocation_units () const;
     void begin_relocation_readiness ();
     task_t<void> begin_relocation_readiness_async ();

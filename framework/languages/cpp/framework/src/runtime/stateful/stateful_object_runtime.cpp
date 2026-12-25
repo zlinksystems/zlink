@@ -1736,9 +1736,10 @@ stateful_object_runtime_t::inventory_on_lane (bool actors_only) const
 }
 
 task_t<std::optional<std::vector<object_inventory_t>>>
-stateful_object_runtime_t::try_begin_maintenance_inventory (bool actors_only)
+stateful_object_runtime_t::try_begin_maintenance_inventory (
+  bool actors_only, std::chrono::steady_clock::time_point deadline_at)
 {
-    if (!co_await _actor_transfers->try_seal_maintenance_inventory ())
+    if (!co_await _actor_transfers->try_seal_maintenance_inventory (deadline_at))
         co_return std::nullopt;
     std::exception_ptr failure;
     try {
