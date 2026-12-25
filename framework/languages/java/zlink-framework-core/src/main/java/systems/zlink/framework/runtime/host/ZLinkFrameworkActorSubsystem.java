@@ -8,6 +8,8 @@ import systems.zlink.framework.actors.ZLinkActorDirectory;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkActorClientRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorEntrySpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
@@ -389,10 +391,11 @@ final class ZLinkFrameworkActorSubsystem {
                                 (sourceNodeRid, join, payload) -> {
                                     var claim = meshDrains.tryClaim(meshName);
                                     if (claim == null) {
-                                        return CompletableFuture.completedFuture(
-                                                new ZLinkInternalMeshNode
-                                                        .CanonicalActorJoinResponse(
-                                                        false, 0L, List.of()));
+                                        return CompletableFuture.failedFuture(
+                                                new ZLinkFrameworkException(
+                                                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                                        "Actor join admission is sealed while the"
+                                                                + " host is draining"));
                                     }
                                     return ZLinkHandlerStages.fromStageSupplier(
                                                     () ->
