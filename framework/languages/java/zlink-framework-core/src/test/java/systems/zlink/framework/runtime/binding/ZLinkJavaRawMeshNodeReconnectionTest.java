@@ -76,18 +76,27 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
     void admitAfterARefusedHelloDoesNotReadyTheRoute() throws Exception {
         try (var fixture = new Fixture()) {
             fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            var connected = fixture.node.router;
+            // Core refuses a send on this socket: it has no route to the peer.
+            fixture.node.router = fixture.port.openRouter(RoutingId.from("unconnected"), true);
+            try {
+                fixture.node.tickLiveness(System.nanoTime());
+                var refused = fixture.node.helloExchanges.get(fixture.peerRid).submission();
+                assertThrows(ExecutionException.class, () -> refused.get(5, TimeUnit.SECONDS));
+            } finally {
+                fixture.node.router = connected;
+            }
+
             fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
-            var admit = fixture.receive(ServiceRecord.ADMIT_FIELD_NUMBER);
-            fixture.router.disconnect(fixture.remote.advertisedEndpoint());
-            Fixture.awaitRouteEnd(fixture.port, fixture.router);
-
-            fixture.node.tickLiveness(System.nanoTime());
-            var refused = fixture.node.helloExchanges.get(fixture.peerRid).submission();
-            assertThrows(ExecutionException.class, () -> refused.get(5, TimeUnit.SECONDS));
-
-            fixture.node.dispatch(admit);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.isPeerTransportConnected(fixture.peerRid));
             assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
-            assertEquals(0, fixture.node.readyPeerCount());
+
+            fixture.node.tickLiveness(System.nanoTime() + Duration.ofSeconds(5).toNanos());
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
         }
     }
 

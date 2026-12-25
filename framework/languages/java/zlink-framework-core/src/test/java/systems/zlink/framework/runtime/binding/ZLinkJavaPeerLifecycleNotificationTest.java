@@ -111,6 +111,47 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
     }
 
     @Test
+    void removalKeepsTheConnectionMadeAfterIt() throws Exception {
+        try (var context = Zlink.createContext();
+                var source = new ZLinkJavaRawMeshNode(context, "reconnecting")) {
+            start(source);
+            var target = RoutingId.from("reconnected-peer");
+            var endpoint = "tcp://127.0.0.1:1";
+            var intent = source.connectPeer(endpoint, target);
+            var transport = source.port.stateLane();
+            var held = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            try {
+                assertTrue(
+                        transport.tryPost(
+                                () -> {
+                                    held.complete(null);
+                                    return release;
+                                }));
+                held.get(3, TimeUnit.SECONDS);
+                // The node reads Core's rows after the new connection, then handles the removal.
+                transport.runNowOrQueue(
+                        () -> {
+                            source.observeTransportState(
+                                    ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED);
+                            return null;
+                        });
+                source.removePeerConnection(intent);
+                var rows = transport.runNowOrQueue(source::connectionAttemptsForTest);
+                source.connectPeer(endpoint, target);
+                release.complete(null);
+                assertEquals(
+                        List.of(endpoint),
+                        rows.toCompletableFuture().get(3, TimeUnit.SECONDS).stream()
+                                .map(row -> row.endpoint())
+                                .toList());
+            } finally {
+                release.complete(null);
+            }
+        }
+    }
+
+    @Test
     void terminalSnapshotExcludesLateAndUnregisteredObservers() throws Exception {
         try (var context = Zlink.createContext();
                 var source = new ZLinkJavaRawMeshNode(context, "snapshot")) {

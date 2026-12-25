@@ -1625,20 +1625,22 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             router.disconnect(removed.endpoint());
         }
         // Core reports the removal later. A request that starts now must not wait on this intent.
-        // This turn ends before a connection to the same endpoint can be made again.
-        if (router != null) {
-            port.inStateLane(
-                    () -> {
-                        connectionAttempts =
-                                connectionAttempts.stream()
-                                        .filter(
-                                                attempt ->
-                                                        !attempt.endpoint()
-                                                                .equals(removed.endpoint()))
-                                        .toList();
-                        return null;
-                    });
-        }
+        // A snapshot read after this count holds no row of this intent, but can hold a row of a new
+        // connection to the same endpoint: that connection is made only after this turn.
+        long removal = ++connectionRemovals;
+        port.stateLane()
+                .runNowOrQueue(
+                        () -> {
+                            if (connectionAttemptsReadAt >= removal) return null;
+                            connectionAttempts =
+                                    connectionAttempts.stream()
+                                            .filter(
+                                                    attempt ->
+                                                            !attempt.endpoint()
+                                                                    .equals(removed.endpoint()))
+                                            .toList();
+                            return null;
+                        });
         retireUnownedPeer(target);
     }
 
@@ -9247,6 +9249,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private void retractHello(HelloExchange exchange) {
+        // Core can refuse at once, inside the turn that submits.
+        if (port.stateLane().isOnLane()) {
+            exchange.helloSubmitted = false;
+            return;
+        }
         port.stateLane()
                 .runNowOrQueue(
                         () -> {
@@ -9342,15 +9349,23 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         var changes =
                 port.inStateLane(
                         () -> {
-                            if (connectionsChanged)
-                                connectionAttempts =
-                                        List.copyOf(requireStarted().connectionAttemptsSnapshot());
+                            if (connectionsChanged) readConnectionAttemptsOnLane();
                             return (readiness & ZLinkJavaSocketReceivePoller.ROUTE_CHANGED) != 0
                                     ? observeSelectedRoutesOnLane()
                                     : List.<RoutingId>of();
                         });
         if (connectionsChanged) publishStateChanged(observer -> true);
         finishSelectedRouteObservation(changes);
+    }
+
+    private void readConnectionAttemptsOnLane() {
+        long removals;
+        // A removal during the read leaves it unknown whether its row is in the snapshot.
+        do {
+            removals = connectionRemovals;
+            connectionAttempts = List.copyOf(requireStarted().connectionAttemptsSnapshot());
+        } while (removals != connectionRemovals);
+        connectionAttemptsReadAt = removals;
     }
 
     private List<RoutingId> observeSelectedRoutesOnLane() {
@@ -9871,6 +9886,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     // Read from Core only by this socket's receive observer. Owned by the transport lane.
     private List<ConnectionAttempt> connectionAttempts = List.of();
+    // The removals Core had applied before that read. Owned by the transport lane.
+    private long connectionAttemptsReadAt;
+    // Written by the descriptor lane after Core applied the removal.
+    private volatile long connectionRemovals;
+
+    List<ConnectionAttempt> connectionAttemptsForTest() {
+        return connectionAttempts;
+    }
 
     private List<ConnectionAttempt> connectionAttemptsFor(RoutingId target) {
         var expectation = peerAdmissionExpectations.get(target);
