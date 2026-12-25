@@ -25,8 +25,8 @@ etcd cluster에서 투표권을 갖고 기록을 확인하는 member를 voter라
 | 내용 | 소유 문서 |
 |---|---|
 | 세 operation(exact read, conditional atomic batch, snapshot scan)의 공통 결과와 크기 한도 | [Location Store SPI §2~§6](02-location-store.ko.md#2-공개-spi의-책임) |
-| Owner lease, 실행권, 보존과 해제 대기 | [Location runtime §5~§6](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용) |
-| Store 시계 오차와 host suspend의 운영 한계 | [Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)의 시계·suspend 운영 한계 |
+| Owner lease, 실행권과 해제 대기 | [Location runtime §5~§6](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용) |
+| Store 시계 오차의 운영 한계 | [Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)의 시계 운영 한계 |
 
 Framework는 이 provider에도 다른 provider와 같은 key와 bytes를 넘기며, Framework의 동작은 provider
 종류에 따라 달라지지 않는다. 각 언어(C++, .NET, Java, Node.js)의 공식 extension이 이 provider를
@@ -61,9 +61,9 @@ provider는 이 요구를 검사하지 않으며, 지키는 책임은 운영자�
   namespace의 복구로 사용한다.** 모든 writer를 멈춘 뒤 만들고 그 뒤로 쓰기를 재개하지 않은 snapshot이
   여기에 해당한다. 그 밖의 snapshot은 조사와 데이터 추출에만 쓴다. `--bump-revision`은 etcd 내부
   revision만 올리며 counter와 authority 값을 복원하지 않으므로 이 조건을 대신하지 않는다.
-- **복원할 때는 이전에 쓴 적 없는 `--initial-cluster-token`을 사용하고, 복원한 cluster의 cluster ID가
+- **복원하거나 비우고 다시 만들 때는 이전에 쓴 적 없는 `--initial-cluster-token`을 사용하고, 새 cluster의 cluster ID가
   이전 cluster와 다른지 확인한다.** etcd는 member 구성과 token으로 cluster ID를 만들므로 같은 입력으로
-  복원하면 같은 ID가 다시 나올 수 있다. §3.4의 version이 다른 cluster의 version과 일치하지 않는다는
+  만들면 같은 ID가 다시 나올 수 있다. §3.4의 version이 다른 cluster의 version과 일치하지 않는다는
   성질은 이 절차에 의존한다. 복원하는 동안 이전 cluster와 그 writer는 접속할 수 없게 막는다.
 - **Provider는 설정된 cluster endpoint에만 접속하고 linearizable read만 사용한다.** Serializable read는
   연결된 member의 로컬 상태를 반환해, 과반수에서 떨어진 member가 오래된 값을 성공으로 돌려줄 수 있다.
@@ -154,8 +154,8 @@ local monotonic이 실제 시간보다 최대 `ρ`배 빠르게 간다고 하면
 상한이다. Local monotonic은 시각 동기 도구의 속도 보정을 받으며, 운영체제와 도구의 기본 보정 한도는
 이보다 클 수 있다(예: chrony의 기본 최대 보정률은 0.05%보다 크다). 운영자는 Location 서버 host의
 시각 보정 한도와 하드웨어 시계 오차를 합한 진행률이 1.0005 이하가 되도록 설정하고 확인한다. Lease는 Store 시각으로
-만료되고 owner는 자기 local monotonic으로 실행 기한을 재므로, Store 시각이 실제보다 빨리 가면 lease가
-owner의 기한보다 먼저 만료되어 다른 owner가 아직 실행 중인 객체를 해제할 수 있다. 반대로 Store 시각이
+만료되고 혼자 남은 owner는 자기 local monotonic으로 새 작업을 닫는 때를 재므로, Store 시각이 실제보다 빨리 가면 그 owner가
+닫기 전에 다른 owner가 아직 실행 중인 객체를 해제할 수 있다. 반대로 Store 시각이
 느리게 가거나 멈추면 lease가 늦게 만료될 뿐 실행이 겹치지 않는다.
 
 그래서 Store 시각은 host의 wall clock 값을 그대로 옮겨 적지 않는다. Location 서버가 직접 잰 경과
@@ -168,22 +168,22 @@ owner의 기한보다 먼저 만료되어 다른 owner가 아직 실행 중인 �
 
 [Location Store SPI §1](02-location-store.ko.md#1-범위와-독자)은 Store 시계가 앞으로 뛰는 양과
 node local monotonic의 진행 차이를 합한 오차가 fencing margin 안에 있도록 요구한다. Lease 하나의 판정에
-관여하는 가장 긴 구간은 보존 한도 `TTL + 2·margin`에 해제 대기 `3·margin`을 더한 `TTL + 5·margin`이다.
-이 provider를 쓰는 domain은 owner lease TTL마다 다음을 만족해야 한다.
+관여하는 가장 긴 구간은 옛 owner의 마지막 성공 갱신부터 다른 host의 해제까지인 `owner isolation timeout + margin`이다.
+이 provider를 쓰는 domain은 다음을 만족해야 한다.
 
 ```text
-(ρ − 1) × (TTL + 5·margin) + 1초 + D ≤ margin
+(ρ − 1) × (owner isolation timeout + margin) + 1초 + D ≤ margin
 // ρ : Location 서버 host의 local monotonic 진행률 상한 (1.0005)
 // D : 그 구간에서 owner·해제자 node의 local monotonic 진행 차이
 ```
 
-기본 설정(TTL 30초, margin 5초)에서 앞의 두 항의 합은 약 1.03초이므로 `D`는 3.9초까지 허용된다. Framework는
+기본 설정(owner isolation timeout 60초, margin 5초)에서 앞의 두 항의 합은 약 1.03초이므로 `D`는 3.9초까지 허용된다. Framework는
 `D`를 0으로 둔 이 식을 startup에서 확인한다([Location runtime §5](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)).
 `D`가 0이 아닌 만큼은 운영자가 확인한다. 예를 들어 TTL 7일·margin 5초는 첫 항만 300초를 넘으므로 startup이
 실패한다.
 
 **Store 시각이 멈추면 lease가 만료되지 않는다.** Location 서버가 읽기와 쓰기를 계속 처리하더라도 Store 시각의
-갱신만 멈추면, 그동안 죽은 owner의 lease가 만료되지 않아 해제 대기, 다른 node에서의 재생성과 만료에
+갱신만 멈추면, 그동안 죽은 owner의 lease가 만료되지 않고 해제 대기도 진행하지 않아 다른 node에서의 재생성과 만료에
 의존하는 relocation 정리가 시작되지 않는다. 실행은 겹치지 않으며 가용성만 줄어든다. Read와 write의
 성공은 Store 시각이 진행하고 있다는 증거가 아니므로, 운영자는 Store 시각 key의 갱신을 감시한다.
 

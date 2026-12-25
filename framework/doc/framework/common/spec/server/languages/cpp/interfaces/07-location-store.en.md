@@ -42,15 +42,18 @@ struct location_options_t {
  std::uint64_t relocation_payload_chunk_limit_bytes{262144};
  std::uint64_t relocation_in_flight_payload_budget_bytes{16777216};
  std::uint64_t relocation_node_in_flight_payload_budget_bytes{0};
- bool store_outage_retention{false};
+ std::optional<std::chrono::milliseconds> owner_isolation_timeout;
 };
 
 } // namespace zlink::framework
 ```
 
-`owner_lease_ttl` defaults to 30 seconds. `store_outage_retention` is a startup-only bool option, default `false`.
-Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
+`owner_lease_ttl` defaults to 30 seconds.
+`owner_isolation_timeout` is the time until a host that can't reach the
+Location Store and isn't connected to any other host closes new work. It is set only at startup. If
+omitted, it is the owner lease TTL plus 30 seconds.
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+defines the allowed range and the condition that hosts in the same namespace must meet together.
 
 The Store registration member is owned by
 [Configuration and host](02-configuration-host.en.md)'s

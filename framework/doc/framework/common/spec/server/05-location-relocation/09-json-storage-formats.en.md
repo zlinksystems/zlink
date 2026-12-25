@@ -59,7 +59,7 @@ the check or by review.
 | `descriptorEnumerationProfile` | [Location runtime §4](01-location-runtime.en.md#4-finding-running-nodes-and-their-capabilities) · [§6.2](01-location-runtime.en.md#62-reading-multiple-pages-as-a-list-from-the-same-point-in-time) |
 | `authorityStoreGenerationProfile` | [Location runtime §3.1–§3.3](01-location-runtime.en.md#3-values-distinguishing-re-creation-of-the-same-id-from-an-owner-change) |
 | `authorityStoreDurabilityProfile` | [Location runtime §3.3](01-location-runtime.en.md#33-values-stored-in-the-current-location-record) · [§11](01-location-runtime.en.md#11-cleaning-up-store-records-when-a-host-shuts-down) |
-| `ownerLeaseAuthorityProfile` | [Location runtime §4.1](01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease) · [§5](01-location-runtime.en.md#5-execution-rights-and-admission-during-a-store-outage) |
+| `ownerLeaseAuthorityProfile` | [Location runtime §4.1](01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease) · [§5](01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) |
 | `maintenanceAdmissionProfile` | [Host relocation flow §4](05-host-relocation-flow.en.md#4-conditions-checked-before-selecting-a-target) · [§5](05-host-relocation-flow.en.md#5-selecting-a-target-matching-the-mode) |
 
 The service wire norms (the multipart payload, the relocation transfer checksum, the termination result, liveness) are owned

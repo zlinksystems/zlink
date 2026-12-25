@@ -29,7 +29,7 @@ relocation phase의 의미를 알아야 하는 것은 아니다. Framework가 �
 담지 않은 백업으로 같은 namespace를 복원하는 것도 후퇴다. 비동기 복제와 자동 승격을 함께 쓰는
 저장소는 이 요구를 만족하지 않는다. 공식 provider는 합의(Raft)로 복제하는
 [07. Location Store (etcd)](07-location-store-etcd.ko.md) 하나다. 후퇴를 감지하면 Framework는
-보존 없이 local 객체를 모두 정리하고 빈 상태로 재참여한다([Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)).
+local 객체를 모두 정리하고 빈 상태로 재참여한다([Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)).
 Node는 같은 발급 counter 자체의 현재값을 관측하고, 그 이전 관측 뒤에 수행했음이 확인되는
 현재값 관측이 더 작을 때만 후퇴로 판정한다. 기존 object record의 과거 generation read나
 병렬 발급 요청의 응답 순서 역전은 이 비교에 포함하지 않는다. 이 비교는 일부 후퇴만 감지하며, 관측 최대값보다
@@ -38,17 +38,13 @@ Node는 같은 발급 counter 자체의 현재값을 관측하고, 그 이전 �
 정상 TTL 만료로 인한 lease `Missing`은 그 자체로 후퇴 증거가 아니다. Opaque `StoreVersion`을
 수치 비교하거나, 후퇴를 관측하지 못했다는 사실을 연속성 증명으로 사용하지 않는다.
 
-**시계·suspend 운영 한계.** Store 시각은 lease 만료 판정에만 사용한다. Store 시계는
+**시계 운영 한계.** Store 시각은 lease 만료 판정과 해제 대기에 사용한다. Store 시계는
 앞으로 전진하는 양(장애 전환·승격 시의 튐 포함)과 각 node local monotonic의 진행 차이를
-합한 오차가 fencing margin(기본값 예시 5초) 안에 있어야 한다.
-보존·정지·해제 대기는 각자 local monotonic으로 재며 Store 시각 차이로 계산하지 않는다. Host suspend 중 monotonic이 정지하면
-새 turn gate도 실제 경과를 판별할 수 없다. 그런 suspend와 callback 도중 장기 정지 뒤 재개까지
-실행 배타성으로 보장하지 않으며, 운영자는 이 한계를 배치·중단 절차에 반영해야 한다.
+합한 오차가 fencing margin(기본값 예시 5초) 안에 있어야 한다. Store가 요청을 처리하지 못하는 동안에는 Store 시각이 멈추는 것이 좋다.
+그동안에도 진행하는 Store는 owner lease TTL보다 오래 멈췄다 돌아올 때 실행 중이던 객체를 모두 잃게 한다.
+Host가 suspend됐다 깨어나거나 callback 도중 오래 멈췄다 재개하면, Framework는 새 turn을 닫고 확인하지만
+([Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)) 이미 시작한 callback은 막지 못한다.
 Store 밖 부작용의 배타성이 필요하면 application 자원에도 fencing이 필요하다.
-
-`StoreOutageRetention` option의 domain 전체 지원 확인과 롤링 업그레이드 운영 요구는
-[Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)이 소유한다.
-운영자는 미지원 host와 보존 실행을 함께 켜지 않는다.
 
 Application은 이 SPI의 operation을 직접 호출하지 않는다. Provider package만 SPI를 구현하며
 Framework가 등록된 instance를 사용한다.
@@ -108,7 +104,7 @@ public interface IZLinkLocationStore
 |---|---|
 | Key | Framework가 발급하는 opaque UTF-8 `1..1024` bytes다. 대소문자를 구분해 그대로 비교하며 normalization과 case folding을 적용하지 않는다. |
 | Value | 최대 1 MiB인 bytes다. Commit 뒤에는 해당 version이 교체되거나 삭제될 때까지 변경되지 않는다. Expiry가 없으면 explicit delete까지 유지한다. |
-| Version | Provider가 발급하는 opaque UTF-8 `1..4096` bytes다. Framework는 값의 크기나 내부 구성을 해석하지 않는다. |
+| Version | Provider가 발급하는 opaque UTF-8 `1..4096` bytes다. Framework는 값의 크기나 내부 구성을 해석하지 않는다. 같은 key에 한 번 발급한 값은 그 key를 지웠다 다시 만들어도 다시 발급하지 않는다. 해제와 정리가 이 값만 믿고 record를 지우기 때문이다. Store를 비우거나 다시 만들 때도 이전에 발급한 값이 다시 나오지 않게 구성한다. 공식 provider의 방법은 [etcd §2](07-location-store-etcd.ko.md)가 정한다. |
 | `StoreNow` | Read, commit과 scan page가 기준으로 삼는 provider wall clock이다. TTL과 expiry correctness는 이 시각만 사용한다. |
 | Retention | Provider는 retention을 밀리초 단위로 적용하며, 밀리초 미만의 나머지가 있으면 올림한다. 반환하는 expiry는 저장된 값에 적용된 retention을 기준으로 계산한 만료 시각이다. |
 
@@ -281,9 +277,25 @@ decimal이다. 행이 없으면 다음 값은 `owner-counter`는 `1`, ID별 coun
 같다 — 그 ID의 record와 같은 batch에서 발급한다. Counter logical key는 `authority\0` 및 descriptor scan-preimage prefix
 밖에 둔다.
 
-Framework는 옛 판의 Store 형식을 읽거나 변환하지 않는다. 옛 판이 쓰던 저장소는 비우고 시작한다([§8.1](#81-저장-형식)).
+Framework 0.36 이하가 쓰던 Store는 읽거나 변환하지 않는다. 비우고 시작한다([§8.2](#82-저장-형식)).
 
-### 8.1 저장 형식
+### 8.1 Store ID
+
+Store ID는 Location Store의 namespace 하나를 가리키는 무작위 값이다. Framework가 만들어 SPI로 읽고 쓰며 provider는 해석하지 않는다.
+쓰임은 [Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)이 정한다.
+
+| Logical key | 값 |
+|---|---|
+| `store-id` | 암호학적 난수 16 bytes. 만료를 걸지 않는다. |
+
+- **만들기:** [§8.2](#82-저장-형식)의 형식을 판정한 뒤에만 만든다. 기억한 Store ID가 없는 process만 `Missing(store-id)` 조건으로 `Put`한다. 여러 host가 동시에 시작해도 하나만 성공하며,
+  실패한 host는 다시 읽어 그 값을 쓴다.
+- **바꾸지 않는다.** 한 번 만든 값을 고치거나 지우지 않는다. 길이가 16 bytes가 아니면 Store 데이터 손상이다.
+- **조건은 `Value`로 건다.** `Version`은 provider가 발급하므로, §3의 구성 요구를 지키지 않고 다시 만든 저장소가 같은 version을 낼 수 있다. Store가
+  바뀐 것을 알아채는 이 조건은 그 요구에 기대지 않는다.
+- 옛 사본으로 되돌린 Store는 Store ID가 같으므로 이 값으로 알아챌 수 없다. §1의 후퇴 판정을 따른다.
+
+### 8.2 저장 형식
 
 Location Store 하나를 함께 쓰는 node는 모두 같은 저장 형식을 쓴다. Node는 Location Store를 쓰는 초기화를 시작하기 전에
 `zlink:v12:format` key를 읽고 그 값으로 정한다. 이 Store에 무엇이든 쓰는 일은 모두 이 판정 뒤에 한다.
@@ -291,7 +303,7 @@ Location Store 하나를 함께 쓰는 node는 모두 같은 저장 형식을 �
 | 값 | 할 일 |
 |---|---|
 | `single-store` | 그대로 시작한다. |
-| 없음 | `single-store`를 `Missing` 조건으로 Put한 뒤 시작한다. `Conflict`나 응답 유실이면 이 key를 다시 읽고 이 표로 정한다. |
+| 없음 | Store ID를 정한 뒤([§8.1](#81-store-id)) `single-store`를 Put하고 시작한다. 조건은 이 key의 `Missing`과 기억한 Store ID의 `Value`다. `Conflict`나 응답 유실이면 이 key와 Store ID를 다시 읽는다. Store ID가 기억한 것과 같으면 이 표로 정하고, 다르거나 없으면 [Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)의 Store가 바뀐 때를 따른다. |
 | `converted` | Framework 0.36 이하가 쓰던 Store다. 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
 | 그 밖의 값 | 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
 
@@ -322,6 +334,7 @@ every server, empty the store, and start again.` 0.36이 쓰던 record에는 이
 - Cursor는 4,096 bytes까지 opaque하게 왕복하고 page는 1,000 item·4 MiB bound를 지킨다.
 - Cancellation이나 결과 유실 뒤 직접 읽기와 version으로 commit 여부를 재구성할 수 있다.
 - Provider의 public declaration에 authority·reservation·aggregate DTO와 key layout type이 없다.
+- Store ID가 없는 Store에서 host 여럿이 동시에 시작하면 하나의 값만 남고 모두 그 값을 쓴다.
 - `zlink:v12:generation-floor`가 없는 Store에서 처음 만든 object의 `ObjectGeneration`은 `1`이고, 있으면 그 값이다.
 
 ---

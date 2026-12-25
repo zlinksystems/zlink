@@ -349,7 +349,10 @@ the same `(MeshName, RID)` is already in use.
   existing descriptor, doesn't attempt a new UUID claim, and ends
   immediately with a startup configuration error, because if a stale
   claim were silently replaced, an already-connected peer couldn't know
-  which descriptor is valid.
+  which descriptor is valid. If a host that is already running confirms the conflict while it rejoins
+  the Location Store, it switches to `Error` and stops publishing instead of ending with a startup
+  error ([Location runtime
+  §5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)).
 
 A replacement MeshNode with an automatic RID uses a new lifecycle and a new UUID RID even if
 the endpoint is the same. UUID doesn't replace
@@ -443,7 +446,8 @@ result.
 - The Framework automatic MeshNode RID uses the prefix and lowercase
   canonical UUID v4 format.
 - If an active RID conflict occurs, the existing descriptor is kept and
-  it ends with a startup configuration error without a second claim.
+  it ends with a startup configuration error without a second claim. If a running host confirms it
+  while rejoining, the host switches to `Error`.
 - A replacement MeshNode using an automatic RID uses a new RID.
 - The Entry Spot ID uses the same diagnostic prefix and a separately
   generated UUID v4.

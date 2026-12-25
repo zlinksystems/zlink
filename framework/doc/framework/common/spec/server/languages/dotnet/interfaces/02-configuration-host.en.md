@@ -48,7 +48,7 @@ The framework root is registered once on one `IServiceCollection`. The
 
 Host startup completes normally once configuration validation and public
 listener preparation finish. When Location admission opens is defined by
-[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops). An
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage). An
 application callback only runs after the handler and owner queue are
 ready. Hosting stop calls `IZLinkFrameworkRuntime.ShutdownAsync(...)`. If
 the application needs logical continuity, it confirms the `Relocated`

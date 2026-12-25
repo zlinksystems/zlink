@@ -41,8 +41,8 @@ successful writes and fences writes from the previous primary. Restoring the sam
 from a backup that lacks writes made after the last successful mutation is also a rollback. A store that
 combines asynchronous replication with automatic promotion doesn't meet this requirement. The only official provider is
 [07. Location Store (etcd)](07-location-store-etcd.en.md), replicated by consensus (Raft). On detected rollback, the
-Framework discards all local objects without retention and rejoins empty
-([Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)).
+Framework discards all local objects and rejoins empty
+([Location runtime §5.1](01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)).
 A node detects rollback only when an observation of an issuing counter's current value,
 known to have been performed after a previous observation of that same counter, is smaller.
 Historical generations read from object records and reordered responses to concurrent issuance
@@ -52,22 +52,17 @@ confirming restored Store continuity before the node rejoins empty after rollbac
 A lease `Missing` caused by normal TTL expiry is not itself evidence of rollback. Do not compare
 opaque `StoreVersion` values numerically or treat absence of observed rollback as proof of continuity.
 
-**Clock and suspend operational limits.** Store time is used only to determine lease expiry.
+**Clock operational limits.** Store time is used to determine lease expiry and for the release wait.
 The combined error from Store clock advance (including jumps during failover or promotion) and
 each node's local-monotonic clock-rate differences must fit within the fencing margin
-(default example: 5 seconds).
-Each node measures retention, stopping, and release waits with its own local monotonic clock,
-not Store-time differences. If monotonic time stops during host suspend, even the next turn gate
-cannot determine actual elapsed time. Execution exclusivity does not cover such suspend or
-resumption after a long pause inside a callback. Operators must account for these limits in
-deployment and shutdown procedures. Exclusivity of side effects outside the Store requires
+(default example: 5 seconds). Store time should stop while the Store can't process requests. If a
+Store lets its time advance during that period, then when it returns after being stopped longer than
+the owner lease TTL, all objects that were running are lost.
+When a host resumes from suspend, or resumes after a long pause inside a callback, the Framework
+closes new turns and confirms the execution right
+([Location runtime §5.1](01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)), but it
+can't block a callback that already started. Exclusivity of side effects outside the Store requires
 fencing at the application resource as well.
-
-[Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)
-owns domain-wide support verification and rolling-upgrade operational requirements for the
-`StoreOutageRetention` option. Operators must not enable retained execution alongside
-unsupported hosts.
-
 
 ## 2. Responsibilities of the Public SPI
 
@@ -122,7 +117,7 @@ The registration example is kept only in
 |---|---|
 | Key | Opaque UTF-8 `1..1024` bytes the framework issues. Compared byte-for-byte, case-sensitive — no normalization or case folding is applied. |
 | Value | Bytes, at most 1 MiB. Unchanged after commit until that version is replaced or deleted. With no expiry, kept until explicit delete. |
-| Version | Opaque UTF-8 `1..4096` bytes the provider issues. The framework doesn't interpret the value's size or internal makeup. |
+| Version | Opaque UTF-8 `1..4096` bytes the provider issues. The framework doesn't interpret the value's size or internal makeup. A value issued once for a key is never issued again for that key, even after the key is deleted and created again, because release and cleanup rely on this value alone when they delete a record. When the Store is emptied or created again, it must also be configured so that values issued before do not appear again. [etcd §2](07-location-store-etcd.en.md) defines how to do this for the official provider. |
 | `StoreNow` | The provider wall clock that read, commit, and scan pages use as reference. TTL and expiry correctness only use this time. |
 | Retention | The provider applies retention in whole milliseconds, rounding any sub-millisecond remainder up. A returned expiry is the expiration time calculated from the retention applied to the stored value. |
 
@@ -330,9 +325,30 @@ Therefore, the maximum issued value is `2^63-2`.
 they are issued in the same batch as that ID's record. Counter logical keys remain outside the `authority\0` and descriptor
 scan-preimage prefixes.
 
-The Framework neither reads nor converts the Store format of an earlier version. A store used by an earlier version is emptied before use ([§8.1](#81-store-format)).
+The Framework neither reads nor converts a Store that Framework 0.36 or earlier used. Empty it before use ([§8.2](#82-store-format)).
 
-### 8.1 Store format
+### 8.1 Store ID
+
+The Store ID is a random value that identifies one Location Store namespace. The Framework creates it and reads
+and writes it through the SPI, and the provider does not interpret it.
+[Location runtime §5.1](01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin) defines its use.
+
+| Logical key | Value |
+|---|---|
+| `store-id` | 16 bytes from a cryptographic random source. No expiry is set. |
+
+- **Creation:** the Store ID is created only after the format in [§8.2](#82-store-format) is decided. Only a process that has no remembered Store ID does a `Put`, with the condition
+  `Missing(store-id)`. Even if several hosts start at the same time, only one succeeds. A host that fails
+  reads again and uses that value.
+- **It does not change.** A value created once is not modified or deleted. A length other than 16 bytes is
+  Store data corruption.
+- **Conditions use `Value`.** The provider issues `Version`, so a store created again without meeting the
+  configuration requirement of §3 can issue the same version. This condition, which detects that the Store changed,
+  does not depend on that requirement.
+- A Store restored from an old copy has the same Store ID, so this value can't detect it. The rollback
+  detection of §1 applies.
+
+### 8.2 Store format
 
 Every node sharing one Location Store uses the same store format. Before any initialization that uses the Location
 Store, a node reads the `zlink:v12:format` key and decides by its value. Every write to this Store comes after that
@@ -341,7 +357,7 @@ decision.
 | Value | Action |
 |---|---|
 | `single-store` | Start. |
-| Absent | Put `single-store` under a `Missing` condition, then start. On `Conflict` or a lost response, read the key again and decide by this table. |
+| Absent | Settle the Store ID first ([§8.1](#81-store-id)), then Put `single-store` and start. The conditions are `Missing` on this key and `Value` on the remembered Store ID. On `Conflict` or a lost response, read this key and the Store ID again. If the Store ID is the remembered one, decide by this table. If it differs or is absent, follow the case of a changed Store in [Location runtime §5.1](01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin). |
 | `converted` | Framework 0.36 or earlier used this Store. Write nothing and stop with a startup configuration error. |
 | Any other value | Write nothing and stop with a startup configuration error. |
 
@@ -381,6 +397,8 @@ operations. Each item maps to one test.
 - After cancellation or result loss, whether it committed can be
   reconstructed via an exact read and version.
 - The provider's public declaration has no authority/reservation/aggregate DTO or key-layout type.
+- When several hosts start at the same time on a Store that has no Store ID, only one value remains and all of
+  them use it.
 - In a Store without `zlink:v12:generation-floor`, the `ObjectGeneration` of the first object is `1`. With it, it is that value.
 
 ---
