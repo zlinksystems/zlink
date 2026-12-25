@@ -777,6 +777,12 @@ TEST (EmptyProtobufAdmissionCodec, RelocationRecoveryPreservesEmptyReplyAndLegac
     ASSERT_EQ (fw::spot_create_state_t::created, entry_created.state);
     const auto state = runtime.weak_state ().lock ();
     ASSERT_NE (state, nullptr);
+    // mesh.set_routing_id() is copied into snapshot.routing_id only on host start.
+    state->lane
+      .run ([&] {
+          state->snapshot.routing_id = zlink::routing_id_t::from (std::string (second_rid));
+      })
+      .get ();
     const auto entry_id = state->spot_ids_by_name.at ("entry");
     const auto source_rid = zlink::routing_id_t::from (std::string (first_rid)).to_bytes ();
     const auto target_rid = zlink::routing_id_t::from (std::string (second_rid)).to_bytes ();
@@ -896,7 +902,7 @@ TEST (EmptyProtobufAdmissionCodec, RelocationRecoveryPreservesEmptyReplyAndLegac
         const auto installed =
           runtime.consume_actor_join_recovery_async (frozen, target_ref, prepare, deadline, {})
             .result ();
-        ASSERT_TRUE (static_cast<bool> (installed));
+        ASSERT_TRUE (static_cast<bool> (installed)) << failure (installed);
         EXPECT_TRUE (installed.value ());
 
         const auto stored_reply =

@@ -297,6 +297,12 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             return true;
         }
         if (route_request && dispatcher.can_handle_request (header.message_name)) {
+            if (header.message_name == spot_actor_admission_route_request_t::packet_name) {
+                report_spot_dispatch_trace (
+                  _state, message_flow_outcome_t::received, dispatch_error_surface_t::spot_route,
+                  dispatch_message_kind_t::request, header.message_name, {}, owner.spot_id, {},
+                  header.correlation_id);
+            }
             route_received_packet_t received{record.source_node_rid,
                                              record.operation_id.low == 0
                                                ? std::nullopt

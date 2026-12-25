@@ -51,7 +51,8 @@ task_t<void> admit_remote_actor_task (spot_node_runtime_t runtime,
         spot_id_t (request.source_spot_id), spot_id_t (request.target_spot_id),
         zlink::message_t::from (request.payload), request.completion_operation_id_high,
         request.completion_operation_id_low, request.actor_authority_owner_generation,
-        request.actor_node_generation, request.expected_owner_lease_generation));
+        request.actor_node_generation, request.expected_owner_lease_generation, false,
+        request.target_spot_generation, request.target_spot_authority_owner_generation));
     if (!result) {
         completion (
           detail::propagate_failure<zlink::message_t> (result, "remote actor admission failed"));

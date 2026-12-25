@@ -157,8 +157,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
                                                    "source Spot generation is unavailable");
     }
     s->source_spot_generation = *source_spot_generation;
-    auto reserved = spot.reserved_actor_transfer_id (s->actor);
-    s->transfer_id = reserved ? std::move (*reserved) : spot.next_actor_transfer_id ();
     const auto source = co_await _node->resolve_actor_async (s->actor);
     if (!source || source->authority_owner_generation == 0) {
         const auto failed = result_t<actor_join_reply_t>::failure (
@@ -175,6 +173,12 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         co_return co_await fail_remote_actor_join (
           *s, failed, "source Actor Join authority fence is unavailable");
     }
+    const auto correlation = (s->completion_operation_id_low << 1) | 1ULL;
+    // Recovery encodes the transfer ID as a UUID, so use the same canonical handoff ID as the
+    // wire Join path instead of the non-UUID reservation counter string.
+    s->transfer_id = canonical_actor_join_handoff_id (
+      source_status.routing_id ().to_bytes (), s->actor.actor_id ().value (),
+      s->actor.object_generation (), source_status.lifecycle_generation (), correlation);
     s->source_actor = *source;
     s->actor_authority_owner_generation = source->authority_owner_generation;
     if (const auto ready = co_await runtime::await_result (await_actor_join_capture (*s)); !ready)
@@ -197,7 +201,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
       s->completion_operation_id_low,
       *s->source_spot,
       s->target.spot_id,
-      s->request.to_bytes ()};
+      s->request.to_bytes (),
+      s->target.object_generation,
+      s->target.authority_owner_generation};
     const auto header =
       codec.create_envelope (runtime::messaging::message_kind_t::request, "spot",
                              spot_actor_admission_route_request_t::packet_name, remaining);
