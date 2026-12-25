@@ -29,6 +29,10 @@ zlink::pair_t::pair_t (class ctx_t *parent_, uint32_t tid_, int sid_) :
     socket_base_t (parent_, tid_, sid_),
     _pipe (NULL),
     _recv_part_index (0)
+#ifdef ZLINK_BUILD_TESTS
+    ,
+    _test_selected_pipe_send_count (0)
+#endif
 {
     options.type = ZLINK_CORE_SOCKET_PAIR;
 }
@@ -69,6 +73,63 @@ void zlink::pair_t::xwrite_activated (pipe_t *)
 {
     //  There's just one pipe. No lists of active and inactive pipes.
     //  There's nothing to do here.
+}
+
+int zlink::pair_t::xselect_routed_submit_pipe (pipe_t **pipe_out_,
+                                               bool request_only_)
+{
+    if (!pipe_out_) {
+        errno = EFAULT;
+        return -1;
+    }
+    //  PAIR has no request admission; only the single attached pipe is a target.
+    *pipe_out_ = request_only_ ? NULL : _pipe;
+    return 0;
+}
+
+int zlink::pair_t::xsend_selected_pipe (
+  pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
+  pipe_message_admission_t *admission_out_, pipe_write_observer_fn observer_,
+  void *observer_userdata_, pipe_write_mode_t write_mode_)
+{
+    LIBZLINK_UNUSED (flags_);
+    LIBZLINK_UNUSED (observer_userdata_);
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_invalid;
+    if (!pipe_ || pipe_ != _pipe || request_only_) {
+        errno = EAGAIN;
+        return -1;
+    }
+#ifdef ZLINK_BUILD_TESTS
+    //  Preserve the per-frame test interception contract by falling back to
+    //  xsend whenever a test has installed its gate hook.
+    if (g_pair_xsend_gate_hook.load (std::memory_order_acquire))
+        return xsend (msg_, admission_out_, write_mode_);
+#endif
+    //  A part of a multipart record or an observed write keeps the general
+    //  PAIR path, which owns rollback of an unfinished record.
+    if (observer_ || (msg_->flags () & msg_t::more) != 0)
+        return xsend (msg_, admission_out_, write_mode_);
+    //  One complete message: uses the same single-message write as DEALER
+    //  (lb_t::sendpipe_to), admitting against the same byte HWM and flushing
+    //  to wake a sleeping reader. A refusal leaves msg_ untouched for fallback.
+#ifdef ZLINK_BUILD_TESTS
+    _test_selected_pipe_send_count.fetch_add (1, std::memory_order_release);
+#endif
+    pipe_message_admission_t admission = pipe_message_admission_invalid;
+    if (!_pipe->write_single_message_and_flush_no_recursive_hwm_check (
+          msg_, &admission)) {
+        if (admission_out_)
+            *admission_out_ = admission;
+        if (admission != pipe_message_admission_too_large)
+            errno = EAGAIN;
+        return -1;
+    }
+    const int rc = msg_->init ();
+    errno_assert (rc == 0);
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_ready;
+    return 0;
 }
 
 int zlink::pair_t::xsend (
@@ -115,10 +176,13 @@ int zlink::pair_t::xsend (
     return 0;
 }
 
-bool zlink::pair_t::xtry_send_complete_record (msg_t *parts_,
-                                               size_t part_count_)
+bool zlink::pair_t::xtry_send_complete_record (
+  const zlink_routing_id_t *target_rid_,
+  pipe_t *selected_pipe_,
+  msg_t *parts_,
+  size_t part_count_)
 {
-    if (!parts_ || part_count_ < 2 || !_pipe)
+    if (target_rid_ || selected_pipe_ || !parts_ || part_count_ < 2 || !_pipe)
         return false;
 #ifdef ZLINK_BUILD_TESTS
     // Preserve the per-frame test interception contract by falling back to
@@ -209,6 +273,14 @@ bool zlink::pair_t::xhas_in ()
         return false;
 
     return _pipe->check_read ();
+}
+
+uint64_t zlink::pair_t::xsend_writable_target_room (
+  const zlink_routing_id_t *target_rid_or_null_)
+{
+    if (target_rid_or_null_ || !_pipe)
+        return 0;
+    return _pipe->check_write_room ();
 }
 
 bool zlink::pair_t::xhas_out ()

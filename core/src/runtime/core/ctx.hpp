@@ -103,8 +103,7 @@ class ctx_t ZLINK_FINAL
     endpoint_t find_endpoint (const char *addr_);
     bool pend_connection (const std::string &addr_, const endpoint_t &endpoint_, pipe_t **pipes_);
     void connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_);
-    int materialize_pending_inproc (const std::string &addr_, socket_base_t *connect_socket_);
-
+    void release_pending_inproc (const std::string &addr_, socket_base_t *connect_socket_);
 
     enum
     {
@@ -131,12 +130,13 @@ class ctx_t ZLINK_FINAL
     //  request.
     void schedule_auto_hwm_convergence ();
     int auto_hwm_recalculate_now ();
+    bool auto_hwm_request_pending () const;
     //  Attach-path replacement for auto_hwm_recalculate_now(). Records a new
     //  plan that differs from the last one only in the attaching pipe's
-    //  directions, in O(log n). Like the full pass it publishes the plan to
-    //  the pipe before recording the new budget generation, and holds the
-    //  recalculation mutex across both. Returns false when the plan cannot be
-    //  extended that way and the caller must run the full recalculation.
+    //  directions. Like the full pass it publishes the plan to the pipe
+    //  before recording the new budget generation, and holds the recalculation
+    //  mutex across both. Returns false when the plan cannot be extended that
+    //  way and the caller must run the full recalculation.
     bool auto_hwm_extend_plan_for_attach (
       const physical_queue_endpoint_policy_t *policies_, size_t policy_count_,
       socket_base_t *socket_, pipe_t *pipe_);
@@ -168,7 +168,6 @@ class ctx_t ZLINK_FINAL
     bool start_runtime_locked ();
     control_runtime_t *ensure_control_runtime ();
     void teardown_runtime ();
-    void flush_pending_inproc_locked ();
     bool begin_shutdown_locked (bool allow_fork_cleanup_);
     void wait_for_reaper_done ();
     static int clipped_maxsocket (int max_requested_);
@@ -238,8 +237,7 @@ class ctx_t ZLINK_FINAL
     ZLINK_NON_COPYABLE_NOR_MOVABLE (ctx_t)
 
 #ifdef HAVE_FORK
-    // the process that created this context. Used to detect forking.
-    pid_t _pid;
+    uint64_t _fork_generation;
 #endif
 };
 }

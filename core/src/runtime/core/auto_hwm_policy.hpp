@@ -3,6 +3,7 @@
 #ifndef __ZLINK_AUTO_HWM_POLICY_HPP_INCLUDED__
 #define __ZLINK_AUTO_HWM_POLICY_HPP_INCLUDED__
 
+#include <array>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,7 +20,8 @@ enum auto_hwm_role_t
     auto_hwm_role_recv_ingress = 4,
     auto_hwm_role_connection_data = 5,
     auto_hwm_role_peer_queue = 6,
-    auto_hwm_role_stream = 7
+    auto_hwm_role_stream = 7,
+    auto_hwm_role_count
 };
 
 enum auto_hwm_policy_class_t
@@ -66,18 +68,26 @@ struct auto_hwm_context_plan_t
     //  What the attach extension needs and the aggregates above cannot
     //  express. They live here so this plan record stays the single owner of
     //  everything the last planning pass decided.
-    //  `application_auto_role` is auto_hwm_role_none when the automatic
-    //  directions do not share one role — the extension is then impossible.
-    auto_hwm_role_t application_auto_role;
-    uint64_t application_auto_direction_count;
-    //  Highest queue ID this plan covers. Water-filling hands its division
-    //  remainder out in queue-ID order, so a direction above this ID can
-    //  never fall inside that prefix.
-    uint64_t max_planned_queue_id;
+    //  Counts by role preserve every profile boundary, including ingress.
+    std::array<uint64_t, auto_hwm_role_count> application_auto_counts;
     bool budget_insufficient;
     bool aggregate_hwm_valid;
     bool aggregate_overflow;
 };
+
+struct auto_hwm_distribution_t
+{
+    std::array<uint64_t, auto_hwm_role_count> base_hwm;
+    std::array<uint64_t, auto_hwm_role_count> maximum_hwm;
+    uint64_t remainder;
+};
+
+//  Shared water-filling step. Sets the budget, base planned total (including
+//  manual reservations), and shortfall or overflow on the context plan.
+auto_hwm_distribution_t auto_hwm_distribute (auto_hwm_context_plan_t *context_);
+//  One ordered entry takes a byte per direction if its whole weight fits.
+void auto_hwm_take_remainder (uint64_t maximum_, uint64_t count_,
+                              uint64_t *target_, uint64_t *remaining_);
 
 struct auto_hwm_socket_plan_t
 {

@@ -3,9 +3,6 @@
 #include "utils/precompiled.hpp"
 #include "utils/macros.hpp"
 #include "utils/debug_log.hpp"
-#ifndef ZLINK_HAVE_WINDOWS
-#include <unistd.h>
-#endif
 
 #include <limits>
 #include <climits>
@@ -21,6 +18,7 @@
 #include "core/pipe.hpp"
 #include "core/control_runtime.hpp"
 #include "utils/err.hpp"
+#include "utils/fork_generation.hpp"
 #include "utils/heap_owner.hpp"
 #include "utils/random.hpp"
 
@@ -75,7 +73,7 @@ zlink::ctx_t::ctx_t () :
     _ipv6 (false)
 {
 #ifdef HAVE_FORK
-    _pid = getpid ();
+    _fork_generation = fork_generation::capture ();
 #endif
 
     //  Initialise crypto library, if needed.
@@ -190,8 +188,6 @@ void zlink::ctx_t::terminate ()
     //  monitor and socket shutdown sequence.
     stop_auto_hwm_recalc_task ();
     _slot_sync.lock ();
-    flush_pending_inproc_locked ();
-
     if (begin_shutdown_locked (true)) {
         _slot_sync.unlock ();
         wait_for_reaper_done ();
@@ -378,19 +374,10 @@ void zlink::ctx_t::connect_pending (const char *addr_, zlink::socket_base_t *bin
     _inproc_registry.connect_pending (addr_, bind_socket_);
 }
 
-int zlink::ctx_t::materialize_pending_inproc (const std::string &addr_,
-                                              socket_base_t *connect_socket_)
+void zlink::ctx_t::release_pending_inproc (const std::string &addr_,
+                                           socket_base_t *connect_socket_)
 {
-    if (!_inproc_registry.has_pending_for_socket (addr_, connect_socket_))
-        return 0;
-
-    socket_base_t *bind_socket = create_socket (ZLINK_CORE_SOCKET_PAIR);
-    if (!bind_socket)
-        return -1;
-
-    (void) _inproc_registry.materialize_pending (addr_, connect_socket_, bind_socket);
-    bind_socket->close ();
-    return 0;
+    _inproc_registry.release_pending (addr_, connect_socket_);
 }
 
 //  The last used socket ID, or 0 if no socket was used so far. Note that this

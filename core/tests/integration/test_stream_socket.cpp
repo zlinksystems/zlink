@@ -28,13 +28,27 @@
 #include <unistd.h>
 #endif
 
-SETUP_TEARDOWN_TESTCONTEXT
+static void *inproc_stream_monitor = NULL;
+
+void setUp ()
+{
+    setup_test_context ();
+}
+
+void tearDown ()
+{
+    if (inproc_stream_monitor)
+        zlink_monitor_close (&inproc_stream_monitor);
+    teardown_test_context ();
+}
 
 static const size_t stream_routing_id_size = 4;
 static const char *const stream_socket_smoke_cases[] = {
   "test_stream_no_data_recv_part_locks_raw_mode",
   "test_stream_successful_recv_part_locks_raw_mode",
   "test_stream_raw_inproc_parts_are_independent_final_chunks",
+  "test_stream_inproc_unreliable_packets",
+  "test_stream_inproc_unreliable_connect_before_bind",
   "test_stream_rejects_unsupported_send_without_poisoning_routed_final",
   "test_stream_notify_records_and_bind_constraint",
   "test_stream_recv_ready_precedes_first_payload_contract",
@@ -711,7 +725,8 @@ static void configure_stream_regression_socket (void *socket_, int backlog_)
     const int zero = 0;
     zlink_stream_recv_mode_t mode = ZLINK_STREAM_RECV_MODE_RAW;
     const uint64_t hwm = 10u * (4096u + sizeof (zlink_msg_t));
-    const int timeout_ms = 200;
+    // A lost message never arrives, so any bound finds it.
+    const int timeout_ms = 3000;
     const int nodelay = 1;
     const int backlog = backlog_ > 0 ? backlog_ : 256;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (socket_, ZLINK_OPT_LINGER, &zero, sizeof (zero)));
@@ -890,6 +905,223 @@ void test_stream_raw_inproc_parts_are_independent_final_chunks ()
 
     test_context_socket_close_zero_linger (peer);
     test_context_socket_close_zero_linger (stream);
+}
+
+static zlink_routing_id_t wait_inproc_stream_route (void *monitor_, void *stream_,
+                                                   uint64_t event_)
+{
+    zlink_routing_id_t rid = {};
+    rid.size = stream_routing_id_size;
+    TEST_ASSERT_TRUE (wait_monitor_event (monitor_, stream_, event_, rid.data, 5000));
+    return rid;
+}
+
+static unsigned char recv_inproc_stream_packet (void *peer_)
+{
+    const unsigned char expected_prefix[] = {0, 1, 0, 0, 0, 1, 'H'};
+    zlink_msg_t part;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&part));
+    size_t count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (peer_, NULL, &part, 1, &count, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, count);
+    TEST_ASSERT_EQUAL_UINT (sizeof (expected_prefix) + 1, zlink_msg_size (&part));
+    const unsigned char *bytes =
+      static_cast<const unsigned char *> (zlink_msg_data (&part));
+    TEST_ASSERT_EQUAL_MEMORY (expected_prefix, bytes, sizeof (expected_prefix));
+    const unsigned char value = bytes[sizeof (expected_prefix)];
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&part));
+    return value;
+}
+
+static void send_inproc_reliable_packet (void *stream_,
+                                         const zlink_routing_id_t &rid_,
+                                         unsigned char value_)
+{
+    const unsigned char bytes[] = {0, 1, 0, 0, 0, 1, 'H', value_};
+    zlink_msg_t part;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&part, sizeof (bytes)));
+    memcpy (zlink_msg_data (&part), bytes, sizeof (bytes));
+    const zlink_submit_result_t rc =
+      zlink_send_rid (stream_, &rid_, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+    char detail[64];
+    snprintf (detail, sizeof (detail), "reliable packet %c, errno %d",
+              value_, zlink_errno ());
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&part));
+    TEST_ASSERT_EQUAL_INT_MESSAGE (ZLINK_SUBMIT_OK, rc, detail);
+}
+
+static void run_stream_inproc_unreliable (bool connect_first_)
+{
+    void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
+    void *peer = test_context_socket (ZLINK_SOCKET_PAIR);
+    const zlink_stream_recv_mode_t mode = ZLINK_STREAM_RECV_MODE_PACKET;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_stream_option (stream, ZLINK_STREAM_OPT_RECV_MODE, &mode,
+                               sizeof (mode)));
+    // The test opens the next connection itself after checking the old RID.
+    const int no_reconnect = 0;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (peer, ZLINK_OPT_RECONNECT_IVL, &no_reconnect,
+                        sizeof (no_reconnect)));
+    const int timeout = 1000;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (peer, ZLINK_OPT_RCVTIMEO, &timeout, sizeof (timeout)));
+
+    zlink_socket_monitor_open_options_t options = {};
+    options.events = ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
+    inproc_stream_monitor = zlink_socket_monitor_open (stream, &options);
+    TEST_ASSERT_NOT_NULL (inproc_stream_monitor);
+    const char endpoint[] = "inproc://stream-unreliable-packets";
+    if (connect_first_)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (peer, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (stream, endpoint));
+    if (!connect_first_)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (peer, endpoint));
+    const zlink_routing_id_t rid =
+      wait_inproc_stream_route (inproc_stream_monitor, stream, ZLINK_EVENT_CONNECTION_READY);
+
+    unsigned char body[] = {'H', 'U'};
+    const zlink_submit_result_t first =
+      zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, body, sizeof (body));
+    const int first_errno = zlink_errno ();
+    char detail[96];
+    snprintf (detail, sizeof (detail), "submit returned %d, errno %d (%s)",
+              first, first_errno, zlink_strerror (first_errno));
+    TEST_ASSERT_EQUAL_INT_MESSAGE (ZLINK_SUBMIT_OK, first, detail);
+    body[1] = 'X';
+    TEST_ASSERT_EQUAL_UINT8 ('U', recv_inproc_stream_packet (peer));
+
+    unsigned char oversized[891] = {};
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_INVALID_ARGUMENT,
+      zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, oversized,
+                                    sizeof (oversized)));
+    TEST_ASSERT_EQUAL_INT (EMSGSIZE, zlink_errno ());
+    //  The 890-byte limit itself is accepted, as on every other route.
+    unsigned char at_limit[890] = {'H'};
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, at_limit,
+                                    sizeof (at_limit)));
+    {
+        zlink_msg_t part;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&part));
+        size_t count = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (peer, NULL, &part, 1, &count, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (1, count);
+        //  u16 header size + u32 body size + the whole submitted body.
+        TEST_ASSERT_EQUAL_UINT (6 + sizeof (at_limit), zlink_msg_size (&part));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&part));
+    }
+
+    // Keep the receiver idle so all four slots/records are pending together.
+    send_inproc_reliable_packet (stream, rid, '1');
+    send_inproc_reliable_packet (stream, rid, '2');
+    for (unsigned char value : {'S', 'L'}) {
+        body[1] = value;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, body, sizeof (body)));
+    }
+    body[1] = 'M';
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_stream_send_unreliable (stream, &rid, 6, 42, 1, body, sizeof (body)));
+    TEST_ASSERT_EQUAL_UINT8 ('1', recv_inproc_stream_packet (peer));
+    const unsigned char first_unreliable = recv_inproc_stream_packet (peer);
+    TEST_ASSERT_EQUAL_UINT8 ('2', recv_inproc_stream_packet (peer));
+    const unsigned char second_unreliable = recv_inproc_stream_packet (peer);
+    TEST_ASSERT_TRUE ((first_unreliable == 'L' && second_unreliable == 'M')
+                      || (first_unreliable == 'M' && second_unreliable == 'L'));
+
+    // Terminate the route with a queued body and try the old RID both before
+    // and after its disconnect notification.
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, body, sizeof (body)));
+    zlink_msg_t close_record;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&close_record));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (stream, &rid, &close_record, 1, ZLINK_SEND_FLAGS_NONE,
+                      NULL, NULL));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&close_record));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_NOT_CONNECTED,
+      zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, body, sizeof (body)));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, zlink_errno ());
+    //  The peer's receive turn processes the route close. Whether a body
+    //  queued before the close still arrives is not fixed by the contract.
+    {
+        zlink_msg_t queued;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&queued));
+        size_t count = 0;
+        const zlink_recv_result_t queued_rc = zlink_recv (
+          peer, NULL, &queued, 1, &count, ZLINK_RECV_FLAGS_DONTWAIT);
+        TEST_ASSERT_TRUE (queued_rc == ZLINK_RECV_NO_DATA || queued_rc == ZLINK_RECV_OK);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&queued));
+    }
+    wait_inproc_stream_route (inproc_stream_monitor, stream, ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_NOT_CONNECTED,
+      zlink_stream_send_unreliable (stream, &rid, 5, 42, 1, body, sizeof (body)));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, zlink_errno ());
+
+    test_context_socket_close_zero_linger (peer);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&inproc_stream_monitor));
+    inproc_stream_monitor = zlink_socket_monitor_open (stream, &options);
+    TEST_ASSERT_NOT_NULL (inproc_stream_monitor);
+    void *next = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (next, ZLINK_OPT_RCVTIMEO, &timeout, sizeof (timeout)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (next, endpoint));
+    const zlink_routing_id_t next_rid =
+      wait_inproc_stream_route (inproc_stream_monitor, stream, ZLINK_EVENT_CONNECTION_READY);
+    TEST_ASSERT_TRUE (memcmp (rid.data, next_rid.data, rid.size) != 0);
+    send_inproc_reliable_packet (stream, next_rid, 'N');
+    TEST_ASSERT_EQUAL_UINT8 ('N', recv_inproc_stream_packet (next));
+    //  A new connection starts with an empty queue: nothing left on the
+    //  dropped route follows the first record.
+    {
+        zlink_msg_t stale;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&stale));
+        size_t count = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_NO_DATA,
+          zlink_recv (next, NULL, &stale, 1, &count, ZLINK_RECV_FLAGS_DONTWAIT));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&stale));
+    }
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_stream_send_unreliable (stream, &next_rid, 5, 42, 1, body, sizeof (body)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&inproc_stream_monitor));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_shutdown (get_test_context ()));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_TERMINATED,
+      zlink_stream_send_unreliable (stream, &next_rid, 5, 42, 1, body, sizeof (body)));
+    TEST_ASSERT_EQUAL_INT (ETERM, zlink_errno ());
+    test_context_socket_close_zero_linger (stream);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_INVALID_HANDLE,
+      zlink_stream_send_unreliable (stream, &next_rid, 5, 42, 1, body, sizeof (body)));
+    TEST_ASSERT_EQUAL_INT (EFAULT, zlink_errno ());
+    test_context_socket_close_zero_linger (next);
+}
+
+void test_stream_inproc_unreliable_packets ()
+{
+    run_stream_inproc_unreliable (false);
+}
+
+void test_stream_inproc_unreliable_connect_before_bind ()
+{
+    run_stream_inproc_unreliable (true);
 }
 
 #if defined(ZLINK_HAVE_WINDOWS)
@@ -1163,14 +1395,18 @@ void test_stream_tcp_ready_count_returns_to_zero ()
     zlink_routing_id_t target = {};
     target.size = sizeof routing_id;
     memcpy (target.data, routing_id, target.size);
+    //  #6860: a TCP STREAM route queues unreliable sends up to the shared
+    //  890-byte body limit and rejects a larger body exactly like UDP does.
     const uint8_t header = 1;
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_SUPPORTED, zlink_stream_send_unreliable (
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
       server, &target, 0, 0, 1, &header, sizeof header));
-    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    const uint8_t at_udp_limit[890] = {1};
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
+      server, &target, 1, 0, 1, at_udp_limit, sizeof at_udp_limit));
     const uint8_t above_udp_limit[891] = {1};
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_SUPPORTED, zlink_stream_send_unreliable (
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, zlink_stream_send_unreliable (
       server, &target, 0, 0, 1, above_udp_limit, sizeof above_udp_limit));
-    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    TEST_ASSERT_EQUAL_INT (EMSGSIZE, zlink_errno ());
     close_raw_fd (client);
 
     bool saw_disconnected = false;
@@ -2332,6 +2568,11 @@ int main (void)
     if (should_run_stream_socket_test (
           "test_stream_raw_inproc_parts_are_independent_final_chunks"))
         RUN_TEST (test_stream_raw_inproc_parts_are_independent_final_chunks);
+    if (should_run_stream_socket_test ("test_stream_inproc_unreliable_packets"))
+        RUN_TEST (test_stream_inproc_unreliable_packets);
+    if (should_run_stream_socket_test (
+          "test_stream_inproc_unreliable_connect_before_bind"))
+        RUN_TEST (test_stream_inproc_unreliable_connect_before_bind);
     if (should_run_stream_socket_test (
           "test_stream_rejects_unsupported_send_without_poisoning_routed_final"))
         RUN_TEST (

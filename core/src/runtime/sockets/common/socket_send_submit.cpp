@@ -9,6 +9,7 @@
 #include "core/pipe.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
 #include "sockets/common/socket_base.hpp"
+#include "sockets/common/socket_submit_retry_fault_injection.hpp"
 #include "utils/err.hpp"
 #include "utils/routing_id.hpp"
 
@@ -267,7 +268,7 @@ struct zlink::socket_base_t::completion_submit_wait_context_t
 int zlink::socket_base_t::send_publish_first_frame_scoped (
   msg_t *msg_, int flags_, socket_public_send_scope_t &scope_)
 {
-    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo == 0)
+    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo.load () == 0)
         return send_scoped (msg_, flags_, scope_, NULL, true);
 
     completion_submit_wait_context_t wait (this);
@@ -302,54 +303,63 @@ int zlink::socket_base_t::try_send_parts_scoped_once (
   const zlink_routing_id_t *target_rid_or_null_,
   socket_public_send_scope_t &send_scope_)
 {
-    if (!parts_ || part_count_ < 2 || !send_scope_.acquired ()) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (target_rid_or_null_) {
-        if (options.type != ZLINK_CORE_SOCKET_ROUTER) {
-            errno = ENOTSUP;
-            return -1;
-        }
-    } else if (options.type != ZLINK_CORE_SOCKET_PAIR
-               && options.type != ZLINK_CORE_SOCKET_DEALER) {
-        errno = ENOTSUP;
-        return -1;
-    }
+    //  Public API entry (zlink_send / zlink_send_rid + validate_whole_send)
+    //  owns socket-type and parts/count validation.
+    zlink_assert (parts_ && part_count_ >= 2 && send_scope_.acquired ());
+    zlink_assert (
+      target_rid_or_null_
+        ? options.type == ZLINK_CORE_SOCKET_ROUTER
+        : (options.type == ZLINK_CORE_SOCKET_PAIR
+           || options.type == ZLINK_CORE_SOCKET_DEALER));
 
+    //  DONTWAIT consumes parts on both success and failure with no internal
+    //  retry (README.ko.md:1092-1095), so skip per-part retry copies.
     const int rc = try_admit_send_parts_scoped (
-      parts_, part_count_, empty_routed_send_target, false, send_scope_, NULL,
+      parts_, part_count_, empty_routed_send_target, false, send_scope_, false,
       false, NULL, NULL, false, false, target_rid_or_null_);
     return rc;
 }
 
-zlink::socket_base_t::dealer_completion_fast_result_t
-zlink::socket_base_t::try_dealer_completion_submit_fast (
+zlink::socket_base_t::completion_submit_fast_result_t
+zlink::socket_base_t::try_completion_submit_selected_pipe_fast (
   zlink_msg_t *parts_, size_t part_count_,
   std::optional<routed_send_target_key_t> *target_out_)
 {
     socket_public_send_scope_t fast_scope (
       lifecycle_coordinator (), true, socket_send_admission_complete);
     if (!fast_scope.acquired ())
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
     if (process_submit_commands () != 0)
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
 
     pipe_t *selected = NULL;
     if (xselect_routed_submit_pipe (&selected, false) != 0 || !selected) {
         fast_scope.unlock_sync ();
-        return dealer_completion_fast_select_required;
+        return completion_submit_fast_select_required;
     }
-    if (try_admit_send_parts_scoped (
-          parts_, part_count_, empty_routed_send_target, false, fast_scope,
-          NULL, true, NULL, NULL, false, true, NULL, selected)
-        == 0)
-        return dealer_completion_fast_admitted;
+
+    //  One complete part to an already selected pipe needs none of the generic
+    //  multipart loop's target/observer/copy/rollback branches.
+    const int rc =
+      part_count_ == 1
+        ? xsend_selected_pipe (
+            selected, reinterpret_cast<msg_t *> (parts_), ZLINK_DONTWAIT,
+            false, NULL, NULL, NULL, pipe_write_complete_record)
+        : try_admit_send_parts_scoped (
+            parts_, part_count_, empty_routed_send_target, false, fast_scope,
+            true, true, NULL, NULL, false, true, NULL, selected);
+    if (rc == 0)
+        return completion_submit_fast_admitted;
 
     const int fast_errno = errno;
     if (!retryable_logical_send_errno (fast_errno)) {
         errno = fast_errno;
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
+    }
+
+    if (!target_out_) {
+        fast_scope.unlock_sync ();
+        return completion_submit_fast_select_required;
     }
 
     bool target_committed = false;
@@ -362,14 +372,14 @@ zlink::socket_base_t::try_dealer_completion_submit_fast (
         target_committed = !logical_endpoint.empty ();
     } catch (...) {
         errno = ENOMEM;
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
     }
 
     // The selected pipe must remain pinned through target materialization;
     // only the subsequent endpoint wait runs without the lifecycle sync.
     fast_scope.unlock_sync ();
-    return target_committed ? dealer_completion_fast_target_committed
-                            : dealer_completion_fast_select_required;
+    return target_committed ? completion_submit_fast_target_committed
+                            : completion_submit_fast_select_required;
 }
 
 int zlink::socket_base_t::wait_for_dealer_completion_submit_target (
@@ -493,7 +503,7 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
                 admission_rc = try_admit_send_parts_scoped (
                   parts_, part_count_,
                   target ? *target : empty_routed_send_target,
-                  has_routed_target, physical_scope, NULL, true, NULL, NULL,
+                  has_routed_target, physical_scope, true, true, NULL, NULL,
                   false, true,
                   transient_raw_target
                     ? transient_routed_target_or_null_
@@ -566,29 +576,35 @@ int zlink::socket_base_t::send_completion_submit_blocking (
   zlink_msg_t *parts_, size_t part_count_,
   const zlink_routing_id_t *target_rid_or_null_)
 {
-    if (!parts_ || part_count_ == 0) {
-        errno = EFAULT;
-        return -1;
-    }
-
+    //  Public API entry (zlink_send / zlink_send_rid + validate_whole_send)
+    //  owns socket-type and parts/count validation.
+    zlink_assert (parts_ && part_count_ > 0);
     const int type = options.type;
-    if (type != ZLINK_CORE_SOCKET_PAIR && type != ZLINK_CORE_SOCKET_DEALER
-        && type != ZLINK_CORE_SOCKET_ROUTER
-        && type != ZLINK_CORE_SOCKET_STREAM) {
-        errno = ENOTSUP;
-        return -1;
+    zlink_assert (type == ZLINK_CORE_SOCKET_PAIR
+                  || type == ZLINK_CORE_SOCKET_DEALER
+                  || type == ZLINK_CORE_SOCKET_ROUTER
+                  || type == ZLINK_CORE_SOCKET_STREAM);
+    if (type == ZLINK_CORE_SOCKET_PAIR && part_count_ == 1
+        && !socket_submit_retry_fault::pending ()) {
+        const completion_submit_fast_result_t fast_result =
+          try_completion_submit_selected_pipe_fast (parts_, part_count_, NULL);
+        if (fast_result == completion_submit_fast_failed)
+            return -1;
+        if (fast_result == completion_submit_fast_admitted)
+            return 0;
     }
     completion_submit_wait_context_t wait (this);
     std::optional<routed_send_target_key_t> target;
 
     if (type == ZLINK_CORE_SOCKET_DEALER) {
-        const dealer_completion_fast_result_t fast_result =
-          try_dealer_completion_submit_fast (parts_, part_count_, &target);
-        if (fast_result == dealer_completion_fast_failed)
+        const completion_submit_fast_result_t fast_result =
+          try_completion_submit_selected_pipe_fast (
+            parts_, part_count_, &target);
+        if (fast_result == completion_submit_fast_failed)
             return -1;
-        if (fast_result == dealer_completion_fast_admitted)
+        if (fast_result == completion_submit_fast_admitted)
             return 0;
-        if (fast_result == dealer_completion_fast_select_required
+        if (fast_result == completion_submit_fast_select_required
             && wait_for_dealer_completion_submit_target (wait, &target) != 0)
             return -1;
         zlink_assert (target);
@@ -616,11 +632,10 @@ int zlink::socket_base_t::request_admission_submit (
         return -1;
     }
 
-    request_submit_selection_t selection;
     const request_admission_fast_result_t result =
       try_request_admission_submit_fast (
         parts_, part_count_, target_rid_or_null_, admission_observer_,
-        admission_observer_userdata_, &selection, send_scope_);
+        admission_observer_userdata_, NULL, send_scope_);
     if (result == request_admission_fast_admitted)
         return 0;
     if (result == request_admission_fast_failed)
@@ -669,20 +684,59 @@ zlink::socket_base_t::try_request_admission_submit_fast (
   std::optional<socket_public_send_scope_t> &send_scope_)
 {
     zlink_assert (send_scope_ && send_scope_->acquired ());
+    mark_private_inbound_possible ();
+    // Every result but admitted keeps the scope with its socket turn: a
+    // DONTWAIT refusal resolves and registers its wait in this same turn, and
+    // a blocking request releases the whole scope before selecting.
     socket_public_send_scope_t &fast_scope = *send_scope_;
     if (options.type == ZLINK_CORE_SOCKET_DEALER
         && !target_rid_or_null_) {
+        if (unlikely (_ctx_terminated)) {
+            errno = ETERM;
+            return request_admission_fast_failed;
+        }
+        for (size_t i = 0; i != part_count_; ++i) {
+            const msg_t *const msg = reinterpret_cast<const msg_t *> (&parts_[i]);
+            if (unlikely (!msg->check ())) {
+                errno = EFAULT;
+                return request_admission_fast_failed;
+            }
+            if (unlikely (msg->size () > static_cast<size_t> (UINT32_MAX))) {
+                errno = EMSGSIZE;
+                return request_admission_fast_failed;
+            }
+        }
         if (process_submit_commands () != 0)
             return request_admission_fast_failed;
+        if (unlikely (_ctx_terminated)) {
+            errno = ETERM;
+            return request_admission_fast_failed;
+        }
+
+        if (!selection_out_) {
+            pipe_message_admission_t admission = pipe_message_admission_invalid;
+            if (xsend_request_record (parts_, part_count_, &admission, admission_observer_,
+                                      admission_observer_userdata_)
+                == 0) {
+                clear_public_send_recovery_state ();
+                finish_request_admission_fast (parts_, part_count_, admission_observer_,
+                                               admission_observer_userdata_, send_scope_);
+                return request_admission_fast_admitted;
+            }
+            const int failure_errno = errno;
+            if (failure_errno == EAGAIN || failure_errno == ENOTCONN
+                || failure_errno == ECONNREFUSED || failure_errno == EHOSTUNREACH)
+                return request_admission_fast_select_required;
+            errno = failure_errno;
+            return request_admission_fast_failed;
+        }
 
         pipe_t *selected = NULL;
-        if (xselect_routed_submit_pipe (&selected, true) != 0 || !selected) {
-            fast_scope.unlock_sync ();
+        if (xselect_routed_submit_pipe (&selected, true) != 0 || !selected)
             return request_admission_fast_select_required;
-        }
         const int rc = try_admit_send_parts_scoped (
           parts_, part_count_, empty_routed_send_target, false, fast_scope,
-          NULL, true, admission_observer_, admission_observer_userdata_,
+          true, true, admission_observer_, admission_observer_userdata_,
           true, true, NULL, selected);
         if (rc == 0) {
             finish_request_admission_fast (
@@ -712,7 +766,6 @@ zlink::socket_base_t::try_request_admission_submit_fast (
         const bool target_selected =
           selection_out_->logical_endpoint
           && !selection_out_->logical_endpoint->empty ();
-        fast_scope.unlock_sync ();
         return target_selected ? request_admission_fast_target_selected
                                : request_admission_fast_select_required;
     }
@@ -723,7 +776,7 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             return request_admission_fast_failed;
         const int rc = try_admit_send_parts_scoped (
           parts_, part_count_, empty_routed_send_target, true, fast_scope,
-          NULL, true, admission_observer_, admission_observer_userdata_, true,
+          true, true, admission_observer_, admission_observer_userdata_, true,
           true, target_rid_or_null_);
         if (rc == 0) {
             finish_request_admission_fast (
@@ -737,8 +790,8 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             errno = fast_errno;
             return request_admission_fast_failed;
         }
-        selection_out_->resolved.peer_rid = *target_rid_or_null_;
-        fast_scope.unlock_sync ();
+        if (selection_out_)
+            selection_out_->resolved.peer_rid = *target_rid_or_null_;
         return request_admission_fast_target_selected;
     }
 
@@ -758,6 +811,7 @@ int zlink::socket_base_t::prepare_request_submit_target (
         if (options.type == ZLINK_CORE_SOCKET_DEALER
             && !selection_->logical_endpoint)
             selection_->logical_endpoint.emplace ();
+        const uint64_t observed_progress = observe_submit_progress ();
         int selection_errno = 0;
         {
             socket_public_send_scope_t selection_scope (
@@ -794,7 +848,9 @@ int zlink::socket_base_t::prepare_request_submit_target (
             errno = selection_errno;
             return -1;
         }
-        if (process_commands (timeout_.timeout_ms, false) != 0)
+        if (process_commands (timeout_.timeout_ms, false, false, NULL, false, false,
+                              &submit_progress_runtime ().epoch, observed_progress)
+            != 0)
             return -1;
         (void) timeout_.refresh_timeout ();
     }
@@ -831,15 +887,15 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
   submit_timeout_budget_t &timeout_)
 {
     while (true) {
-        socket_public_send_scope_t physical_scope (
-          lifecycle_coordinator (), true, socket_send_admission_complete);
-        if (!physical_scope.acquired ())
+        const uint64_t observed_progress = observe_submit_progress ();
+        std::optional<socket_public_send_scope_t> physical_scope;
+        if (!begin_complete_send_scope (&physical_scope))
             return -1;
         const int rc = try_admit_send_parts_scoped (
-          parts_, part_count_, target_, true, physical_scope, NULL, false,
-          admission_observer_, admission_observer_userdata_, true);
+          parts_, part_count_, target_, true, *physical_scope, true, false, admission_observer_,
+          admission_observer_userdata_, true);
         const int saved_errno = errno;
-        physical_scope.unlock_sync ();
+        physical_scope->unlock_sync ();
         if (rc == 0) {
             dispatch_request_deferred_command (admission_observer_, admission_observer_userdata_);
             if (part_count_ > 1)
@@ -876,7 +932,12 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
             errno = EAGAIN;
             return -1;
         }
-        if (process_commands (timeout_.timeout_ms, false) != 0)
+        // Every attempt is admitted on its own, so close stays admissible
+        // while this request waits.
+        physical_scope.reset ();
+        if (process_commands (timeout_.timeout_ms, false, false, NULL, false, false,
+                              &submit_progress_runtime ().epoch, observed_progress)
+            != 0)
             return -1;
         if (timeout_.timeout_ms > 0
             && timeout_.refresh_timeout () == 0) {
@@ -898,6 +959,7 @@ int zlink::socket_base_t::request_admission_submit_blocking (
         return -1;
     }
 
+    mark_private_inbound_possible ();
     submit_timeout_budget_t timeout (&_clock, send_timeout_ms ());
     request_submit_selection_t selection;
     const request_admission_fast_result_t fast_result =

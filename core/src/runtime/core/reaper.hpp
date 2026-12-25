@@ -53,8 +53,7 @@ class reaper_t ZLINK_FINAL : public object_t, public i_poll_events
     bool _done_sent;
 
 #ifdef HAVE_FORK
-    // the process that created this context. Used to detect forking.
-    pid_t _pid;
+    uint64_t _fork_generation;
 #endif
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (reaper_t)

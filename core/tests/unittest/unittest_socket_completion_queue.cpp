@@ -285,12 +285,12 @@ void test_writable_waiters_publish_selectively_in_issuance_order ()
         TEST_ASSERT_SUCCESS_ERRNO (
           zlink::socket_completion::reserve_writable_wait (
             &state, &contexts[i], targets[i], &waiters[i], &waiter_ids[i]));
-        TEST_ASSERT_TRUE (waiters[i]->writable_wait_linked);
+        TEST_ASSERT_NOT_NULL (waiters[i]->writable_wait_list);
         TEST_ASSERT_EQUAL_UINT64 (i + 2, waiter_ids[i]);
     }
-    TEST_ASSERT_EQUAL_PTR (waiters[0], state.writable_wait_head);
-    TEST_ASSERT_EQUAL_PTR (waiters[3], state.writable_wait_tail);
-    TEST_ASSERT_EQUAL_UINT64 (4, state.writable_waiting_count.load ());
+    TEST_ASSERT_EQUAL_PTR (waiters[0], state.credit_waits.head);
+    TEST_ASSERT_EQUAL_PTR (waiters[3], state.credit_waits.tail);
+    TEST_ASSERT_EQUAL_UINT64 (4, state.credit_waits.count.load ());
     TEST_ASSERT_TRUE (zlink::socket_completion::has_writable_wait (&state));
     TEST_ASSERT_FALSE (zlink::socket_completion::has_ready_writable (&state));
 
@@ -302,7 +302,7 @@ void test_writable_waiters_publish_selectively_in_issuance_order ()
     TEST_ASSERT_EQUAL_INT (
       2, zlink::socket_completion::publish_writable_waiters (
            &state, &rid_a, ZLINK_SEND_ADMITTED, 0));
-    TEST_ASSERT_EQUAL_UINT64 (2, state.writable_waiting_count.load ());
+    TEST_ASSERT_EQUAL_UINT64 (2, state.credit_waits.count.load ());
     TEST_ASSERT_EQUAL_UINT64 (2, state.ready_writable_count.load ());
     TEST_ASSERT_TRUE (zlink::socket_completion::has_ready_writable (&state));
 
@@ -349,7 +349,7 @@ void test_writable_waiters_publish_selectively_in_issuance_order ()
     TEST_ASSERT_EQUAL_INT (
       1, zlink::socket_completion::publish_writable_waiters (
            &state, &rid_b, ZLINK_SEND_NOT_FOUND, ENOENT));
-    TEST_ASSERT_EQUAL_UINT64 (0, state.writable_waiting_count.load ());
+    TEST_ASSERT_EQUAL_UINT64 (0, state.credit_waits.count.load ());
     TEST_ASSERT_FALSE (zlink::socket_completion::has_writable_wait (&state));
     TEST_ASSERT_EQUAL_UINT64 (2, state.ready_writable_count.load ());
 
@@ -408,14 +408,14 @@ void test_close_retires_and_drops_all_writable_waiters (int lifecycle_errno_)
     TEST_ASSERT_EQUAL_INT (
       1, zlink::socket_completion::publish_writable_waiters (
            &state, NULL, ZLINK_SEND_ADMITTED, 0));
-    TEST_ASSERT_EQUAL_UINT64 (1, state.writable_waiting_count.load ());
+    TEST_ASSERT_EQUAL_UINT64 (1, state.credit_waits.count.load ());
     TEST_ASSERT_EQUAL_UINT64 (1, state.ready_writable_count.load ());
 
     zlink::socket_completion::close (&state, lifecycle_errno_);
 
-    TEST_ASSERT_NULL (state.writable_wait_head);
-    TEST_ASSERT_NULL (state.writable_wait_tail);
-    TEST_ASSERT_EQUAL_UINT64 (0, state.writable_waiting_count.load ());
+    TEST_ASSERT_NULL (state.credit_waits.head);
+    TEST_ASSERT_NULL (state.credit_waits.tail);
+    TEST_ASSERT_EQUAL_UINT64 (0, state.credit_waits.count.load ());
     TEST_ASSERT_FALSE (zlink::socket_completion::has_writable_wait (&state));
     TEST_ASSERT_EQUAL_UINT64 (0, state.ready_writable_count.load ());
     TEST_ASSERT_FALSE (zlink::socket_completion::has_ready (&state));
@@ -424,7 +424,7 @@ void test_close_retires_and_drops_all_writable_waiters (int lifecycle_errno_)
                               zlink::socket_completion::outstanding (&state));
 
     for (size_t i = 0; i != 2; ++i) {
-        TEST_ASSERT_FALSE (waiters[i]->writable_wait_linked);
+        TEST_ASSERT_NULL (waiters[i]->writable_wait_list);
         TEST_ASSERT_NULL (waiters[i]->writable_wait_next);
         TEST_ASSERT_TRUE (waiters[i]->ready);
         TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE,
@@ -469,13 +469,13 @@ void test_released_writable_waiter_unlinks_and_recycles_cleanly ()
       zlink::socket_completion::reserve_writable_wait (
         &state, NULL, NULL, &second, &second_id));
     TEST_ASSERT_NOT_EQUAL (first_id, second_id);
-    TEST_ASSERT_EQUAL_PTR (first, state.writable_wait_head);
-    TEST_ASSERT_EQUAL_PTR (second, state.writable_wait_tail);
+    TEST_ASSERT_EQUAL_PTR (first, state.credit_waits.head);
+    TEST_ASSERT_EQUAL_PTR (second, state.credit_waits.tail);
 
     zlink::socket_completion::release (&state, first);
-    TEST_ASSERT_EQUAL_PTR (second, state.writable_wait_head);
-    TEST_ASSERT_EQUAL_PTR (second, state.writable_wait_tail);
-    TEST_ASSERT_EQUAL_UINT64 (1, state.writable_waiting_count.load ());
+    TEST_ASSERT_EQUAL_PTR (second, state.credit_waits.head);
+    TEST_ASSERT_EQUAL_PTR (second, state.credit_waits.tail);
+    TEST_ASSERT_EQUAL_UINT64 (1, state.credit_waits.count.load ());
 
     zlink::socket_completion::reservation_t *reused = NULL;
     zlink_completion_id_t reused_id = 0;
@@ -484,14 +484,14 @@ void test_released_writable_waiter_unlinks_and_recycles_cleanly ()
     TEST_ASSERT_EQUAL_PTR (first, reused);
     TEST_ASSERT_NOT_EQUAL (first_id, reused_id);
     TEST_ASSERT_NULL (reused->writable_wait_next);
-    TEST_ASSERT_FALSE (reused->writable_wait_linked);
+    TEST_ASSERT_NULL (reused->writable_wait_list);
     TEST_ASSERT_FALSE (reused->ready);
     TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_REQUEST, reused->completion.kind);
 
     zlink::socket_completion::release (&state, reused);
     zlink::socket_completion::release (&state, second);
-    TEST_ASSERT_NULL (state.writable_wait_head);
-    TEST_ASSERT_NULL (state.writable_wait_tail);
+    TEST_ASSERT_NULL (state.credit_waits.head);
+    TEST_ASSERT_NULL (state.credit_waits.tail);
     TEST_ASSERT_FALSE (zlink::socket_completion::has_writable_wait (&state));
     TEST_ASSERT_EQUAL_UINT64 (0,
                               zlink::socket_completion::outstanding (&state));

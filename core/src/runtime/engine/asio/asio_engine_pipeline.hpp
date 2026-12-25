@@ -5,29 +5,14 @@
 
 #include "core/msg.hpp"
 
-#include <deque>
 #include <vector>
 
 namespace zlink
 {
-//  One buffered read that arrived while input was stopped. Bytes the decoder
-//  already consumed are dropped by advancing offset, never by moving the tail
-//  of the vector, so a partially drained chunk costs nothing to keep.
-struct asio_rx_chunk_t
-{
-    std::vector<unsigned char> data;
-    size_t offset;
-
-    asio_rx_chunk_t () : offset (0) {}
-    size_t size () const { return data.size () > offset ? data.size () - offset : 0; }
-};
-
 struct asio_engine_pipeline_t
 {
     asio_engine_pipeline_t () :
-        read_from_pending_pool (false),
         last_read_bytes (0),
-        total_pending_bytes (0),
         io_error (false),
         read_pending (false),
         write_pending (false),
@@ -51,12 +36,7 @@ struct asio_engine_pipeline_t
 
     std::vector<unsigned char> read_buffer;
     std::vector<unsigned char> write_buffer;
-    std::deque<asio_rx_chunk_t> pending_rx_chunks;
-    std::vector<asio_rx_chunk_t> pending_rx_chunk_pool;
-    std::vector<unsigned char> pending_read_buffer;
-    bool read_from_pending_pool;
     size_t last_read_bytes;
-    size_t total_pending_bytes;
     msg_t tx_msg;
     bool io_error;
     bool read_pending;

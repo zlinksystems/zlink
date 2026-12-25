@@ -9,10 +9,12 @@
 #include "utils/env.hpp"
 #include "core/pipe.hpp"
 #include "utils/likely.hpp"
+#include "protocol/wire.hpp"
 #include "core/address.hpp"
 #include "sockets/common/socket_base.hpp"
 
 // ASIO-only build: Transport connecters are always included
+#include "transports/asio/asio_reconnect_interval.hpp"
 #include "transports/tcp/asio_tcp_connecter.hpp"
 #if defined ZLINK_HAVE_IPC
 #include "transports/ipc/asio_ipc_connecter.hpp"
@@ -24,6 +26,31 @@
 #include "transports/ws/asio_ws_connecter.hpp"
 #endif
 #include "core/ctx.hpp"
+
+#ifdef ZLINK_BUILD_TESTS
+#include <atomic>
+
+namespace
+{
+std::atomic<zlink::accepted_progress_test_hook_fn> accepted_progress_test_hook (
+  NULL);
+}
+
+void zlink::test_set_accepted_progress_hook (
+  accepted_progress_test_hook_fn hook_)
+{
+    accepted_progress_test_hook.store (hook_, std::memory_order_release);
+}
+
+void zlink::invoke_accepted_progress_test_hook (
+  accepted_progress_test_stage_t stage_, socket_base_t *socket_)
+{
+    const accepted_progress_test_hook_fn hook =
+      accepted_progress_test_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (stage_, socket_);
+}
+#endif
 
 namespace
 {
@@ -80,18 +107,21 @@ zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
     _pending_peer_routing_id (),
     _pending_peer_routing_id_valid (false),
     _pending_peer_socket_type (0),
-      _peer_max_message_bytes (0),
-      _transport_lane (options_.transport_lane),
-      _transport_pair_id (options_.transport_pair_id),
-      _transport_pair_generation (options_.transport_pair_generation),
-      _socket_pipe_bound (false),
-      _transport_pair_reconnect_in_progress (false),
-      _transport_pair_owner_request_state (transport_pair_owner_idle),
-      _transport_pair_owner_connection_id (0),
-      _transport_pair_owner_pair_id (0),
-      _transport_pair_owner_generation (0),
-      _transport_pair_owner_progress_held (false),
-      _io_thread (io_thread_),
+    _peer_max_message_bytes (0),
+    _pending_peer_initial_weight (100),
+    _pending_peer_initial_weight_valid (false),
+    _transport_lane (options_.transport_lane),
+    _transport_pair_id (options_.transport_pair_id),
+    _transport_pair_generation (options_.transport_pair_generation),
+    _socket_pipe_bound (false),
+    _transport_pair_reconnect_in_progress (false),
+    _current_reconnect_ivl (-1),
+    _transport_pair_owner_request_state (transport_pair_owner_idle),
+    _transport_pair_owner_connection_id (0),
+    _transport_pair_owner_pair_id (0),
+    _transport_pair_owner_generation (0),
+    _transport_pair_owner_progress_held (false),
+    _io_thread (io_thread_),
     _has_linger_timer (false),
     _addr (addr_)
 {
@@ -154,9 +184,29 @@ void zlink::session_base_t::set_peer_max_message_bytes (uint64_t max_message_byt
         _socket_pipe->set_max_message_bytes (max_message_bytes_);
 }
 
+void zlink::session_base_t::set_peer_initial_weight (uint32_t weight_)
+{
+    if (weight_ > max_peer_weight)
+        return;
+    _pending_peer_initial_weight = weight_;
+    _pending_peer_initial_weight_valid = true;
+}
+
 void zlink::session_base_t::snapshot_peer_routing_id (blob_t *routing_id_) const
 {
     zlink_assert (routing_id_);
+    if (options.type == ZLINK_CORE_SOCKET_STREAM) {
+        const uint32_t stream_rid =
+          _pipe ? _pipe->get_server_socket_routing_id ()
+                : (_socket_pipe ? _socket_pipe->get_server_socket_routing_id ()
+                                : 0);
+        if (stream_rid != 0) {
+            unsigned char buf[4];
+            put_uint32 (buf, stream_rid);
+            routing_id_->set (buf, sizeof buf);
+            return;
+        }
+    }
     if (_pipe)
         _pipe->snapshot_routing_id (routing_id_);
     else if (_socket_pipe)
@@ -247,7 +297,7 @@ int zlink::session_base_t::request_transport_pair_owner_decision (
         _transport_pair_owner_generation = generation;
     }
 
-    if (_socket->acquire_transport_pair_owner_progress () != 0) {
+    if (acquire_transport_pair_owner_progress () != 0) {
         const int progress_errno = errno;
         std::lock_guard<std::mutex> lock (_transport_pair_owner_sync);
         if (_transport_pair_owner_request_state == transport_pair_owner_pending
@@ -258,11 +308,6 @@ int zlink::session_base_t::request_transport_pair_owner_decision (
         errno = progress_errno;
         return -1;
     }
-    {
-        std::lock_guard<std::mutex> lock (_transport_pair_owner_sync);
-        _transport_pair_owner_progress_held = true;
-    }
-
     // Reserve the response command before publishing the request. The socket
     // owner sends exactly one decision on every path without incrementing this
     // session again.
@@ -329,6 +374,17 @@ void zlink::session_base_t::process_transport_pair_owner_decision (
     _engine->transport_lane_count_decided (lane_count_, error_number_);
     if (error_number_ != 0)
         release_transport_pair_owner_progress_if_held ();
+}
+
+int zlink::session_base_t::acquire_transport_pair_owner_progress ()
+{
+    if (_socket->acquire_transport_pair_owner_progress () != 0)
+        return -1;
+
+    std::lock_guard<std::mutex> lock (_transport_pair_owner_sync);
+    zlink_assert (!_transport_pair_owner_progress_held);
+    _transport_pair_owner_progress_held = true;
+    return 0;
 }
 
 void zlink::session_base_t::release_transport_pair_owner_progress_if_held ()
@@ -588,9 +644,7 @@ void zlink::session_base_t::engine_ready ()
         //  events can use them.
         pipes[0]->set_endpoint_pair (_engine->get_endpoint ());
         pipes[1]->set_endpoint_pair (_engine->get_endpoint ());
-#ifdef ZLINK_HAVE_UDP
-        pipes[1]->udp_stream_peer = _engine->udp_stream_peer ();
-#endif
+        pipes[1]->engine_unreliable_outbox = _engine->unreliable_outbox ();
 
         if (_pending_peer_socket_type != 0) {
             pipes[0]->set_peer_socket_type (_pending_peer_socket_type);
@@ -627,6 +681,12 @@ void zlink::session_base_t::engine_ready ()
     if (_socket_pipe)
         _socket_pipe->set_transport_connection_id (
           _engine->get_endpoint ().connection_id);
+    if (_socket_pipe && _pending_peer_initial_weight_valid) {
+        _socket_pipe->set_initial_peer_weight (
+          _pending_peer_initial_weight,
+          _engine->get_endpoint ().connection_id);
+        _pending_peer_initial_weight_valid = false;
+    }
     if (_pipe && !_socket_pipe_bound && _socket_pipe) {
         send_bind (_socket, _socket_pipe);
         _socket_pipe_bound = true;
@@ -635,15 +695,37 @@ void zlink::session_base_t::engine_ready ()
         options.transport_pair_state->mark_ready (
           _transport_lane, _transport_pair_generation);
         _transport_pair_reconnect_in_progress = false;
-    }
+    } else
+        _current_reconnect_ivl = -1;
     if (_active && !is_terminating ())
         _socket->report_connection_attempt (options.connection_attempt_context (), true, 0,
                                             ZLINK_CONNECTION_STAGE_NONE, 0, 0,
                                             _engine->get_endpoint ().connection_id);
-    // The bind command was queued before this release. The socket mailbox
-    // therefore admits the READY pipe and synchronizes its current control
-    // state before the temporary executor is allowed to stop.
+}
+
+void zlink::session_base_t::engine_ready_finished ()
+{
+    // The bind command and the ROUTER peer routing-id frame (push and flush)
+    // were published before this release. The socket mailbox therefore admits
+    // the READY pipe and sees the routing-id activation before the temporary
+    // executor is allowed to stop.
+#ifdef ZLINK_BUILD_TESTS
+    if (!_active)
+        invoke_accepted_progress_test_hook (
+          accepted_progress_test_ready_before_release, _socket);
+#endif
     release_transport_pair_owner_progress_if_held ();
+#ifdef ZLINK_BUILD_TESTS
+    if (!_active)
+        invoke_accepted_progress_test_hook (
+          accepted_progress_test_ready_after_release, _socket);
+#endif
+}
+
+void zlink::session_base_t::clear_transport_connection_id ()
+{
+    if (_pipe)
+        _pipe->set_transport_connection_id (0);
 }
 
 void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::error_reason_t reason_)
@@ -656,8 +738,6 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
             _transport_pair_owner_request_state = transport_pair_owner_idle;
     }
     release_transport_pair_owner_progress_if_held ();
-    if (_pipe)
-        _pipe->set_transport_connection_id (0);
     //  Engine is dead. Let's forget about it.
     _engine = NULL;
     if (!_pipe)
@@ -687,14 +767,12 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
     zlink_assert (reason_ == i_engine::connection_error || reason_ == i_engine::timeout_error
                   || reason_ == i_engine::protocol_error);
 
-    if ((reason_ == i_engine::connection_error
-         || reason_ == i_engine::timeout_error)
-        && is_active_transport_pair ()
-        && options.transport_pair_state->can_reconnect ()) {
+    // Every failed attempt of a live intent is retried, a protocol error
+    // included: lanes of two attempts can meet in one set, and the peer ends
+    // that set as a READY protocol error.
+    if (is_active_transport_pair () && options.transport_pair_state->can_reconnect ()) {
         start_transport_pair_reconnect (true);
     } else {
-        if (reason_ == i_engine::protocol_error && is_active_transport_pair ())
-            options.transport_pair_state->disable_reconnect ();
         switch (reason_) {
         case i_engine::timeout_error:
             [[fallthrough]];
@@ -749,6 +827,14 @@ void zlink::session_base_t::process_term (int linger_)
     if (linger_ == 0)
         finish_termination (true);
 
+    // A peer close can reach this accepted ROUTER after its READY lease
+    // expired. Restart the owner through pipe_term publication. The idle
+    // detach check then keeps it available while the pipe awaits its ACK.
+    transport_pair_owner_progress_scope_t progress (_socket);
+    if (!_active && options.type == ZLINK_CORE_SOCKET_ROUTER)
+        *progress.held_state () =
+          _socket->acquire_transport_pair_owner_progress () == 0;
+
     // Without an engine there is no consumer for the queued tail.
     _pipe->terminate (linger_ != 0 && _engine != NULL);
     if (!_engine)
@@ -772,8 +858,8 @@ void zlink::session_base_t::process_conn_failed ()
     // Endpoint registration belongs to the original connect URI. A resolved
     // address can name another live intent on this socket (e.g. localhost
     // alongside 127.0.0.1), so it cannot identify the intent being terminated.
-    std::string *ep = new std::string (
-      _addr->protocol + "://" + _addr->address);
+    std::string *ep = new std::string ();
+    _addr->to_string (*ep);
     send_term_endpoint (_socket, ep,
                         options.connection_attempt ? options.connection_attempt->row.intent_id : 0);
 }
@@ -807,6 +893,11 @@ void zlink::session_base_t::reconnect ()
         _pipe->hiccup ();
 }
 
+int zlink::session_base_t::next_reconnect_ivl ()
+{
+    return next_asio_reconnect_interval (options, &_current_reconnect_ivl);
+}
+
 bool zlink::session_base_t::is_active_transport_pair () const
 {
     return _active && _transport_pair_id != 0
@@ -821,8 +912,12 @@ void zlink::session_base_t::start_transport_pair_reconnect (bool force_)
         return;
 
     _transport_pair_reconnect_in_progress = true;
-    _transport_pair_generation =
-      options.transport_pair_state->begin_reset ();
+    // A new generation starts only after the whole lane set was ready, or for
+    // the first retry. The backoff restarts with it.
+    const uint64_t generation = options.transport_pair_state->begin_reset ();
+    if (generation != _transport_pair_generation)
+        _current_reconnect_ivl = -1;
+    _transport_pair_generation = generation;
     options.transport_pair_generation = _transport_pair_generation;
 
     if (_pipe) {

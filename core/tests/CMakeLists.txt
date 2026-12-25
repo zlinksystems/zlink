@@ -4,6 +4,11 @@ cmake_minimum_required(VERSION 3.10)
 # On Windows: solution file will be called tests.sln
 project(tests)
 
+# A Core source change relinks libzlink but not the tests that load it. A
+# symbol lost from the library then shows when a test runs; a build from
+# scratch, as in CI, still finds it at link time.
+set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
+
 # Integration targets see the same Core headers and declarations as consumers.
 # Only the unittest directory inherits the private implementation include roots.
 get_directory_property(CORE_TEST_INTERNAL_INCLUDE_DIRS INCLUDE_DIRECTORIES)
@@ -95,7 +100,11 @@ endif()
 
 set(tests
   ${INTEGRATION_TEST_ROOT}/test_pair_tcp_bindtodevice
+  ${INTEGRATION_TEST_ROOT}/test_tcp_keepalive
+  ${INTEGRATION_TEST_ROOT}/test_socket_inheritance
   ${INTEGRATION_TEST_ROOT}/test_request_writable_credit
+  ${INTEGRATION_TEST_ROOT}/test_dealer_request_backpressure_bypass
+  ${INTEGRATION_TEST_ROOT}/test_writable_wake_by_room
   ${INTEGRATION_TEST_ROOT}/test_ready_empty_pipe_first_data
   ${INTEGRATION_TEST_ROOT}/test_option_type_public
   ${INTEGRATION_TEST_ROOT}/test_option_events
@@ -151,11 +160,13 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_request_writable_contract
   ${INTEGRATION_TEST_ROOT}/test_writable_resubmit_from_other_thread_while_sequence_open
   ${INTEGRATION_TEST_ROOT}/test_dealer_router_single_lane_contract
+  ${INTEGRATION_TEST_ROOT}/test_core_receive_wake_races
   ${INTEGRATION_TEST_ROOT}/test_zmp_request_reply
   ${INTEGRATION_TEST_ROOT}/test_router_handover
   ${INTEGRATION_TEST_ROOT}/test_connection_attempts
   ${INTEGRATION_TEST_ROOT}/test_router_selected_route_contract
   ${INTEGRATION_TEST_ROOT}/test_router_complete_record_hwm
+  ${INTEGRATION_TEST_ROOT}/test_auto_hwm_inbound_writer
   ${INTEGRATION_TEST_ROOT}/test_router_reject_duplicate
   ${INTEGRATION_TEST_ROOT}/test_router_reject_disconnected_without_app_recv
   ${INTEGRATION_TEST_ROOT}/test_router_same_socket_reconnect_policy
@@ -179,7 +190,9 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_stream_multiclient_delivery
   ${INTEGRATION_TEST_ROOT}/test_stream_concurrent_pull_send
   ${INTEGRATION_TEST_ROOT}/test_stream_send_blocking_wakeup
+  ${INTEGRATION_TEST_ROOT}/test_stream_rx_backpressure
   ${INTEGRATION_TEST_ROOT}/test_stream_fastpath
+  ${INTEGRATION_TEST_ROOT}/test_stream_unreliable_queue
   ${INTEGRATION_TEST_ROOT}/test_transport_matrix
   ${INTEGRATION_TEST_ROOT}/routing-id/test_router_auto_id_format
   ${INTEGRATION_TEST_ROOT}/routing-id/test_stream_routing_id_size
@@ -201,6 +214,11 @@ set(ROUTER_ROUTER_ZLINK_CONNECT_TEST
     "scenario/router_router/zlink-connect/test_scenario_router_router_zlink_connect")
 if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/${ROUTER_ROUTER_ZLINK_CONNECT_TEST}.cpp")
   list(APPEND tests ${ROUTER_ROUTER_ZLINK_CONNECT_TEST})
+endif()
+
+# Its frame proxy drives POSIX sockets directly.
+if(NOT WIN32)
+  list(APPEND tests ${INTEGRATION_TEST_ROOT}/test_reply_pair_bound_contract)
 endif()
 
 set(STREAM_SCENARIO_ZMQ_DIST_ROOT_DEFAULT
@@ -425,6 +443,12 @@ foreach(test_source ${tests})
         PROPERTIES
           TIMEOUT 30)
     endif()
+    if(${test} STREQUAL "test_reply_pair_bound_contract")
+      set_tests_properties(
+        ${test}
+        PROPERTIES
+          TIMEOUT 120)
+    endif()
     if(${test} STREQUAL "test_router_reciprocal_handover_lanes")
       set_tests_properties(
         ${test}
@@ -475,6 +499,17 @@ target_link_libraries(
 add_test(NAME test_pub_monitor_close_full_mask COMMAND test_pub_monitor_close_full_mask)
 set_tests_properties(test_pub_monitor_close_full_mask PROPERTIES TIMEOUT 10 SKIP_RETURN_CODE 77)
 
+# The program loads the library itself, after registering an exit handler, so
+# it must not link to it.
+if(UNIX AND TARGET libzlink)
+  add_executable(test_process_exit ${INTEGRATION_TEST_ROOT}/test_process_exit.cpp)
+  target_link_libraries(test_process_exit ${CMAKE_DL_LIBS} ${CMAKE_THREAD_LIBS_INIT})
+  add_dependencies(test_process_exit libzlink)
+  add_test(NAME test_process_exit
+           COMMAND test_process_exit $<TARGET_FILE:libzlink> 200)
+  set_tests_properties(test_process_exit PROPERTIES TIMEOUT 60)
+endif()
+
 if(TARGET test_scenario_stream_client)
   target_sources(
     test_scenario_stream_client
@@ -523,6 +558,10 @@ if(TARGET test_socket_disconnect_progress_without_app_poll)
     test_socket_disconnect_progress_without_app_poll
     PROPERTIES TIMEOUT 60)
 endif()
+if(TARGET test_socket_inheritance)
+  # When everything fails: five searches of 15 s and four blocked terminations of 20 s.
+  set_tests_properties(test_socket_inheritance PROPERTIES TIMEOUT 180)
+endif()
 if(TARGET test_issue_566)
   set_tests_properties(test_issue_566 PROPERTIES TIMEOUT 30)
 endif()
@@ -537,22 +576,19 @@ if(TARGET test_phase3_request_reply_contract)
   set_tests_properties(
     test_phase3_request_reply_contract
     PROPERTIES
-      TIMEOUT 180
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      TIMEOUT 180)
 endif()
 if(TARGET test_zmp_request_reply)
   set_tests_properties(
     test_zmp_request_reply
     PROPERTIES
-      TIMEOUT 90
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      TIMEOUT 90)
 endif()
 if(TARGET test_send_async_tls_admit)
   set_tests_properties(
     test_send_async_tls_admit
     PROPERTIES
-      TIMEOUT 90
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      TIMEOUT 90)
 endif()
 if(TARGET test_zmp_ws_wss)
   # The target covers WS and, when enabled, two additional TLS/WSS handshakes.
@@ -574,8 +610,7 @@ if(TARGET test_monitor_socket_contract)
   set_tests_properties(
     test_monitor_socket_contract
     PROPERTIES
-      TIMEOUT 120
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      TIMEOUT 120)
 endif()
 if(TARGET test_monitor_perf_contract)
   set_tests_properties(test_monitor_perf_contract PROPERTIES TIMEOUT 30)
@@ -601,8 +636,7 @@ if(TARGET test_multi_pubsub_benchmark_process)
     test_multi_pubsub_benchmark_process
     PROPERTIES
       TIMEOUT 60
-      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 if(TARGET test_multi_dealer_dealer_benchmark_process)
   if(TARGET comp_src_dealer_dealer_server)
@@ -619,8 +653,7 @@ if(TARGET test_multi_dealer_dealer_benchmark_process)
     test_multi_dealer_dealer_benchmark_process
     PROPERTIES
       TIMEOUT 180
-      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 if(TARGET test_single_pair_benchmark_process)
   if(TARGET perf_pair)
@@ -632,14 +665,19 @@ if(TARGET test_single_pair_benchmark_process)
     test_single_pair_benchmark_process
     PROPERTIES
       TIMEOUT 30
-      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 if(TARGET test_stream_socket)
   set_tests_properties(test_stream_socket PROPERTIES TIMEOUT 60)
 endif()
 if(TARGET test_stream_fastpath)
   set_tests_properties(test_stream_fastpath PROPERTIES TIMEOUT 30)
+endif()
+if(TARGET test_stream_unreliable_queue)
+  set_tests_properties(test_stream_unreliable_queue PROPERTIES TIMEOUT 120)
+endif()
+if(TARGET test_stream_rx_backpressure)
+  set_tests_properties(test_stream_rx_backpressure PROPERTIES TIMEOUT 180)
 endif()
 if(TARGET test_stream_concurrent_pull_send)
   set_tests_properties(test_stream_concurrent_pull_send PROPERTIES TIMEOUT 180)
@@ -660,8 +698,7 @@ foreach(transport tcp inproc)
         set(name "test_disconnect_progress_${case}")
         add_env_case_test(${name} test_disconnect_progress ${case})
         set_tests_properties(${name} PROPERTIES
-          LABELS "integration;serial"
-          RUN_SERIAL TRUE
+          LABELS "integration"
           TIMEOUT 10)
       endforeach()
     endforeach()
@@ -717,35 +754,6 @@ function(add_env_case_suite target_name specs_var out_names_var)
   set(${out_names_var} "${test_names}" PARENT_SCOPE)
 endfunction()
 
-function(set_zlink_network_case_properties tests_var timeout)
-  set(options ALLOW_SKIP)
-  set(one_value_args WORKING_DIRECTORY)
-  cmake_parse_arguments(
-    ZLINK_NETWORK_CASE
-    "${options}"
-    "${one_value_args}"
-    ""
-    ${ARGN})
-
-  set(test_names ${${tests_var}})
-  if(NOT test_names)
-    return()
-  endif()
-
-  set(properties
-      TIMEOUT ${timeout}
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
-  if(ZLINK_NETWORK_CASE_ALLOW_SKIP)
-    list(APPEND properties SKIP_RETURN_CODE 77)
-  endif()
-  if(ZLINK_NETWORK_CASE_WORKING_DIRECTORY)
-    list(APPEND properties
-         WORKING_DIRECTORY "${ZLINK_NETWORK_CASE_WORKING_DIRECTORY}")
-  endif()
-
-  set_tests_properties(${test_names} PROPERTIES ${properties})
-endfunction()
-
 function(set_zlink_scenario_properties target_name timeout labels)
   if(TARGET ${target_name})
     set_tests_properties(${target_name} PROPERTIES
@@ -778,7 +786,6 @@ function(extract_case_names_from_specs out_var specs_var)
   set(${out_var} "${case_names}" PARENT_SCOPE)
 endfunction()
 
-set(NETWORK_INTEGRATION_RESOURCE_LOCK "zlink-network-integration")
 set(STREAM_SOCKET_REGRESSION_TEST_SPECS
     test_stream_socket_phase3_mode_freeze=test_stream_phase3_mode_freeze_contract
     test_stream_socket_phase3_packet_pull=test_stream_phase3_packet_pull_contract
@@ -835,6 +842,8 @@ set(DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_SPECS
     test_single_lane_wire_symmetric_owner=test_sl_wire_symmetric_direction_and_inproc_order
     test_single_lane_wire_mandatory_count=test_sl_wire_mandatory_lane_count_rejections
     test_single_lane_wire_old_peer_rejected=test_sl_wire_old_peer_without_lane_count_rejected
+    test_single_lane_wire_rejected_retry_backoff=test_sl_wire_rejected_dealer_retry_backs_off
+    test_single_lane_wire_rejected_retry_disconnect=test_sl_wire_rejected_router_retry_ends_with_disconnect
     test_single_lane_wire_transport_matrix=test_sl_wire_transport_matrix_counts
     test_single_lane_request_reply_at_head=test_sl_request_reply_at_head_completion_only
     test_single_lane_request_data_before_reply=test_sl_request_multipart_data_before_reply_fifo
@@ -855,7 +864,7 @@ set(DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_SPECS
     test_single_lane_monitor_polling_split=test_sl_monitor_polling_separates_data_and_completion
     test_single_lane_monitor_detach_count_one=test_sl_monitor_detach_count_one_has_single_lifecycle
     test_single_lane_monitor_detach_count_two=test_sl_monitor_detach_count_two_retires_pair
-    test_single_lane_monitor_reply_reconnect=test_sl_monitor_reply_token_reconnect_uses_current_application
+    test_single_lane_monitor_reply_reconnect=test_sl_monitor_reply_reconnect_keeps_application_connection
     test_single_lane_monitor_status_abi=test_sl_monitor_status_abi_and_flow_detail_stable
     test_single_lane_monitor_status_mask=test_sl_monitor_status_ready_is_independent_of_event_mask)
 
@@ -864,77 +873,59 @@ if(TARGET test_stream_socket)
     test_stream_socket
     STREAM_SOCKET_REGRESSION_TEST_SPECS
     STREAM_SOCKET_REGRESSION_TEST_NAMES)
-  set_zlink_network_case_properties(
-    STREAM_SOCKET_REGRESSION_TEST_NAMES
-    60)
+  set_tests_properties(${STREAM_SOCKET_REGRESSION_TEST_NAMES} PROPERTIES TIMEOUT 60)
 endif()
 if(TARGET test_stream_threadsafe)
   add_env_case_suite(
     test_stream_threadsafe
     STREAM_THREADSAFE_REGRESSION_TEST_SPECS
     STREAM_THREADSAFE_REGRESSION_TEST_NAMES)
-  set_zlink_network_case_properties(
-    STREAM_THREADSAFE_REGRESSION_TEST_NAMES
-    45)
+  set_tests_properties(${STREAM_THREADSAFE_REGRESSION_TEST_NAMES} PROPERTIES TIMEOUT 45)
 endif()
 if(TARGET test_zmp_request_reply)
   add_env_case_suite(
     test_zmp_request_reply
     REQUEST_REPLY_RECOVERY_TEST_SPECS
     REQUEST_REPLY_RECOVERY_TEST_NAMES)
-  set_zlink_network_case_properties(
-    REQUEST_REPLY_RECOVERY_TEST_NAMES
-    90)
+  set_tests_properties(${REQUEST_REPLY_RECOVERY_TEST_NAMES} PROPERTIES TIMEOUT 90)
 endif()
 if(TARGET test_send_async_tls_admit)
   add_env_case_suite(
     test_send_async_tls_admit
     TLS_ADMISSION_RECOVERY_TEST_SPECS
     TLS_ADMISSION_RECOVERY_TEST_NAMES)
-  set_zlink_network_case_properties(
-    TLS_ADMISSION_RECOVERY_TEST_NAMES
-    90)
+  set_tests_properties(${TLS_ADMISSION_RECOVERY_TEST_NAMES} PROPERTIES TIMEOUT 90)
 endif()
 if(TARGET ${WRITABLE_RESUBMIT_SEQUENCE_OPEN_TARGET})
   add_env_case_suite(
     ${WRITABLE_RESUBMIT_SEQUENCE_OPEN_TARGET}
     WRITABLE_RESUBMIT_SEQUENCE_OPEN_TEST_SPECS
     WRITABLE_RESUBMIT_SEQUENCE_OPEN_TEST_NAMES)
-  set_zlink_network_case_properties(
-    WRITABLE_RESUBMIT_SEQUENCE_OPEN_TEST_NAMES
-    60)
+  set_tests_properties(${WRITABLE_RESUBMIT_SEQUENCE_OPEN_TEST_NAMES} PROPERTIES TIMEOUT 60)
 endif()
 if(TARGET test_backpressure_matrix)
   add_env_case_suite(
     test_backpressure_matrix
     BACKPRESSURE_MATRIX_INTEGRATION_TEST_SPECS
     BACKPRESSURE_MATRIX_INTEGRATION_TEST_NAMES)
-  set_zlink_network_case_properties(
-    BACKPRESSURE_MATRIX_INTEGRATION_TEST_NAMES
-    120)
+  set_tests_properties(${BACKPRESSURE_MATRIX_INTEGRATION_TEST_NAMES} PROPERTIES TIMEOUT 120)
   add_env_case_suite(
     test_backpressure_matrix
     BACKPRESSURE_MATRIX_REGRESSION_TEST_SPECS
     BACKPRESSURE_MATRIX_REGRESSION_TEST_NAMES)
-  set_zlink_network_case_properties(
-    BACKPRESSURE_MATRIX_REGRESSION_TEST_NAMES
-    180)
+  set_tests_properties(${BACKPRESSURE_MATRIX_REGRESSION_TEST_NAMES} PROPERTIES TIMEOUT 180)
 endif()
 if(TARGET test_backpressure_oneway_matrix)
   add_env_case_suite(
     test_backpressure_oneway_matrix
     BACKPRESSURE_ONEWAY_INTEGRATION_TEST_SPECS
     BACKPRESSURE_ONEWAY_INTEGRATION_TEST_NAMES)
-  set_zlink_network_case_properties(
-    BACKPRESSURE_ONEWAY_INTEGRATION_TEST_NAMES
-    120)
+  set_tests_properties(${BACKPRESSURE_ONEWAY_INTEGRATION_TEST_NAMES} PROPERTIES TIMEOUT 120)
   add_env_case_suite(
     test_backpressure_oneway_matrix
     BACKPRESSURE_ONEWAY_REGRESSION_TEST_SPECS
     BACKPRESSURE_ONEWAY_REGRESSION_TEST_NAMES)
-  set_zlink_network_case_properties(
-    BACKPRESSURE_ONEWAY_REGRESSION_TEST_NAMES
-    120)
+  set_tests_properties(${BACKPRESSURE_ONEWAY_REGRESSION_TEST_NAMES} PROPERTIES TIMEOUT 120)
 endif()
 if(TARGET test_flow_state_c_api)
   add_env_case_suite(
@@ -948,7 +939,7 @@ endif()
 add_env_case_suite(
   unittest_flow_state_monitor H3_FLOW_UNIT_TEST_SPECS H3_FLOW_UNIT_TEST_NAMES)
 set_tests_properties(${H3_FLOW_UNIT_TEST_NAMES}
-  PROPERTIES LABELS "unittest;parallel-safe" TIMEOUT 15)
+  PROPERTIES LABELS "unittest" TIMEOUT 15)
 
 if(TARGET test_dealer_router_single_lane_contract)
   extract_case_names_from_specs(
@@ -963,9 +954,7 @@ if(TARGET test_dealer_router_single_lane_contract)
     test_dealer_router_single_lane_contract
     DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_SPECS
     DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_NAMES)
-  set_zlink_network_case_properties(
-    DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_NAMES
-    45)
+  set_tests_properties(${DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_NAMES} PROPERTIES TIMEOUT 45)
   set_tests_properties(
     test_single_lane_wire_transport_matrix
     PROPERTIES TIMEOUT 180)
@@ -989,28 +978,28 @@ set_zlink_scenario_properties(
 set_zlink_scenario_properties(test_scenario_stream_asio 120 "scenario;stream;asio")
 set_zlink_scenario_properties(test_scenario_stream_zmq 120 "scenario;stream;zmq")
 
-set(E2E_SERIAL_TESTS
+set(E2E_TESTS
 )
 if(TARGET test_scenario_stream_client)
-  list(APPEND E2E_SERIAL_TESTS test_scenario_stream_client)
+  list(APPEND E2E_TESTS test_scenario_stream_client)
 endif()
 if(TARGET test_scenario_stream_zlink)
-  list(APPEND E2E_SERIAL_TESTS test_scenario_stream_zlink)
+  list(APPEND E2E_TESTS test_scenario_stream_zlink)
 endif()
 if(TARGET test_scenario_stream_zlink_packet)
-  list(APPEND E2E_SERIAL_TESTS test_scenario_stream_zlink_packet)
+  list(APPEND E2E_TESTS test_scenario_stream_zlink_packet)
 endif()
 if(TARGET test_scenario_stream_asio)
-  list(APPEND E2E_SERIAL_TESTS test_scenario_stream_asio)
+  list(APPEND E2E_TESTS test_scenario_stream_asio)
 endif()
 if(TARGET test_scenario_stream_zmq)
-  list(APPEND E2E_SERIAL_TESTS test_scenario_stream_zmq)
+  list(APPEND E2E_TESTS test_scenario_stream_zmq)
 endif()
 if(TARGET test_scenario_router_router_zlink_connect)
-  list(APPEND E2E_SERIAL_TESTS test_scenario_router_router_zlink_connect)
+  list(APPEND E2E_TESTS test_scenario_router_router_zlink_connect)
 endif()
 
-set(REGRESSION_SERIAL_TESTS
+set(REGRESSION_TESTS
     ${BACKPRESSURE_MATRIX_REGRESSION_TEST_NAMES}
     ${BACKPRESSURE_ONEWAY_REGRESSION_TEST_NAMES}
     test_router_concurrent_routed_recv
@@ -1020,23 +1009,22 @@ set(REGRESSION_SERIAL_TESTS
     ${REQUEST_REPLY_RECOVERY_TEST_NAMES}
     ${TLS_ADMISSION_RECOVERY_TEST_NAMES})
 if(TARGET test_multi_dealer_dealer_benchmark_process)
-  list(APPEND REGRESSION_SERIAL_TESTS test_multi_dealer_dealer_benchmark_process)
+  list(APPEND REGRESSION_TESTS test_multi_dealer_dealer_benchmark_process)
 endif()
 
-set(INTEGRATION_SERIAL_TESTS ${REGISTERED_TESTS})
-list(REMOVE_ITEM INTEGRATION_SERIAL_TESTS ${E2E_SERIAL_TESTS} ${REGRESSION_SERIAL_TESTS})
-list(APPEND INTEGRATION_SERIAL_TESTS
+set(INTEGRATION_TESTS ${REGISTERED_TESTS})
+list(REMOVE_ITEM INTEGRATION_TESTS ${E2E_TESTS} ${REGRESSION_TESTS})
+list(APPEND INTEGRATION_TESTS
      ${BACKPRESSURE_MATRIX_INTEGRATION_TEST_NAMES}
      ${BACKPRESSURE_ONEWAY_INTEGRATION_TEST_NAMES}
      ${H3_FLOW_CONTRACT_TEST_NAMES}
      ${WRITABLE_RESUBMIT_SEQUENCE_OPEN_TEST_NAMES}
      ${DEALER_ROUTER_SINGLE_LANE_CONTRACT_TEST_NAMES})
-list(REMOVE_ITEM INTEGRATION_SERIAL_TESTS ${E2E_SERIAL_TESTS} ${REGRESSION_SERIAL_TESTS})
-list(REMOVE_DUPLICATES INTEGRATION_SERIAL_TESTS)
+list(REMOVE_ITEM INTEGRATION_TESTS ${E2E_TESTS} ${REGRESSION_TESTS})
+list(REMOVE_DUPLICATES INTEGRATION_TESTS)
 
-if(INTEGRATION_SERIAL_TESTS)
-  set_tests_properties(${INTEGRATION_SERIAL_TESTS} PROPERTIES RUN_SERIAL TRUE)
-  set_property(TEST ${INTEGRATION_SERIAL_TESTS} APPEND PROPERTY LABELS "integration;serial")
+if(INTEGRATION_TESTS)
+  set_property(TEST ${INTEGRATION_TESTS} APPEND PROPERTY LABELS "integration")
 endif()
 
 if(TARGET test_router_selected_route_contract)
@@ -1058,18 +1046,15 @@ if(TARGET unittest_router_receive_queue)
     COMMAND $<TARGET_FILE:unittest_router_receive_queue>
             -n test_router_selection_change_discards_every_standby_record)
   set_tests_properties(contract_router_two_standby_route_records PROPERTIES
-    LABELS "contract;parallel-safe" TIMEOUT 10)
+    LABELS "contract" TIMEOUT 10)
 endif()
 
-if(E2E_SERIAL_TESTS)
-  set_tests_properties(${E2E_SERIAL_TESTS} PROPERTIES RUN_SERIAL TRUE)
-  set_property(TEST ${E2E_SERIAL_TESTS} APPEND PROPERTY LABELS "e2e;serial")
+if(E2E_TESTS)
+  set_property(TEST ${E2E_TESTS} APPEND PROPERTY LABELS "e2e")
 endif()
 
-if(REGRESSION_SERIAL_TESTS)
-  set_tests_properties(${REGRESSION_SERIAL_TESTS} PROPERTIES
-    RUN_SERIAL TRUE
-    LABELS "regression;serial")
+if(REGRESSION_TESTS)
+  set_tests_properties(${REGRESSION_TESTS} PROPERTIES LABELS "regression")
 endif()
 
 set(UNREGISTERED_TEST_ALLOWLIST
@@ -1199,7 +1184,11 @@ if(UNIX)
   string(FIND
     "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_SHARED_LINKER_FLAGS}"
     "-fsanitize=" zlink_core_sanitizer_flag)
-  if(VALGRIND_EXECUTABLE AND Python3_Interpreter_FOUND
+  # The reference counts come from a Release library linked with LTO. Without LTO
+  # the same source costs up to 1.3 times as much, so there is nothing to compare.
+  if(NOT CMAKE_BUILD_TYPE STREQUAL "Release" OR NOT CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    message(STATUS "hotpath_gate not registered: it needs Release with ENABLE_LTO=ON")
+  elseif(VALGRIND_EXECUTABLE AND Python3_Interpreter_FOUND
       AND NOT ENABLE_ASAN AND NOT ENABLE_UBSAN AND NOT ENABLE_TSAN
       AND zlink_core_sanitizer_flag EQUAL -1)
     add_test(
@@ -1230,7 +1219,15 @@ target_link_libraries(test_wake_invariants ${TESTUTIL_LIB})
 add_executable(
   test_two_poller_wake
   ${INTEGRATION_TEST_ROOT}/test_two_poller_wake.cpp)
-target_link_libraries(test_two_poller_wake ${TESTUTIL_LIB})
+# The Linux wake cases need mailbox internals and poller hooks from test-core.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(test_two_poller_wake PRIVATE ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  target_compile_options(test_two_poller_wake PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  target_include_directories(test_two_poller_wake PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_two_poller_wake PRIVATE testutil-common test-core)
+else()
+  target_link_libraries(test_two_poller_wake PRIVATE ${TESTUTIL_LIB})
+endif()
 
 # Regression: closing a SUB (linger 0) while its engine is still receiving a
 # frame payload must not release the decoder frame reservation through the
@@ -1244,19 +1241,15 @@ add_test(NAME test_pubsub_close_during_inbound_frame
 set_tests_properties(
   test_pubsub_close_during_inbound_frame
   PROPERTIES
-    LABELS "regression;serial"
-    RUN_SERIAL TRUE
-    TIMEOUT 180
-    RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+    LABELS "regression"
+    TIMEOUT 180)
 
 if(TARGET test_pubsub_churn_dist)
   set_tests_properties(
     test_pubsub_churn_dist
     PROPERTIES
-      LABELS "regression;serial"
-      RUN_SERIAL TRUE
-      TIMEOUT 180
-      RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}")
+      LABELS "regression"
+      TIMEOUT 180)
 endif()
 
 add_test(NAME test_wake_invariants COMMAND test_wake_invariants)
@@ -1277,21 +1270,18 @@ set_tests_properties(
   test_wake_invariant_hwm_lwm_shrink
   test_wake_invariant_completion_owner
   PROPERTIES
-    RUN_SERIAL TRUE
     TIMEOUT 180
     SKIP_RETURN_CODE 77
-    RESOURCE_LOCK "${NETWORK_INTEGRATION_RESOURCE_LOCK}"
-    LABELS "integration;regression;serial;wake-invariant")
+    LABELS "integration;regression;wake-invariant")
 
 set_tests_properties(
   test_wake_invariant_hwm_lwm_shrink test_wake_invariant_completion_owner
-  PROPERTIES LABELS "unittest;regression;parallel-safe;wake-invariant"
-    RUN_SERIAL FALSE RESOURCE_LOCK "")
+  PROPERTIES LABELS "unittest;regression;wake-invariant")
 
 set_tests_properties(test_two_poller_wake PROPERTIES TIMEOUT 60)
 
 set_tests_properties(test_request_writable_credit PROPERTIES
-  LABELS "integration;serial" RUN_SERIAL TRUE TIMEOUT 30)
+  LABELS "integration" TIMEOUT 30)
 
 # Production library and hotpath benchmark keep their configured IPO policy.
 # Test executables and their shared helper archive never need an LTO link.
@@ -1359,10 +1349,70 @@ if(WITH_UDP)
   target_compile_definitions(test_stream_udp_faults PRIVATE
     ZLINK_UDP_FAULT_TESTS=1 ZLINK_UDP_TEST_CORE_RUNTIME=1)
   target_link_libraries(test_stream_udp_faults PRIVATE test-core)
+  # issuer.c uses _Static_assert. MSVC takes it only as C11 (as in udp/CMakeLists.txt).
+  foreach(udp_issuer_target stream_udp_test_client test_stream_udp_faults)
+    target_compile_features(${udp_issuer_target} PRIVATE c_std_11)
+  endforeach()
+  if(WIN32)
+    # As in the shipped client (udp/unity/native): <windows.h> without NOUSER
+    # turns yojimbo's SendMessage into SendMessageA.
+    foreach(udp_client_target stream_udp_test_client test_stream_udp_faults)
+      target_compile_definitions(${udp_client_target} PRIVATE
+        NOMINMAX WIN32_LEAN_AND_MEAN NOUSER)
+    endforeach()
+  endif()
   add_test(NAME test_stream_udp_faults COMMAND test_stream_udp_faults -n
     "test_udp_inbound_allocation_failure_is_peer_local,test_disconnect_before_udp_engine_attach")
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
 endif()
 
+# Execution mode. This block is its only owner for the tests of this directory;
+# unittest/CMakeLists.txt ends with the one for unit tests. ctest may run any two
+# tests side by side; opening a socket is no reason to run alone, because the OS
+# picks the port. A test is listed here only with the reason that makes it an
+# exception, and the weakest property that covers the reason is used.
+#
+# RUN_SERIAL, wall clock: the test asserts that something finishes within 250 ms
+# or less, so an unrelated process can make it fail. Not listed: bounds of 500 ms
+# or more, and tests that only sleep to let a connection settle.
+set(SERIAL_TESTS
+    test_ctx_term_fixed_rid_handover # admission p95 <= 200 ms
+    test_endpoint_release # each unbind < 50 ms
+    test_monitor_enhanced # one TCP receive within RCVTIMEO 200 ms
+    test_monitor_perf_contract # each of 16 TCP receives within RCVTIMEO 200 ms
+    test_router_reject_disconnected_without_app_recv # disconnect <= 200 ms
+    test_xpub_nodrop) # each blocking publish within SNDTIMEO 200 ms
+set_tests_properties(${SERIAL_TESTS} PROPERTIES RUN_SERIAL TRUE)
+
+# PROCESSORS: threads that stay busy for seconds. ctest leaves them that many
+# slots, so the tests beside them keep a CPU.
+# Sender, control and receiver threads spin on DONTWAIT for 3 x 1.5 s.
+set_tests_properties(test_flow_state_c_api PROPERTIES PROCESSORS 3)
+# Child processes drive a client and a server at full rate.
+foreach(test_name
+    test_multi_dealer_dealer_benchmark_process
+    test_multi_pubsub_benchmark_process
+    test_multi_stream_benchmark_process
+    test_single_pair_benchmark_process)
+  if(TARGET ${test_name})
+    set_tests_properties(${test_name} PROPERTIES PROCESSORS 4)
+  endif()
+endforeach()
+
+get_property(directory_tests DIRECTORY PROPERTY TESTS)
+foreach(test_name ${directory_tests})
+  if(test_name IN_LIST SERIAL_TESTS)
+    set_property(TEST ${test_name} APPEND PROPERTY LABELS serial)
+  else()
+    set_property(TEST ${test_name} APPEND PROPERTY LABELS parallel-safe)
+  endif()
+endforeach()
+
 # Applied last so that every deadline set above is scaled.
 include("${CMAKE_CURRENT_LIST_DIR}/scale_test_timeouts.cmake")
+
+if(NOT DEFINED ZLINK_TEST_TIMEOUT_SCALE)
+  set(ZLINK_TEST_TIMEOUT_SCALE 1)
+endif()
+target_compile_definitions(test_two_poller_wake PRIVATE
+  ZLINK_TEST_TIMEOUT_SCALE=${ZLINK_TEST_TIMEOUT_SCALE})

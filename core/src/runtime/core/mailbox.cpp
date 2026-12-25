@@ -2,6 +2,7 @@
 
 #include "utils/precompiled.hpp"
 #include "core/mailbox.hpp"
+#include "core/poller_test_hook.hpp"
 #include "utils/err.hpp"
 #include "core/signaler.hpp"
 #include "utils/clock.hpp"
@@ -46,8 +47,12 @@ zlink::mailbox_t::mailbox_t () :
     _command_waiters = 0;
     _command_wait_observers = 0;
     _command_wait_signal_pending = false;
+    _signaler_count.store (0, std::memory_order_release);
     _primary_signaler_required.store (false, std::memory_order_release);
     _poller_notifications.store (0, std::memory_order_release);
+#ifdef ZLINK_BUILD_TESTS
+    _test_wait_for_command_signal_count.store (0, std::memory_order_release);
+#endif
 }
 
 zlink::mailbox_t::~mailbox_t ()
@@ -64,6 +69,10 @@ zlink::mailbox_t::~mailbox_t ()
 zlink::fd_t zlink::mailbox_t::get_fd () const
 {
     _primary_signaler_required.store (true, std::memory_order_release);
+    //  Orders _primary_signaler_required publication before a descriptor
+    //  poller's readiness check, pairing with the seq_cst fence in
+    //  signal_pollers().
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     return _signaler.get_fd ();
 }
 
@@ -72,12 +81,27 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     scoped_lock_t lock (_sync);
     _cpipe.write (cmd_, false);
     const bool ok = _cpipe.flush ();
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+    test_poller_phase (poller_test_phase_t::mailbox_flushed, _signaler.get_fd ());
+#endif
     //  A command can join an already-active receiver without producing a
-    //  primary signal. Preserve that edge only while a slow-path owner is
-    //  observing the drain/wait handoff; ordinary commands pay no epoch work.
-    if (_command_wait_observers != 0 || _command_waiters != 0) {
-        ++_command_wait_epoch;
-        if (_command_waiters != 0)
+    //  primary signal. Dekker pair with begin_command_wait_observation() under
+    //  C++17 [atomics.fences]:
+    //  - Sender: _cpipe.flush() (acq_rel CAS) -> fence(seq_cst) -> load
+    //    _command_wait_observers.
+    //  - Observer: fetch_add(_command_wait_observers, seq_cst) ->
+    //    fence(seq_cst) -> load _command_wait_epoch -> drain _cpipe.
+    //  In the single total order S of seq_cst operations, either this fence
+    //  precedes the observer's fence (so the observer's drain sees this
+    //  command) or the observer's fence precedes this fence (so this load sees
+    //  observers != 0 and increments _command_wait_epoch).
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    const uint32_t waiters =
+      _command_waiters.load (std::memory_order_relaxed);
+    if (_command_wait_observers.load (std::memory_order_seq_cst) != 0
+        || waiters != 0) {
+        _command_wait_epoch.fetch_add (1, std::memory_order_seq_cst);
+        if (waiters != 0)
             _command_wait_cv.broadcast ();
     }
     if (!ok) {
@@ -124,11 +148,16 @@ void zlink::mailbox_t::wake_command_waiters_for_receive_progress ()
 void zlink::mailbox_t::signal ()
 {
     _sync.lock ();
-    if (_command_wait_observers != 0 || _command_waiters != 0)
-        ++_command_wait_epoch;
-    if (_command_waiters != 0) {
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    const uint32_t observers =
+      _command_wait_observers.load (std::memory_order_seq_cst);
+    const uint32_t waiters =
+      _command_waiters.load (std::memory_order_relaxed);
+    if (observers != 0 || waiters != 0)
+        _command_wait_epoch.fetch_add (1, std::memory_order_seq_cst);
+    if (waiters != 0) {
         _command_wait_cv.broadcast ();
-    } else if (_command_wait_observers == 0) {
+    } else if (observers == 0) {
         //  signal() also transfers command ownership without enqueueing a
         //  command. Preserve one such edge across waiter registration.
         _command_wait_signal_pending = true;
@@ -234,27 +263,36 @@ bool zlink::mailbox_t::activate_if_command_pending (
 
 uint64_t zlink::mailbox_t::begin_command_wait_observation ()
 {
-    _sync.lock ();
-    ++_command_wait_observers;
-    const uint64_t epoch = _command_wait_epoch;
-    _sync.unlock ();
-    return epoch;
+    //  Dekker pair with send()/signal() under C++17 [atomics.fences]:
+    //  - Sender: publish command/state -> fence(seq_cst) -> load
+    //    _command_wait_observers.
+    //  - Observer: fetch_add(_command_wait_observers, seq_cst) ->
+    //    fence(seq_cst) -> load _command_wait_epoch -> drain _cpipe
+    //    (ypipe_t::check_read uses acq_rel CAS, not seq_cst).
+    //  Without this seq_cst fence, the observer's later non-seq_cst drain load
+    //  is not ordered after the sender's fence in S (e.g. ARM64 LDAPR), which
+    //  would let send() observe observers == 0 while the observer's drain
+    //  misses the published command and parks.
+    _command_wait_observers.fetch_add (1, std::memory_order_seq_cst);
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    return _command_wait_epoch.load (std::memory_order_seq_cst);
 }
 
 void zlink::mailbox_t::end_command_wait_observation ()
 {
-    _sync.lock ();
-    zlink_assert (_command_wait_observers != 0);
-    --_command_wait_observers;
-    _sync.unlock ();
+    const uint32_t prior =
+      _command_wait_observers.fetch_sub (1, std::memory_order_seq_cst);
+    zlink_assert (prior != 0);
 }
 
-int zlink::mailbox_t::wait_for_command_signal (
-  int timeout_,
-  const uint64_t *observed_epoch_,
-  const std::atomic<uint64_t> *receive_epoch_,
-  uint64_t observed_receive_epoch_)
+int zlink::mailbox_t::wait_for_command_signal (int timeout_,
+                                               const uint64_t *observed_epoch_,
+                                               const std::atomic<uint64_t> *progress_epoch_,
+                                               uint64_t observed_progress_epoch_)
 {
+#ifdef ZLINK_BUILD_TESTS
+    _test_wait_for_command_signal_count.fetch_add (1, std::memory_order_release);
+#endif
     clock_t clock;
     const uint64_t deadline =
       timeout_ > 0 ? clock.now_ms () + static_cast<uint64_t> (timeout_) : 0;
@@ -265,14 +303,15 @@ int zlink::mailbox_t::wait_for_command_signal (
     //  whether a registered waiter needs a CV wake. This closes the enqueue
     //  versus waiter-registration race without adding work to active sends.
     const uint64_t observed_epoch =
-      observed_epoch_ ? *observed_epoch_ : _command_wait_epoch;
+      observed_epoch_ ? *observed_epoch_
+                      : _command_wait_epoch.load (std::memory_order_acquire);
     const auto progress_observed = [&] {
-        return _command_wait_epoch != observed_epoch
+        return _command_wait_epoch.load (std::memory_order_acquire) != observed_epoch
                || _command_pending_hint.load (std::memory_order_acquire)
                || _command_wait_signal_pending
-               || (receive_epoch_
-                   && receive_epoch_->load (std::memory_order_seq_cst)
-                        != observed_receive_epoch_);
+               || (progress_epoch_
+                   && progress_epoch_->load (std::memory_order_seq_cst)
+                        != observed_progress_epoch_);
     };
     if (progress_observed ()) {
         _command_wait_signal_pending = false;
@@ -424,6 +463,8 @@ int zlink::mailbox_t::add_signaler (signaler_t *signaler_)
     _sync.lock ();
     try {
         _signalers.push_back (signaler_);
+        _signaler_count.store (static_cast<uint32_t> (_signalers.size ()),
+                               std::memory_order_release);
     }
     catch (const std::bad_alloc &) {
         _sync.unlock ();
@@ -431,6 +472,10 @@ int zlink::mailbox_t::add_signaler (signaler_t *signaler_)
         return -1;
     }
     _sync.unlock ();
+    //  Orders _signaler_count publication before the poller's subsequent
+    //  readiness check in socket_base_t::get_events_internal(), pairing with
+    //  the seq_cst fence in signal_pollers().
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     return 0;
 }
 
@@ -439,8 +484,11 @@ void zlink::mailbox_t::remove_signaler (signaler_t *signaler_)
     _sync.lock ();
     const std::vector<signaler_t *>::iterator end = _signalers.end ();
     const std::vector<signaler_t *>::iterator it = std::find (_signalers.begin (), end, signaler_);
-    if (it != end)
+    if (it != end) {
         _signalers.erase (it);
+        _signaler_count.store (static_cast<uint32_t> (_signalers.size ()),
+                               std::memory_order_release);
+    }
     _sync.unlock ();
 }
 
@@ -460,8 +508,14 @@ bool zlink::mailbox_t::acquire_poller_notification ()
           | (primary ? poller_notification_primary : observed & poller_notification_primary);
         if (_poller_notifications.compare_exchange_weak (
               observed, desired, std::memory_order_acq_rel,
-              std::memory_order_acquire))
+              std::memory_order_acquire)) {
+            //  Orders _primary_signaler_required publication before the
+            //  poller's subsequent readiness check in
+            //  socket_base_t::get_events_internal(), pairing with the seq_cst
+            //  fence in signal_pollers().
+            std::atomic_thread_fence (std::memory_order_seq_cst);
             return primary;
+        }
     }
 }
 
@@ -499,6 +553,26 @@ bool zlink::mailbox_t::has_primary_poller_notification () const
 
 void zlink::mailbox_t::signal_pollers (bool primary_poller_drain_)
 {
+    //  Dekker pair with poller registration (acquire_poller_notification,
+    //  add_signaler, get_fd) under C++17 [atomics.fences]:
+    //  - Command owner (socket_base_lifecycle.cpp:598 process_command ->
+    //    socket_base_lifecycle.cpp:619 signal_pollers): mutates socket
+    //    readiness state (fq/lb/pipe inbound & outbound state via
+    //    read_activated/write_activated/attach_pipe, count-1 completion queue
+    //    at socket_base_api.cpp:1703, route/connect events read by
+    //    socket_base_t::get_events_internal at socket_base_api.cpp:931-945)
+    //    -> fence(seq_cst) -> load _signaler_count and
+    //    _primary_signaler_required.
+    //  - Poller (socket_poller.cpp:277,309,322; mailbox.cpp:69): stores
+    //    _primary_signaler_required or _signaler_count -> fence(seq_cst) ->
+    //    samples readiness in socket_base_t::get_events_internal().
+    //  Without seq_cst fences on both sides, store-load reordering (including
+    //  via the x86 store buffer) allows signal_pollers() to observe no poller
+    //  and return early while the poller observes stale readiness and sleeps.
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    if (_signaler_count.load (std::memory_order_acquire) == 0
+        && !_primary_signaler_required.load (std::memory_order_acquire))
+        return;
     _sync.lock ();
     signal_registered_pollers_unlocked ();
     if (!primary_poller_drain_
@@ -519,5 +593,6 @@ void zlink::mailbox_t::clear_signalers ()
 {
     _sync.lock ();
     _signalers.clear ();
+    _signaler_count.store (0, std::memory_order_release);
     _sync.unlock ();
 }

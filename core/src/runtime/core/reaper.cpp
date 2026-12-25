@@ -7,6 +7,7 @@
 #include "core/reaper.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "utils/err.hpp"
+#include "utils/fork_generation.hpp"
 
 zlink::reaper_t::reaper_t (class ctx_t *ctx_, uint32_t tid_) :
     object_t (ctx_, tid_), _poller (NULL), _sockets (0), _terminating (false), _done_sent (false)
@@ -20,7 +21,7 @@ zlink::reaper_t::reaper_t (class ctx_t *ctx_, uint32_t tid_) :
     _mailbox.schedule_if_needed ();
 
 #ifdef HAVE_FORK
-    _pid = getpid ();
+    _fork_generation = fork_generation::capture ();
 #endif
 }
 
@@ -101,7 +102,7 @@ void zlink::reaper_t::process_mailbox ()
 {
     do {
 #ifdef HAVE_FORK
-        if (unlikely (_pid != getpid ())) {
+        if (unlikely (_fork_generation != fork_generation::current ())) {
             return;
         }
 #endif

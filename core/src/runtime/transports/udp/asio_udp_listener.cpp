@@ -4,6 +4,8 @@
 
 #include "transports/udp/asio_udp_listener.hpp"
 #include "transports/udp/udp_stream_peer.hpp"
+#include "sockets/stream/unreliable_channel_queue.hpp"
+#include "transports/asio/asio_socket_lifecycle.hpp"
 
 #include "core/io_thread.hpp"
 #include "core/msg.hpp"
@@ -28,12 +30,6 @@ constexpr size_t receive_batch = 64;
 // monitor traffic from unauthenticated datagrams independently of receive load.
 constexpr size_t auth_events_per_window = 8;
 constexpr std::chrono::seconds auth_window (1);
-
-struct yojimbo_runtime_t
-{
-    const bool ready = InitializeYojimbo ();
-    ~yojimbo_runtime_t () { if (ready) ShutdownYojimbo (); }
-};
 
 yojimbo::Address to_yojimbo (const udp::endpoint &endpoint_)
 {
@@ -111,7 +107,7 @@ class udp_stream_engine_t final : public i_engine
             delete this;
             return;
         }
-        _session->set_peer_max_message_bytes (zlink_udp::MaxPayloadBytes);
+        _session->set_peer_max_message_bytes (zlink::unreliable::MaxPayloadBytes);
         try {
             _session->engine_ready ();
         } catch (const std::bad_alloc &) {
@@ -133,6 +129,8 @@ class udp_stream_engine_t final : public i_engine
     void disconnected (bool timed_out_)
     {
         _peer->close ();
+        if (_session)
+            _session->flush ();
         emit_disconnected (timed_out_ ? ZLINK_DISCONNECT_TRANSPORT_ERROR
                                      : ZLINK_DISCONNECT_UNKNOWN);
         if (_session) {
@@ -149,7 +147,10 @@ class udp_stream_engine_t final : public i_engine
     bool restart_input () override { return true; }
     void restart_output () override {}
     const endpoint_uri_pair_t &get_endpoint () const override { return _endpoint; }
-    std::shared_ptr<udp_stream_peer_t> udp_stream_peer () const override { return _peer; }
+    std::shared_ptr<stream_unreliable_outbox_t> unreliable_outbox () const override
+    {
+        return _peer;
+    }
 
     void service ()
     {
@@ -218,6 +219,8 @@ class udp_stream_engine_t final : public i_engine
     {
         blob_t rid;
         if (_session) {
+            // Whoever receives the event must already find this connection closed to sends.
+            _session->clear_transport_connection_id ();
             if (!_session->try_claim_transport_disconnected_event (_endpoint.connection_id))
                 return;
             _session->snapshot_peer_routing_id (&rid);
@@ -252,12 +255,12 @@ class udp_stream_engine_t final : public i_engine
     {
         auto &server = *_listener._server;
         while (auto *message = server.ReceiveMessage (_index, 1)) {
-            zlink_udp::UnreliableFrame frame;
+            zlink::unreliable::UnreliableFrame frame;
             bool valid = false;
             if (zlink_udp::IsPayloadMessage (message)) {
                 const auto bytes = zlink_udp::PayloadBytes (message);
                 try {
-                    valid = bytes.second <= zlink_udp::InlinePayloadBytes
+                    valid = bytes.second <= zlink::unreliable::InlinePayloadBytes
                             && _incoming.ReceiveUnreliable (
                               bytes.first, bytes.second, frame);
                 } catch (const std::bad_alloc &) {
@@ -331,7 +334,7 @@ class udp_stream_engine_t final : public i_engine
     msg_t _pending_in;
     msg_t _pending_out;
     bool _pipe_drained = false;
-    zlink_udp::ChannelLayer _incoming{zlink_udp::ChannelClockMilliseconds};
+    zlink::unreliable::ChannelLayer _incoming{zlink::unreliable::ChannelClockMilliseconds};
 };
 
 asio_udp_listener_t::asio_udp_listener_t (io_thread_t *io_thread_,
@@ -360,8 +363,10 @@ int asio_udp_listener_t::set_local_address (const char *address_)
         errno = EINVAL;
         return -1;
     }
-    static const yojimbo_runtime_t runtime;
-    if (!runtime.ready) {
+    //  Never shut down: another thread can still bind while the process runs its
+    //  static destructors.
+    static const bool runtime_ready = InitializeYojimbo ();
+    if (!runtime_ready) {
         errno = EIO;
         return -1;
     }
@@ -394,7 +399,7 @@ int asio_udp_listener_t::set_local_address (const char *address_)
     }
 
     boost::system::error_code error;
-    _datagrams.open (bind_address.protocol (), error);
+    open_asio_socket (_datagrams, bind_address.protocol (), error);
     if (error)
         return set_socket_error (error);
     if (bind_address.protocol () == udp::v6 ()) {

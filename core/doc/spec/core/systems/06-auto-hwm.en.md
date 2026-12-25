@@ -113,7 +113,7 @@ The judgment uses the set of the two endpoint values, regardless of which endpoi
 
 **Connection admission.** A new pipe pair reserves successfully only when the recorded minimum reservation total plus this pair's per-direction minimums does not exceed the resolved memory limit. The check uses the memory inputs the setters currently store, not the budget. The planner determines budget insufficiency under the manual-reservation and automatic-minimum rule below. What this check limits is the minimum reservation total at the time a new pair is reserved. Changing the memory limit or profile at runtime can leave the minimum total of existing queues above the resolved memory limit; existing queues follow the recalculation and HWM-change contracts below.
 
-If the budget remaining after subtracting manual reservations is less than the sum of the minimums for all automatic directions, Core does not reduce the minimums and sets the insufficient-budget flag. When the budget is sufficient, Core divides the remainder by the number of unique physical queues that have not reached their maximum and repeatedly increases each queue up to its maximum. It assigns division remainders one byte at a time in stable queue ID order. The same registry snapshot and inputs therefore always produce the same result.
+If the budget remaining after subtracting manual reservations is less than the sum of the minimums for all automatic directions, Core does not reduce the minimums and sets the insufficient-budget flag. When the budget is sufficient, each automatic direction starts at the minimum of its role. Within the remaining budget, Core picks the largest whole-byte increase it can give equally to every direction that has not reached its maximum, and adds that increase to each direction only up to its own maximum. Directions of different roles receive the same increase even when their minimums differ, so they rise together above their own minimums. Core then assigns the bytes left over one byte at a time to the directions still below their maximum, in ascending stable queue ID order; when every direction is at its maximum, the remaining budget stays unused. The same registry snapshot and inputs therefore always produce the same result.
 
 When a new input cannot secure the required reservation, Core handles each situation as follows.
 
@@ -251,6 +251,7 @@ Physical queue accounting follows these rules.
 
 - Adds the payload and `sizeof(zlink_msg_t)` for each frame.
 - Includes incomplete multipart frames in `provisional_accounted_bytes`; at the final frame, converts the same bytes to committed state without incrementing them again.
+- When the charge of a whole record fits the HWM, all of its parts can be admitted at once; otherwise each frame is checked and charged on its own. A record admitted at once is not an incomplete multipart message. Its frames never appear in `provisional_accounted_bytes`; once the final frame is in the queue, the charge of the whole record is added to the committed state in one step.
 - Read, rollback, hiccup, termination, and conflate replacement return the charge for the frames they actually remove.
 - Completion directions report separate current and peak values and a complete-message pending count.
 
@@ -360,7 +361,7 @@ In this sequence, normal frame processing reads and updates only local state cre
 
 A multipart message accumulates the charge of each frame. After reading a frame's payload size from the wire header, the decoder records the frame's charge in a reservation token before buffer allocation. The final frame makes the entire multipart available to read without incrementing the values reserved for earlier frames again.
 
-When a multipart message whose final size is not yet known reaches HWM, Core stops before allocating the buffer for the next `MORE` frame. However, if the multipart started on an empty queue, it may admit the final frame to complete one record even when that frame exceeds HWM. Eligibility is fixed by whether the queue was empty immediately before the first frame and does not apply to an intermediate `MORE` frame. If allocation failure or a protocol error discards the multipart, Core returns every charge that the multipart reserved or recorded in the queue.
+When a multipart message whose final size is not yet known reaches HWM, Core stops before allocating the buffer for the next `MORE` frame. However, once every earlier message has left the queue and only that multipart remains, both the sending and the receiving side admit the final frame to complete one record even when that frame exceeds HWM. Eligibility is decided when the final frame is admitted, not fixed at the first frame, so at most one record per connection direction can exceed HWM. The receiving side does not apply the exception to an intermediate `MORE` frame. When the frames before the final one already exceed the receiver's HWM in total, the receiver therefore never receives the record even though the sender reported success. Send it as one part or raise the receiver's HWM. If allocation failure or a protocol error discards the multipart, Core returns every charge that the multipart reserved or recorded in the queue.
 
 An empty queue may admit one complete message whose total charge is known at admission even when it exceeds HWM. This exception does not apply to two messages simultaneously and does not bypass the `ZLINK_OPT_MAXMSGSIZE` check.
 
@@ -372,7 +373,7 @@ Detaching or reconnecting a queue creates a new generation. HWM replanning and a
 
 ### HWM Changes
 
-Increasing the HWM applies the new value to the current queue generation. Decreasing the HWM makes the writer's admission limit the new target immediately — a frame whose candidate charge added to the unreturned charge exceeds the new target is not admitted. Frames already admitted are not removed, and the applied value reported by snapshots changes to the new target the moment the retained amount falls to or below it (deferred shrink).
+Increasing the HWM applies the new value to the current queue generation. Decreasing the HWM makes the writer's admission limit the new target immediately — a frame whose candidate charge added to the unreturned charge exceeds the new target is not admitted. Frames already admitted are not removed, and the applied value reported by snapshots changes to the new target the moment the retained amount falls to or below it (deferred shrink). The retained amount counts only charge that has already been added. If the HWM is decreased while a record admitted at once is being placed in the queue, the applied value can therefore change to the new target before that record's charge is added, and the retained amount can exceed the applied value afterwards. The admitted record is still delivered, and every later admission check uses the new target.
 
 Completion-lane and DEALER-ROUTER reply HWM and accounting follow [§2 lane accounting](#2-auto-hwm-budget-calculation). Monitor queues are
 also excluded from the queue list used to distribute the application budget.
@@ -402,8 +403,14 @@ path holds the recalculation lock and proceeds in this order.
    copy the applied plan.
 2. Under the option lock, read the current inputs and check they match the inputs of the copied
    plan.
-3. Under the registry lock, add only the two attaching directions to the plan and update the
-   targets and aggregates.
+3. Under the registry lock, add the attaching directions to the plan's per-role direction counts
+   and recompute the targets and the planned aggregate with the §2 distribution rule. The planned
+   aggregate includes every leftover byte to be assigned. As in §2, the leftover bytes go out in
+   ascending queue ID order over the attaching and the planned directions together. Connections do
+   not attach in queue ID order, so an attaching direction follows the directions below their
+   maximum that have a smaller queue ID and precedes those that have a larger one. This step sets
+   only the attaching directions' targets; target changes of directions already attached are recorded by the debounced
+   recalculation.
 4. Release the registry lock and apply that pipe's HWM under the attaching pipe's endpoint lock.
 5. Record the plan and the direction counts under the socket's Auto-HWM lock.
 6. Record the plan and the budget generation under the state lock.
@@ -413,12 +420,14 @@ that observes the new generation only ever sees a plan that is already applied.
 
 **Fallback conditions.** The incremental extension is abandoned for a full replan when any of the
 following holds: zero or more than two directions; a disabled plan; a pending generation that
-differs from the last applied one; copied plan inputs that differ from the current inputs; mixed
-roles among the automatic directions, or none; a manual direction or an unlimited manual HWM
-taking part; a new queue id inside the already planned id range; a queue that is not registered or
+differs from the last applied one; copied plan inputs that differ from the current inputs; a
+recorded plan with no automatic direction, or an attaching direction whose role cannot be resolved;
+a manual direction or an unlimited manual HWM
+taking part; an attaching direction that the plan already counts; a queue that is not registered or
 has no endpoint reference; overflow or shortfall in the direction count, the manual reservation,
 the minimum total, the data budget or the planned aggregate; a terminating context; or a failed
-allocation.
+allocation. Mixed roles among the automatic directions are not a fallback condition: the §2
+distribution is recomputed exactly from the per-role direction counts.
 
 **Convergence.** A successful incremental extension arms the debounce deadline on the spot. Only
 the first caller that finds no deadline arms one and wakes the timer; later attaches in the same
@@ -512,6 +521,7 @@ This section collects the items that workers must verify. These behaviors are ob
 
 **Admission (byte accounting)**
 - Frame, multipart, and oversize admission verification refer to [Message Processing Sequence](#message-processing-sequence); pending work and count verification refer to [Pending-request admission](#pending-request-admission).
+- When a multipart whose final frame exceeds HWM arrives at an inbound queue that still holds an earlier message, the record is not admitted while an earlier message remains. After every earlier message is received, that record and the messages behind it are received in order.
 
 **Credit, dequeue, and generation**
 - After receiving a complete message, Core queue charge ends and the sender can send again. The snapshot's `application_accounted_bytes` remains zero even if the application keeps the payload.

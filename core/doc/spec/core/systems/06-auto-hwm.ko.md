@@ -153,10 +153,13 @@ endpoint의 값을 더하지 않고 다음 규칙으로 최종 cap 하나를 계
 limit보다 클 수 있으며, 기존 queue는 아래 재계산·HWM 변경 계약을 따른다.
 
 수동 예약을 뺀 budget이 모든 자동 방향의 하한 합계보다 작으면 하한을 낮추지 않고
-budget 부족 flag를 설정한다. 충분하면 아직 상한에 도달하지 않은 고유 physical queue
-수로 남은 budget을 나누고 각 queue를 상한까지 반복해서 증가시킨다. 나눗셈 remainder는
-stable queue ID 순서로 1 byte씩 배정한다. 따라서 같은 registry snapshot과 입력은 항상
-같은 결과를 만든다.
+budget 부족 flag를 설정한다. 충분하면 각 자동 방향은 자기 역할의 하한에서 시작한다. 남은
+budget 안에서 아직 상한에 도달하지 않은 모든 방향에 똑같이 줄 수 있는 정수 증가량을 최대로
+정하고, 각 방향에는 그 증가량을 자기 상한까지만 더한다. 역할마다 하한이 달라도 같은 증가량을
+받으므로 서로 다른 역할의 방향은 각자의 하한 위로 함께 올라간다. 그 뒤 남은 byte는 아직 상한에
+도달하지 않은 방향에 stable queue ID 오름차순으로 1 byte씩 배정하고, 모든 방향이 상한에
+도달하면 남은 budget은 쓰지 않는다. 따라서 같은 registry snapshot과 입력은 항상 같은 결과를
+만든다.
 
 새 입력이 필요한 예약을 확보하지 못하면 Core는 상황별로 다음과 같이 처리한다.
 
@@ -317,6 +320,7 @@ Physical queue accounting 규칙은 다음과 같다.
 
 - payload와 각 frame의 `sizeof(zlink_msg_t)`를 합산한다.
 - 끝나지 않은 multipart frame은 `provisional_accounted_bytes`에 포함하고, final frame에서 같은 byte를 중복 증가시키지 않고 committed 상태로 전환한다.
+- Record 전체의 charge가 HWM 안에 들면 모든 part를 한 번에 받아들일 수 있고, 아니면 frame마다 판정하고 더한다. 한 번에 받아들인 record는 끝나지 않은 multipart가 아니다. 그 frame은 `provisional_accounted_bytes`에 나타나지 않으며, 마지막 frame까지 queue에 넣은 뒤 record 전체의 charge를 committed 상태에 한 번에 더한다.
 - Read, rollback, hiccup, termination과 conflate replacement는 실제 제거한 frame의 charge를 반환한다.
 - Completion 방향은 별도 current·peak·complete-message pending count로 보고한다.
 
@@ -468,9 +472,12 @@ Multipart는 각 frame의 charge를 누적한다. Decoder는 wire header에서 f
 예약한 값을 다시 증가시키지 않고 multipart 전체를 읽을 수 있게 공개한다.
 
 최종 크기를 아직 모르는 multipart가 HWM에 도달하면 다음 `MORE` frame의 buffer를 할당하기
-전에 멈춘다. 다만 비어 있는 queue에서 시작한 multipart는 마지막 frame이 HWM을 넘더라도
-그 final frame을 받아 record 한 건을 완성할 수 있다. 이 자격은 첫 frame 직전에 queue가
-비어 있었는지로 고정하며, 중간 `MORE` frame에는 적용하지 않는다. Allocation 실패나 protocol
+전에 멈춘다. 다만 앞의 message가 모두 빠져 queue에 그 multipart만 남으면, 보내는 쪽과 받는 쪽
+모두 마지막 frame이 HWM을 넘더라도 그 final frame을 받아 record 한 건을 완성한다. 이 자격은 첫
+frame 때 고정하지 않고 마지막 frame을 판정할 때 정한다. 따라서 HWM을 넘을 수 있는 것은 언제나 연결
+방향마다 record 한 건이다. 받는 쪽은 중간 `MORE` frame에는 이 예외를 적용하지 않는다. 따라서 가운데
+frame까지의 합이 받는 쪽의 HWM을 넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로
+보내거나 받는 쪽의 HWM을 키운다. Allocation 실패나 protocol
 오류로 multipart를 폐기하면 그 multipart가 예약하거나 queue에 기록한 charge를 모두 반환한다.
 
 비어 있는 queue에는 전체 charge를 admission 시점에 아는 complete message 한 건을 HWM보다 크더라도 받아들일 수 있다. 이 예외는 두 message에 동시에 적용하지 않으며 `ZLINK_OPT_MAXMSGSIZE` 검사를 건너뛰지 않는다.
@@ -490,7 +497,10 @@ Queue를 detach하거나 다시 연결하면 새 generation을 만든다. HWM �
 HWM을 늘리면 현재 queue generation에 새 값을 적용한다. HWM을 줄이면 writer의 admission 한도는
 즉시 새 목표가 된다 — 미반환 charge에 candidate를 더한 값이 새 목표를 넘는 frame은 받지 않는다.
 이미 받아들인 frame은 제거하지 않으며, snapshot이 보고하는 applied 값은 보관량이 새 목표 이하가
-되는 순간 새 목표로 바뀐다(deferred shrink).
+되는 순간 새 목표로 바뀐다(deferred shrink). 이때 보관량은 이미 더한 charge로 계산한다. 따라서
+한 번에 받아들인 record를 queue에 넣는 도중에 HWM을 줄이면 그 record의 charge를 더하기 전에 applied 값이 새
+목표로 바뀔 수 있고, 더한 뒤의 보관량은 applied 값보다 클 수 있다. 이미 받아들인 record는 그대로 전달하며,
+그 뒤의 판정에는 새 목표를 쓴다.
 
 Completion lane과 DEALER-ROUTER reply의 HWM·회계는 [§2의 lane 회계](#2-auto-hwm-budget-계산)를 따른다. Monitor
 queue도 application budget을 나누는 queue 목록에서 제외한다.
@@ -516,7 +526,12 @@ pin lock 아래에서 socket 수명 pin만 모은 뒤 곧바로 pin lock을 놓�
 1. 상태 lock에서 대기 중 generation이 마지막 적용 generation과 같은지 확인하고 적용된 계획을
    복사한다.
 2. option lock에서 현재 입력을 읽어 복사한 계획의 입력과 같은지 확인한다.
-3. registry lock에서 붙는 두 방향만 계획에 더하고 목표와 합계를 갱신한다.
+3. registry lock에서 붙는 방향을 계획의 역할별 방향 수에 더하고 §2의 분배 규칙으로 목표와
+   계획 합계를 다시 계산한다. 계획 합계에는 배정할 남은 byte 전부가 들어간다. 남은 byte는
+   §2대로 붙는 방향과 계획에 든 방향을 합친 queue ID 오름차순으로 배정한다. 연결은 queue ID
+   순서대로 붙지 않으므로, 붙는 방향은 자기보다 queue ID가 작은 미포화 방향 뒤, 큰 미포화 방향
+   앞에 온다. 이 단계는 붙는 방향의 목표만 정한다. 이미 붙어 있는 방향의 목표
+   변경은 debounce 재계산이 기록한다.
 4. registry lock을 놓고 붙는 pipe의 endpoint lock 아래에서 그 pipe의 HWM을 적용한다.
 5. socket의 Auto-HWM lock에서 계획과 방향 수를 기록한다.
 6. 상태 lock에서 계획과 budget generation을 기록한다.
@@ -526,11 +541,12 @@ pin lock 아래에서 socket 수명 pin만 모은 뒤 곧바로 pin lock을 놓�
 
 **폴백 조건.** 다음 중 하나라도 해당하면 증분 확장을 포기하고 전체 재계산을 실행한다.
 방향이 0개이거나 2개를 넘는 경우, 계획이 비활성인 경우, 대기 중 generation이 마지막 적용
-generation과 다른 경우, 복사한 계획의 입력이 현재 입력과 다른 경우, 자동 방향의 role이 섞여
-있거나 자동 방향이 없는 경우, 수동 방향이거나 무제한 수동 HWM이 관여하는 경우, 새 queue ID가
-이미 계획된 ID 범위 안인 경우, registry에 등록되지 않았거나 endpoint 참조가 없는 경우,
+generation과 다른 경우, 복사한 계획의 입력이 현재 입력과 다른 경우, 기록된 계획에 자동 방향이
+없거나 붙는 방향의 role을 해석할 수 없는 경우, 수동 방향이거나 무제한 수동 HWM이 관여하는 경우, 붙는 방향이
+이미 계획에 들어 있는 경우, registry에 등록되지 않았거나 endpoint 참조가 없는 경우,
 방향 수·수동 예약·최소 합계·데이터 예산·계획 합계에서 overflow나 부족이 생기는 경우,
-context가 종료 중이거나 메모리 할당에 실패한 경우.
+context가 종료 중이거나 메모리 할당에 실패한 경우. 자동 방향의 role이 섞여 있는 것은 폴백
+조건이 아니다. §2 분배는 역할별 방향 수로 정확히 다시 계산된다.
 
 **수렴.** 증분 확장이 성공하면 그 자리에서 debounce 마감을 세운다. 마감이 없을 때의 첫
 호출자만 마감을 세우고 timer를 깨우며, 같은 burst의 뒤따르는 attach는 이미 세워진 마감에
@@ -630,6 +646,7 @@ admission 결과, errno)만으로 관찰할 수 있는 동작이며, 각 항목�
 
 **admission (byte 회계)**
 - Frame·multipart·oversize 수용 검증은 [Message 처리 순서](#message-처리-순서), pending work·count 검증은 [Pending request 수용](#pending-request-수용)을 참조한다.
+- 앞의 message가 남은 inbound queue에 마지막 frame이 HWM을 넘는 multipart가 도착하면, 앞의 message가 남아 있는 동안에는 그 record를 받지 않는다. 앞의 message를 모두 recv하면 그 record와 뒤의 message를 차례로 recv한다.
 
 **credit·dequeue·generation**
 - complete message를 recv하면 Core queue charge가 종료되고 sender가 다시 보낼 수 있다. Application이 payload를 계속 보유해도 snapshot의 `application_accounted_bytes`는 0이다.

@@ -85,6 +85,7 @@ class socket_poller_t
         //  concurrent registration uses this poller's private signaler.
         bool primary_notification;
         bool secondary_notification;
+        bool poller_notification_acquired;
 #if defined ZLINK_POLL_BASED_ON_POLL
         int pollfd_index;
 #endif
@@ -165,8 +166,10 @@ class socket_poller_t
     zero_trail_events (zlink::socket_poller_t::event_t *events_, int n_events_, int found_);
     int check_socket_events (zlink::socket_poller_t::event_t *events_, int n_events_);
 #if defined ZLINK_POLL_BASED_ON_POLL
+    void acknowledge_primary_notifications ();
     int check_events (zlink::socket_poller_t::event_t *events_, int n_events_);
 #elif defined ZLINK_POLL_BASED_ON_SELECT
+    void acknowledge_primary_notifications (fd_set &inset_);
     int check_events (zlink::socket_poller_t::event_t *events_,
                       int n_events_,
                       fd_set &inset_,

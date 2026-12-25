@@ -158,6 +158,12 @@ void zlink::ctx_t::schedule_auto_hwm_convergence ()
     }
 }
 
+bool zlink::ctx_t::auto_hwm_request_pending () const
+{
+    scoped_lock_t state_lock (_auto_hwm_state_sync);
+    return _auto_hwm.request_pending ();
+}
+
 bool zlink::ctx_t::auto_hwm_extend_plan_for_attach (
   const physical_queue_endpoint_policy_t *policies_, size_t policy_count_,
   socket_base_t *socket_, pipe_t *pipe_)
@@ -183,7 +189,7 @@ bool zlink::ctx_t::auto_hwm_extend_plan_for_attach (
         //  also what keeps a detached direction out of this path, because a
         //  terminating pipe schedules before it retires its registry
         //  endpoints.
-        if (recalc_generation != _auto_hwm.last_applied_generation ())
+        if (_auto_hwm.request_pending ())
             return false;
         plan = _auto_hwm.applied_plan ();
     }

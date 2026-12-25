@@ -94,6 +94,13 @@ thread에서 복사하거나 닫는 것은 안전하다. 현재 count는
 thread 규칙은 핸들 단위다. 하나의 `zlink_msg_t` instance를 여러 thread에서 동시에 접근하면
 안 된다. 동시 접근이 필요하면 `zlink_msg_copy()`로 별도 핸들을 만들어야 한다.
 
+**핸들 자리 옮기기.** 초기화된 `zlink_msg_t`는 byte 그대로 다른 storage로 옮길 수 있다(relocation).
+옮긴 쪽이 그 내용을 소유하며, 원래 storage는 다시 쓰거나 닫지 않고 버리거나 새로 초기화한다. 결과는
+`zlink_msg_move`와 같다. 옮긴 뒤의 data 주소는 새 위치에서 [`zlink_msg_data`](#zlink_msg_data)로
+다시 얻는다 — inline payload는 핸들 안에 있으므로 옛 주소는 옮긴 뒤 유효하지 않다. 이 성질은
+binding이 native 호출 없이 핸들을 자기 객체로 옮기기 위한 것이며, 핸들 필드를 읽거나 바꾸는 것은 여전히
+허용하지 않는다(§5).
+
 ## 4. Multipart
 
 이 절은 multipart를 지원하는 socket에 적용한다. STREAM은
@@ -477,6 +484,7 @@ request-reply protocol part를 추가하지 않는다.
 - inline storage나 borrowed constant storage message의 `zlink_msg_refcnt`는 `1`을 반환한다.
 - `zlink_msg_adopt` 성공 후 `dest_`가 `src_`의 원래 내용을 소유하고 `src_`는 payload가 없는 빈 초기화 상태다. 빈 `src_`를 close해도 인수한 payload에는 영향이 없다.
 - `zlink_msg_adopt` 실패 시 `src_`가 원래 payload를 계속 소유하고 `dest_`는 초기화되지 않은 상태로 남는다.
+- inline·large·zero-copy message 각각을 byte 그대로 다른 storage로 옮긴 뒤 새 위치에서 `zlink_msg_data`·`zlink_msg_size`가 원래 내용을 돌려주고, 새 위치를 close하면 원래 내용이 한 번만 해제된다(§3 핸들 자리 옮기기).
 
 **refcount와 thread**
 - 같은 storage를 공유하는 서로 다른 `zlink_msg_t` 핸들을 서로 다른 thread에서 copy·close해도 안전하며, buffer는 refcount가 0이 될 때 해제된다.

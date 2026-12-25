@@ -39,10 +39,29 @@ typedef bool (*pipe_write_observer_fn) (pipe_t *pipe_,
                                         pipe_write_observer_phase_t phase_,
                                         command_t *command_);
 #ifdef ZLINK_BUILD_TESTS
+enum pipe_decoder_credit_test_point_t
+{
+    pipe_decoder_before_waiter,
+    pipe_decoder_after_waiter,
+    pipe_decoder_read_ledger_published,
+    pipe_decoder_before_activate_write
+};
+typedef void (*pipe_decoder_credit_test_hook_fn) (
+  pipe_t *, pipe_decoder_credit_test_point_t, void *);
+void test_set_pipe_decoder_credit_hook (pipe_decoder_credit_test_hook_fn hook_,
+                                        void *userdata_);
+
 typedef void (*pipe_write_commit_test_hook_fn) (pipe_t *pipe_, bool more_,
                                                 void *userdata_);
 void test_set_pipe_write_commit_hook (pipe_write_commit_test_hook_fn hook_,
                                       void *userdata_);
+typedef void (*pipe_credit_wait_test_hook_fn) (void *userdata_);
+void test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
+                                     void *userdata_);
+//  Runs on the writer after its record was refused and before the reader can
+//  observe the credit wait.
+void test_set_pipe_before_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
+                                            void *userdata_);
 #endif
 
 //  Sentinel for the deferred absolute peer-weight slot. It lives here so the
@@ -96,6 +115,8 @@ enum flow_state_transition_t
     flow_state_transition_resumed
 };
 
+class stream_unreliable_outbox_t;
+
 struct transport_lifetime_t
 {
     transport_lifetime_t (uint64_t connection_id_,
@@ -107,6 +128,10 @@ struct transport_lifetime_t
         stream_connect_event_emitted (false)
     {
     }
+    ~transport_lifetime_t ();
+    // Published once at INPROC bind. Both pipe halves keep the outbox alive
+    // through the connection lifetime, even during concurrent route teardown.
+    std::atomic<stream_unreliable_outbox_t *> inproc_stream_outbox{NULL};
     std::atomic<uint64_t> connection_id;
     const uint64_t route_incarnation_id;
     std::atomic<uint32_t> stream_routing_id;
@@ -238,6 +263,7 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Specifies the object to send events to.
     void set_event_sink (i_pipe_events *sink_);
+    i_pipe_events *published_event_sink () const;
 
     //  Pipe endpoint can store an routing ID to be used by its clients.
     void set_server_socket_routing_id (uint32_t server_socket_routing_id_);
@@ -246,9 +272,11 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  Pipe endpoint can store an opaque ID to be used by its clients.
     void set_router_socket_routing_id (const blob_t &router_socket_routing_id_);
     //  Copies the routing ID while holding the cold publication lock. Use this
-    //  only from foreign-thread control/error paths; socket-owner hot paths
-    //  retain the zero-overhead get_routing_id() view.
+    //  from foreign threads, peer-pipe lookups, and cross-lock/cold paths.
     void snapshot_routing_id (blob_t *routing_id_) const;
+    //  Lock-free view allowed ONLY on this pipe's owning socket serialized hot
+    //  path (or while holding the owner's route-lifecycle lock); all other
+    //  callers must use snapshot_routing_id().
     const blob_t &get_routing_id () const;
     // ROUTER publishes the application-facing source RID once per physical
     // pipe. Current-route publication follows it with an exact-route fence;
@@ -266,8 +294,11 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  caller must release_lifetime_ref() after its last dereference.
     pipe_t *retain_peer_snapshot () const;
     bool is_session_pipe () const;
+    bool is_session_io_writer () const;
     void set_peer_routing_id (const unsigned char *data_, size_t size_);
     void set_peer_socket_type (int socket_type_);
+    void set_inproc_socket_types (pipe_t *connector_, int connector_type_,
+                                 int binder_type_);
     int get_peer_socket_type () const;
     void set_transport_peer_identity (const unsigned char *data_, size_t size_);
     const blob_t &get_transport_peer_identity () const;
@@ -280,6 +311,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                                uint64_t *snd_bytes_,
                                uint64_t *rcv_bytes_) const;
     bool peer_weight (uint32_t *weight_out_) const;
+    bool initial_peer_weight (uint32_t *weight_out_) const;
     uint64_t get_snd_pending_msgs () const;
     uint64_t get_rcv_pending_msgs_approx () const;
     uint64_t get_snd_pending_bytes () const;
@@ -296,11 +328,16 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool try_reserve_request_correlation (
       uint64_t accounted_bytes_, uint64_t *release_epoch_out_ = NULL);
     uint64_t request_correlation_release_epoch () const;
+    // Free correlation count and work on this route for waking refused
+    // requests. Re-arms the release edge, so the next reservation return
+    // publishes again for the tokens this room leaves asleep.
+    void take_request_correlation_room (uint64_t *count_room_,
+                                        uint64_t *work_room_,
+                                        bool *empty_out_);
     void release_request_correlation (uint64_t accounted_bytes_);
     static uint64_t frame_accounted_bytes (const msg_t *msg_);
     uint64_t planned_in_hwm () const;
     uint64_t applied_in_hwm () const;
-    void apply_physical_queue_hwm_plan ();
     uint64_t get_oversize_message_admission_count () const;
     uint64_t get_oversize_message_admission_max_bytes () const;
     void reset_oversize_message_admission_metrics ();
@@ -342,8 +379,21 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool read_with_record_admission (
       msg_t *msg_, read_admission_fn *admission_, void *userdata_,
       bool *admission_failed_out_, bool *admission_consumed_out_);
+
+    // The parts behind a first part that was just read. Writers publish only
+    // complete records, so all of them are already in the reader's prefetched
+    // range: counting them needs no dequeue and taking them cannot fail,
+    // whatever happens to the peer meanwhile.
+    //
+    // Returns false when one of them carries request/reply metadata, which only
+    // a first part may. The count is valid either way.
+    bool inspect_record_tail (size_t *part_count_out_);
+    // Moves exactly the counted parts into parts_out_, which need not be
+    // initialized, or drops them when parts_out_ is NULL. The inbound ledger is
+    // published once, for the whole record.
+    void read_record_tail (msg_t *parts_out_, size_t part_count_);
     int reserve_inbound_decoder_frame (
-      uint64_t payload_bytes_, unsigned char msg_flags_, bool track_multipart_,
+      uint64_t payload_bytes_, unsigned char msg_flags_,
       decoder_frame_reservation_t *reservation_storage_,
       decoder_frame_reservation_t **reservation_out_);
     int write_reserved_decoder_frame (
@@ -357,13 +407,17 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool check_write ();
 
     pipe_message_admission_t check_write_admission ();
+    // Accounted bytes this pipe can still admit: 0 when admission would be
+    // refused, UINT64_MAX without a byte HWM, otherwise at least 1 (a record
+    // is admitted while in-flight bytes stay below the HWM).
+    uint64_t check_write_room ();
 
     //  Consumes the HWM-credit wake marker. Transport-pair activation also
     //  produces write activation, but must not be reported as credit recovery.
-    bool take_hwm_credit_recovery ();
     //  Consumes the request-correlation wake marker. Correlation capacity can
     //  return after an unrelated ordinary send cleared the socket-wide send
     //  recovery flag, so the pipe republishes that distinct cause.
+    bool take_hwm_credit_recovery ();
     bool take_request_correlation_recovery ();
 
     // Paired transports expose the Application route before both physical
@@ -554,6 +608,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  this value is finite.
     void set_max_message_bytes (uint64_t max_message_bytes_);
 
+    //  Initial peer weight advertised in ZMP READY metadata before attach.
+    void set_initial_peer_weight (uint32_t weight_, uint64_t connection_id_);
+
     // send command to peer for notify the change of hwm
     void send_hwms_to_peer (uint64_t inhwm_, uint64_t outhwm_);
 
@@ -562,10 +619,11 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  Checks whether the pipe is full before a publish record starts.
     pipe_message_admission_t check_publish_record_hwm ();
 
-#ifdef ZLINK_HAVE_UDP
     // Initialized by session_base before the socket-side pipe is published.
-    std::shared_ptr<class udp_stream_peer_t> udp_stream_peer;
-#endif
+    std::shared_ptr<stream_unreliable_outbox_t> engine_unreliable_outbox;
+    stream_unreliable_outbox_t *stream_unreliable_outbox () const;
+    // Sends activate_read to the peer once when its reader is parked.
+    void wake_peer_reader ();
     void set_endpoint_pair (endpoint_uri_pair_t endpoint_pair_);
     const endpoint_uri_pair_t &get_endpoint_pair () const;
     void set_transport_connection_id (uint64_t connection_id_);
@@ -671,8 +729,17 @@ class pipe_t ZLINK_FINAL : public object_t,
     // the record's byte admission.
     bool write_message_unlocked (const msg_t *msg_,
                                  pipe_write_mode_t write_mode_,
-                                 pipe_message_admission_t *admission_out_ = NULL,
-                                 const uint64_t *max_message_bytes_snapshot_ = NULL);
+                                 pipe_message_admission_t *admission_out_ = NULL);
+    //  Queues every part of a record that this owner turn already admitted and
+    //  publishes its ledger once. It decides nothing and cannot fail.
+    void write_admitted_record_unlocked (const msg_t *parts_,
+                                         size_t part_count_,
+                                         uint64_t record_bytes_);
+    void commit_outbound_message_unlocked (uint64_t bytes_written_,
+                                           uint64_t message_bytes_,
+                                           bool counts_message_);
+    //  Test observation point after one frame of a message entered the queue.
+    void observe_write_commit (bool more_);
     pipe_message_admission_t write_state_admission_unlocked () const;
     bool remote_flow_blocked_unlocked () const;
     bool write_state_ready_unlocked (
@@ -683,7 +750,16 @@ class pipe_t ZLINK_FINAL : public object_t,
       pipe_message_admission_t *admission_out_);
     bool hwm_credit_ready_unlocked (
       pipe_message_admission_t *admission_out_);
-    void arm_hwm_credit_wait_unlocked ();
+    void arm_hwm_credit_wait_unlocked (uint64_t record_bytes_ = 0,
+                                       bool allow_empty_pipe_exception_ = false);
+    bool wait_for_record_credit_unlocked (uint64_t record_bytes_,
+                                          bool allow_empty_pipe_exception_);
+    void publish_credit_wait_unlocked ();
+    void discard_credit_wait_unlocked ();
+    bool credit_wait_ready_unlocked () const;
+    bool needs_hwm_change_wake (bool hwm_grew_) const;
+    void notify_out_hwm_changed (bool hwm_grew_);
+    void recheck_record_credit_wait_unlocked ();
     void clear_hwm_credit_wait_unlocked ();
     void rollback_unlocked (bool publish_peer_control_ = true);
     void flush_unlocked (pipe_write_observer_fn observer_ = NULL, void *observer_userdata_ = NULL);
@@ -704,6 +780,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool flush_pending_peer_controls_unlocked ();
     bool pending_peer_controls_unlocked () const;
     void discard_pending_peer_controls_unlocked ();
+    bool record_credit_requirement_unlocked (
+      uint64_t record_bytes_, bool allow_empty_pipe_exception_,
+      uint64_t &required_credit_) const;
     bool can_commit_bytes_unlocked (uint64_t message_bytes_,
                                     uint64_t payload_bytes_,
                                     bool allow_empty_pipe_exception_,
@@ -715,14 +794,27 @@ class pipe_t ZLINK_FINAL : public object_t,
       const uint64_t *max_message_bytes_snapshot_ = NULL);
     bool check_hwm_with_peer_snapshot_unlocked ();
     void refresh_peer_credit_snapshot_unlocked ();
+    void apply_peer_credit_unlocked (uint64_t msgs_read_,
+                                     uint64_t bytes_read_);
     pipe_t *retain_peer_snapshot_unlocked () const;
+    //  The peer pipe and the socket owning it cannot be destroyed before this
+    //  endpoint acknowledges the peer's termination. In a state for which this
+    //  returns true they may already be gone.
+    static bool peer_termination_acknowledged (lifecycle_state_t state_);
+    //  Same snapshot, but NULL once the peer's termination is acknowledged.
+    pipe_t *retain_unacknowledged_peer_unlocked () const;
+    void add_inbound_incomplete_bytes (uint64_t bytes_);
+    //  state_ is the lifecycle state this read observed in its socket turn.
+    void complete_inbound_record (bool counted_message_,
+                                  bool prefetched_batch_exhausted_,
+                                  lifecycle_state_t state_);
     void account_inbound_frame (const msg_t *msg_,
-                                bool prefetched_batch_exhausted_);
+                                bool prefetched_batch_exhausted_,
+                                lifecycle_state_t state_);
     void snapshot_outbound_queue_accounting (const pipe_t *reader_,
                                              uint64_t *provisional_out_,
                                              uint64_t *committed_out_) const;
-    void publish_outbound_accounting_unlocked (
-      bool provisional_changed_);
+    void publish_outbound_provisional_unlocked ();
     static void publish_ledger_unlocked (
       std::atomic<uint64_t> *sequence_, std::atomic<uint64_t> *msgs_,
       std::atomic<uint64_t> *bytes_, uint64_t msgs_value_,
@@ -742,6 +834,8 @@ class pipe_t ZLINK_FINAL : public object_t,
     void publish_router_route_source_unlocked (
       const blob_t &router_route_source_routing_id_);
     void transition_to_inactive_state_unlocked (lifecycle_state_t state_);
+    stream_unreliable_outbox_t *inproc_inbound_stream_outbox () const;
+    bool check_reliable_read ();
     void acknowledge_peer_termination_unlocked (lifecycle_state_t state_);
 
     //  Constructor is private. Pipe can only be created using
@@ -749,8 +843,6 @@ class pipe_t ZLINK_FINAL : public object_t,
     pipe_t (object_t *parent_,
             upipe_t *inpipe_,
             upipe_t *outpipe_,
-            uint64_t inhwm_,
-            uint64_t outhwm_,
             bool conflate_,
             bool session_pipe_,
             const std::shared_ptr<transport_lifetime_t> &transport_lifetime_,
@@ -832,20 +924,42 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  See set_remote_flow_pause_started_ms(); only touched from the
     //  socket-owning thread, never under _out_sync.
     uint64_t _remote_flow_pause_started_ms;
-    std::atomic<bool> _waiting_for_byte_credit;
+    // Positive inbound credit starts at one frame charge. Reserve two values
+    // below that charge for the wait modes and keep zero as a valid threshold
+    // when an HWM increase makes the record admissible without another read.
+    enum : uint64_t
+    {
+        credit_wait_none = 1,
+        credit_wait_batched = 2
+    };
+    struct byte_credit_wait_t
+    {
+        byte_credit_wait_t () :
+            required (credit_wait_none), record_bytes (0),
+            allow_empty_pipe_exception (false)
+        {
+        }
+
+        // Only the threshold is shared with the reader. The writer uses the
+        // accounted charge and admission mode to recalculate it on replan.
+        std::atomic<uint64_t> required;
+        uint64_t record_bytes;
+        bool allow_empty_pipe_exception;
+    };
+    byte_credit_wait_t _byte_credit_wait;
     std::atomic<bool> _request_correlation_recovery;
     mutable std::atomic<bool> _waiting_for_flow_resume;
 
-    //  High watermark for the outbound pipe.
-    std::atomic<uint64_t> _hwm;
+    //  Direct views into the physical queue record's single-owner planned HWM
+    //  and LWM. Aliasing shared_ptrs keep the record storage alive through
+    //  ~pipe_t() even after retire_physical_queue_endpoints() unregisters it,
+    //  so hot-path loads never branch for null and never see stale endpoint
+    //  copies.
+    const std::shared_ptr<const std::atomic<uint64_t>> _out_planned_hwm;
+    const std::shared_ptr<const std::atomic<uint64_t>> _in_planned_lwm;
     uint64_t _request_correlation_bytes;
     uint64_t _request_correlation_work;
     uint64_t _request_correlation_count;
-
-    //  Low watermark for the inbound pipe.
-    std::atomic<uint64_t> _lwm;
-    std::atomic<uint64_t> _inhwm;
-    uint64_t _lwm_hint;
 
     //  Number of messages read and written so far.
     uint64_t _msgs_read;
@@ -863,18 +977,38 @@ class pipe_t ZLINK_FINAL : public object_t,
     // Only multipart reads need this extra publication. Single-part traffic
     // remains on the existing complete-message credit publication path.
     std::atomic<uint64_t> _published_incomplete_bytes_read;
-    //  The endpoint owner publishes its queue total for cold Auto-HWM snapshots;
-    //  the provisional value only classifies that total for diagnostics.
-    std::atomic<uint64_t> _published_outbound_total_bytes;
+    // Committed outbound bytes are published once via _bytes_written
+    // (publish_outbound_ledger_unlocked). Only in-flight multipart prefix bytes
+    // use this separate provisional publication, cleared before _bytes_written
+    // advances so concurrent snapshots never double-count the staged prefix.
     std::atomic<uint64_t> _published_outbound_provisional_bytes;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_outbound_provisional_publish_count;
+  public:
+    uint64_t test_outbound_provisional_publish_count () const
+    {
+        return _test_outbound_provisional_publish_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_outbound_ledger_publish_count () const
+    {
+        return _outbound_ledger_sequence.load (std::memory_order_acquire) / 2;
+    }
+    void test_snapshot_outbound_queue_accounting (
+      const pipe_t *reader_, uint64_t *provisional_out_,
+      uint64_t *committed_out_) const
+    {
+        snapshot_outbound_queue_accounting (reader_, provisional_out_,
+                                            committed_out_);
+    }
+  private:
+#endif
     uint64_t _last_credit_bytes_read;
     uint64_t _in_generation;
-    uint64_t _out_generation;
+    std::atomic<uint64_t> _out_generation;
     uint64_t _in_incomplete_bytes;
     uint64_t _out_incomplete_bytes;
     uint64_t _out_incomplete_payload_bytes;
-    bool _out_multipart_started_empty;
-    bool _decoder_multipart_started_empty;
     //  Public payload bound for one complete message, or 0 when unlimited.
     std::atomic<uint64_t> _max_message_bytes;
     std::atomic<uint64_t> _oversize_message_admission_count;
@@ -892,6 +1026,10 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Sink to send events to.
     i_pipe_events *_sink;
+    //  Same value for the socket on the other side: it can end the connection
+    //  while this pipe's own socket is still assigning the sink. The owner
+    //  keeps the plain member because every message reads it.
+    std::atomic<i_pipe_events *> _published_sink;
 
     //  Lifecycle state. Written only by the pipe's own owner (every write
     //  goes through transition_to_inactive_state_unlocked() under
@@ -945,11 +1083,6 @@ class pipe_t ZLINK_FINAL : public object_t,
     // deferred beyond the outer receive-command critical section.
     pipe_t *_deferred_socket_msg_termination_next;
 
-    //  Computes appropriate low watermark from the given high watermark.
-    static uint64_t compute_lwm (uint64_t hwm_);
-    static uint64_t apply_lwm_hint (uint64_t hwm_,
-                                    uint64_t lwm_,
-                                    uint64_t lwm_hint_);
     bool check_hwm_unlocked () const;
 
     const bool _conflate;
@@ -977,6 +1110,8 @@ class pipe_t ZLINK_FINAL : public object_t,
     std::atomic<int> _peer_socket_type;
     std::atomic<uint64_t> _peer_weight_connection_id;
     std::atomic<uint32_t> _peer_weight;
+    std::atomic<uint64_t> _initial_peer_weight_connection_id;
+    std::atomic<uint32_t> _initial_peer_weight;
     std::atomic<uint64_t> _transport_disconnected_event_connection_id;
 
     // Disconnect msg
@@ -1005,9 +1140,23 @@ class pipe_t ZLINK_FINAL : public object_t,
 //  predicate cost a call frame. Moving the bodies here changes no rule and no
 //  order of evaluation; it only lets the caller keep them.
 
+inline bool
+pipe_t::peer_termination_acknowledged (lifecycle_state_t state_)
+{
+    return state_ == term_ack_sent || state_ == term_req_sent2;
+}
+
 inline pipe_t *pipe_t::get_peer () const
 {
     return _peer.load (std::memory_order_acquire);
+}
+
+inline stream_unreliable_outbox_t *pipe_t::inproc_inbound_stream_outbox () const
+{
+    if (_session_pipe
+        || _peer_socket_type.load (std::memory_order_acquire) != ZLINK_CORE_SOCKET_STREAM)
+        return NULL;
+    return _transport_lifetime->inproc_stream_outbox.load (std::memory_order_acquire);
 }
 
 inline bool pipe_t::remote_flow_blocked_unlocked () const
@@ -1017,7 +1166,6 @@ inline bool pipe_t::remote_flow_blocked_unlocked () const
     //  bytes reached the pipe, and also once the pipe's owner accepted a part
     //  it has not written yet - the classic ROUTER routing-ID part.
     return _remote_flow_paused && _out_incomplete_bytes == 0
-           && !_out_multipart_started_empty
            && !_out_owner_message_started;
 }
 
@@ -1048,7 +1196,7 @@ pipe_t::write_state_ready_unlocked (pipe_message_admission_t *admission_out_) co
 
 inline bool pipe_t::check_hwm_unlocked () const
 {
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     const uint64_t bytes_written =
       _bytes_written.load (std::memory_order_acquire);
     const uint64_t peers_bytes_read =
@@ -1119,38 +1267,45 @@ inline bool pipe_t::append_outbound_frame_bytes_unlocked (const msg_t *msg_)
     return true;
 }
 
-inline bool
-pipe_t::can_commit_bytes_unlocked (uint64_t message_bytes_,
-                                   uint64_t payload_bytes_,
-                                   bool allow_empty_pipe_exception_,
-                                   const uint64_t *max_message_bytes_snapshot_) const
+inline bool pipe_t::record_credit_requirement_unlocked (
+  uint64_t record_bytes_, bool allow_empty_pipe_exception_,
+  uint64_t &required_credit_) const
+{
+    const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
+    required_credit_ = 0;
+    if (hwm == 0)
+        return true;
+    if (record_bytes_ > hwm && !allow_empty_pipe_exception_)
+        return false;
+
+    // An empty pipe can admit one eligible oversize record. Its retained
+    // budget is zero, so it needs credit for every byte already written.
+    const uint64_t retained_budget =
+      record_bytes_ < hwm ? hwm - record_bytes_ : 0;
+    const uint64_t written = _bytes_written.load (std::memory_order_acquire);
+    if (written > retained_budget) {
+        const uint64_t deficit = written - retained_budget;
+        required_credit_ = deficit < sizeof (msg_t) ? sizeof (msg_t) : deficit;
+    }
+    return true;
+}
+
+inline bool pipe_t::can_commit_bytes_unlocked (
+  uint64_t message_bytes_, uint64_t payload_bytes_,
+  bool allow_empty_pipe_exception_,
+  const uint64_t *max_message_bytes_snapshot_) const
 {
     const uint64_t max_message_bytes = max_message_bytes_snapshot_
                                          ? *max_message_bytes_snapshot_
                                          : _max_message_bytes.load (
                                              std::memory_order_acquire);
-    if (max_message_bytes != 0 && payload_bytes_ > max_message_bytes)
-        return false;
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
-    if (hwm == 0)
-        return true;
-
-    const uint64_t bytes_written =
-      _bytes_written.load (std::memory_order_acquire);
-    const uint64_t peers_bytes_read =
-      _peers_bytes_read.load (std::memory_order_acquire);
-    const uint64_t in_flight =
-      bytes_written > peers_bytes_read ? bytes_written - peers_bytes_read : 0;
-    if (allow_empty_pipe_exception_ && in_flight == 0) {
-        //  An empty pipe admits one message larger than the HWM so that a
-        //  complete message is not rejected for a small HWM alone. Its
-        //  MORE frames may use it only when the writer holds the complete
-        //  record (pipe_write_complete_record).
-        return true;
-    }
-    if (UINT64_MAX - in_flight < message_bytes_)
-        return false;
-    return in_flight + message_bytes_ <= hwm;
+    uint64_t required_credit;
+    return (max_message_bytes == 0 || payload_bytes_ <= max_message_bytes)
+           && record_credit_requirement_unlocked (
+             message_bytes_, allow_empty_pipe_exception_, required_credit)
+           && (required_credit == 0
+               || _peers_bytes_read.load (std::memory_order_acquire)
+                    >= required_credit);
 }
 
 inline bool pipe_t::can_commit_bytes_with_peer_snapshot_unlocked (

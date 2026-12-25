@@ -13,24 +13,35 @@ else()
 endif()
 
 set(unittests
+    unittest_core_receive_wake_paths
+    unittest_core_send_structure
+    unittest_core_recv_ledger_structure
+    unittest_recv_record_parts
+    unittest_core_close_race_safety
     unittest_pipe_wake_delivery
     unittest_auto_hwm_physical_attempt
     unittest_auto_hwm_incremental_plan
     unittest_zmp_engine_controls
     unittest_pubsub_raw_hwm
     unittest_ws_transport_config
+    unittest_ws_read_completion
+    unittest_poller_progress_under_ready_input
     unittest_single_lane_accounting
     unittest_submit_errors
     unittest_submit_retry
     unittest_router_message_envelope
     unittest_complete_record_admission
     unittest_router_pipe_contract
+    unittest_router_probe_progress
+    unittest_router_probe_real_listener
     unittest_xsub_pipe_termination
     unittest_router_peer_weight
     unittest_recv_admission
     unittest_receive_metadata
     unittest_publish_rollback
     unittest_monitor_ready_drain
+    unittest_stream_disconnect_order
+    unittest_stream_monitor_ready
     unittest_proxy_metadata
     unittest_proxy_close
     unittest_monitor_queue_accounting
@@ -41,6 +52,7 @@ set(unittests
     unittest_phase3_request_reply_owners
     unittest_inproc_unbind_peer_async
     unittest_inproc_reconnect_close
+    unittest_inproc_pending_owner
     unittest_flow_state_socket
     unittest_flow_state_monitor
     unittest_ctx_lifecycle
@@ -59,30 +71,39 @@ set(unittests
     unittest_raw_decoder
     unittest_msg_auxiliary
     unittest_msg_view
+    unittest_msg_relocation
     unittest_ctx_runtime
     unittest_connect_io_thread_choice
     unittest_socket_runtime
     unittest_close_pin_admission
+    unittest_refused_submit_single_turn
     unittest_recv_monitor_close_admission
     unittest_typed_option
     unittest_public_contract_headers
     unittest_socket_completion_queue
+    unittest_correlation_waiter_scan
     unittest_request_completion_notification
     unittest_request_timeout_scheduler
     unittest_result_enum_mapping
     unittest_auto_hwm_policy
     unittest_flow_state_frame
     unittest_pipe_byte_charge
+    unittest_asio_connecter_connect_drain
     unittest_asio_listener_accept_drain
     unittest_accepted_handshake_term
     unittest_asio_write_turn_policy
     unittest_asio_transport_writev_lifetime
-    unittest_control_runtime)
+    unittest_control_runtime
+    unittest_timer_api
+    unittest_unreliable_channel_queue
+    unittest_stream_unreliable_outbox)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Count the existing epoch observation without instrumenting production Core.
   list(APPEND unittests unittest_request_writable_registration)
   list(APPEND unittests unittest_connect_io_thread_placement)
+  # Count msg_t moves on the receive path the same way.
+  list(APPEND unittests unittest_recv_part_moves)
 endif()
 
 # This binary contains several independent socket contracts whose aggregate
@@ -159,6 +180,26 @@ include_directories("${ZLINK_CORE_SOURCE_DIR}/external/unity")
 # Add Boost headers for ASIO poller
 include_directories("${BUNDLED_BOOST_INCLUDE_DIR}")
 
+set(router_probe_progress_cases
+    test_tcp_late_reconnect
+    test_tcp_same_routing_id_handover
+    test_tcp_peer_close
+    test_ipc_late_reconnect
+    test_ipc_same_routing_id_handover
+    test_completion_poller_control
+    test_handover_before_hello_acquire
+    test_handover_after_hello_acquire
+    test_handover_before_ready_release
+    test_handover_after_ready_release)
+
+set(router_probe_real_listener_cases
+    test_tcp_dealer_before_ready
+    test_tcp_dealer_after_ready
+    test_tcp_router_before_ready
+    test_tcp_router_after_ready
+    test_ws_router_before_ready
+    test_ws_router_after_ready)
+
 foreach(test ${unittests})
   # target_sources not supported before CMake 3.1
   add_executable(${test} ${test}.cpp "unittest_resolver_common.hpp")
@@ -171,6 +212,9 @@ foreach(test ${unittests})
   endif()
 
   target_link_libraries(${test} testutil-common test-core)
+  if(test STREQUAL "unittest_ws_read_completion" AND ZLINK_HAVE_ASIO_WSS)
+    target_link_libraries(${test} OpenSSL::SSL OpenSSL::Crypto)
+  endif()
   if(test STREQUAL "unittest_connect_io_thread_placement")
     foreach(symbol
         _ZN5zlink14session_base_t6createEPNS_11io_thread_tEbPNS_13socket_base_tERKNS_9options_tEPNS_9address_tE
@@ -184,6 +228,14 @@ foreach(test ${unittests})
   if(test STREQUAL "unittest_request_writable_registration")
     set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
       " -Wl,--wrap=_ZNK5zlink6pipe_t33request_correlation_release_epochEv")
+    set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
+      " -Wl,--wrap=_ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm")
+  endif()
+  if(test STREQUAL "unittest_recv_part_moves")
+    foreach(symbol _ZN5zlink5msg_t4moveERS0_ zlink_msg_adopt)
+      set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
+        " -Wl,--wrap=${symbol}")
+    endforeach()
   endif()
   set_property(TARGET ${test} PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
 
@@ -196,9 +248,23 @@ foreach(test ${unittests})
     target_link_libraries(${test} m)
   endif()
 
+  set(split_cases)
+  set(test_timeout 10)
   if(WIN32 AND test STREQUAL "unittest_flow_state_socket")
+    set(split_cases ${flow_state_socket_cases})
+  elseif(test STREQUAL "unittest_router_probe_progress")
+    set(split_cases ${router_probe_progress_cases})
+    set(test_timeout 40)
+  elseif(test STREQUAL "unittest_router_probe_real_listener")
+    set(split_cases ${router_probe_real_listener_cases})
+    set(test_timeout 40)
+  elseif(test STREQUAL "unittest_correlation_waiter_scan")
+    set(test_timeout 40)
+  endif()
+
+  if(split_cases)
     set(registered_tests)
-    foreach(test_case ${flow_state_socket_cases})
+    foreach(test_case IN LISTS split_cases)
       set(test_name "${test}.${test_case}")
       add_test(
         NAME ${test_name}
@@ -220,7 +286,7 @@ foreach(test ${unittests})
     endif()
   endif()
 
-  set_tests_properties(${registered_tests} PROPERTIES TIMEOUT 10)
+  set_tests_properties(${registered_tests} PROPERTIES TIMEOUT ${test_timeout})
   set_tests_properties(${registered_tests} PROPERTIES LABELS "unittest;parallel-safe")
 
 endforeach()
@@ -253,6 +319,15 @@ set_property(TARGET unittest_windows_fdpair PROPERTY INTERPROCEDURAL_OPTIMIZATIO
 add_test(NAME unittest_windows_fdpair COMMAND unittest_windows_fdpair)
 set_tests_properties(unittest_windows_fdpair PROPERTIES
   TIMEOUT 10 LABELS "unittest;parallel-safe")
+
+# Execution mode of the unit tests: parallel-safe unless listed here with the
+# time bound the test asserts (see the block in the parent CMakeLists.txt).
+set(SERIAL_UNIT_TESTS
+    unittest_core_receive_wake_paths # wake-up < 250 ms
+    unittest_core_send_structure # each refused send < 50 ms
+    unittest_inproc_unbind_peer_async) # unbind < 100 ms
+set_tests_properties(${SERIAL_UNIT_TESTS} PROPERTIES
+  RUN_SERIAL TRUE LABELS "unittest;serial")
 
 # UBSan's vptr check probes memory with pipe(), which fails once a test
 # exhausts RLIMIT_NOFILE and turns into a false invalid-vptr report (#4149).

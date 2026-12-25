@@ -42,10 +42,11 @@ bool submit_retry_enabled (const zlink::options_t &options_, int flags_)
 
 int effective_submit_retry_timeout (const zlink::options_t &options_)
 {
-    if (options_.sndtimeo <= 0)
+    const int sndtimeo = options_.sndtimeo.load ();
+    if (sndtimeo <= 0)
         return options_.submit_retry_timeout;
-    return options_.submit_retry_timeout < options_.sndtimeo ? options_.submit_retry_timeout
-                                                             : options_.sndtimeo;
+    return options_.submit_retry_timeout < sndtimeo ? options_.submit_retry_timeout
+                                                    : sndtimeo;
 }
 
 int submit_retry_wait_ms (int remaining_ms_)
@@ -55,15 +56,26 @@ int submit_retry_wait_ms (int remaining_ms_)
     return remaining_ms_ < 20 ? remaining_ms_ : 20;
 }
 
-template <typename Receive>
-int receive_once_guarded (zlink::socket_receive_runtime_t &runtime_,
-                          const Receive &receive_,
-                          uint64_t *observed_epoch_out_,
-                          zlink::socket_receive_record_scope_t *record_scope_ = NULL,
-                          bool defer_record_scope_ = false)
+template <typename PreReceive, typename Receive>
+int receive_once_guarded_with_pre (
+  zlink::socket_receive_runtime_t &runtime_,
+  const PreReceive &pre_receive_,
+  const Receive &receive_,
+  uint64_t *observed_epoch_out_,
+  zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+  bool defer_record_scope_ = false)
 {
     zlink::socket_receive_attempt_scope_t entry (runtime_);
     if (unlikely (!entry.admitted ()))
+        return -1;
+    // Run periodic in-turn command polling before recording observed_epoch and
+    // before prepare_receive_attempt() arms the public delivery hold. If
+    // process_commands() ran while the hold was active and unbound, an
+    // activate_read for another count-1 TCP pipe Pk would be suppressed by
+    // completion_blocked_by_public_delivery(Pk) and then overwritten when
+    // bind_public_part_receive_delivery_hold(Pj) binds to the actually-read
+    // pipe Pj, permanently stalling Pk.
+    if (unlikely (pre_receive_ () != 0))
         return -1;
     if (observed_epoch_out_)
         *observed_epoch_out_ = runtime_.progress_epoch.load (std::memory_order_acquire);
@@ -85,6 +97,18 @@ int receive_once_guarded (zlink::socket_receive_runtime_t &runtime_,
         }
     }
     return rc;
+}
+
+template <typename Receive>
+int receive_once_guarded (zlink::socket_receive_runtime_t &runtime_,
+                          const Receive &receive_,
+                          uint64_t *observed_epoch_out_,
+                          zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+                          bool defer_record_scope_ = false)
+{
+    return receive_once_guarded_with_pre (
+      runtime_, [] () -> int { return 0; }, receive_, observed_epoch_out_,
+      record_scope_, defer_record_scope_);
 }
 
 bool receive_multipart_abort_as_no_data (int rc_,
@@ -127,6 +151,51 @@ bool zlink::socket_base_t::retain_received_source_pipe_ref (pipe_t *pipe_) const
     return pipe_->retain_lifetime_ref ();
 }
 
+void zlink::socket_base_t::resolve_received_source_pipe_pin (
+  const msg_t &msg_,
+  socket_receive_record_scope_t *record_scope_,
+  bool defer_record_scope_,
+  bool pin_source_pipe_out_,
+  bool pin_terminal_source_pipe_out_,
+  pipe_t **source_pipe_out_,
+  bool *source_pipe_pinned_out_) const
+{
+    if (!pin_source_pipe_out_ || !source_pipe_out_ || !*source_pipe_out_)
+        return;
+
+    // Unified pin rule for DEALER (recv_common/recv_pipe) and ROUTER
+    // (recv_routed): pin only when the source pipe may outlive the retained
+    // receive turn. All three pipe destruction paths (D1 term-ack at
+    // pipe_transport.cpp:357, D2 final release after terminal at pipe.cpp:484,
+    // D3 inbound queue cleanup at pipe_transport.cpp:349) run inside command
+    // drain under the socket turn (socket_base_lifecycle.cpp:479-487) or
+    // strictly after D1. A terminal single-frame record finished inside a
+    // retained receive turn therefore needs no lifetime ref.
+    const bool source_outlives_turn =
+      pin_terminal_source_pipe_out_ || (msg_.flags () & msg_t::more) != 0;
+    if (source_outlives_turn) {
+        if (retain_received_source_pipe_ref (*source_pipe_out_)) {
+            if (source_pipe_pinned_out_)
+                *source_pipe_pinned_out_ = true;
+#ifdef ZLINK_BUILD_TESTS
+            _test_received_source_pipe_pin_count.fetch_add (
+              1, std::memory_order_release);
+#endif
+        } else {
+            *source_pipe_out_ = NULL;
+        }
+        return;
+    }
+
+    const bool turn_retained =
+      record_scope_ != NULL
+      && (!defer_record_scope_
+          || record_scope_->owns (
+            const_cast<receive_runtime_t *> (&_runtime.receive_runtime)));
+    if (!turn_retained)
+        *source_pipe_out_ = NULL;
+}
+
 int zlink::socket_base_t::send (msg_t *msg_, int flags_)
 {
     // Hot path: every public single-part send pays this steady-state cost.
@@ -140,8 +209,15 @@ int zlink::socket_base_t::send (msg_t *msg_, int flags_)
 }
 
 int zlink::socket_base_t::send_complete_record (
-  msg_t *msg_, int flags_, bool manage_public_send_recovery_)
+  msg_t *msg_, int flags_, bool manage_public_send_recovery_,
+  std::optional<socket_public_send_scope_t> *hold_scope_)
 {
+    if (hold_scope_)
+        return begin_complete_send_scope (hold_scope_)
+                 ? send_scoped (msg_, flags_, **hold_scope_, NULL, false, NULL,
+                                NULL, manage_public_send_recovery_)
+                 : -1;
+
     socket_public_send_scope_t send_scope (
       lifecycle_coordinator (), true,
       socket_send_admission_complete);
@@ -180,8 +256,16 @@ int zlink::socket_base_t::send_routed (const zlink_routing_id_t *target_rid_,
 
 int zlink::socket_base_t::send_routed_complete_record (
   const zlink_routing_id_t *target_rid_, msg_t *msg_, int flags_,
-  bool manage_public_send_recovery_)
+  bool manage_public_send_recovery_,
+  std::optional<socket_public_send_scope_t> *hold_scope_)
 {
+    if (hold_scope_)
+        return begin_complete_send_scope (hold_scope_)
+                 ? send_routed_scoped (target_rid_, msg_, flags_,
+                                       **hold_scope_,
+                                       manage_public_send_recovery_)
+                 : -1;
+
     socket_public_send_scope_t send_scope (
       lifecycle_coordinator (), true, socket_send_admission_complete);
     if (!send_scope.acquired ())
@@ -329,7 +413,7 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
         if (manage_public_send_recovery_)
             dispatch_runtime ().clear_send_recovery_pending ();
         if (report_multipart_abort_ || (flags_ & ZLINK_DONTWAIT)
-            || options.sndtimeo == 0)
+            || options.sndtimeo.load () == 0)
             return -1;
 
         // Legacy internal callers that do not request an abort report keep
@@ -447,7 +531,7 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
             errno = EAGAIN;
     }
     if (errno != EAGAIN && (flags_ & ZLINK_DONTWAIT) == 0
-        && options.sndtimeo != 0 && !submit_retry_enabled (options, flags_)
+        && options.sndtimeo.load () != 0 && !submit_retry_enabled (options, flags_)
         && is_submit_retry_errno (errno)
         && socket_has_manual_connect_endpoints ()
         && xsubmit_retry_allowed (target_rid_, errno)) {
@@ -529,7 +613,7 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
     if (unlikely (errno != EAGAIN)) {
         const int failure_errno = errno;
         const bool async_retryable =
-          ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo == 0)
+          ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo.load () == 0)
           && is_submit_retry_errno (failure_errno)
           && xsubmit_retry_allowed (target_rid_, failure_errno);
         if (async_retryable) {
@@ -547,13 +631,14 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
         errno = failure_errno;
         return -1;
     }
-    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo == 0) {
+    const int sndtimeo = options.sndtimeo.load ();
+    if ((flags_ & ZLINK_DONTWAIT) || sndtimeo == 0) {
         if (manage_public_send_recovery_)
             arm_send_recovery_after_backpressure ();
         return -1;
     }
 
-    int timeout = options.sndtimeo;
+    int timeout = sndtimeo;
     const uint64_t end = timeout < 0 ? 0 : (_clock.now_ms () + timeout);
     // A mailbox-owned command path re-enters this socket to release byte
     // credit, so a blocking public send must let that command make progress.
@@ -663,6 +748,14 @@ int zlink::socket_base_t::rollback_scoped (socket_public_send_scope_t &scope_)
     return rc;
 }
 
+int zlink::socket_base_t::poll_receive_tick_in_turn ()
+{
+    if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+        && unlikely (process_commands (0, false) != 0))
+        return -1;
+    return 0;
+}
+
 int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
                                 bool *multipart_aborted_out_)
 {
@@ -681,16 +774,11 @@ int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
         return -1;
     }
 
-    if (command_runtime ().should_poll_commands_after_recv (inbound_poll_rate)) {
-        if (unlikely (process_commands (0, false) != 0))
-            return -1;
-        command_runtime ().reset_recv_ticks ();
-    }
-
+    const auto poll_tick_once = [this] () -> int { return poll_receive_tick_in_turn (); };
     const auto recv_once = [&] () -> int { return xrecv (msg_); };
     uint64_t observed_epoch = 0;
-    int rc = receive_once_guarded (receive_runtime (), recv_once,
-                                   &observed_epoch);
+    int rc = receive_once_guarded_with_pre (
+      receive_runtime (), poll_tick_once, recv_once, &observed_epoch);
     if (unlikely (receive_multipart_abort_as_no_data (
           rc, multipart_aborted_out_)))
         return -1;
@@ -762,8 +850,12 @@ int zlink::socket_base_t::recv_common (
   receive_runtime_t::mode_t mode_, pipe_t **pipe_out_,
   zlink_routing_id_t *source_rid_out_,
   uint64_t *connection_id_out_, bool pin_pipe_out_,
-  socket_receive_record_scope_t *record_scope_)
+  socket_receive_record_scope_t *record_scope_,
+  bool pin_terminal_pipe_out_,
+  bool *pipe_pinned_out_)
 {
+    if (pipe_pinned_out_)
+        *pipe_pinned_out_ = false;
     if (pipe_out_)
         *pipe_out_ = NULL;
     if (source_rid_out_)
@@ -779,12 +871,7 @@ int zlink::socket_base_t::recv_common (
         return -1;
     }
 
-    if (command_runtime ().should_poll_commands_after_recv (inbound_poll_rate)) {
-        if (unlikely (process_commands (0, false) != 0))
-            return -1;
-        command_runtime ().reset_recv_ticks ();
-    }
-
+    const auto poll_tick_once = [this] () -> int { return poll_receive_tick_in_turn (); };
     const auto recv_once = [&] () -> int {
         int rc = 0;
         if (mode_ == receive_runtime_t::mode_pipe)
@@ -801,20 +888,17 @@ int zlink::socket_base_t::recv_common (
         // failure path look pinned to its caller.
         if (rc != 0 && pipe_out_)
             *pipe_out_ = NULL;
-        if (rc == 0 && pin_pipe_out_ && pipe_out_ && *pipe_out_
-            && !(*pipe_out_)->retain_lifetime_ref ()) {
-            *pipe_out_ = NULL;
-            // The frame was already consumed. Preserve successful receive
-            // ownership and let the request/reply reader reject a request
-            // without a live source pipe while draining the record tail.
-            return 0;
-        }
+        if (rc == 0)
+            resolve_received_source_pipe_pin (
+              *msg_, record_scope_, false, pin_pipe_out_,
+              pin_terminal_pipe_out_, pipe_out_, pipe_pinned_out_);
         return rc;
     };
 
     uint64_t observed_epoch = 0;
-    int rc = receive_once_guarded (receive_runtime (), recv_once,
-                                   &observed_epoch, record_scope_);
+    int rc = receive_once_guarded_with_pre (
+      receive_runtime (), poll_tick_once, recv_once, &observed_epoch,
+      record_scope_);
     if (record_scope_ && record_scope_->admission_failed ())
         return -1;
     if (unlikely (receive_multipart_abort_as_no_data (rc, NULL)))
@@ -886,10 +970,13 @@ int zlink::socket_base_t::recv_common (
 
 int zlink::socket_base_t::recv_pipe (msg_t *msg_, pipe_t **pipe_out_, int flags_,
                                      bool pin_pipe_out_,
-                                     socket_receive_record_scope_t *record_scope_)
+                                     socket_receive_record_scope_t *record_scope_,
+                                     bool pin_terminal_pipe_out_,
+                                     bool *pipe_pinned_out_)
 {
     return recv_common (msg_, flags_, receive_runtime_t::mode_pipe,
-                        pipe_out_, NULL, NULL, pin_pipe_out_, record_scope_);
+                        pipe_out_, NULL, NULL, pin_pipe_out_, record_scope_,
+                        pin_terminal_pipe_out_, pipe_pinned_out_);
 }
 
 int zlink::socket_base_t::recv_routed (msg_t *msg_,
@@ -930,12 +1017,7 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
         return -1;
     }
 
-    if (command_runtime ().should_poll_commands_after_recv (inbound_poll_rate)) {
-        if (unlikely (process_commands (0, false) != 0))
-            return -1;
-        command_runtime ().reset_recv_ticks ();
-    }
-
+    const auto poll_tick_once = [this] () -> int { return poll_receive_tick_in_turn (); };
     const auto recv_once = [&] () -> int {
         const int rc = xrecv_routed (msg_, source_rid_out_, connection_id_out_,
                                      source_pipe_out_, admission_,
@@ -951,31 +1033,17 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
                 *transport_pair_generation_out_ =
                   (*source_pipe_out_)->get_transport_pair_generation ();
         }
-        if (rc == 0 && pin_source_pipe_out_ && source_pipe_out_
-            && *source_pipe_out_) {
-            // The held receive turn protects a terminal REQUEST through reply
-            // target publication. Only staging or multipart needs a pipe pin
-            // after that turn is released.
-            const bool source_outlives_turn =
-              pin_terminal_source_pipe_out_
-              || (msg_->flags () & msg_t::more) != 0;
-            if (source_outlives_turn) {
-                if (retain_received_source_pipe_ref (*source_pipe_out_)) {
-                    if (source_pipe_pinned_out_)
-                        *source_pipe_pinned_out_ = true;
-                } else
-                    *source_pipe_out_ = NULL;
-            } else if (!record_scope_
-                       || !record_scope_->owns (&receive_runtime ())) {
-                // Do not expose an unpinned pointer after the receive turn.
-                *source_pipe_out_ = NULL;
-            }
-        }
+        if (rc == 0)
+            resolve_received_source_pipe_pin (
+              *msg_, record_scope_, admission_ != NULL, pin_source_pipe_out_,
+              pin_terminal_source_pipe_out_, source_pipe_out_,
+              source_pipe_pinned_out_);
         return rc;
     };
     uint64_t observed_epoch = 0;
-    int rc = receive_once_guarded (receive_runtime (), recv_once,
-                                   &observed_epoch, record_scope_, admission_ != NULL);
+    int rc = receive_once_guarded_with_pre (
+      receive_runtime (), poll_tick_once, recv_once, &observed_epoch,
+      record_scope_, admission_ != NULL);
     if (record_scope_ && record_scope_->admission_failed ())
         return -1;
     if (unlikely (receive_multipart_abort_as_no_data (rc, NULL)))
@@ -1048,26 +1116,44 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
     return 0;
 }
 
-int zlink::socket_base_t::recv_record_continuation (
-  msg_t *msg_, socket_receive_record_scope_t &record_scope_)
+int zlink::socket_base_t::inspect_record_tail (
+  size_t *part_count_out_, socket_receive_record_scope_t &record_scope_)
 {
-    if (unlikely (_ctx_terminated)) {
-        errno = ETERM;
+    zlink_assert (record_scope_.owns (&receive_runtime ()));
+    pipe_t *const source = xopen_record_source ();
+    if (unlikely (!source)) {
+        // ROUTER keeps a first part it took for a readiness check even when
+        // its pipe is deactivated before the receive, for example by a
+        // completion drain of a pipe that is ending. The scheduler then holds
+        // an abort mark. One more read fails on it, which consumes the mark
+        // and ends the record in the socket, as for any other record that lost
+        // its pipe.
+        *part_count_out_ = 0;
+        msg_t none;
+        const int init_rc = none.init ();
+        errno_assert (init_rc == 0);
+        (void) xrecv (&none);
+        const int close_rc = none.close ();
+        errno_assert (close_rc == 0);
+        errno = EAGAIN;
         return -1;
     }
-    if (unlikely (!msg_ || !msg_->check ())
-        || unlikely (!record_scope_.owns (&receive_runtime ()))) {
-        errno = EFAULT;
+    if (unlikely (!source->inspect_record_tail (part_count_out_))) {
+        errno = EPROTO;
         return -1;
     }
-
-    const int rc = xrecv (msg_);
-    if (unlikely (receive_multipart_abort_as_no_data (rc, NULL)))
-        return -1;
-    if (rc != 0)
-        return -1;
-    extract_flags (msg_);
     return 0;
+}
+
+void zlink::socket_base_t::recv_record_tail (
+  msg_t *parts_out_, size_t part_count_,
+  socket_receive_record_scope_t &record_scope_)
+{
+    zlink_assert (record_scope_.owns (&receive_runtime ()));
+    pipe_t *const source = xopen_record_source ();
+    zlink_assert (source);
+    source->read_record_tail (parts_out_, part_count_);
+    xend_record ();
 }
 
 void zlink::socket_base_t::extract_flags (const msg_t *msg_)

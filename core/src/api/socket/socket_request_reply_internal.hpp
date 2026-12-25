@@ -290,7 +290,6 @@ struct router_reply_target_t
     uint64_t wire_request_seq;
     uint64_t transport_pair_id;
     uint64_t transport_pair_generation;
-    uint64_t route_binding_token;
     bool checked_out;
     bool revoked;
 };
@@ -536,28 +535,33 @@ struct socket_request_reply_state_t : public zlink::request_reply_runtime::seque
     bool closing;
 };
 
-// General whole-record ROUTER receive for both DATA and REQUEST records.
+// General whole-record receive. The parts go straight from the pipe into the
+// caller's slots. Only a record that does not fit parts_capacity_ goes into
+// record_, which must be empty, and the caller must then stage or close it: an
+// empty record_ on success means the record was delivered. On failure record_
+// is empty and parts_out_ is untouched.
+//
+// ROUTER: DATA and REQUEST records.
 int recv_router_record (const socket_handle_t &handle_,
-                                const zlink_routing_id_t **source_node_rid_out_,
-                                uint64_t *reply_token_out_,
-                                zlink_msg_t **parts_out_,
-                                size_t *part_count_out_,
-                                int flags_,
-                                zlink_msg_t *terminal_part_out_ = NULL,
-                                bool *terminal_part_returned_out_ = NULL,
-                                uint64_t *transport_pair_id_out_ = NULL,
-                                uint64_t *transport_pair_generation_out_ = NULL,
-                                uint64_t *route_generation_out_ = NULL,
-                                zlink::pipe_t **source_pipe_pin_out_ = NULL);
-// General whole-record DEALER receive for both DATA and REQUEST records.
+                        request_reply_frame_buffer_t *record_,
+                        const zlink_routing_id_t **source_node_rid_out_,
+                        uint64_t *reply_token_out_,
+                        zlink_msg_t *parts_out_,
+                        size_t parts_capacity_,
+                        size_t *part_count_out_,
+                        int flags_,
+                        uint64_t *transport_pair_id_out_ = NULL,
+                        uint64_t *transport_pair_generation_out_ = NULL,
+                        uint64_t *route_generation_out_ = NULL,
+                        zlink::pipe_t **source_pipe_pin_out_ = NULL);
+// DEALER: an undelivered record carries the delivery hold out with it.
 int recv_dealer_record (const socket_handle_t &handle_,
-                                zlink_msg_t **parts_out_,
-                                size_t *part_count_out_,
-                                int flags_,
-                                zlink_msg_t *terminal_part_out_ = NULL,
-                                bool *terminal_part_returned_out_ = NULL,
-                                bool public_part_receive_ = false,
-                                bool *public_part_delivery_hold_out_ = NULL);
+                        request_reply_frame_buffer_t *record_,
+                        zlink_msg_t *parts_out_,
+                        size_t parts_capacity_,
+                        size_t *part_count_out_,
+                        int flags_,
+                        bool *public_part_delivery_hold_out_);
 void forget_dealer_reply_targets_for_pipe (
   const std::shared_ptr<socket_request_reply_state_t> &state_,
   zlink::pipe_t *application_pipe_);
@@ -584,30 +588,19 @@ void commit_router_reply_target (
 void revoke_router_reply_target (const socket_handle_t &handle_,
                                  const zlink_routing_id_t *peer_rid_,
                                  uint64_t request_seq_);
-void forget_router_reply_targets_for_pipe (
-  const std::shared_ptr<socket_request_reply_state_t> &state_,
-  zlink::pipe_t *application_pipe_);
+void end_router_reply_targets_for_pipe (const std::shared_ptr<socket_request_reply_state_t> &state_,
+                                        zlink::pipe_t *application_pipe_);
 void revoke_router_reply_targets_for_rid (
   const std::shared_ptr<socket_request_reply_state_t> &state_,
   const zlink_routing_id_t *peer_rid_);
 void clear_router_reply_targets_locked (socket_request_reply_state_t *state_);
-int send_completion_staged_frames (zlink::socket_base_t *socket_,
-                                   zlink::pipe_t *application_pipe_,
-                                   const zlink_routing_id_t *peer_rid_,
-                                   zlink_msg_t *staged_parts_,
-                                   size_t staged_part_count_,
-                                   zlink_msg_t *final_part_);
-zlink::pipe_t *retain_reply_transport_pipe (
-  zlink::socket_base_t *socket_, const router_reply_target_t &target_,
-  const zlink_routing_id_t *peer_rid_);
-zlink::pipe_t *retain_reply_completion_pipe (
-  zlink::socket_base_t *socket_, zlink::pipe_t *application_pipe_,
-  const zlink_routing_id_t *peer_rid_);
-int send_completion_staged_frames_on_pipe (
-  zlink::pipe_t *completion_pipe_, zlink_msg_t *staged_parts_,
-  size_t staged_part_count_, zlink_msg_t *final_part_,
-  bool preserve_initial_failure_,
-  zlink::pipe_message_admission_t *first_admission_out_ = NULL);
+// Pins the pipe that carries the reply of target_, or fails with ENOTCONN.
+zlink::pipe_t *retain_reply_transport_pipe (const router_reply_target_t &target_);
+int send_completion_staged_frames_on_pipe (zlink::pipe_t *completion_pipe_,
+                                           zlink_msg_t *staged_parts_,
+                                           size_t staged_part_count_,
+                                           zlink_msg_t *final_part_,
+                                           zlink::pipe_message_admission_t *admission_out_);
 std::shared_ptr<socket_request_reply_state_t>
 find_or_create_request_reply_state (const socket_handle_t &handle_);
 std::shared_ptr<socket_request_reply_state_t>

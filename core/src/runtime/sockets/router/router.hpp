@@ -37,6 +37,10 @@ class router_t : public routing_socket_base_t
     int xsend (zlink::msg_t *msg_,
                pipe_message_admission_t *admission_out_ = NULL,
                pipe_write_mode_t write_mode_ = pipe_write_incremental) ZLINK_OVERRIDE;
+    bool xtry_send_complete_record (const zlink_routing_id_t *target_rid_,
+                                    zlink::pipe_t *selected_pipe_,
+                                    zlink::msg_t *parts_,
+                                    size_t part_count_) ZLINK_OVERRIDE;
     int xsend_pipe (
       zlink::msg_t *msg_, zlink::pipe_t **pipe_out_,
       pipe_message_admission_t *admission_out_ = NULL,
@@ -78,6 +82,8 @@ class router_t : public routing_socket_base_t
                       pipe_t::read_admission_fn *admission_ = NULL,
                       void *admission_userdata_ = NULL,
                       uint64_t *route_binding_token_out_ = NULL) ZLINK_OVERRIDE;
+    zlink::pipe_t *xopen_record_source () ZLINK_OVERRIDE;
+    void xend_record () ZLINK_OVERRIDE;
     bool xhas_in () ZLINK_OVERRIDE;
     bool has_route_change () const ZLINK_OVERRIDE;
     int routes_snapshot (zlink_router_route_t *routes_, size_t capacity_,
@@ -130,9 +136,6 @@ class router_t : public routing_socket_base_t
                                                             target_out_);
     }
     int get_peer_state (const void *routing_id_, size_t routing_id_size_) const ZLINK_FINAL;
-    pipe_t *retain_current_transport_pair_pipe (
-      const zlink_routing_id_t *peer_rid_, int peer_socket_type_,
-      transport_lane_t lane_) const ZLINK_OVERRIDE;
 #ifdef ZLINK_BUILD_TESTS
     uint32_t test_peer_weight (zlink::pipe_t *pipe_) const;
 #endif
@@ -140,7 +143,7 @@ class router_t : public routing_socket_base_t
   protected:
     //  Rollback any message parts that were sent but not yet flushed.
     int xrollback () ZLINK_OVERRIDE;
-    bool xsend_writable_target_ready (
+    uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;
     bool xsend_writable_target_known (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;
@@ -184,12 +187,16 @@ class router_t : public routing_socket_base_t
     struct route_adoption_actions_t
     {
         route_adoption_actions_t () :
-            terminate_pipe (NULL), superseded_pipe (NULL), cache_completion (false)
+            terminate_pipe (NULL), superseded_pipe (NULL), cache_completion (false),
+            emit_initial_peer_weight (false), initial_peer_weight (100)
         {
         }
         pipe_t *terminate_pipe;
         pipe_t *superseded_pipe;
         bool cache_completion;
+        bool emit_initial_peer_weight;
+        uint32_t initial_peer_weight;
+        blob_t initial_peer_weight_routing_id;
         route_discard_batch_t discarded;
     };
 

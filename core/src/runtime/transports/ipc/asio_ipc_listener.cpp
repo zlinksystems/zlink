@@ -155,7 +155,7 @@ int zlink::asio_ipc_listener_t::set_local_address (const char *addr_)
     address.to_string (resolved_endpoint);
 
     boost::system::error_code ec;
-    _acceptor.open (boost::asio::local::stream_protocol (), ec);
+    open_asio_socket (_acceptor, boost::asio::local::stream_protocol (), ec);
     if (ec) {
         const int tmp_errno = ec.value ();
         cleanup_tmp_dir (_tmp_socket_dirname);
@@ -343,8 +343,6 @@ void zlink::asio_ipc_listener_t::process_release_endpoint ()
 
 bool zlink::asio_ipc_listener_t::apply_accept_filters (fd_t fd_)
 {
-    make_socket_noninheritable (fd_);
-
 #if defined ZLINK_HAVE_SO_PEERCRED || defined ZLINK_HAVE_LOCAL_PEERCRED
     if (!filter (fd_))
         return false;

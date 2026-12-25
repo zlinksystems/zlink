@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Common source and packaging rules for standalone UDP client builds.
+# Common source rules for UDP client builds. The caller installs what it ships.
 function(zlink_udp_add_client target output_type udp_dir)
     include("${udp_dir}/cmake/paths.cmake")
     set(client_header "${udp_dir}/client/include/zlink_udp_client.h")
@@ -41,10 +41,8 @@ function(zlink_udp_add_client target output_type udp_dir)
             set(exports "${CMAKE_CURRENT_BINARY_DIR}/${target}.exp")
             string(JOIN "\n_" entries ${symbols})
             file(GENERATE OUTPUT "${exports}" CONTENT "_${entries}\n")
+            # The install name stays CMake's own, @rpath/<name>, as for libzlink.
             target_link_options(${target} PRIVATE "LINKER:-exported_symbols_list,${exports}")
-            set_target_properties(${target} PROPERTIES
-                INSTALL_NAME_DIR "@loader_path"
-                BUILD_WITH_INSTALL_NAME_DIR TRUE)
         elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
             set(exports "${CMAKE_CURRENT_BINARY_DIR}/${target}.map")
             string(JOIN ";\n    " entries ${symbols})
@@ -55,7 +53,4 @@ function(zlink_udp_add_client target output_type udp_dir)
         endif()
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${exports}")
     endif()
-
-    install(TARGETS ${target} RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
-    install(FILES "${client_header}" DESTINATION include)
 endfunction()

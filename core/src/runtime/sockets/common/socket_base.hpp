@@ -317,17 +317,21 @@ class socket_base_t : public own_t,
                                     uint64_t connection_id_ = 0);
     int get_events_internal (int events_,
                              uint32_t *out_,
-                             bool consume_primary_signaler_ = true,
-                             bool transport_output_ = false,
-                             bool drain_primary_signaler_ = false);
+                             bool primary_poller_drain_ = false,
+                             bool transport_output_ = false);
     void set_all_pipes_nodelay ();
     int bind (const char *endpoint_uri_);
     int connect (const char *endpoint_uri_);
     int term_endpoint (const char *endpoint_uri_, endpoint_type_t endpoint_filter_);
     int term_peer_rid (const zlink_routing_id_t *peer_rid_);
     int send (zlink::msg_t *msg_, int flags_);
-    int send_complete_record (zlink::msg_t *msg_, int flags_,
-                      bool manage_public_send_recovery_ = true);
+    // A non-null hold_scope_ receives the complete-send scope instead of a
+    // local one, so a refused DONTWAIT submit registers its wait token in the
+    // same socket turn (see register_send_writable_wait_after_failure).
+    int send_complete_record (
+      zlink::msg_t *msg_, int flags_,
+      bool manage_public_send_recovery_ = true,
+      std::optional<socket_public_send_scope_t> *hold_scope_ = NULL);
     // Internal helper for logical multipart wrappers that already hold the
     // public send scope for the whole transaction.
     int send_scoped (zlink::msg_t *msg_,
@@ -344,7 +348,9 @@ class socket_base_t : public own_t,
     int send_routed_complete_record (const zlink_routing_id_t *target_rid_,
                                      zlink::msg_t *msg_,
                                      int flags_,
-                                     bool manage_public_send_recovery_ = true);
+                                     bool manage_public_send_recovery_ = true,
+                                     std::optional<socket_public_send_scope_t>
+                                       *hold_scope_ = NULL);
     // Rule owned by this frame: a routed public entry must carry a routing id.
     // Everything else is the shared direct-send policy below.
     int send_routed_scoped (const zlink_routing_id_t *target_rid_,
@@ -486,7 +492,9 @@ class socket_base_t : public own_t,
               bool *multipart_aborted_out_ = NULL);
     int recv_pipe (zlink::msg_t *msg_, zlink::pipe_t **pipe_out_, int flags_,
                    bool pin_pipe_out_ = false,
-                   zlink::socket_receive_record_scope_t *record_scope_ = NULL);
+                   zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+                   bool pin_terminal_pipe_out_ = true,
+                   bool *pipe_pinned_out_ = NULL);
     int recv_routed (zlink::msg_t *msg_,
                      zlink_routing_id_t *source_rid_out_,
                      int flags_,
@@ -501,36 +509,24 @@ class socket_base_t : public own_t,
                      void *admission_userdata_ = NULL,
                      bool pin_terminal_source_pipe_out_ = false,
                      bool *source_pipe_pinned_out_ = NULL);
-    // Reads a continuation while record_scope_ retains the receive owner
-    // acquired by recv_pipe()/recv_routed(). Multipart callers release the
-    // scope only after the complete record has been assembled and published.
-    int recv_record_continuation (
-      zlink::msg_t *msg_, zlink::socket_receive_record_scope_t &record_scope_);
-    //  These lookups return a pipe whose lifetime is PINNED: they take a
-    //  lifetime ref while the transport-pair table is locked, because the
-    //  table slot is the only thing that proves the pipe is still alive and
-    //  the caller dereferences the result after the table is unlocked. Every
-    //  caller must call release_lifetime_ref () after its last dereference,
-    //  including on its error paths.
-    pipe_t *completion_pipe_for_application (pipe_t *application_pipe_) const;
-    pipe_t *completion_pipe_for_peer (const zlink_routing_id_t *peer_rid_) const;
+    // Counts, without consuming any, the parts behind a first part that
+    // recv_pipe()/recv_routed() returned with more set, while record_scope_
+    // still holds that receive turn. Fails with EPROTO when one of them carries
+    // request/reply metadata; the count is still valid. Fails with EAGAIN and a
+    // zero count when the scheduler dropped their pipe after a readiness check
+    // took the first part: nothing is left of the record then, and the abort
+    // that ended it is consumed, so inspect a record only once in that case.
+    int inspect_record_tail (
+      size_t *part_count_out_,
+      zlink::socket_receive_record_scope_t &record_scope_);
+    // Moves exactly the counted parts into parts_out_, or drops them when it is
+    // NULL, and ends the record. Cannot fail.
+    void recv_record_tail (zlink::msg_t *parts_out_, size_t part_count_,
+                           zlink::socket_receive_record_scope_t &record_scope_);
     //  Borrowed predicate view. Do not dereference the result after another
     //  executor can process pipe termination.
     pipe_t *completion_pipe_for_transport_pair (uint64_t transport_pair_id_,
                                                 uint64_t transport_pair_generation_) const;
-    //  Exact ready-pair lookup used by topology-aware reply routing. The
-    //  returned pipe is pinned and must be released exactly once by the
-    //  caller. A Completion lookup on a count-1 pair returns NULL.
-    pipe_t *retain_transport_pair_pipe (
-      uint64_t transport_pair_id_, uint64_t transport_pair_generation_,
-      transport_lane_t lane_) const;
-    //  Reconnect-aware lookup for a saved logical route. Selects the latest
-    //  ready pair that still matches peer RID and peer socket type, then pins
-    //  the requested physical lane. A physical reconnect may allocate a new
-    //  pair id, so pair identity is intentionally not part of this fallback.
-    virtual pipe_t *retain_current_transport_pair_pipe (
-      const zlink_routing_id_t *peer_rid_, int peer_socket_type_,
-      transport_lane_t lane_) const;
     void cache_completion_pipe_routing_id (pipe_t *application_pipe_);
     //  Request/reply submit entries write to transport pipes directly instead
     //  of going through send()/recv(). They have to drain pending socket
@@ -569,17 +565,37 @@ class socket_base_t : public own_t,
       socket_public_send_scope_t &send_scope_);
     // Register a payload-free DONTWAIT SEND/REQUEST wait token after one
     // physical admission attempt reports backpressure or an unready target.
+    // send_scope_ is the refused submit's scope when the caller still holds
+    // it: registration then runs in that socket turn and takes the public-API
+    // sync at most once more (only if the attempt released it). An empty
+    // send_scope_ (refused before admission) receives a fresh socket turn.
+    // The caller releases send_scope_ afterwards.
     int register_send_writable_wait_after_failure (
       int failure_errno_,
       const zlink_routing_id_t *target_rid_or_null_,
       void *user_context_,
       zlink_completion_id_t *completion_id_out_,
-      socket_completion::request_writable_wait_t *request_wait_ = NULL);
+      std::optional<socket_public_send_scope_t> &send_scope_,
+      socket_completion::request_writable_wait_t *request_wait_ = NULL,
+      uint64_t record_bytes_ = 0);
     bool has_send_writable_wait () const;
+    bool has_send_credit_wait () const;
+    bool has_send_correlation_wait () const;
+    bool has_send_correlation_wait_for_other_pipe (const pipe_t *pipe_) const;
+    bool has_send_correlation_wait_for_route (const pipe_t *pipe_) const;
+    // The recheck points of the WRITABLE wake budget (05-polling §3): once the
+    // caller that took woken records finds the completion queue empty (a
+    // NO_DATA receive, a blocking receive or a poller about to wait), and an
+    // admitted submit while tokens wait for target credit. Each takes its own
+    // socket turn.
+    void recheck_send_writable_after_receive ();
+    void recheck_send_writable_after_admission (
+      const zlink_routing_id_t *target_rid_or_null_);
     // Both request submits start under the caller's complete-send scope.
     // Admission releases it before consuming caller parts; a failed attempt
-    // leaves it held for the caller's cleanup, and a blocking request
-    // releases it before its first wait.
+    // leaves it held, with its socket turn, for the caller's cleanup and
+    // wait registration, and a blocking request releases it before its first
+    // wait.
     int request_admission_submit (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
@@ -607,9 +623,13 @@ class socket_base_t : public own_t,
       const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
       unsigned char lane_count_, uint64_t *pair_id_out_,
       uint64_t *generation_out_);
-    void release_accepted_transport_pair (
-      const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
-      uint64_t pair_id_, uint64_t generation_);
+    //  Ends the RID association of the set that lane_ belonged to. lane_ is the
+    //  socket-side pipe of the ending lane, or NULL when it never had one.
+    void release_accepted_transport_pair (const pipe_t *lane_,
+                                          const unsigned char *peer_routing_id_,
+                                          size_t peer_routing_id_size_,
+                                          uint64_t pair_id_,
+                                          uint64_t generation_);
     //  A physical lane uses this snapshot when its pair-fence timer expires.
     //  The pair key includes the generation, so a stale lane cannot observe a
     //  replacement pair as its own admission.
@@ -804,12 +824,15 @@ class socket_base_t : public own_t,
       bool writer_) const;
     void apply_physical_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
                                        uint32_t recalc_reason_);
-    //  Attach-path plan publication. Extends the recorded context plan with
-    //  this pipe's two directions and applies it to that pipe alone, so
-    //  accepting a connection costs O(log n) instead of a context-wide
-    //  replan. Returns false when the plan cannot be extended and the caller
-    //  must fall back to auto_hwm_recalculate_now().
-    bool auto_hwm_extend_plan_for_attached_pipe (pipe_t *pipe_);
+    //  The one planning decision an attach makes. An Application pipe gets
+    //  its target here, whichever lane of its pair arrives first: the
+    //  recorded context plan is extended with this pipe's two directions, or
+    //  replanned in full when it cannot be extended. A
+    //  Completion pipe holds no planned direction and asks for nothing.
+    //  Neither does a pipe that was attached before: its first attach planned
+    //  it, and validation changes no planning input. Only a request that is
+    //  still pending makes that re-entry replan.
+    void plan_auto_hwm_for_attached_pipe (pipe_t *pipe_, bool already_attached_);
     //  Publishes an extended plan to one pipe. Called by the context while it
     //  holds the recalculation mutex, before the plan is recorded.
     void apply_extended_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
@@ -844,8 +867,30 @@ class socket_base_t : public own_t,
     // Keep a following REPLY private until a DATA record retained after
     // BUFFER_TOO_SMALL is delivered to its caller.
     int begin_public_part_receive_delivery_hold ();
+    // A DEALER inbound FIFO can carry a private head (REPLY, error reply, or
+    // network control frame) only after this socket admitted a REQUEST or
+    // attached a network pipe. A ROUTER application FIFO never receives REPLY
+    // or error replies, so it can carry a private head (network control frame)
+    // only after attaching a network or peer-less pipe. Sticky.
+    bool private_inbound_possible () const
+    {
+        return _private_inbound_possible.load (std::memory_order_acquire);
+    }
+    void mark_private_inbound_possible ()
+    {
+        if (unlikely (
+              !_private_inbound_possible.load (std::memory_order_relaxed)))
+            enable_private_inbound_possible ();
+    }
+    void enable_private_inbound_possible ();
     void bind_public_part_receive_delivery_hold (pipe_t *source_pipe_);
     void end_public_part_receive_delivery_hold ();
+    void end_public_part_receive_delivery_hold_in_turn (pipe_t *source_pipe_);
+    bool public_part_receive_delivery_hold_active () const
+    {
+        return _public_part_receive_delivery_hold_active.load (
+          std::memory_order_acquire);
+    }
 
     bool is_ctx_terminated () const;
 
@@ -877,6 +922,7 @@ class socket_base_t : public own_t,
     virtual void xattach_pipe (zlink::pipe_t *pipe_,
                                bool subscribe_to_all_ = false,
                                bool locally_initiated_ = false) = 0;
+    virtual bool xreports_pipe_ready () const;
 
     //  A paired Router may learn the peer routing ID before the Completion
     //    lane makes the transport pair ready. Concrete routing sockets can
@@ -899,11 +945,16 @@ class socket_base_t : public own_t,
 
     //  The default implementation assumes that send is not supported.
     virtual bool xhas_out ();
-    // Exact readiness of one logical target, used by the DONTWAIT SEND fallback
-    // and by backpressure recovery of a raw reply. Unrouted sockets pass NULL;
+    // Accounted bytes one logical target can admit now (0 = not writable,
+    // UINT64_MAX = no byte limit). It sizes the WRITABLE wake budget and gates
+    // backpressure recovery of a raw reply. Unrouted sockets pass NULL;
     // ROUTER and STREAM override this for one logical RID.
-    virtual bool xsend_writable_target_ready (
+    virtual uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_);
+    virtual uint64_t
+    xsend_writable_request_pipe_room (pipe_t *pipe_,
+                                      socket_completion::correlation_room_t *corr_room_out_);
+    virtual void xwake_send_writable_correlation_other_pipes ();
     // Whether the logical target can ever become writable. A ROUTER/STREAM
     // RID without a route fails immediately instead of holding a token.
     virtual bool xsend_writable_target_known (
@@ -917,9 +968,14 @@ class socket_base_t : public own_t,
     // Concrete sockets may commit a complete record in one pipe-owned
     // transaction. False means no frame was published or source ownership
     // transferred, and the caller must use the ordinary per-frame path.
-    virtual bool xtry_send_complete_record (zlink::msg_t *parts_,
-                                            size_t part_count_)
+    virtual bool xtry_send_complete_record (
+      const zlink_routing_id_t *target_rid_,
+      zlink::pipe_t *selected_pipe_,
+      zlink::msg_t *parts_,
+      size_t part_count_)
     {
+        LIBZLINK_UNUSED (target_rid_);
+        LIBZLINK_UNUSED (selected_pipe_);
         LIBZLINK_UNUSED (parts_);
         LIBZLINK_UNUSED (part_count_);
         return false;
@@ -962,6 +1018,14 @@ class socket_base_t : public own_t,
                                      pipe_write_observer_fn observer_,
                                      void *observer_userdata_,
                                      pipe_write_mode_t write_mode_ = pipe_write_incremental);
+    //  DONTWAIT unrouted complete-record REQUEST admission (DEALER): shares
+    //  lb_t's weighted selection, writability/request-limit skip and
+    //  commit-on-write path with ordinary send.
+    virtual int xsend_request_record (zlink_msg_t *parts_,
+                                      size_t part_count_,
+                                      pipe_message_admission_t *admission_out_,
+                                      pipe_write_observer_fn observer_,
+                                      void *observer_userdata_);
     virtual int xsend_configured_endpoint (
       const std::string &endpoint_, zlink::msg_t *msg_, int flags_,
       bool request_only_,
@@ -1003,6 +1067,11 @@ class socket_base_t : public own_t,
                               pipe_t::read_admission_fn *admission_ = NULL,
                               void *admission_userdata_ = NULL,
                               uint64_t *route_binding_token_out_ = NULL);
+    // The pipe that holds the parts behind the last part received, or NULL when
+    // the receive scheduler dropped it, and the end of that record in the
+    // scheduler. Only whole-record sockets (DEALER, ROUTER) implement them.
+    virtual zlink::pipe_t *xopen_record_source ();
+    virtual void xend_record ();
     // Selects and retains the pipe owned by a RID termination. The public
     // lifecycle owner performs the actual termination after the socket-specific
     // route state has been updated.
@@ -1053,13 +1122,13 @@ class socket_base_t : public own_t,
     int connect_internal (const char *endpoint_uri_,
                           bool process_pending_commands_ = true);
     void begin_inproc_pipe_termination (
-      pipe_t *pipe_, std::vector<pipe_t *> *peer_progress_pipes_);
+      pipe_t *pipe_, std::vector<socket_base_t *> *progress_peers_);
     void finish_inproc_endpoint_termination (
       std::vector<pipe_t *> *terminating_pipes_,
-      std::vector<pipe_t *> *peer_progress_pipes_);
+      std::vector<socket_base_t *> *progress_peers_);
     int term_endpoint_internal (
       const char *endpoint_uri_, std::vector<pipe_t *> *terminating_pipes_,
-      std::vector<pipe_t *> *peer_progress_pipes_,
+      std::vector<socket_base_t *> *progress_peers_,
       std::vector<own_t *> *bound_children_,
       endpoint_type_t endpoint_filter_);
     int bind_inproc_endpoint (const char *endpoint_uri_);
@@ -1084,10 +1153,14 @@ class socket_base_t : public own_t,
     const zlink_routing_id_t *last_recv_source_rid_view () const;
     socket_base_t *detach_monitor_socket (bool send_monitor_stopped_event_ = true);
     // Every submit that ends BACKPRESSURED arms recovery here. A ROUTER reply
-    // passes its source RID so readiness follows that RID's write credit;
-    // NULL checks the whole socket.
+    // passes the check of its own pair; NULL checks the whole socket.
     void arm_send_recovery_after_backpressure (
-      const zlink_routing_id_t *route_rid_or_null_ = NULL);
+      send_recovery_ready_t (*check_) (const void *userdata_) = NULL, const void *userdata_ = NULL);
+    // Wakes the application that waits for POLLOUT, if there is one.
+    void publish_send_recovery_ready (send_recovery_ready_t reason_);
+    // An ended reply takes back the signal that the end of a pair raised, and
+    // leaves the signal of write room to the submit that waits for it.
+    void withdraw_send_recovery_pair_ended ();
 
   protected:
     // The caller owns socket receive state through the lifecycle turn.
@@ -1100,11 +1173,23 @@ class socket_base_t : public own_t,
                      zlink_routing_id_t *source_rid_out_,
                      uint64_t *connection_id_out_,
                      bool pin_pipe_out_ = false,
-                     zlink::socket_receive_record_scope_t *record_scope_ = NULL);
+                     zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+                     bool pin_terminal_pipe_out_ = true,
+                     bool *pipe_pinned_out_ = NULL);
+    void resolve_received_source_pipe_pin (
+      const msg_t &msg_,
+      socket_receive_record_scope_t *record_scope_,
+      bool defer_record_scope_,
+      bool pin_source_pipe_out_,
+      bool pin_terminal_source_pipe_out_,
+      pipe_t **source_pipe_out_,
+      bool *source_pipe_pinned_out_) const;
     // Publish every wait token for the exact target after scheduler/route
     // state says a retry is worthwhile. Passing a pipe derives the routed key;
     // PAIR/DEALER use their socket-wide candidate target.
     void notify_send_writable (pipe_t *pipe_);
+    void publish_send_writable_correlation_other_pipe (
+      const socket_completion::correlation_room_t &corr_room_, uint64_t write_room_bytes_);
     void flush_deferred_peer_controls ();
     void mark_deferred_peer_controls ();
     // A route ended: retire writable tokens and wake blocking submitters.
@@ -1130,11 +1215,15 @@ class socket_base_t : public own_t,
 
     int get_events_for_poller (int events_, uint32_t *out_,
                                bool transport_output_,
-                               bool consume_primary_signaler_);
+                               bool primary_poller_drain_);
     void notify_send_writable_completion ();
     void publish_send_writable_target (
-      const zlink_routing_id_t *target_rid_or_null_,
-      bool correlation_released_ = false);
+      const zlink_routing_id_t *target_rid_or_null_, uint64_t room_bytes_);
+    // Wake the released tokens of one route that fit its correlation room.
+    void publish_send_writable_correlation (pipe_t *pipe_);
+    // Under the socket turn: wake the target's FIFO head that fits its room.
+    void wake_send_writable_by_room (
+      const zlink_routing_id_t *target_rid_or_null_);
     void publish_send_writable_terminal (
       const zlink_routing_id_t *target_rid_or_null_,
       zlink_send_complete_result_t result_);
@@ -1316,18 +1405,26 @@ class socket_base_t : public own_t,
                       bool locally_initiated_ = false,
                       bool transport_validated_ = true);
 
+    //  Periodic in-turn command poll for public receive. Runs before the
+    //  receive attempt records its progress epoch and arms a delivery hold.
+    int poll_receive_tick_in_turn ();
+
     //  Processes commands sent to this socket (if any). If timeout is -1,
     //  returns only after at least one command was processed.
     //  If throttle argument is true, commands are processed at most once
     //  in a predefined time period. force_if_command_pending bypasses only a
     //  throttled skip backed by a mailbox command hint.
+    //  A caller that retries an operation after this wait passes the epoch
+    //  that operation waits on, as read before its last attempt. Progress that
+    //  another thread published or drained since then ends the wait.
     int process_commands (int timeout_,
                           bool throttle_,
                           bool force_if_command_pending_ = false,
                           const uint64_t *observed_command_wait_epoch_ = NULL,
                           bool primary_poller_drain_ = false,
                           bool defer_to_async_executor_ = false,
-                          const uint64_t *observed_receive_epoch_ = NULL);
+                          const std::atomic<uint64_t> *progress_epoch_ = NULL,
+                          uint64_t observed_progress_epoch_ = 0);
     enum submit_command_progress_mode_t
     {
         submit_command_progress_failed = -1,
@@ -1347,7 +1444,7 @@ class socket_base_t : public own_t,
     void schedule_finalize_destroy ();
     void finalize_destroy ();
     void finish_close_reap ();
-    void materialize_pending_inprocs_before_reap ();
+    void release_pending_inprocs_before_reap ();
     void process_async_mailbox ();
     int wait_blocking_receive (uint64_t observed_epoch_, int timeout_ms_);
     int wait_receive_progress (uint64_t observed_epoch_, int timeout_ms_);
@@ -1375,6 +1472,36 @@ class socket_base_t : public own_t,
     void test_set_receive_command_sync_probe_hook (
       receive_runtime_t::command_sync_probe_hook_fn hook_, void *userdata_);
     bool test_resume_deferred_transport_pair_owner_request ();
+    uint64_t test_public_part_delivery_hold_begin_count () const
+    {
+        return _test_public_part_delivery_hold_begin_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_reclassify_application_head_count () const
+    {
+        return _test_reclassify_application_head_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_admit_send_parts_scoped_count () const
+    {
+        return _test_admit_send_parts_scoped_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_send_attempt_part_copy_count () const
+    {
+        return _test_send_attempt_part_copy_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_complete_record_fast_count () const
+    {
+        return _test_complete_record_fast_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_received_source_pipe_pin_count () const
+    {
+        return _test_received_source_pipe_pin_count.load (
+          std::memory_order_acquire);
+    }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1382,7 +1509,7 @@ class socket_base_t : public own_t,
       zlink_msg_t *parts_, size_t part_count_,
       const routed_send_target_key_t &target_, bool has_target_,
       socket_public_send_scope_t &scope_,
-      zlink::pipe_t **attempted_pipe_out_ = NULL,
+      bool preserve_parts_for_retry_ = true,
       bool commands_already_processed_ = false,
       pipe_write_observer_fn observer_ = NULL,
       void *observer_userdata_ = NULL,
@@ -1396,12 +1523,12 @@ class socket_base_t : public own_t,
     struct submit_timeout_budget_t;
     struct completion_submit_wait_context_t;
     struct request_submit_selection_t;
-    enum dealer_completion_fast_result_t
+    enum completion_submit_fast_result_t
     {
-        dealer_completion_fast_failed = -1,
-        dealer_completion_fast_select_required,
-        dealer_completion_fast_admitted,
-        dealer_completion_fast_target_committed
+        completion_submit_fast_failed = -1,
+        completion_submit_fast_select_required,
+        completion_submit_fast_admitted,
+        completion_submit_fast_target_committed
     };
     enum request_admission_fast_result_t
     {
@@ -1410,7 +1537,7 @@ class socket_base_t : public own_t,
         request_admission_fast_admitted,
         request_admission_fast_target_selected
     };
-    dealer_completion_fast_result_t try_dealer_completion_submit_fast (
+    completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
       zlink_msg_t *parts_, size_t part_count_,
       std::optional<routed_send_target_key_t> *target_out_);
     int wait_for_dealer_completion_submit_target (
@@ -1533,6 +1660,9 @@ class socket_base_t : public own_t,
     //  pairs keep their physical identity in _transport_pairs; they are never
     //  candidates for a later handshake, even if the RID is unchanged.
     accepted_transport_pairs_t _accepted_transport_pairs;
+    //  True when a count-2 network lane reaches the table after its lane set
+    //  ended. Requires _transport_pairs_sync.
+    bool transport_lane_set_ended_locked (const pipe_t *pipe_) const;
     std::deque<transport_pair_key_t> _ready_completion_pairs;
     std::set<transport_pair_key_t> _ready_completion_pair_set;
     //  Lock-free producer head for count-1 shared Application pipes. The
@@ -1541,6 +1671,15 @@ class socket_base_t : public own_t,
     //  bounded owner turn.
     std::atomic<pipe_t *> _ready_count1_completion_pipes;
     std::atomic<bool> _public_part_receive_delivery_hold_active;
+    std::atomic<bool> _private_inbound_possible;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_public_part_delivery_hold_begin_count;
+    std::atomic<uint64_t> _test_reclassify_application_head_count;
+    std::atomic<uint64_t> _test_admit_send_parts_scoped_count;
+    std::atomic<uint64_t> _test_send_attempt_part_copy_count;
+    std::atomic<uint64_t> _test_complete_record_fast_count;
+    mutable std::atomic<uint64_t> _test_received_source_pipe_pin_count;
+#endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;
     //  Socket-wide local receive-flow state, guarded by _transport_pairs_sync

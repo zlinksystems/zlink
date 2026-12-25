@@ -12,7 +12,6 @@
 #include "core/session_base.hpp"
 #include "core/address.hpp"
 #include "transports/asio/asio_tcp_endpoint.hpp"
-#include "transports/asio/asio_reconnect_interval.hpp"
 #include "transports/asio/asio_socket_lifecycle.hpp"
 #include "transports/asio/asio_timer_flag.hpp"
 #include "transports/asio/asio_tcp_tuning.hpp"
@@ -103,18 +102,14 @@ zlink::asio_tls_connecter_t::asio_tls_connecter_t (io_thread_t *io_thread_,
                                                    bool delayed_start_) :
     own_t (io_thread_, options_),
     io_object_t (io_thread_),
-    _io_context (io_thread_->get_io_context ()),
-    _socket (_io_context),
+    _socket (io_thread_->get_io_context ()),
     _addr (addr_),
     _session (session_),
     _socket_ptr (session_->get_socket ()),
     _delayed_start (delayed_start_),
     _reconnect_timer_started (false),
     _connect_timer_started (false),
-    _tcp_connecting (false),
-    _terminating (false),
-    _linger (0),
-    _current_reconnect_ivl (-1)
+    _tcp_connecting (false)
 {
     zlink_assert (_addr);
     zlink_assert (_addr->protocol == protocol_name::tls);
@@ -131,6 +126,7 @@ zlink::asio_tls_connecter_t::~asio_tls_connecter_t ()
     TLS_CONNECTER_DBG ("Destructor called, this=%p", static_cast<void *> (this));
     zlink_assert (!_reconnect_timer_started);
     zlink_assert (!_connect_timer_started);
+    zlink_assert (!_tcp_connecting);
 }
 
 void zlink::asio_tls_connecter_t::process_plug ()
@@ -149,10 +145,10 @@ void zlink::asio_tls_connecter_t::process_term (int linger_)
                        _tcp_connecting);
 
     prepare_asio_connecter_termination (
-      linger_, &_terminating, &_linger, &_reconnect_timer_started, &_connect_timer_started,
-      &_tcp_connecting, [this] () { cancel_timer (reconnect_timer_id); },
+      &_reconnect_timer_started, &_connect_timer_started, _tcp_connecting,
+      [this] () { cancel_timer (reconnect_timer_id); },
       [this] () { cancel_timer (connect_timer_id); }, [this] () { close (); },
-      [this] () { _io_context.poll (); });
+      [this] () { register_term_acks (1); });
 
     own_t::process_term (linger_);
 }
@@ -165,16 +161,10 @@ void zlink::asio_tls_connecter_t::timer_event (int id_)
           id_, reconnect_timer_id, connect_timer_id, &_reconnect_timer_started,
           &_connect_timer_started, [this] () { start_connecting (); },
           [this] () {
-              if (_tcp_connecting) {
-                  _socket_ptr->report_connection_attempt (options.connection_attempt_context (),
-                                                          false, ETIMEDOUT,
-                                                          ZLINK_CONNECTION_STAGE_TRANSPORT);
-                  boost::system::error_code ec;
-                  _socket.cancel (ec);
-                  _tcp_connecting = false;
-              }
+              //  The cancelled connect's completion schedules the retry.
+              _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
+                                                      ETIMEDOUT, ZLINK_CONNECTION_STAGE_TRANSPORT);
               close ();
-              add_reconnect_timer ();
           })) {
         zlink_assert (false);
     }
@@ -224,7 +214,7 @@ void zlink::asio_tls_connecter_t::start_connecting ()
     boost::asio::ip::tcp protocol = asio_tcp_protocol_for_endpoint (_endpoint);
 
     boost::system::error_code ec;
-    _socket.open (protocol, ec);
+    open_asio_socket (_socket, protocol, ec);
     if (ec) {
         TLS_CONNECTER_DBG ("start_connecting: socket open failed: %s", ec.message ().c_str ());
         _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
@@ -264,6 +254,7 @@ void zlink::asio_tls_connecter_t::start_connecting ()
                        _endpoint.address ().to_string ().c_str (), _endpoint.port ());
 
     //  Start TCP connection
+    zlink_assert (!_tcp_connecting);
     _tcp_connecting = true;
     _socket.async_connect (_endpoint,
                            [this] (const boost::system::error_code &ec) { on_tcp_connect (ec); });
@@ -277,25 +268,16 @@ void zlink::asio_tls_connecter_t::start_connecting ()
 
 void zlink::asio_tls_connecter_t::on_tcp_connect (const boost::system::error_code &ec)
 {
-    _tcp_connecting = false;
     TLS_CONNECTER_DBG ("on_tcp_connect: ec=%s, terminating=%d", ec.message ().c_str (),
-                       _terminating);
+                       is_terminating ());
 
-    if (_terminating) {
-        TLS_CONNECTER_DBG ("on_tcp_connect: terminating, ignoring callback");
+    if (!complete_asio_connect (
+          is_terminating (), _socket.is_open (), &_tcp_connecting, &_connect_timer_started,
+          [this] () { cancel_timer (connect_timer_id); }, [this] () { add_reconnect_timer (); },
+          [this] () { unregister_term_ack (); }))
         return;
-    }
-
-    //  Cancel connect timer
-    cancel_asio_timer_if_started (&_connect_timer_started,
-                                  [this] () { cancel_timer (connect_timer_id); });
 
     if (ec) {
-        if (ec == boost::asio::error::operation_aborted) {
-            TLS_CONNECTER_DBG ("on_tcp_connect: operation aborted");
-            return;
-        }
-
         TLS_CONNECTER_DBG ("on_tcp_connect: TCP connection failed: %s", ec.message ().c_str ());
         _socket_ptr->report_connection_attempt (options.connection_attempt_context (), false,
                                                 ec.value (), ZLINK_CONNECTION_STAGE_TRANSPORT);
@@ -331,18 +313,13 @@ void zlink::asio_tls_connecter_t::add_connect_timer ()
 
 void zlink::asio_tls_connecter_t::add_reconnect_timer ()
 {
-    const int interval = options.reconnect_ivl > 0 ? get_new_reconnect_ivl () : 0;
+    const int interval = options.reconnect_ivl > 0 ? _session->next_reconnect_ivl () : 0;
     start_asio_timer_if_positive (interval, &_reconnect_timer_started, [this] (int interval) {
         TLS_CONNECTER_DBG ("add_reconnect_timer: interval=%d", interval);
         add_timer (interval, reconnect_timer_id);
         _socket_ptr->event_connect_retried (_attempt_endpoint_pair,
                                             interval);
     });
-}
-
-int zlink::asio_tls_connecter_t::get_new_reconnect_ivl ()
-{
-    return next_asio_reconnect_interval (options, &_current_reconnect_ivl);
 }
 
 bool zlink::asio_tls_connecter_t::create_ssl_context (const std::string &hostname_)
@@ -372,12 +349,7 @@ void zlink::asio_tls_connecter_t::create_engine (fd_t fd_, const std::string &lo
     if (local_endpoint.compare (0, 6, "tcp://") == 0)
         local_endpoint.replace (0, 6, "tls://");
 
-    std::string remote_endpoint = _endpoint_str;
-    if (remote_endpoint.compare (0, 6, "tcp://") == 0)
-        remote_endpoint.replace (0, 6, "tls://");
-
-    endpoint_uri_pair_t endpoint_pair (local_endpoint, remote_endpoint,
-                                       endpoint_type_connect);
+    endpoint_uri_pair_t endpoint_pair (local_endpoint, _endpoint_str, endpoint_type_connect);
     endpoint_pair.connection_id = _attempt_endpoint_pair.connection_id.load ();
 
     if (!_ssl_context) {

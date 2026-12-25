@@ -176,7 +176,7 @@ admission된다. wire에 거부 사유는 없으며 connector는 자기 pair의 
 서로 반대 방향의 pipe가 충돌하면(정책과 무관하게) 두 peer의 routing id를
 비교해 양쪽이 같은 방향 하나를 선택하고, 물러나는 방향의 pipe는 닫지 않고 standby로 둔다
 ([ROUTER §5](07-router.ko.md)). 그 선택으로 물러나는 방향에서 이미 admit된
-request는 선택된 방향으로 이어지지 않는다. Reply는 제출 시점 transport pair로만 전달되며
+request는 선택된 방향으로 이어지지 않는다. Reply는 REQUEST가 들어온 transport pair로만 전달되며
 새 방향을 통해 request를 완료하지 않는다. 해당 pair가 선택에서 물러날 때의 request completion은
 [Request와 reply](#request와-reply)를 따른다. RID마다 어느 pipe가 선택됐는지는
 [ROUTER §10.1](07-router.ko.md#101-선택-route-관찰)의 snapshot으로 관찰한다.
@@ -447,9 +447,30 @@ message를 HWM이 작다는 이유만으로 모두 거절하지 않는다. 이 m
 `ZLINK_OPT_MAXMSGSIZE`가 무제한인 방향에서도 admission 시점에 전체 accounted 크기를 아는
 complete message 한 건, 즉 single-part 또는 total-known message에만 이 예외를 적용한다.
 Multipart record는 한 번의 호출로 제출되므로 caller가 나눠 보내며 쌓이는 public 조립 buffer는
-없다. Core가 그 record의 frame들을 pipe에 admission할 때 byte HWM을 frame 단위로 판정하며, frame이
-제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
+없다. Core는 그 record 전체가 byte HWM 안에 들면 한 번에 pipe에 admission할 수 있고, 아니면 frame 단위로
+판정한다([Auto HWM](../systems/06-auto-hwm.ko.md#message-처리-순서)). frame 단위로 판정하는 record에는 앞의
+message가 모두 빠져 그 record만 남았을 때 마지막 frame에 이 예외를 적용한다. 가운데 frame까지의 합이
+받는 쪽의 HWM을 넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로 보내거나 받는 쪽의 HWM을 키운다. 어느 쪽이든 frame이 제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
 추가하지 않는다.
+
+PAIR·DEALER·ROUTER·STREAM에서 message의 accounted 크기만큼 자리가 없으면, 그 자리가 날 때까지
+같은 peer로 보내는 뒤의 message도 받아들이지 않는다. 뒤의 message가 남은 자리에 들어갈 만큼
+작아도 그렇다. HWM보다 큰 message의 자리는 앞의 message가 모두 pipe에서 빠졌을 때 난다.
+그동안 뒤의 `NONE` 제출은 함께 기다리고, `DONTWAIT` 제출은 `ZLINK_SUBMIT_BACKPRESSURED`로
+끝난다. 다른 peer로 보내는 message에는 영향이 없다. DEALER는 이렇게 막힌 peer를 건너뛰고 다른
+후보를 고른다. 받아들일 후보가 하나도 없을 때만 `NONE`은 기다리고 `DONTWAIT`은
+`ZLINK_SUBMIT_BACKPRESSURED`로 끝난다.
+
+기다리던 `NONE` 제출이 시한이나 대상의 제거처럼 성공하지 못하고 끝나면 그 제출 때문에 생긴
+막힘도 끝난다. 같은 peer를 막는 다른 message가 없으면 뒤의 message는 자기 크기로 자리를 판정한다.
+
+`DONTWAIT`으로 거절된 message는 다르다. 그 message를 다시 보내지 않아도, 그 크기만큼 자리가 날
+때까지 뒤의 message를 받아들이지 않는다. 자리가 나면 풀린다. WRITABLE은 그만한 자리가 나기 전에도
+올 수 있다. `ZLINK_OPT_SNDTIMEO`가 0인 `NONE` 제출이 자리가 없어 거절될 때도 같은 막힘이 남지만,
+대기 토큰은 만들지 않는다.
+
+자리가 난 뒤 여러 thread의 제출 가운데 어느 것이 먼저 들어가는지는 정하지 않는다. Frame
+단위로 판정하는 multipart record는 앞쪽 frame의 자리가 날 때마다 그렇다.
 
 admission은 frame 단위로 charge한다. 일반 frame의 charge는 payload byte 수에
 `sizeof(zlink_msg_t)`를 더한 값이므로 빈 frame도 비용이 0이 아니고, 작은 frame을 많이
@@ -641,7 +662,15 @@ ZLINK_EXPORT zlink_close_result_t zlink_close (void *s_);
 ```
 
 socket을 닫고 관련된 모든 자원을 해제한다. 송신 대기열에 남아 있는 message는
-`ZLINK_OPT_LINGER` 설정에 따라 폐기되거나 송신된다. 공개 핸들은 계층적 계약을
+`ZLINK_OPT_LINGER` 설정에 따라 폐기되거나 송신된다.
+
+보낼 것을 다 보낸 연결은 보내기를 먼저 끝내고, peer가 닫을 때까지 받은 자료를 버린 뒤
+닫는다. 기다리는 시간은 남은 `ZLINK_OPT_LINGER`와 1초 가운데 짧은 쪽이고, `-1`이면 1초,
+`0`이면 기다리지 않는다. Peer가 그 시간 안에 받지 않은 message는 전달되지 않을 수 있다.
+그 연결에 필요한 transport나 protocol handshake가 아직 끝나지
+않았으면 바로 닫는다. 여러 연결의 기다림은 함께 흐르며 더해지지 않는다. `zlink_close` 호출은 이 시간을 기다리지 않는다.
+
+공개 핸들은 계층적 계약을
 따른다: hot-path send 작업은 여러 thread에서 동시 호출이 가능하고, 저빈도
 제어 경로는 정확성을 위해 직렬화되며, close/destroy는 엄격한 lifecycle gate를
 사용한다. 다른 thread에서 동일 핸들에 대해 API 호출이 진행 중이면 `errno=EBUSY`로
@@ -1060,6 +1089,15 @@ ROUTER와 STREAM은 routing map을 사용해 대상을 찾는다. STREAM에서�
 현재 연결된 pipe의 source routing id snapshot에서 일치하는 peer를 찾는다.
 동일한 routing id가 둘 이상이면 대상을 확정할 수 없으므로 실패한다.
 
+이 함수는 지금 이어진 연결만 끝낸다. `zlink_connect()`로 만든 연결 등록, 자동 재연결 intent와
+[연결 상태 행](#zlink_socket_connection_attempts_snapshot)은 남는다. 자동 재연결이 켜져 있으면 Core가 같은 주소로 다시 연결한다. 등록까지 없애려면
+`zlink_disconnect(endpoint)`를 호출한다. `zlink_bind()`로 받아들인 연결에는 local 연결 등록이 없으며, 다시
+이어질지는 상대의 연결 등록이 정한다.
+
+연결이 실제로 끝나는 때는 transport에 따라 다르다. TCP에서는 이미 받아들인 출력을 transport에 넘긴 뒤에
+끝나므로, 상대가 읽지 않으면 그만큼 늦어진다. inproc에서는 대기 중인 record가
+소진되기를 기다리지 않고 종료를 시작하며, 상대가 그 종료를 처리할 때까지 queue에 남아 있는 record는 버려진다.
+
 **반환값:** 성공 시 `ZLINK_CONNECT_OK`. 대상 없음은
 `ZLINK_CONNECT_NOT_FOUND`, 중복 routing id는 `ZLINK_CONNECT_CONFLICT`,
 lifecycle 소유권 충돌은 `ZLINK_CONNECT_BUSY`다. `zlink_errno()`는
@@ -1170,7 +1208,7 @@ STREAM은 물리 연결 종료 시 RID가 끝나므로 [STREAM routed send](08-s
 reservation을 반환한다. 끝나지 않은 대기 토큰의 수는 위의 completion reservation 상한이 제한한다.
 
 PAIR·DEALER·ROUTER의 대기 토큰은 위의 자원 회복 WRITABLE record 외에 다음으로 종료된다. (a) target의 명시적
-제거(`zlink_disconnect_rid`, 해당 RID의 endpoint termination)로 `send_result == ZLINK_SEND_NOT_FOUND`,
+제거(ROUTER는 `zlink_disconnect_rid`나 해당 RID의 endpoint termination, DEALER는 아래 규칙)로 `send_result == ZLINK_SEND_NOT_FOUND`,
 `send_terminal_errno == ENOENT`인 WRITABLE record. (b) socket close·context termination — Core가
 token을 내부에서 정리하고
 record를 전달하지 않는다. Peer weight가
@@ -1180,6 +1218,11 @@ record를 전달하지 않는다. Peer weight가
 `ZLINK_SUBMIT_TERMINATED`+`ESHUTDOWN`으로 동기 종료한다. Admission 전 allocation failure는
 `ZLINK_SUBMIT_OUT_OF_MEMORY`+`ENOMEM`, 다른 runtime failure는
 `ZLINK_SUBMIT_INTERNAL_ERROR`+`EIO`다. 모두 ID `0`, completion 없음이며 모든 입력 슬롯을 소비한다.
+
+DEALER의 target은 candidate peer 집합 전체다. 연결된 peer와 `zlink_connect()`로 등록된 주소가 candidate이며, 재연결
+중인 주소도 든다. 그래서 연결 등록이 있는 peer를 `zlink_disconnect_rid()`로 끊어도 그 주소는 candidate로 남는다.
+명시적 제거 뒤에도 candidate가 하나라도 남으면 대기 토큰과 `NONE` wait는 끝나지 않는다. 명시적 제거로 candidate가
+하나도 남지 않으면 대기 토큰과 `NONE` wait는 바로 위의 target 제거 결과로 끝난다.
 
 ID `0`으로 admission된 뒤에는 payload가 기존 transport 전달 계약으로 넘어간다.
 Core는 application record의 별도 복사본, delivery ACK나 deduplication sequence를 만들지 않으며,
@@ -1258,32 +1301,37 @@ FIFO를 사용한다. DEALER가 앞선 DATA를 dequeue하지 않거나 local PAU
 앞지르지 못하며 request timeout이 먼저 terminal completion을 만들 수 있다.
 
 `zlink_reply()`는 flags, timeout, context와 completion ID가 없는 synchronous admission 함수다.
-한 번의 호출이 reply record 전체(`parts_` 배열)를 제출하고 모든 입력 슬롯을 소비한다. 호출은
-RID·token과 REQUEST가 완결된 상태인지 검증한 뒤 `SNDTIMEO`를 snapshot해 같은 logical source RID의
-reply route admission을 기다린다. Source peer가 DEALER이면 현재 ready Application pipe를, ROUTER이면
-현재 ready Completion pipe를 사용한다. 성공한 제출만 token을 소비하며 requester application의 수신이나 수락을 보장하지 않는다. Reply 제출은 completion ID나 completion record를 만들지 않는다.
+한 번의 호출이 reply record 전체(`parts_` 배열)를 제출하고 모든 입력 슬롯을 소비한다.
+Reply는 [REQUEST가 들어온 transport pair](#rid-중복-정책)로만 간다. Source peer가 DEALER이면 그 pair의
+Application pipe를, ROUTER이면 Completion pipe를 사용한다. 그 pair가 선택에서 물러났어도 끝나지 않았으면
+그대로 사용한다. 호출은 RID·token과 REQUEST가 완결된 상태인지 검증한 뒤 `SNDTIMEO`를 snapshot해 그 pipe의
+HWM·PAUSED가 풀리기를 기다린다. 같은 RID의 재연결이나 다른 pair는 기다리지 않는다. 성공한 제출은 token을
+소비하며 requester application의 수신이나 수락을 보장하지 않는다. Reply 제출은 completion ID나 completion record를 만들지 않는다.
 
 Reply wait 만료는 `ZLINK_SUBMIT_BACKPRESSURED`+`EAGAIN`, allocation failure는
 `ZLINK_SUBMIT_OUT_OF_MEMORY`+`ENOMEM`, 다른 runtime failure는
 `ZLINK_SUBMIT_INTERNAL_ERROR`+`EIO`, context termination은
 `ZLINK_SUBMIT_TERMINATED`+`ETERM`, socket shutdown은
-`ZLINK_SUBMIT_TERMINATED`+`ESHUTDOWN`이다. RID 제거, 없는·소비된·RID 불일치 token은
+`ZLINK_SUBMIT_TERMINATED`+`ESHUTDOWN`이다. RID 제거, 없는·소비된·pair와 함께 끝난·RID 불일치 token은
 `ZLINK_SUBMIT_NOT_FOUND`+`ENOENT`, REQUEST가 완결되기 전의 reply는
-`ZLINK_SUBMIT_INVALID_STATE`+`EBUSY`다. 실패한 제출은 입력 슬롯을 소비하지만, RID와 socket
-lifecycle이 유지되는 token은 caller가 보관한 전체 reply로 처음부터 다시 제출할 수 있다(whole-record
-재시도).
+`ZLINK_SUBMIT_INVALID_STATE`+`EBUSY`다. Pair가 끝나는 중에 냈거나 기다리는 동안 pair가 끝난 제출은
+`ZLINK_SUBMIT_NOT_CONNECTED`+`ENOTCONN`이고 token을 소비한다. Pair가 끝나서 받은 `NOT_FOUND`와
+`NOT_CONNECTED`는 모두 reply가 갈 곳이 없다는 뜻이며 다시 제출해도 성공하지 않는다. 실패한 제출은 입력 슬롯을 소비한다. Token이 아직
+끝나지 않았으면 caller가 보관한 전체 reply로 처음부터 다시 제출할 수 있다(whole-record 재시도).
 
-Reply token은 `(responder ROUTER socket, source logical RID)` 범위의 opaque nonzero capability다.
-Application은 값을 해석·생성·변경하지 않는다. Physical disconnect, generation 변경과 requester
-timeout은 token을 무효화하지 않는다. 성공한 reply 제출, logical RID 제거, responder socket
-close와 context termination만 token을 무효화한다. Public abandon·cancel API는 없다. Responder
+Reply token은 REQUEST가 들어온 transport pair에 속하는 opaque nonzero capability이고 그 pair와 함께 끝난다.
+Application은 값을 해석·생성·변경하지 않는다. 같은 requester socket이 스스로 다시 연결해도 새 pair이므로
+이전 token은 끝난다. 선택에서 물러난 것은 pair의 종료가 아니며 requester timeout도 token을 끝내지 않는다.
+성공한 reply 제출, pair의 종료, logical RID 제거, responder socket close와 context termination이 token을
+끝낸다. Public abandon·cancel API는 없다. Responder
 application은 받은 REQUEST를 성공한 reply 제출로 닫고, payload가 필요 없으면 길이 0 part 하나를
 담은 record를 유효한 reply로 보낸다. reply를 제출하지 않고 token을 버리면 그 token의 slot은
-logical RID 제거 또는 responder socket close까지 남는다.
+pair의 종료, logical RID 제거 또는 responder socket close까지 남는다. 연결이 끊겼어도 아직 꺼내지 않은 record가
+있으면 그 pair는 끝나는 중이고, 그 record를 꺼내거나 버리면 pair와 token이 끝난다.
 Responder ROUTER의 live token registry는 socket당 65,536개다. 포화하면 새 REQUEST를 application queue로
 꺼내지 않고 해당 source pipe의 read·credit을 멈춘다. 다른 pipe의 DATA와 이미 admission된
 record는 진행할 수 있지만 같은 pipe에서 REQUEST 뒤의 DATA는 앞지르지 않는다. Slot이 해제되면
-paused pipe를 round-robin으로 다시 진행하며 token을 자동 제거하거나 REQUEST를 버리지 않는다.
+paused pipe를 round-robin으로 다시 진행한다. 포화를 이유로 token을 제거하거나 REQUEST를 버리지 않는다.
 
 ### Completion pull과 ownership
 
@@ -1317,7 +1365,7 @@ RID다. Reconnect 뒤 physical connection identity로 바뀌지 않으며 후속
 |---|---|---|
 | target write credit 회복 또는 유효 reply | `ZLINK_SEND_ADMITTED`, errno 0 | `ZLINK_REQUEST_OK` 또는 wire error-reply mapping |
 | Request reply timeout | 해당 없음 | `ZLINK_REQUEST_TIMED_OUT` |
-| endpoint 또는 logical RID 명시적 제거 | `ZLINK_SEND_NOT_FOUND`, `ENOENT` | `ZLINK_REQUEST_NOT_FOUND` |
+| endpoint 또는 logical RID 명시적 제거 | `ZLINK_SEND_NOT_FOUND`, `ENOENT`. DEALER는 candidate가 하나도 남지 않을 때만 | `ZLINK_REQUEST_NOT_FOUND` |
 | 영구적인 peer-type 거절 | 해당 없음; 대기 토큰은 공통 종료 규칙을 따른다 | `ZLINK_REQUEST_REJECTED` |
 | malformed protocol | 해당 없음; 대기 토큰은 공통 종료 규칙을 따른다 | `ZLINK_REQUEST_PROTOCOL_ERROR` |
 | accepted 뒤 allocation·runtime failure | 해당 없음; Core가 payload를 보관하지 않음 | `ZLINK_REQUEST_INTERNAL_ERROR` |
@@ -1456,6 +1504,9 @@ reconnect, TCP keepalive, kernel buffer, TOS, handshake interval과 TLS field는
 
 **HWM admission** ([Transport/Buffer](#transportbuffer) 참조)
 - Queue byte 회계와 oversize 수용 검증은 [Auto HWM의 message 처리 순서](../systems/06-auto-hwm.ko.md#message-처리-순서)를, Completion lane HWM·회계 검증은 [Auto HWM §2 Completion lane HWM·회계](../systems/06-auto-hwm.ko.md#2-auto-hwm-budget-계산)를 참조한다.
+- HWM보다 큰 message가 자리를 기다리는 동안 같은 peer로 보내는 뒤의 작은 message는 `DONTWAIT`이면 `ZLINK_SUBMIT_BACKPRESSURED`이고, ROUTER가 다른 peer로 보내는 message는 받아들인다. 앞의 message를 모두 읽은 뒤 다른 제출과 경쟁하지 않으면 기다리던 큰 message를 받아들인다.
+- 기다리던 `NONE` 제출이 성공하지 못하고 끝나면, 남은 자리에 들어가는 뒤의 message를 받아들인다.
+- `DONTWAIT`으로 거절된 큰 message를 다시 보내지 않아도, 앞의 message를 모두 읽으면 뒤의 message를 받아들인다.
 
 **수신**
 - `zlink_recv`는 raw `PAIR`·`DEALER`·`STREAM`에서만 성공하고, raw `PUB`·`XPUB`·`SUB`·`XSUB`·`ROUTER`에서는 `ZLINK_RECV_NOT_SUPPORTED`와 `ENOTSUP`이다.
@@ -1477,6 +1528,10 @@ reconnect, TCP keepalive, kernel buffer, TOS, handshake interval과 TLS field는
 - TLS setter는 TLS를 지원하는 raw socket에서만 성공하고, 지원하지 않는 type과 다른 핸들은 `ZLINK_CONFIG_NOT_SUPPORTED`와 `ENOTSUP`이다.
 - `zlink_bind`는 사용 중인 주소에 `EADDRINUSE`, 없는 interface에 `EADDRNOTAVAIL`, 지원하지 않는 transport에 `EPROTONOSUPPORT`이며, TCP port 0으로 bind하면 `ZLINK_OPT_LAST_ENDPOINT`로 실제 endpoint를 조회할 수 있다.
 - `zlink_disconnect_rid`는 대상 없음에 `ZLINK_CONNECT_NOT_FOUND`, 중복 routing id에 `ZLINK_CONNECT_CONFLICT`, lifecycle 소유권 충돌에 `ZLINK_CONNECT_BUSY`다.
+- `zlink_connect()`로 연결한 DEALER가 `zlink_disconnect_rid()`로 상대를 끊으면 연결 상태 행이 남고, 다시 연결된 뒤 새 보내기가 도착한다.
+- 등록한 주소가 하나인 DEALER에서 `zlink_disconnect_rid()`는 대기 토큰과 `NONE` wait에 `NOT_FOUND` 결과를 만들지 않는다. 다시 연결되어 `ZLINK_SEND_ADMITTED`나 `ZLINK_SUBMIT_OK`로 끝나는 것은 정상이다.
+- 등록한 주소가 하나이고 상대가 읽지 않아 자리가 없으며 `SNDTIMEO`가 `-1`인 DEALER에서 `zlink_disconnect()`는 대기 토큰에 `ZLINK_SEND_NOT_FOUND`+`ENOENT` WRITABLE record 하나를 만들고 `NONE` wait를 `ZLINK_SUBMIT_NOT_FOUND`+`ENOENT`로 끝낸다. SEND와 REQUEST가 같다.
+- 등록한 주소가 둘인 DEALER에서 하나를 `zlink_disconnect()`로 끊으면, 남은 주소가 재연결 중이어도 대기 토큰과 `NONE` wait에 `NOT_FOUND` 결과가 생기지 않는다.
 
 - `zlink_unbind` 또는 bind한 socket의 `zlink_close`가 반환한 직후 같은 주소로 `zlink_bind`하면
   지원하는 각 transport에서 성공하고, 그 뒤 도착한 connect는 새 listener에만 도달한다.

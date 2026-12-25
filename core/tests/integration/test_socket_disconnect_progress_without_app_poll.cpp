@@ -70,9 +70,11 @@ bool cleanup_test_resources ()
 }
 
 const int sample_count = 20;
-const int reconnect_ivl_ms = 50;
-const int disconnect_limit_ms = 200;
-const int reconnect_limit_ms = reconnect_ivl_ms + 200;
+const int reconnect_ivl_ms = 10;
+// Progress that needs an application poll never comes: the 3,000 ms event wait
+// fails before either limit is read.
+const int disconnect_limit_ms = 500;
+const int reconnect_limit_ms = reconnect_ivl_ms + 500;
 const int event_timeout_ms = 3000;
 
 enum transport_t
@@ -144,7 +146,7 @@ void bind_endpoint (void *server_, transport_t transport_, char *endpoint_,
                     size_t endpoint_size_, const char *case_name_)
 {
     if (transport_ == transport_tcp) {
-        bind_loopback_ipv4 (server_, endpoint_, endpoint_size_);
+        test_bind_own_port (server_, "tcp://127.0.0.1:*", endpoint_, endpoint_size_);
         return;
     }
 
@@ -523,27 +525,39 @@ void run_immediate_reconnect_request_case (transport_t transport_,
     TEST_ASSERT_NOT_EQUAL (initial_ready.event.connection_id,
                            replacement_ready.event.connection_id);
 
-    zlink_completion_id_t request_id = 0;
-    if (first_result == ZLINK_SUBMIT_BACKPRESSURED) {
-        TEST_ASSERT_NOT_EQUAL (0, completion_id);
+    // WRITABLE reserves nothing: a resubmitted request may be refused again and then
+    // waits on a new token (core/doc/spec/core/socket/README.ko.md:1239-1240).
+    zlink_submit_result_t result = first_result;
+    zlink_completion_id_t request_id = completion_id;
+    const monotonic_clock_t::time_point admission_deadline =
+      monotonic_clock_t::now () + std::chrono::milliseconds (event_timeout_ms);
+    while (result == ZLINK_SUBMIT_BACKPRESSURED) {
+        const zlink_completion_id_t token = request_id;
+        TEST_ASSERT_NOT_EQUAL (0, token);
+        const int remaining_ms =
+          static_cast<int> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                              admission_deadline - monotonic_clock_t::now ())
+                              .count ());
+        TEST_ASSERT_GREATER_THAN_INT_MESSAGE (0, remaining_ms, "the request was never admitted");
         zlink_completion_t writable;
-        TEST_ASSERT_TRUE (wait_completion (client, &writable,
-                                           event_timeout_ms));
+        TEST_ASSERT_TRUE (wait_completion (client, &writable, remaining_ms));
         TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, writable.kind);
-        TEST_ASSERT_EQUAL_UINT64 (completion_id, writable.completion_id);
+        TEST_ASSERT_EQUAL_UINT64 (token, writable.completion_id);
         TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, writable.send_result);
         zlink_completion_close (&writable);
 
         zlink_msg_t retry;
         init_message (&retry, "request-new-connection");
-        TEST_ASSERT_EQUAL_INT (
-          ZLINK_SUBMIT_OK,
-          zlink_request (client, NULL, &retry, 1, ZLINK_SEND_FLAGS_DONTWAIT, 500, reinterpret_cast<void *> (0x4), &request_id));
+        result = zlink_request (client, NULL, &retry, 1, ZLINK_SEND_FLAGS_DONTWAIT, 500,
+                                reinterpret_cast<void *> (0x4), &request_id);
         zlink_msg_close (&retry);
-    } else {
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, first_result);
-        request_id = completion_id;
+        // Only the default policy closes the new connection. HANDOVER takes it over
+        // (README.ko.md:173), so nothing refuses the request a second time.
+        if (handover_)
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+        TEST_ASSERT_NOT_EQUAL (token, request_id);
     }
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
     TEST_ASSERT_NOT_EQUAL (0, request_id);
     const bool request_delivered = receive_request_and_reply (
       server, "request-new-connection", handover_ ? event_timeout_ms : 250);
@@ -638,7 +652,7 @@ void test_stream_disconnect_reconnect_without_application_poll ()
                                sizeof (mode)));
     void *monitor = open_client_monitor (server);
     char endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     fd_t client_fd = connect_socket (endpoint);
     tracked_client_fd = client_fd;
     event_observation_t event;

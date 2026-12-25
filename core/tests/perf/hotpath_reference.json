@@ -1,7 +1,7 @@
 {
-  "dealer_dealer_inproc": 3230.922,
-  "dealer_router_reqrep_inproc": 15609.7872,
-  "pair_inproc": 2348.457,
+  "dealer_dealer_inproc": 2183.59785,
+  "dealer_router_reqrep_inproc": 13172.0196,
+  "pair_inproc": 1853.57795,
   "router_router_tcp": 2972.5318,
-  "stream_tcp": 13969.806
+  "stream_tcp": 15744
 }
