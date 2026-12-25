@@ -344,6 +344,7 @@ class spot_node_builder_state_t
         spot_id_t target_spot_id;
         std::uint64_t source_spot_generation = 0;
         runtime::protocol::actor_route_fence_t target_fence;
+        std::chrono::steady_clock::time_point arrived_at{};
     };
     std::vector<pending_remote_actor_leave_t> pending_remote_actor_leaves;
     struct actor_factory_registration_t
@@ -1703,6 +1704,15 @@ class spot_node_runtime_t
     task_t<void> receive_actor_left (runtime::protocol::actor_left_command_t command,
                                      std::vector<std::uint8_t> sender,
                                      std::uint64_t sender_generation);
+    task_t<std::optional<std::chrono::steady_clock::time_point>>
+    observe_target_actor_leave (const actor_ref_t &actor,
+                                std::string transfer_id,
+                                spot_id_t source_spot_id,
+                                std::uint64_t source_spot_generation,
+                                std::uint64_t previous_owner_generation,
+                                std::vector<std::uint8_t> target_node_routing_id,
+                                std::uint64_t target_node_generation,
+                                std::uint64_t source_node_generation = 0) const;
 
     task_t<result_t<bool>>
     submit_remote_actor_leave_async (std::string transfer_id,
