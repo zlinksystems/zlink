@@ -613,6 +613,8 @@ public sealed class MeshChannelSelectionHotPathTests
 
             public IRouterSocket CreateRouterSocket() => throw new NotSupportedException();
 
+            public void Shutdown() { }
+
             public IPubSocket CreatePublisherSocket() => throw new NotSupportedException();
 
             public ISubSocket CreateSubscriberSocket() => throw new NotSupportedException();
