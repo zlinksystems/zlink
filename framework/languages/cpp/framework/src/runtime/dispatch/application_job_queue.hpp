@@ -622,6 +622,21 @@ class application_job_queue_t
         dispatch_pressure_transition (_state, std::move (transition));
     }
 
+    // Memory of a ClientServer reply that waits for room (03-client-server-channel.ko.md §5.4).
+    // Such a reply is not a job: only the memory changes, and it may pass the limit.
+    void charge_waiting_reply (std::uint64_t payload_bytes) noexcept
+    {
+        _state->memory_bytes.fetch_add (job_memory_charge (payload_bytes),
+                                        std::memory_order_acq_rel);
+    }
+
+    // Can grant a permit to a waiting receiver, so call it outside locks.
+    void release_waiting_reply (std::uint64_t payload_bytes) noexcept
+    {
+        if (release_memory (*_state, job_memory_charge (payload_bytes)))
+            settle_released_capacity (_state);
+    }
+
     struct supply_registration_t
     {
         waiter_t waiter;
@@ -1281,6 +1296,14 @@ class application_job_queue_t
             : owner.capacity_wait_duration_ns + amount;
     }
 
+    // True when memory came back below the limit.
+    static bool release_memory (state_t &owner, std::uint64_t bytes) noexcept
+    {
+        const auto before = owner.memory_bytes.fetch_sub (bytes, std::memory_order_acq_rel);
+        return before >= owner.configuration.memory_limit_bytes
+               && before - bytes < owner.configuration.memory_limit_bytes;
+    }
+
     // No lost wakeup: a waiter is parked only after checking eligibility under
     // owner->mutex. Any release that changes a condition from false to true
     // (memory >= limit -> < limit, unpausable >= M -> < M, or paused ->
@@ -1298,14 +1321,7 @@ class application_job_queue_t
     {
         if (phase == permit_phase_t::reserved && kind == source_kind_t::pausable)
             return;
-        bool crossed_memory = false;
-        if (charged_bytes != 0) {
-            const auto memory_before =
-              owner->memory_bytes.fetch_sub (charged_bytes, std::memory_order_acq_rel);
-            crossed_memory =
-              memory_before >= owner->configuration.memory_limit_bytes
-              && memory_before - charged_bytes < owner->configuration.memory_limit_bytes;
-        }
+        const bool crossed_memory = charged_bytes != 0 && release_memory (*owner, charged_bytes);
         bool crossed_unpausable = false;
         if (kind == source_kind_t::unpausable) {
             const auto limit = static_cast<std::uint64_t> (
@@ -1323,8 +1339,12 @@ class application_job_queue_t
           phase == permit_phase_t::queued
           && pressure_state (credits_before) == application_job_queue_pressure_state_t::paused
           && queued_count (credits_before - credit_delta) <= owner->resume_threshold_permit_count;
-        if (!crossed_memory && !crossed_unpausable && !crossed_pressure)
-            return;
+        if (crossed_memory || crossed_unpausable || crossed_pressure)
+            settle_released_capacity (std::move (owner));
+    }
+
+    static void settle_released_capacity (std::shared_ptr<state_t> owner) noexcept
+    {
         std::vector<ready_grant_t> ready;
         std::optional<pressure_transition_t> transition;
         {

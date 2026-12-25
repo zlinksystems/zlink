@@ -4108,9 +4108,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     target_include_directories(test_cpp_framework_client_receive_pressure PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_link_options(test_cpp_framework_client_receive_pressure PRIVATE
-      "LINKER:--wrap=zlink_socket_set_receive_flow_state")
+      "LINKER:--wrap=zlink_socket_set_receive_flow_state"
+      "LINKER:--wrap=zlink_disconnect_rid" "LINKER:--wrap=zlink_poller_modify")
   endif()
   target_include_directories(test_cpp_framework_application_job_queue PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_application_job_queue_limits
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_application_job_queue_limits.cpp
+    "framework-unit;framework-regression;execution;admission")
+  target_use_zlink_gtest_main(test_cpp_framework_application_job_queue_limits)
+  target_include_directories(test_cpp_framework_application_job_queue_limits PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_spot_subscribe

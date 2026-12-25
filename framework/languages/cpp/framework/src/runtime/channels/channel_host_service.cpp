@@ -22,7 +22,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
-#include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/messaging/request_receipt.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -140,7 +140,10 @@ class channel_host_service_t::server_loop_t
         _handler_executor (std::move (handler_executor))
     {
         try {
-            _source = _server_owners->start (channel, {}, &_runtime.state_executor ());
+            client_server::raw_client_server_server_options_t options;
+            options.reply_jobs = _application_jobs;
+            _source =
+              _server_owners->start (channel, std::move (options), &_runtime.state_executor ());
             bind_application_dispatch ();
             _server_owners->publish_started (*_source);
         }
@@ -233,7 +236,7 @@ class channel_host_service_t::server_loop_t
             apply_runtime_options ();
             drain_monitor_events ();
             try {
-                const auto readiness = _source->poll (std::chrono::milliseconds (-1));
+                const auto readiness = _source->poll (send_waiting_replies ());
                 if (!readiness || *readiness == zlink::poll_event_flag_t::none)
                     continue;
             }
@@ -249,7 +252,7 @@ class channel_host_service_t::server_loop_t
               static_cast<std::uint32_t> (dispatch_limits::receive_batch_messages),
               application_job_queue_t::source_kind_t::pausable);
             if (!permit) {
-                (void) _source->poll (std::chrono::milliseconds (-1), false);
+                (void) _source->poll (send_waiting_replies (), false);
                 continue;
             }
             if (!*permit)
@@ -258,6 +261,7 @@ class channel_host_service_t::server_loop_t
             // Count publication of this batch alongside its queued and suspended handlers.
             _receive_turn = _handler_executor->retain_internal_work ();
             mailbox.begin_application_receive_turn ();
+            const auto receipt = messaging::request_receipt_t::now ();
             try {
                 receive_batch_budget_t budget;
                 auto next_permit = (**permit).take ();
@@ -277,6 +281,7 @@ class channel_host_service_t::server_loop_t
                     budget.account (bytes);
                     if (_source->accept_manual_inbound (received, &_runtime.dispatch_options_ref (),
                                                         &incoming.envelope_header)) {
+                        incoming.receipt = receipt;
                         enqueue_application (incoming, std::move (next_permit), bytes);
                     } else {
                         received.close ();
@@ -292,30 +297,16 @@ class channel_host_service_t::server_loop_t
             }
             return true;
         }
-        disable_reply_wait ();
         _source->mailbox ().close ();
         return false;
     }
 
     void seal_application_dispatch () { _source->mailbox ().close (); }
 
-    void lower_reply_wait_until (std::chrono::steady_clock::time_point deadline)
+    void finish_replies ()
     {
-        if (!_source)
-            return;
-        const auto now = std::chrono::steady_clock::now ();
-        const auto remaining =
-          now >= deadline ? std::chrono::milliseconds::zero ()
-                          : std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
-        detail::lower_client_server_send_timeout (_source->router (), remaining);
-    }
-
-    void disable_reply_wait ()
-    {
-        if (!_source)
-            return;
-        detail::lower_client_server_send_timeout (_source->router (),
-                                                  std::chrono::milliseconds::zero ());
+        if (_source)
+            _source->finish_replies ();
     }
 
     void publish_draining () { _source->publish_draining (); }
@@ -323,14 +314,17 @@ class channel_host_service_t::server_loop_t
     bool wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline)
     {
         _shutdown_deadline = deadline;
-        return _handler_executor->wait_for_application_until (deadline);
+        if (_handler_executor->wait_for_application_until (deadline))
+            return _source->wait_for_replies_until (deadline);
+        _source->finish_replies ();
+        return false;
     }
 
     void stop ()
     {
         if (!_source)
             return;
-        disable_reply_wait ();
+        finish_replies ();
         seal_application_dispatch ();
         _handler_executor->drain ();
         _source->mailbox ().bind_application_dispatch ({}, {});
@@ -340,6 +334,17 @@ class channel_host_service_t::server_loop_t
     }
 
   private:
+    // Gives the time to poll: until the next attempt while a reply waits, else without a limit.
+    std::chrono::milliseconds send_waiting_replies ()
+    {
+        const auto next = _source->send_waiting_replies ();
+        if (!next)
+            return std::chrono::milliseconds (-1);
+        return std::max (
+          std::chrono::milliseconds::zero (),
+          std::chrono::ceil<std::chrono::milliseconds> (*next - std::chrono::steady_clock::now ()));
+    }
+
     void retain_failed_stop ()
     {
         _runtime.runtime_failures ()->retain (
@@ -464,9 +469,9 @@ class channel_host_service_t::server_loop_t
 
     void dispatch_application (mesh::service_mailbox_record_t record)
     {
-        auto routing_id = record.routing_id ()
-                            ? std::optional<zlink::routing_id_t> (record.source_rid ())
-                            : std::optional<zlink::routing_id_t>{};
+        std::optional<client_server::reply_connection_t> connection;
+        if (record.routing_id ())
+            connection = {*record.routing_id (), record.route_generation ()};
         auto reply_token = record.reply_token ();
         auto parts_items = record.take_parts ();
         const auto wire = protocol::decode_record (parts_items, protocol::record_kind_t::channel);
@@ -482,14 +487,17 @@ class channel_host_service_t::server_loop_t
         try {
             auto scope = detail::service_scope_t::create (
               *_services, detail::service_scope_kind_t::handler_invocation);
-            auto finish = [this, routing_id = std::move (routing_id),
-                           reply_token] (const result_t<messaging::message_parts_t> &result,
-                                         const messaging::message_parts_t &parts) {
+            auto finish = [this, connection = std::move (connection), reply_token,
+                           receipt =
+                             record.receipt] (const result_t<messaging::message_parts_t> &result,
+                                              const messaging::message_parts_t &parts) {
                 std::exception_ptr failure;
                 try {
                     if (result) {
-                        if (result.value ().size () != 0 && routing_id && reply_token)
-                            reply (*routing_id, *reply_token, result.value (), &parts);
+                        if (result.value ().size () != 0 && connection && reply_token)
+                            (void) _source->issue_reply (
+                              *connection, *reply_token, zlink::message_t (result.value ()[0]),
+                              [this, &parts] { return request_header (parts); }, receipt);
                     } else {
                         failure = result.exception ();
                     }
@@ -538,8 +546,11 @@ class channel_host_service_t::server_loop_t
             framework_exception_t error (
               framework_error_kind_t::shutting_down,
               "ClientServer is shutting down and rejects application work");
-            reply (record.source_rid (), *token,
-                   writer.reply_error_record (_channel_name, *decoded_header, error));
+            auto parts = writer.reply_error_record (_channel_name, *decoded_header, error);
+            (void) _source->issue_reply (
+              {record.source_rid (), record.route_generation ()}, *token,
+              std::move (std::move (parts).take_items ().front ()),
+              [&decoded_header] { return *decoded_header; }, record.receipt);
         }
         detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
             message_dispatch_error_event_t event{
@@ -566,81 +577,12 @@ class channel_host_service_t::server_loop_t
         });
     }
 
-    void reply (const zlink::routing_id_t &routing_id,
-                const zlink::reply_token_t &reply_token,
-                const messaging::message_parts_t &parts,
-                const messaging::message_parts_t *request_parts = nullptr,
-                const messaging::envelope_header_t *request_header = nullptr)
+    // Only for a reply that does not go out at once.
+    messaging::envelope_header_t request_header (const messaging::message_parts_t &parts) const
     {
-        try {
-            auto wire = parts[0];
-            _source->router ().reply (routing_id, reply_token).message (wire).submit ();
-        }
-        catch (const zlink::submit_error_t &submit_error) {
-            // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
-            // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
-            if (messaging::is_submit_message_too_large (submit_error)) {
-                std::optional<messaging::envelope_header_t> decoded_storage;
-                const messaging::envelope_header_t *header = request_header;
-                if (!header && request_parts) {
-                    if (auto decoded =
-                          messaging::envelope_codec_t{}.decode_header (*request_parts, false)) {
-                        decoded_storage.emplace (std::move (decoded.value ()));
-                        header = &*decoded_storage;
-                    }
-                }
-                if (header) {
-                    try {
-                        detail::channel_reply_writer_t writer;
-                        const framework_exception_t rejected (
-                          framework_error_kind_t::rejected,
-                          "ClientServer reply exceeds client max_message_size");
-                        auto err_parts =
-                          writer.reply_error_record (_channel_name, *header, rejected);
-                        auto err_wire = err_parts[0];
-                        _source->router ()
-                          .reply (routing_id, reply_token)
-                          .message (err_wire)
-                          .submit ();
-                        return;
-                    }
-                    catch (...) {
-                    }
-                }
-            }
-            const auto error = std::current_exception ();
-            detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
-                return message_dispatch_error_event_t{dispatch_error_surface_t::channel,
-                                                      dispatch_message_kind_t::response,
-                                                      dispatch_error_reason_t::unexpected_reply,
-                                                      dispatch_error_action_t::drop,
-                                                      std::nullopt,
-                                                      _channel_name,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      error};
-            });
-        }
-        catch (...) {
-            const auto error = std::current_exception ();
-            detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
-                return message_dispatch_error_event_t{dispatch_error_surface_t::channel,
-                                                      dispatch_message_kind_t::response,
-                                                      dispatch_error_reason_t::unexpected_reply,
-                                                      dispatch_error_action_t::drop,
-                                                      std::nullopt,
-                                                      _channel_name,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      std::nullopt,
-                                                      error};
-            });
-        }
+        const auto decoded = messaging::envelope_codec_t{}.decode_header (
+          parts, detail::message_flow_tracer_t (_runtime.dispatch_options_ref ()).flow_tracing ());
+        return decoded.value ();
     }
 
     void apply_runtime_options ()
@@ -1002,12 +944,6 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
     return task_t<void> (result_t<void>::success ());
 }
 
-void channel_host_service_t::begin_drain (std::chrono::steady_clock::time_point deadline) noexcept
-{
-    for (const auto &loop : _loops)
-        _runtime_failures->capture ([&] { loop->lower_reply_wait_until (deadline); });
-}
-
 void channel_host_service_t::seal_application_dispatch () noexcept
 {
     for (const auto &loop : _loops)
@@ -1030,7 +966,6 @@ bool channel_host_service_t::wait_for_accepted_callbacks_until (
     return std::all_of (_loops.begin (), _loops.end (), [&] (const auto &loop) {
         bool settled = false;
         return _runtime_failures->capture ([&] {
-            loop->lower_reply_wait_until (deadline);
             settled = loop->wait_for_accepted_callbacks_until (deadline);
         }) && settled;
     });
@@ -1040,7 +975,7 @@ void channel_host_service_t::request_stop () noexcept
 {
     _stop.store (true, std::memory_order_release);
     for (const auto &loop : _loops) {
-        _runtime_failures->capture ([&] { loop->disable_reply_wait (); });
+        _runtime_failures->capture ([&] { loop->finish_replies (); });
         loop->signal_activity ();
     }
     if (_application_jobs)

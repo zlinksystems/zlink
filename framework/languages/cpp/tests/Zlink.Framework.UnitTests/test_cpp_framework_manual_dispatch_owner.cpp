@@ -782,7 +782,7 @@ TEST (ManualDispatchOwner, ReplyFailureClosesPendingScopeAndPhysicalTerminalOnce
     ASSERT_TRUE (fixture.diagnostics->changed.wait_for (
       lock, 2s, [&] { return fixture.diagnostics->errors.size () == 1; }));
     ASSERT_EQ (1u, fixture.diagnostics->errors.size ());
-    EXPECT_EQ (fw::dispatch_error_reason_t::unexpected_reply,
+    EXPECT_EQ (fw::dispatch_error_reason_t::stale_target,
                fixture.diagnostics->errors.front ().reason);
     const auto &error = fixture.diagnostics->errors.front ();
     EXPECT_TRUE (error.error_type.has_value () && !error.error_type->empty ());

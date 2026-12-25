@@ -532,6 +532,8 @@ void client_server_location_runtime_t::start_server (
     transport.transport_poller_slot = next_transport_poller_slot ();
     transport.transport_monitor_slot = next_transport_poller_slot ();
     transport.application_jobs = _application_jobs;
+    // This runtime polls with its own timer; the transport role does not read the port's.
+    transport.wake_receiver = [wake = _wake_timer] { wake->signal (); };
     auto entry = std::make_unique<server_entry_t> ();
     entry->capability = channel.server;
     auto &server = *_servers.emplace (channel.name, std::move (entry)).first->second;
@@ -806,18 +808,25 @@ void client_server_location_runtime_t::request (
                                             deadline, metadata, std::move (receiver));
 }
 
+std::vector<std::shared_ptr<raw_client_server_server_t>>
+client_server_location_runtime_t::live_servers ()
+{
+    std::vector<std::shared_ptr<raw_client_server_server_t>> servers;
+    _lane
+      .run_checked ([this, &servers] {
+          servers.reserve (_servers.size ());
+          for (const auto &[_, server] : _servers)
+              if (auto owner = server->owner.lock ())
+                  servers.push_back (std::move (owner));
+      })
+      .get ();
+    return servers;
+}
+
 void client_server_location_runtime_t::seal_application_dispatch () noexcept
 {
     try {
-        std::vector<std::shared_ptr<raw_client_server_server_t>> servers;
-        _lane
-          .run_checked ([this, &servers] {
-              servers.reserve (_servers.size ());
-              for (const auto &[_, server] : _servers)
-                  if (auto owner = server->owner.lock ())
-                      servers.push_back (std::move (owner));
-          })
-          .get ();
+        const auto servers = live_servers ();
         std::lock_guard dispatch_lock (_server_progress_mutex);
         for (auto &server : servers)
             server->mailbox ().close ();
@@ -828,6 +837,26 @@ void client_server_location_runtime_t::seal_application_dispatch () noexcept
 }
 
 bool client_server_location_runtime_t::wait_for_accepted_callbacks_until (
+  std::chrono::steady_clock::time_point deadline) noexcept
+{
+    try {
+        const bool handlers_ended = wait_for_handlers_until (deadline);
+        bool replies_sent = true;
+        for (const auto &server : live_servers ()) {
+            if (handlers_ended)
+                replies_sent = server->wait_for_replies_until (deadline) && replies_sent;
+            else
+                server->finish_replies ();
+        }
+        return handlers_ended && replies_sent;
+    }
+    catch (const std::exception &) {
+        _channel_runtime.runtime_failures ()->report (std::current_exception ());
+        return false;
+    }
+}
+
+bool client_server_location_runtime_t::wait_for_handlers_until (
   std::chrono::steady_clock::time_point deadline) noexcept
 {
     struct server_wait_t
@@ -901,6 +930,14 @@ void client_server_location_runtime_t::request_stop () noexcept
 {
     _manual_updates->stop ();
     seal_application_dispatch ();
+    try {
+        // A graceful stop has no waiting reply here; wait_for_accepted_callbacks_until() ends it.
+        for (const auto &server : live_servers ())
+            server->finish_replies ();
+    }
+    catch (const std::exception &) {
+        _channel_runtime.runtime_failures ()->report (std::current_exception ());
+    }
     std::stop_source stop (std::nostopstate);
     {
         std::lock_guard lock (_server_progress_mutex);

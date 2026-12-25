@@ -72,6 +72,7 @@ server_owner_registry_t::start (const channel_snapshot_t &channel,
         options.runtime_failures = runtime.runtime_failures ();
         if (!options.diagnostics_logger)
             options.diagnostics_logger = runtime.diagnostics_logger ();
+        options.dispatch_options = &runtime.dispatch_options_ref ();
         options.publish_descriptor = [listeners = _listeners] (const auto &value) {
             listeners->update_client_server_descriptor (
               value.channel_name,

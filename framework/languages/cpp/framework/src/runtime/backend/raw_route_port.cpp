@@ -2,11 +2,13 @@
 
 #include "runtime/backend/raw_route_port.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
+#include "runtime/disconnect_rid.hpp"
 
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
 #include <zlink/Contracts/Messaging/received.hpp>
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <exception>
 #include <stdexcept>
@@ -27,6 +29,8 @@ raw_reply_outcome_t reply_outcome (const zlink::submit_error_t &error) noexcept
         case zlink::submit_result_t::not_connected:
         case zlink::submit_result_t::not_found:
             return raw_reply_outcome_t::target_gone;
+        case zlink::submit_result_t::terminated:
+            return raw_reply_outcome_t::terminated;
         default:
             return raw_reply_outcome_t::failed;
     }
@@ -437,8 +441,9 @@ void raw_route_port_t::request_impl (
 
 void raw_route_port_t::apply_interest_locked (bool accept_application_receive)
 {
-    const auto completion_events =
-      zlink::poll_event_flag_t::pollout | zlink::poll_event_flag_t::pollcompletion;
+    const auto completion_events = _pollout_enabled ? zlink::poll_event_flag_t::pollout
+                                                        | zlink::poll_event_flag_t::pollcompletion
+                                                    : zlink::poll_event_flag_t::pollcompletion;
     // Without a supply permit only ordinary receive (pollin) is withheld;
     // route observation and completion progress stay armed.
     const auto events = accept_application_receive
@@ -503,6 +508,22 @@ void raw_route_port_t::set_pollin_enabled (bool enabled) noexcept
         _pollin_enabled = enabled;
     }
     catch (...) {
+    }
+}
+
+bool raw_route_port_t::set_pollout_enabled (bool enabled) noexcept
+{
+    std::lock_guard lock (_poller_mutex);
+    if (_socket == nullptr || _poller == nullptr || _pollout_enabled == enabled)
+        return true;
+    const auto before = std::exchange (_pollout_enabled, enabled);
+    try {
+        apply_interest_locked (_pollin_enabled);
+        return true;
+    }
+    catch (...) {
+        _pollout_enabled = before;
+        return false;
     }
 }
 
@@ -586,7 +607,7 @@ raw_reply_outcome_t raw_route_port_t::reply_with_outcome (const zlink::routing_i
         throw std::invalid_argument ("raw route reply requires request context and message parts");
     std::lock_guard lock (*_socket_mutex);
     if (_socket == nullptr)
-        return raw_reply_outcome_t::failed;
+        return raw_reply_outcome_t::terminated;
     auto operation = std::move (_socket->reply (source, token)).message (messages[0]);
     for (std::size_t index = 1; index < messages.size (); ++index)
         operation = std::move (operation).message (messages[index]);
@@ -606,7 +627,7 @@ raw_reply_outcome_t raw_route_port_t::reply_with_outcome (const zlink::routing_i
 {
     std::lock_guard lock (*_socket_mutex);
     if (_socket == nullptr)
-        return raw_reply_outcome_t::failed;
+        return raw_reply_outcome_t::terminated;
     try {
         // The binding gives the message back when the submit fails.
         _socket->reply (source, token).message (message).submit ();
@@ -616,6 +637,26 @@ raw_reply_outcome_t raw_route_port_t::reply_with_outcome (const zlink::routing_i
         error = std::current_exception ();
         return reply_outcome (submit_error);
     }
+}
+
+bool raw_route_port_t::disconnect_route (const zlink::routing_id_t &peer,
+                                         std::uint64_t route_generation)
+{
+    // close() takes this mutex too, so the socket stays open without the socket mutex below.
+    std::lock_guard lock (_poller_mutex);
+    if (_socket == nullptr)
+        return false;
+    const auto routes = [&] {
+        std::lock_guard socket_lock (*_socket_mutex);
+        return _socket->routes_snapshot ();
+    }();
+    const bool selected = std::any_of (routes.begin (), routes.end (), [&] (const auto &route) {
+        return route.route_generation == route_generation && route.routing_id == peer;
+    });
+    if (!selected)
+        return false;
+    runtime::disconnect_rid_if_present ([&] { _socket->disconnect_rid (peer); });
+    return true;
 }
 
 void raw_route_port_t::close ()
