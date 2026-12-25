@@ -188,6 +188,15 @@ struct public_host_runtime_test_access_t
         return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done));
     }
 
+    static task_t<stateful::stateful_error_t>
+    dispatch_ready_instance_spot (public_host_runtime_t &host,
+                                  const protocol::instance_activation_recovery_t &command,
+                                  const mesh::service_mailbox_t::claim_handle_t &slot,
+                                  std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply)
+    {
+        return host.dispatch_ready_instance_spot (command, slot, std::move (reply));
+    }
+
     static bool expire_activation (public_host_runtime_t &host, const std::string &spot_id)
     {
         const auto operation =
