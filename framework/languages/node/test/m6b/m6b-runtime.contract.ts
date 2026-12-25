@@ -1,4 +1,5 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import type { ServiceStatefulReplyTail } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
 import { ZLinkStreamBindingRuntime } from '../../packages/framework/src/runtime/streams';
 import { goldenPath } from '../../scripts/wire-paths';
@@ -3157,7 +3158,7 @@ test('confirmed Preserve publishes the affected Instance fence before local roll
       },
       primary,
       { ownerId: 'other-owner', ownerLeaseGeneration: 6n } as never,
-      () => true,
+      () => -Infinity,
       undefined
     );
     assert.equal(settlement, 'source');
@@ -5932,7 +5933,12 @@ test('active session bind replies only after the Actor binding control turn', as
         readonly sessionOwnerId?: string;
         readonly sessionOwnerLeaseGeneration?: bigint;
       };
-      reply(terminalResult: number, failureCode: number): boolean;
+      reply(
+        terminalResult: number,
+        failureCode: number,
+        payload?: undefined,
+        tail?: ServiceStatefulReplyTail
+      ): boolean;
     };
   }> = [];
   const replies: Buffer[][] = [];
@@ -6116,6 +6122,28 @@ test('active session bind replies only after the Actor binding control turn', as
     decodeStatefulReply(replies[3]![0]!, 45n, 'streamUnbind').terminalResult,
     RequestResult.Ok
   );
+
+  await ingress?.({
+    command: M6bServiceWireCommand.boundSessionBind,
+
+    sourceRoutingId: 'session-node',
+    requestSequence: 12n,
+    parts: [header]
+  });
+  const rejection = { kind: 'streamBindRejected', rejectionMessage: 'already signed in' } as const;
+  assert.equal(
+    mailbox
+      .shift()!
+      .stateful!.reply(RequestResult.Rejected, code.requestRejected, undefined, rejection),
+    true
+  );
+  assert.equal(runtime.registry.binding(actor.ref), undefined);
+  assert.deepEqual(decodeStatefulReply(replies[4]![0]!, 43n, 'streamBind'), {
+    correlation: 43n,
+    terminalResult: RequestResult.Rejected,
+    failureCode: code.requestRejected,
+    tail: rejection
+  });
   runtime.close();
 });
 
