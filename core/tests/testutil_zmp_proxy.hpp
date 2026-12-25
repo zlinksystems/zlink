@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -36,7 +37,8 @@ class zmp_proxy_t
         to_client = 1
     };
 
-    explicit zmp_proxy_t (int server_port_) : _server_port (server_port_), _stop (false)
+    explicit zmp_proxy_t (int server_port_) :
+        _server_port (server_port_), _stop (false), _marker_port (-1), _accepted (0)
     {
         _hold_ready_lanes[0] = 0;
         _hold_ready_lanes[1] = 0;
@@ -73,6 +75,36 @@ class zmp_proxy_t
         return _links.size ();
     }
 
+    // Connections taken from the listener, even if no server answered for them.
+    size_t accepted () const { return _accepted; }
+
+    // Waits until every connection that reached the listener before this call
+    // counts in accepted (). The listener hands them out in order, so a
+    // connection made here, which does not count, comes after all of them.
+    bool accept_pending (int timeout_ms_)
+    {
+        const int marker = socket (AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address = loopback (0);
+        socklen_t size = sizeof address;
+        (void) bind (marker, reinterpret_cast<sockaddr *> (&address), sizeof address);
+        (void) getsockname (marker, reinterpret_cast<sockaddr *> (&address), &size);
+        _marker_port = ntohs (address.sin_port);
+        timeval timeout;
+        timeout.tv_sec = timeout_ms_ / 1000;
+        timeout.tv_usec = (timeout_ms_ % 1000) * 1000;
+        (void) setsockopt (marker, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+        size = sizeof address;
+        (void) getsockname (_listener, reinterpret_cast<sockaddr *> (&address), &size);
+        // The proxy closes the marker as soon as it has accepted it.
+        char byte;
+        const bool done =
+          connect (marker, reinterpret_cast<sockaddr *> (&address), sizeof address) == 0
+          && recv (marker, &byte, sizeof byte, 0) == 0;
+        ::close (marker);
+        _marker_port = -1;
+        return done;
+    }
+
     // Lane announced by the link's READY, or -1 before one was seen.
     int lane (size_t link_) { return at (link_)->lane; }
     int requests (size_t link_, direction_t direction_)
@@ -94,6 +126,8 @@ class zmp_proxy_t
     {
         return at (link_)->stream[direction_].stalled;
     }
+    // Whether either end of the link is gone.
+    bool closed (size_t link_) { return at (link_)->closed; }
     void cut (size_t link_) { at (link_)->cut = true; }
     void cut_all ()
     {
@@ -153,7 +187,14 @@ class zmp_proxy_t
     void accept_link ()
     {
         std::unique_ptr<link_t> link (new link_t);
-        link->fd[0] = accept (_listener, NULL, NULL);
+        sockaddr_in peer = loopback (0);
+        socklen_t peer_size = sizeof peer;
+        link->fd[0] = accept (_listener, reinterpret_cast<sockaddr *> (&peer), &peer_size);
+        if (link->fd[0] >= 0 && ntohs (peer.sin_port) == _marker_port) {
+            ::close (link->fd[0]);
+            return;
+        }
+        ++_accepted;
         link->fd[1] = socket (AF_INET, SOCK_STREAM, 0);
         const sockaddr_in server = loopback (_server_port);
         if (connect (link->fd[1], reinterpret_cast<const sockaddr *> (&server), sizeof server)
@@ -275,6 +316,8 @@ class zmp_proxy_t
     int _listener;
     std::string _endpoint;
     std::atomic<bool> _stop;
+    std::atomic<int> _marker_port;
+    std::atomic<size_t> _accepted;
     std::atomic<unsigned> _hold_ready_lanes[2];
     std::mutex _sync;
     std::vector<std::unique_ptr<link_t>> _links;
