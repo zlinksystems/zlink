@@ -583,7 +583,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             RoutingId targetNodeRid,
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos) {
-        Message request = Message.from(new byte[0]);
+        ZLinkActorSpotJoinCall.Request request = ZLinkActorSpotJoinCall.Request.empty();
         CompletionStage<Boolean> attempt =
                 new ZLinkActorSpotJoinCall(
                                 context,
@@ -594,7 +594,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 context.spotJoinServices())
                         .execute(operationId, deadlineNanos)
                         .thenApply(result -> result instanceof ZLinkActorJoinOutcome.Accepted);
-        return attempt.whenComplete((moved, failure) -> request.close());
+        return attempt.whenComplete((moved, failure) -> request.body().close());
     }
 
     public void setMessageFlowTracer(ZLinkMessageFlowTracer flow) {
@@ -5348,7 +5348,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         @Override
         public ZLinkActorJoinCall joinEntrySpot() {
-            return createJoinEntrySpotCall(Message.from(new byte[0]), defaultRequestTimeout);
+            return createJoinEntrySpotCall(
+                    ZLinkActorSpotJoinCall.Request.empty(), defaultRequestTimeout);
         }
 
         @Override
@@ -5356,10 +5357,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (request == null) {
                 throw new ZLinkConfigurationException("request is required");
             }
-            return createJoinEntrySpotCall(messageFromRequest(request), defaultRequestTimeout);
+            return createJoinEntrySpotCall(encodeJoinRequest(request), defaultRequestTimeout);
         }
 
-        private ZLinkActorJoinCall createJoinEntrySpotCall(Message request, Duration timeout) {
+        private ZLinkActorJoinCall createJoinEntrySpotCall(
+                ZLinkActorSpotJoinCall.Request request, Duration timeout) {
             return new ZLinkActorSpotJoinCall(
                     this,
                     requestedTimeout ->
@@ -5379,7 +5381,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (spotId == null) {
                 throw new ZLinkConfigurationException("spotId is required");
             }
-            return createJoinSpotCall(spotId, Message.from(new byte[0]), defaultRequestTimeout);
+            return createJoinSpotCall(
+                    spotId, ZLinkActorSpotJoinCall.Request.empty(), defaultRequestTimeout);
         }
 
         @Override
@@ -5390,11 +5393,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (request == null) {
                 throw new ZLinkConfigurationException("request is required");
             }
-            return createJoinSpotCall(spotId, messageFromRequest(request), defaultRequestTimeout);
+            return createJoinSpotCall(spotId, encodeJoinRequest(request), defaultRequestTimeout);
         }
 
         private ZLinkActorJoinCall createJoinSpotCall(
-                String spotId, Message request, Duration timeout) {
+                String spotId, ZLinkActorSpotJoinCall.Request request, Duration timeout) {
             return new ZLinkActorSpotJoinCall(this, spotId, request, timeout, spotJoinServices());
         }
 
@@ -5412,13 +5415,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     ZLinkActorRuntime.this::renewActorJoinedLocation);
         }
 
-        private Message messageFromRequest(Object request) {
-            if (request instanceof ZLinkMessage message) {
-                return ZLinkMessagePayloads.message(message, serializer);
+        private ZLinkActorSpotJoinCall.Request encodeJoinRequest(Object request) {
+            if (request instanceof ZLinkMessage message && message.isEmpty()) {
+                return ZLinkActorSpotJoinCall.Request.empty();
             }
             ZLinkPayloadEncoding.EncodedPayload encoded =
                     ZLinkPayloadEncoding.encode(serializer, request);
-            return encoded.payload().getFirst();
+            return new ZLinkActorSpotJoinCall.Request(
+                    encoded.payload().getFirst(), encoded.contentType());
         }
 
         long bindSession(ZLinkBoundSession boundSession) {
