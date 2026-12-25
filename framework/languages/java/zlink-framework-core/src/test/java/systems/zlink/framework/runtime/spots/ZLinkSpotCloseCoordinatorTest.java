@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosin
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -189,5 +190,41 @@ final class ZLinkSpotCloseCoordinatorTest {
         resolved.complete(ZLinkRelocationClosingRace.UncertainClosingOutcome.READY);
         assertFalse(first.get(3, TimeUnit.SECONDS));
         assertFalse(second.get(3, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void discardEndsInFlightResolutionAndBlocksLateCommitOrClear() throws Exception {
+        var resolved = new CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome>();
+        var committed = new AtomicInteger();
+        var uncertain =
+                new ZLinkSpotCloseCoordinator.UncertainCommitFailure(
+                        new IllegalStateException("write"), new IllegalStateException("read"));
+        var close =
+                new ZLinkSpotCloseCoordinator(
+                        () -> CompletableFuture.failedFuture(uncertain),
+                        List.of(),
+                        ignored -> {},
+                        committed::incrementAndGet);
+        close.setUncertainResolver(ignored -> resolved);
+
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> close.close().toCompletableFuture().join());
+        var failedDecision = close.closingDecision().toCompletableFuture();
+        var waiter = close.resolveClosingDecision().toCompletableFuture();
+        assertFalse(waiter.isDone());
+
+        close.discard();
+        assertTrue(close.isDiscarded());
+        assertThrows(ExecutionException.class, () -> waiter.get(3, TimeUnit.SECONDS));
+        assertSame(null, close.closingDecision());
+        assertSame(null, close.resolveClosingDecision());
+        assertFalse(close.markCommitted());
+        assertFalse(close.clearUncertainDecision(failedDecision));
+        assertSame(0, committed.get());
+
+        resolved.complete(ZLinkRelocationClosingRace.UncertainClosingOutcome.CLOSING);
+        assertFalse(close.committed());
+        assertSame(0, committed.get());
     }
 }

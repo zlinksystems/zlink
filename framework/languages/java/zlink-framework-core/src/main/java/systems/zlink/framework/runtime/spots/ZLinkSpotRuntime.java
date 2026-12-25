@@ -6332,6 +6332,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 close);
     }
 
+    void releaseClosingCoordinator(String spotId, ZLinkSpotCloseCoordinator coordinator) {
+        closingCoordinators
+                .entrySet()
+                .removeIf(
+                        entry ->
+                                entry.getKey().spotId().equals(spotId)
+                                        && entry.getValue().coordinator() == coordinator);
+    }
+
     CompletionStage<Boolean> sealInstanceSpotAuthority(
             ZLinkInstanceSpotActivation activation, Runnable markCommitted) {
         var store = requireUserSpotLocationStore();
@@ -6537,11 +6546,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         resolution -> {
                             switch (resolution.outcome()) {
                                 case CLOSING -> {
+                                    if (coordinator.isDiscarded()) {
+                                        return CompletableFuture.completedFuture(
+                                                UncertainClosingOutcome.STILL_UNCERTAIN);
+                                    }
                                     return recordInstanceClosing(
                                                     activation, key, resolution.snapshot())
                                             .thenApply(
                                                     ignored -> {
-                                                        coordinator.markCommitted();
+                                                        if (!coordinator.markCommitted()) {
+                                                            return UncertainClosingOutcome
+                                                                    .STILL_UNCERTAIN;
+                                                        }
                                                         activation.resumeCommittedClose(
                                                                 coordinator);
                                                         return systems.zlink.framework.runtime
@@ -7095,6 +7111,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             recordInstanceCount(activation, -1);
             signalCountChanged();
         }
+        activation.discardCloseCoordinator();
         return activation
                 .closeResourcesAsync()
                 .whenComplete(

@@ -829,10 +829,17 @@ final class ZLinkUserSpotOperationHandler
                         resolution -> {
                             switch (resolution.outcome()) {
                                 case CLOSING -> {
+                                    if (coordinator.isDiscarded()) {
+                                        return CompletableFuture.completedFuture(
+                                                UncertainClosingOutcome.STILL_UNCERTAIN);
+                                    }
                                     return recordClosing(key, resolution.snapshot(), closingVersion)
                                             .thenApply(
                                                     ignored -> {
-                                                        coordinator.markCommitted();
+                                                        if (!coordinator.markCommitted()) {
+                                                            return UncertainClosingOutcome
+                                                                    .STILL_UNCERTAIN;
+                                                        }
                                                         activation.context.enqueueClose(
                                                                 () ->
                                                                         closeOnLifecycle(
@@ -907,7 +914,8 @@ final class ZLinkUserSpotOperationHandler
         boolean ownerChanged =
                 cause instanceof ZLinkUserSpotOperationException rejected
                         && rejected.failureCode() == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
-        if (coordinator.finished()
+        if (coordinator.isDiscarded()
+                || coordinator.finished()
                 || isDefinitelyUncommitted(coordinator, failure)
                 || ownerChanged) {
             runtime.releaseClosingCoordinator(retained);

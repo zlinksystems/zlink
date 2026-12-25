@@ -922,7 +922,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
 
     private void reconcileUncertainClosingsAfterLeasePublication() {
         CallServices services = callServices;
-        if (services == null || closeGate.closing() || hostStop.draining()) {
+        if (services == null
+                || closeGate.closing()
+                || hostStop.draining()
+                || runtimeState.get() == ZLinkFrameworkRuntimeState.ERROR) {
             return;
         }
         if (services.actors() != null) {

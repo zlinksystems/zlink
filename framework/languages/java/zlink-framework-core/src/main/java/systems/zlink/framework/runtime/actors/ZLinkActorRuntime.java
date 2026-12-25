@@ -2398,7 +2398,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkActor actor = context.actor();
         var lane = dispatches.relocationLaneAsync(actorId);
         var discarded = lane.thenCompose(ZLinkSerialExecutionQueue::discardApplications);
-        var retired = lane.thenCompose(ignored -> dispatches.removeAsync(actorId));
+        var retired = lane.thenCompose(ignored -> dispatches.removeAsync(actorId, context));
         // The Actor has ended only when the handler that already runs has ended as well.
         var ended =
                 discarded.thenCompose(
@@ -5418,7 +5418,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             this.execution =
                     locations.executionAsync(
                             actorRef.actorId(),
-                            state::steady,
+                            () ->
+                                    state.steady()
+                                            || !state.moving()
+                                                    && dispatches.hasUncertainClosing(
+                                                            actorRef.actorId(), this),
                             this::relocating,
                             () ->
                                     state.spot() == null
