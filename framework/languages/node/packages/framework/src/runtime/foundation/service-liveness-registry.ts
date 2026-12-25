@@ -52,6 +52,7 @@ export class ServiceLivenessConnection {
   private deadlineReadMs: number;
   nextProbeMs: number;
   outstandingProbe?: bigint;
+  confirmation = 0;
 
   constructor(
     readonly connectionId: string | bigint,
@@ -81,17 +82,28 @@ export class ServiceLivenessConnection {
 
   tryGetProbe(nowMs: number, allocateProbeId: () => bigint): bigint | undefined {
     if (nowMs < this.nextProbeMs) return undefined;
-    this.outstandingProbe ??= allocateProbeId();
+    if (this.outstandingProbe === undefined) {
+      this.outstandingProbe = allocateProbeId();
+      this.confirmation = 0;
+    }
     do {
       this.nextProbeMs += this.probeIntervalMs;
     } while (this.nextProbeMs <= nowMs);
     return this.outstandingProbe;
   }
 
+  replaceProbe(probeId: bigint, confirmation: number, nowMs: number): bigint {
+    this.outstandingProbe = probeId;
+    this.confirmation = confirmation;
+    this.nextProbeMs = nowMs + this.probeIntervalMs;
+    return probeId;
+  }
+
   acknowledge(probeId: bigint, nowMs: number): boolean {
     this.recordReceived(nowMs);
     if (this.outstandingProbe !== probeId) return false;
     this.outstandingProbe = undefined;
+    this.confirmation = 0;
     return true;
   }
 }
@@ -213,6 +225,32 @@ export class ServiceLivenessRegistry {
     const current = this.peers.get(nodeRoutingId);
     if (current === undefined || current.connectionId !== connectionId) return false;
     return current.acknowledge(probeId, nowMs);
+  }
+
+  /** Returns the Rule 4 confirmation number attached to `probeId`, or `0` if it is not current. */
+  confirmationOf(nodeRoutingId: string, connectionId: string | bigint, probeId: bigint): number {
+    const current = this.peers.get(nodeRoutingId);
+    if (
+      current === undefined ||
+      current.connectionId !== connectionId ||
+      current.outstandingProbe !== probeId
+    )
+      return 0;
+    return current.confirmation;
+  }
+
+  /** Replaces the waiting probe with a fresh ID for a Rule 4 stall confirmation (§5.1). */
+  renewProbe(
+    nodeRoutingId: string,
+    connectionId: string | bigint,
+    confirmation: number,
+    nowMs: number
+  ): ServiceProbe | undefined {
+    const current = this.peers.get(nodeRoutingId);
+    if (current === undefined || current.connectionId !== connectionId) return undefined;
+    const probeId = current.replaceProbe(this.allocateProbeId(), confirmation, nowMs);
+    this.nextDueMs = Math.min(this.nextDueMs, current.nextProbeMs, current.deadlineMs);
+    return { nodeRoutingId, connectionId, probeId };
   }
 
   acknowledgeProbe(

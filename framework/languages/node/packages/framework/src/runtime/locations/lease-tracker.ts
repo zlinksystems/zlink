@@ -1,6 +1,8 @@
+import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts/Errors';
 import {
   zlinkRuntimeDefaultLocationOptions,
-  type ZLinkLocationOptionOverrides
+  type ZLinkLocationOptionOverrides,
+  type ZLinkResolvedLocationOptions
 } from '../../contracts/Locations/Options';
 import {
   type ZLinkLocationOwnerToken,
@@ -13,6 +15,7 @@ export interface ZLinkOwnerLeaseTrackerOptions {
   readonly store: ZLinkOwnerLeaseStore;
   readonly options?: ZLinkLocationOptionOverrides;
   readonly monotonicNowMs?: () => number;
+  readonly hasStoreTimeReached?: (storeTime: Date) => boolean;
 }
 
 interface OwnerLeaseTrackerSnapshot {
@@ -30,8 +33,9 @@ interface OwnerLeaseRefresh {
 export class ZLinkOwnerLeaseTracker {
   private readonly lane = new ZLinkStateLane();
   private readonly store: ZLinkOwnerLeaseStore;
-  private readonly options: Required<ZLinkLocationOptionOverrides>;
+  private readonly options: ZLinkResolvedLocationOptions;
   private readonly monotonicNowMs: () => number;
+  private readonly hasStoreTimeReached?: (storeTime: Date) => boolean;
   private readonly snapshots = new Map<string, OwnerLeaseTrackerSnapshot>();
   private readonly refreshes = new Map<string, OwnerLeaseRefresh>();
   private liveOwnerFingerprint?: string;
@@ -41,6 +45,23 @@ export class ZLinkOwnerLeaseTracker {
     this.store = options.store;
     this.options = { ...zlinkRuntimeDefaultLocationOptions, ...options.options };
     this.monotonicNowMs = options.monotonicNowMs ?? (() => performance.now());
+    this.hasStoreTimeReached = options.hasStoreTimeReached;
+  }
+
+  clear(): void {
+    const pending = [...this.refreshes.values()];
+    this.snapshots.clear();
+    this.refreshes.clear();
+    this.liveOwnerFingerprint = undefined;
+    this.liveOwnerVersion++;
+    for (const refresh of pending) {
+      refresh.reject(
+        new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Location Store was replaced while reading owner lease.'
+        )
+      );
+    }
   }
 
   async isOwnerLive(ownerId: string, signal?: AbortSignal): Promise<boolean> {
@@ -70,7 +91,54 @@ export class ZLinkOwnerLeaseTracker {
   }
 
   async isOwnerTokenLive(owner: ZLinkLocationOwnerToken, signal?: AbortSignal): Promise<boolean> {
-    return (await this.remainingOwnerTokenLeaseMs(owner, signal)) > 0;
+    const snapshot = await this.getSnapshot(owner.ownerId, signal);
+    if (
+      snapshot.result.kind !== 'found' ||
+      snapshot.result.token.leaseGeneration !== owner.leaseGeneration
+    ) {
+      return false;
+    }
+    if (snapshot.result.leaseExpiresAt.getTime() <= snapshot.result.storeNow.getTime()) {
+      return false;
+    }
+    if (this.hasStoreTimeReached !== undefined) {
+      return !this.hasStoreTimeReached(snapshot.result.leaseExpiresAt);
+    }
+    return snapshot.deadlineMs > this.monotonicNowMs();
+  }
+
+  async ownerTokenLeaseExpiresAt(
+    owner: ZLinkLocationOwnerToken,
+    signal?: AbortSignal
+  ): Promise<Date | undefined> {
+    const snapshot = await this.getSnapshot(owner.ownerId, signal);
+    return snapshot.result.kind === 'found' &&
+      snapshot.result.token.leaseGeneration === owner.leaseGeneration
+      ? snapshot.result.leaseExpiresAt
+      : undefined;
+  }
+
+  async ownerTokenLeaseWindow(
+    owner: ZLinkLocationOwnerToken,
+    signal?: AbortSignal
+  ): Promise<{
+    readonly live: boolean;
+    readonly deadlineMs: number;
+    readonly leaseExpiresAt: Date | undefined;
+  }> {
+    const snapshot = await this.getSnapshot(owner.ownerId, signal);
+    const matching =
+      snapshot.result.kind === 'found' &&
+      snapshot.result.token.leaseGeneration === owner.leaseGeneration;
+    const deadlineMs = deadlineForToken(snapshot, owner);
+    const leaseExpiresAt = matching ? snapshot.result.leaseExpiresAt : undefined;
+    const live =
+      matching &&
+      snapshot.result.leaseExpiresAt.getTime() > snapshot.result.storeNow.getTime() &&
+      (this.hasStoreTimeReached !== undefined
+        ? !this.hasStoreTimeReached(snapshot.result.leaseExpiresAt)
+        : deadlineMs > this.monotonicNowMs());
+    return { live, deadlineMs, leaseExpiresAt };
   }
 
   async getLiveOwnerSetVersion(signal?: AbortSignal): Promise<number> {
@@ -117,6 +185,7 @@ export class ZLinkOwnerLeaseTracker {
       resolve = complete;
       reject = fail;
     });
+    promise.catch(() => {});
     const refresh = { promise, resolve, reject };
     this.refreshes.set(ownerId, refresh);
     return { refresh, start: true };
@@ -160,6 +229,13 @@ export class ZLinkOwnerLeaseTracker {
   }
 
   private isLive(snapshot: OwnerLeaseTrackerSnapshot): boolean {
+    if (snapshot.result.kind !== 'found') return false;
+    if (snapshot.result.leaseExpiresAt.getTime() <= snapshot.result.storeNow.getTime()) {
+      return false;
+    }
+    if (this.hasStoreTimeReached !== undefined) {
+      return !this.hasStoreTimeReached(snapshot.result.leaseExpiresAt);
+    }
     return snapshot.deadlineMs > this.monotonicNowMs();
   }
 }

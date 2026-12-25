@@ -165,7 +165,18 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
   check(
     'authority isolation keeps the provider raw version through acknowledgment and deletion',
     async ({ location, atStoreTime }) => {
-      const repository = new ZLinkLocationStoreRepository(location);
+      let store = location;
+      let monotonicMs = 0;
+      const repository = new ZLinkLocationStoreRepository(
+        {
+          read: (...request) => store.read(...request),
+          write: (...request) => store.write(...request),
+          scan: (...request) => store.scan(...request)
+        },
+        undefined,
+        undefined,
+        () => monotonicMs
+      );
       const authority = 'authority\0actor\0damaged';
       const isolated = 'authority-isolation\0actor\0damaged';
       const id = encodeAuthorityKey('actor', 'damaged');
@@ -184,7 +195,7 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
       assert.deepEqual((await read(location, isolated)).value.version, observation.value.version);
       let closed;
       const host = {
-        releaseAfterMs: liveRetentionMs + expiryRetentionMs,
+        releaseWaitMs: liveRetentionMs / 2 + expiryRetentionMs,
         close(keys) {
           closed = keys;
           return new Set();
@@ -212,23 +223,31 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
         original.putVersions[0].version
       );
       assert.ok(Number.isSafeInteger(marker.isolatedAtStoreMs));
-      for (const elapsed of [liveRetentionMs / 2, host.releaseAfterMs]) {
-        await atStoreTime(marker.isolatedAtStoreMs + elapsed, async ({ location: store }) => {
-          const current = new ZLinkLocationStoreRepository(store);
-          const renewed = await current.renewOwnerLease(
+      const firstScanMs = marker.isolatedAtStoreMs + liveRetentionMs / 2;
+      // The wait starts at the first scan and needs the Store time and the clock of this process.
+      for (const [storeMs, processMs, released] of [
+        [0, 0, false],
+        [host.releaseWaitMs - 1, host.releaseWaitMs, false],
+        [host.releaseWaitMs, host.releaseWaitMs - 1, false],
+        [host.releaseWaitMs, host.releaseWaitMs, true]
+      ]) {
+        await atStoreTime(firstScanMs + storeMs, async (current) => {
+          store = current.location;
+          monotonicMs = processMs;
+          const renewed = await repository.renewOwnerLease(
             owner.token,
             liveRetentionMs,
             undefined,
             host
           );
           assert.equal(renewed.kind, 'renewed');
-          const released = elapsed === host.releaseAfterMs;
-          await current[inspectRuntime]().isolationRelease;
+          await repository[inspectRuntime]().isolationRelease;
           assert.deepEqual([...closed], released ? [] : [id.value]);
           for (const key of [authority, isolated, ackKey]) {
             assert.equal((await read(store, key)).kind, released ? 'missing' : 'found');
           }
         });
+        store = location;
       }
     }
   );

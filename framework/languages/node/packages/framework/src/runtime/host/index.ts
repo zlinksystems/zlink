@@ -67,6 +67,7 @@ import {
   type ZLinkLocationRuntimeQuery
 } from '../../contracts/Locations';
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
+import type { ZLinkLocationOwnerToken } from '../../contracts/Locations/Writes';
 import { createDeadlineExceededError, isAbortError, isDeadlineExceededError } from '../abort';
 import { ZLinkActivationAdmission } from '../activation-admission';
 import {
@@ -2439,11 +2440,26 @@ export class ZLinkFrameworkRuntimeHost
     this.serviceRelocation.discardUnclaimedTargetAdmissions();
     const runtime = this.locationOwner.currentRuntime;
     if (runtime === undefined) return;
+    const owner = runtime.currentOwnerToken;
     try {
       await runtime.cleanupOwner(signal);
+      if (owner !== undefined) await this.removeMeshNodeDescriptors(owner, signal);
     } catch (error) {
       throw new ZLinkOwnerCleanupError(error);
     }
+  }
+
+  /** A host that ended normally leaves no descriptor, so a restart with the same RID does not wait. */
+  private async removeMeshNodeDescriptors(
+    owner: ZLinkLocationOwnerToken,
+    signal: AbortSignal
+  ): Promise<void> {
+    const store = this.locationOwner.locationStore();
+    await Promise.all(
+      [...(this.spotNodeRuntime?.meshNodesByName ?? [])].map(([meshName, node]) =>
+        store?.removeMeshNode({ meshName, rid: node.status().routingId }, owner, signal)
+      )
+    );
   }
 
   private registerInstanceApplicationLifecycle(
@@ -3986,8 +4002,17 @@ export class ZLinkFrameworkRuntimeHost
                   candidate.lifecycleGeneration === expectedLifecycleGeneration
               );
               return descriptor?.state;
+            },
+            () => this.locationOwner.currentRuntime?.isStoreReachable ?? true,
+            (storeTime) => {
+              const runtime = this.locationOwner.currentRuntime as
+                { hasStoreTimeReached?(time: Date): boolean } | undefined;
+              return runtime?.hasStoreTimeReached?.(storeTime) ?? false;
             }
           );
+    if (resolver instanceof ZLinkAuthoritySpotRouteResolver) {
+      this.locationOwner.currentRuntime?.onStoreReplaced(() => resolver.clearCache());
+    }
     this.cachedLocationSpotRouteResolver = resolver;
     this.locationOwner.setSpotRouteInvalidator(
       resolver === undefined ? undefined : (spotId) => resolver.invalidate?.(spotId)
