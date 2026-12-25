@@ -255,7 +255,6 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     void decodeFailureRepliesOnlyWithCompleteCorrelationAndRequestToken() throws Exception {
         RoutingId peerRid = RoutingId.from("decode-source");
         RoutingId localRid = RoutingId.from("decode-target");
-        var wire = new ZLinkServiceM6AWireCodec();
         var protocolErrors = new AtomicInteger();
         var lastProtocolError = new AtomicReference<LogRecord>();
         var formatter = new SimpleFormatter();
@@ -353,18 +352,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                         null)
                                 .toCompletableFuture());
                 node.dispatch(receiveDecodeRecord(port, router));
-                for (int command :
-                        new int[] {
-                            ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
-                        }) {
-                    peerPort.send(
-                                    peer,
-                                    localRid,
-                                    List.of(wire.encodeAdmission(command, descriptor(peerRid))))
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS);
-                    node.dispatch(receiveDecodeRecord(port, router));
-                }
+                admitPeer(node, port, router, peerPort, peer, descriptor(peerRid));
                 assertEquals(1, node.status().admittedPeerCount());
                 for (int command : new int[] {17, 19, 22, 25, 28}) {
                     for (boolean extraFrame : new boolean[] {false, true}) {
@@ -578,6 +566,30 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 transportFailure.getResult());
     }
 
+    /** Completes the handshake with a raw peer: its HELLO, then its ADMIT for the node's HELLO. */
+    private static void admitPeer(
+            ZLinkJavaRawMeshNode node,
+            ZLinkJavaRawServicePort port,
+            RouterSocket router,
+            ZLinkJavaRawServicePort peerPort,
+            RouterSocket peer,
+            ZLinkServiceNodeDescriptor peerDescriptor)
+            throws Exception {
+        var wire = new ZLinkServiceM6AWireCodec();
+        for (int command :
+                new int[] {ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER}) {
+            if (command == ServiceRecord.ADMIT_FIELD_NUMBER)
+                ZLinkJavaRawMeshNodeTesting.submitHello(node, peerDescriptor.nodeRoutingId());
+            peerPort.send(
+                            peer,
+                            node.localDescriptor.nodeRoutingId(),
+                            List.of(wire.encodeAdmission(command, peerDescriptor)))
+                    .toCompletableFuture()
+                    .get(2, TimeUnit.SECONDS);
+            node.dispatch(receiveDecodeRecord(port, router));
+        }
+    }
+
     private static ZLinkJavaRawServicePort.Inbound receiveDecodeRecord(
             ZLinkJavaRawServicePort port, RouterSocket router) {
         long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
@@ -642,6 +654,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         new int[] {
                             ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
                         }) {
+                    if (command == ServiceRecord.ADMIT_FIELD_NUMBER)
+                        ZLinkJavaRawMeshNodeTesting.submitHello(node, peerRid);
                     peerPort.send(
                                     peer,
                                     localRid,
@@ -1787,21 +1801,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 peer.options().probe(true);
                 router.bind(endpoint);
                 peer.connect(endpoint);
-                var wire = new ZLinkServiceM6AWireCodec();
-                for (int command :
-                        new int[] {
-                            ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
-                        }) {
-                    peerPort.send(
-                                    peer,
-                                    localRid,
-                                    List.of(
-                                            wire.encodeAdmission(
-                                                    command, descriptor(sessionOwner))))
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS);
-                    node.dispatch(receiveDecodeRecord(port, router));
-                }
+                admitPeer(node, port, router, peerPort, peer, descriptor(sessionOwner));
                 assertEquals(1, node.status().admittedPeerCount());
 
                 var completion =
@@ -1905,16 +1905,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 String endpoint = "inproc://bound-session-close-reply-" + System.nanoTime();
                 router.bind(endpoint);
                 peer.connect(endpoint);
-                var wire = new ZLinkServiceM6AWireCodec();
-                for (int command :
-                        new int[] {
-                            ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
-                        }) {
-                    peerPort.send(peer, localRid, List.of(wire.encodeAdmission(command, owner)))
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS);
-                    node.dispatch(receiveDecodeRecord(port, router));
-                }
+                admitPeer(node, port, router, peerPort, peer, owner);
                 assertEquals(1, node.status().admittedPeerCount());
 
                 var session =
@@ -2077,20 +2068,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 String endpoint = "inproc://cutover-core-" + System.nanoTime();
                 source.bind(endpoint);
                 target.connect(endpoint);
-                var codec = new ZLinkServiceM6AWireCodec();
-                for (int command :
-                        new int[] {
-                            ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
-                        }) {
-                    targetPort
-                            .send(
-                                    target,
-                                    sourceRid,
-                                    List.of(codec.encodeAdmission(command, descriptor(targetRid))))
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS);
-                    node.dispatch(receiveDecodeRecord(sourcePort, source));
-                }
+                admitPeer(node, sourcePort, source, targetPort, target, descriptor(targetRid));
                 assertEquals(1, node.status().admittedPeerCount());
                 node.sendCanonicalRelocationControl(
                                 targetRid,

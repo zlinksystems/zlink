@@ -466,6 +466,7 @@ export class RawServiceMeshRuntime {
       this.endpointOnlyPeers.delete(endpoint);
       this.topology.forgetEndedAdmissionsAtEndpoint(endpoint, intentRid, intentLifecycle);
       const removed = new Set<string>();
+      const readmit: string[] = [];
       for (const [nodeRoutingId, expected] of this.expectedPeers) {
         if (
           expected.endpoint === endpoint &&
@@ -480,6 +481,9 @@ export class RawServiceMeshRuntime {
           peer.descriptor.advertisedEndpoint === endpoint &&
           matchesIntent(peer.descriptor.nodeRoutingId, peer.descriptor.lifecycleGeneration)
         ) {
+          // Read before the removal: a HELLO still awaiting ADMIT keeps its exchange and cadence.
+          if (this.topology.hasRemoteAdmit(peer.descriptor.nodeRoutingId))
+            readmit.push(peer.descriptor.nodeRoutingId);
           this.removePeer(peer);
           removed.add(peer.descriptor.nodeRoutingId);
         }
@@ -495,6 +499,9 @@ export class RawServiceMeshRuntime {
         removed.add(intentRid);
       }
       for (const nodeRoutingId of removed) this.notifyPeerConnectionIntentRemoved(nodeRoutingId);
+      // The peer's own connection can keep the selected route. Admission on that
+      // route starts again here, not at the next management deadline (MeshNode §7.1).
+      for (const nodeRoutingId of readmit) this.announcePeer(nodeRoutingId);
     }
   }
 
@@ -943,6 +950,15 @@ export class RawServiceMeshRuntime {
       const permit = this.applicationJobQueue.acquireOrResume(reserve, reject, waitSignal, 'local');
       if (permit !== undefined) reserve(permit);
     });
+  }
+
+  /** Admits a durable record this host already retains, so it never waits. */
+  takeResidentIngress(payloadBytes: number): ApplicationIngressRecordOwner {
+    return this.ownIngress(
+      this.applicationJobQueue.takeResident('remote'),
+      { close() {} },
+      payloadBytes
+    );
   }
 
   private ownIngress(

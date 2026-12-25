@@ -47,6 +47,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -297,6 +298,57 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                         ((ZLinkFrameworkException) readyFailure.getCause()).kind(),
                         ((ZLinkFrameworkException) coldFailure.getCause()).kind());
             }
+        }
+    }
+
+    @Test
+    void requestAfterAConnectionRemovalKeepsItsOwnDeadline() throws Exception {
+        try (Pair pair = new Pair();
+                Message packet = Message.from("Packet");
+                Message body = Message.from("body")) {
+            var intent = pair.source.connectionIntentIds().getFirst();
+            var late =
+                    requestBeforeRemovalIsReported(
+                            pair,
+                            () -> pair.source.removePeerConnection(intent),
+                            () -> pair.request("after-removal", packet, body, 1000));
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> late.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+        }
+    }
+
+    @Test
+    void requestAfterAReconnectionIsAnswered() throws Exception {
+        try (Pair pair = new Pair();
+                Message packet = Message.from("Packet");
+                Message body = Message.from("body")) {
+            var handled = new java.util.concurrent.atomic.AtomicInteger();
+            registerReplyingSpot(pair, handled);
+            ((ZLinkJavaRawSpotNode) pair.target.spotNode())
+                    .registerInstanceSpotAuthority("reply", pair.instanceRoute("reconnected"));
+            var intent = pair.source.connectionIntentIds().getFirst();
+            var answered =
+                    requestBeforeRemovalIsReported(
+                            pair,
+                            () -> {
+                                pair.source.removePeerConnection(intent);
+                                // Core can lose a connection made before the removed one ended.
+                                await(
+                                        () ->
+                                                !pair.target.isPeerTransportConnected(
+                                                        pair.source.routingId()));
+                                pair.source.connectPeer(
+                                        pair.target.status().localEndpoint(),
+                                        pair.target.routingId());
+                            },
+                            () -> pair.request("reconnected", packet, body, 5000));
+            Message.closeAll(answered.get(10, TimeUnit.SECONDS));
+            assertEquals(1, handled.get());
         }
     }
 
@@ -819,6 +871,111 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
         return node;
     }
 
+    private static void registerReplyingSpot(
+            Pair pair, java.util.concurrent.atomic.AtomicInteger handled) {
+        ((ZLinkJavaRawSpotNode) pair.target.spotNode())
+                .registerInstanceSpotType(
+                        "reply",
+                        (type, ignored, spot) -> {
+                            spot.onDispatchEvent(
+                                    new systems.zlink.framework.runtime.internal.backend
+                                            .ZLinkInternalAsyncSpotDispatchHandler() {
+                                        @Override
+                                        public CompletionStage<Void> handleAsync(
+                                                systems.zlink.framework.runtime.internal.backend
+                                                                .ZLinkBackendSpotDispatchInfo
+                                                        info) {
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+
+                                        @Override
+                                        public CompletionStage<Void> handleRoute(
+                                                systems.zlink.framework.runtime.internal.backend
+                                                                .ZLinkBackendReceived
+                                                        received,
+                                                java.util.concurrent.CompletableFuture<Void>
+                                                        requestAdmission) {
+                                            assertTrue(received.isRequest());
+                                            if (requestAdmission != null)
+                                                requestAdmission.complete(null);
+                                            handled.incrementAndGet();
+                                            try (Message reply = Message.from("recovered")) {
+                                                received.reply().accept(List.of(reply));
+                                            }
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+                                    });
+                            return CompletableFuture.completedFuture(null);
+                        });
+    }
+
+    /**
+     * Removes the connection and starts a request before the removal reports the end of the peer.
+     * One descriptor turn queues the retirement turn and then the request on the transport lane,
+     * and stays until the request waits, so the turn that reports the end follows it. The observer
+     * that waited at the removal is notified last: its notice proves that a notice for the request,
+     * if there was one, already entered the transport lane.
+     */
+    private static CompletableFuture<List<Message>> requestBeforeRemovalIsReported(
+            Pair pair, Runnable removal, Supplier<CompletionStage<List<Message>>> request)
+            throws Exception {
+        var transport = pair.port().stateLane();
+        var observers = pair.source.stateListeners;
+        var started = new CompletableFuture<CompletionStage<List<Message>>>();
+        var reported = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        try (var waiting =
+                pair.source.onPeerStateChanged(
+                        pair.target.routingId(), () -> {}, () -> reported.complete(null))) {
+            int registered = observers.size();
+            pair.source
+                    .descriptorStateLaneForTest()
+                    .submitTurn(
+                            () -> {
+                                // The node also enters the transport lane from a descriptor turn.
+                                var releaseTransport = holdLane(transport);
+                                try {
+                                    removal.run();
+                                    transport
+                                            .runNowOrQueue(request::get)
+                                            .thenAccept(started::complete);
+                                } finally {
+                                    releaseTransport.complete(null);
+                                }
+                                return release;
+                            },
+                            false)
+                    .exceptionally(
+                            failure -> {
+                                started.completeExceptionally(failure);
+                                return null;
+                            });
+            var result = started.get(5, TimeUnit.SECONDS).toCompletableFuture();
+            assertFalse(result.isDone(), "the request must wait for the peer");
+            assertEquals(registered + 1, observers.size());
+            java.util.Collections.swap(observers, registered - 1, registered);
+            release.complete(null);
+            reported.get(5, TimeUnit.SECONDS);
+            return result;
+        } finally {
+            release.complete(null);
+        }
+    }
+
+    private static CompletableFuture<Void> holdLane(
+            systems.zlink.framework.runtime.internal.execution.ZLinkStateLane lane) {
+        var held = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        assertTrue(
+                lane.tryPost(
+                        () -> {
+                            held.complete(null);
+                            return release;
+                        }));
+        held.orTimeout(5, TimeUnit.SECONDS).join();
+        return release;
+    }
+
     private static void await(BooleanSupplier condition) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (!condition.getAsBoolean()) {
@@ -907,6 +1064,19 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     1,
                     1,
                     "store");
+        }
+
+        CompletionStage<List<Message>> request(
+                String spotId, Message packet, Message body, long timeoutMs) {
+            return ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                    source,
+                    instanceRoute(spotId),
+                    "reply",
+                    null,
+                    MetadataFrame.getDefaultInstance(),
+                    List.of(packet, body),
+                    Duration.ofMillis(timeoutMs),
+                    null);
         }
 
         @Override

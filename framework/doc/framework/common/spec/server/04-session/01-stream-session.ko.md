@@ -187,6 +187,31 @@ Physical stream 종료를 시작하면 Framework는 새 packet admission을 막�
 [Core socket `zlink_close`](../../../../../../../core/doc/spec/core/socket/README.ko.md#zlink_close)가 소유한다.
 Framework는 Core의 close 결과를 관찰한 뒤 Session callback과 managed resource를 정리한다.
 
+<a id="close-linger"></a>
+**닫기 전에 보낸 message.** 서버가 아직 송신할 수 있는 연결을 닫을 때는 종료 사유와 관계없이, Core가 그 전에 수락한
+message를 client가 받을 시간을 준다. [`session-closing`](../../stream-connector/32-stream-connector.ko.md)도 이런 message이며,
+client는 이것을 받아야 종료 사유를 안다. Framework는 STREAM socket의 linger를 다음 값으로 두어 이 기다림을 Core에 맡긴다.
+따로 기다리거나 다시 보내지 않는다.
+
+| 때 | STREAM socket의 linger |
+|---|---|
+| Socket을 만들 때부터 실행하는 동안 | 1초 |
+| 정상 `Shutdown`이 session과 listener를 닫을 때 | 남은 [deadline](../00-foundation/02-glossary.ko.md#drain-deadline)과 위의 값 중 짧은 쪽 |
+| Deadline이 지났거나, 강제로 종료하거나, 시작에 실패함 | 0 |
+
+- 실행 중에 session 하나를 닫으면 그 연결만 [`zlink_disconnect_rid`](../../../../../../../core/doc/spec/core/socket/08-stream.ko.md#9-peer-routing-id와-연결-종료)로
+  닫는다. 이 호출은 linger를 따로 받지 않으므로 값을 socket을 만들 때 정해 둔다.
+- 정상 `Shutdown`은 socket마다 닫기 직전에 같은 host deadline까지 남은 시간을 다시 계산한다. 열린 session마다
+  `session-closing`(`ServerDrain`)을 제출한 뒤 연결을 닫는다. 절차의 순서와 기본 deadline은
+  [Host relocation 전체 흐름](../05-location-relocation/05-host-relocation-flow.ko.md)이 정한다.
+- 강제로 종료할 때는 session을 닫기 전에 linger를 0으로 바꾼다. 바로 앞에 정상으로 닫은 연결이 상대를 기다리고 있으면
+  종료가 최대 1초 더 걸릴 수 있다.
+- 이 시간은 전달을 보장하지 않는다. Client가 그 안에 받지 않으면 남은 message는 버려질 수 있고, client는 `TransportError`를
+  볼 수 있다. Peer가 이미 닫았거나 transport가 끊긴 연결에는 `session-closing`이 닿지 않는다.
+- 1초로 제한하는 까닭은 읽지 않는 client가 host의 종료를 오래 붙잡지 못하게 하기 위해서다.
+- 모든 언어의 기본값이 같다. .NET은 [`IZLinkStreamSocketConfig.Linger`](../languages/dotnet/interfaces/03-configuration-topology.ko.md)로
+  1초 대신 쓸 값을 정할 수 있다. 셋째 줄의 0은 이 설정과 관계없다.
+
 ## 5. Reply 상관관계
 
 Session이 만드는 `Response`와 `Error`는 원본 request의 request sequence를 그대로 반환한다.
@@ -352,6 +377,10 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
 - Connector가 인증하고 packet을 보내면 session node에서 인증과 packet dispatch가 완료된다.
 - Stream을 종료하면 pending request가 실패하고, 새 session에서 인증·bind한 뒤 messaging이
   재개된다.
+- 기본 linger를 쓰고 deadline이 1초 이상 남은 정상 `Shutdown`에서, 연결을 유지하며 계속 읽는 client는 닫기 직전에 보낸 application message와
+  `session-closing`을 차례로 받고, 공개 종료 사유로 `ServerDrain`을 본다. TCP, TLS, WS, WSS에서 같다.
+- 다른 작업이 끝난 host의 `Shutdown`을 충분한 deadline으로 호출해 반환까지 잰다. Client가 없을 때와, 읽지도 닫지도 않는
+  client가 100개 연결되어 있을 때 모두 `Stopped`/`None`으로 끝나고, 걸린 시간의 차이는 2초를 넘지 않는다.
 
 **등록**
 

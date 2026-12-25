@@ -99,6 +99,9 @@ final class ZLinkSpotRetireControl {
             throw new IllegalStateException("relocation data staging is unavailable");
         }
 
+        /** Opens the moved Spot's subscriptions, which the source closed at the cutover. */
+        default void openSubscriptions(StageRequest request) {}
+
         /** Stages one command 31 frozen application record in arrival order. */
         default CompletionStage<Void> stageRelayedRecord(
                 StageRequest request, WireRecord frozenRecord) {

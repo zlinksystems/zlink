@@ -305,4 +305,13 @@ public final class ZLinkSpotRuntimeTestAccess {
                                 requestAdmission),
                 Message::closeAll);
     }
+
+    /** How many stages follow the Close of a User Spot that runs now. */
+    public static int closeFollowers(ZLinkSpotRuntime spots, String spotId) {
+        return spots.spotLifecycle().userSpotActivations().stream()
+                .filter(activation -> activation.context.spotId().equals(spotId))
+                .map(SpotActivationBase::existingCloseCoordinator)
+                .mapToInt(close -> close.attempt.getNumberOfDependents())
+                .sum();
+    }
 }
