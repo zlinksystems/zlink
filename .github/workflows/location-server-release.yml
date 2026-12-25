@@ -12,11 +12,6 @@ on:
         required: true
         default: false
         type: boolean
-      first_image:
-        description: 'The package does not exist on ghcr.io yet'
-        required: true
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -81,7 +76,6 @@ jobs:
         shell: bash
         env:
           IMAGE: ${{ needs.resolve.outputs.image }}
-          FIRST_IMAGE: ${{ inputs.first_image }}
         run: |
           digest="$(bash scripts/location-server/publish-image.sh "${IMAGE}" images)"
           echo "\`${IMAGE}@${digest}\` (run at ${GITHUB_SHA})" | tee -a "${GITHUB_STEP_SUMMARY}"

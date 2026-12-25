@@ -34,6 +34,9 @@ case "$1 $2" in
             for source in "${@:6}"; do [[ -f $(published "$source") ]]; done
             echo "create $5 from ${*:6}" >>"$FAKE/log"
             touch "$(published "$5")"
+        elif [[ ${FAKE_HIDDEN:-} == always || ( -n ${FAKE_HIDDEN:-} && ! -s $FAKE/log ) ]]; then
+            echo 'ERROR: failed to authorize: unexpected status from GET request to https://registry.example/token: 403 Forbidden' >&2
+            exit 1
         elif [[ -f $(published "$4") ]]; then
             printf '"%s"' "$FAKE_DIGEST"
         else
@@ -88,15 +91,16 @@ expect_log ''
 [[ $OUTPUT == "$DIGEST" ]] || fail "printed $OUTPUT"
 pass 'a published version is left as it is'
 
-FORBIDDEN='FAKE_ANSWER=failed to authorize: unexpected status from GET request to https://registry.example/token: 403 Forbidden'
 new_registry
-publish 3 "$FORBIDDEN"
-expect_log ''
-pass 'nothing is pushed when the registry does not show the package'
-
-publish 0 "$FORBIDDEN" FIRST_IMAGE=true
+publish 0 FAKE_HIDDEN=until-first-push
 expect_log "$PUBLISHED"
-pass 'the first image of a package is published when the run says it is the first'
+pass 'the first image of a package is published'
+
+new_registry
+publish 2 FAKE_HIDDEN=always
+expect_log "push $IMAGE-amd64 linux/amd64
+push $IMAGE-arm64 linux/arm64"
+pass 'the version tag is not written while the registry hides the package'
 
 for answer in 'dial tcp: lookup registry.example: no such host' \
     'unexpected status from HEAD request to https://registry.example/v2/: 500 Internal Server Error' \

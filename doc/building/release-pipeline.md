@@ -160,8 +160,7 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
   version tag point to both. A run that fails half way leaves no version tag, so re-run its failed jobs. It pushes
   nothing for a version that already exists. The digest is in the run's summary. Without `publish_registry` the
   workflow only builds and tests.
-  Add `first_image=true` only for the first publication, when the package does not exist yet. Without it, the run stops
-  and pushes nothing if the registry does not show the package.
+  If the registry does not answer that the version is missing, the run stops without writing the version tag.
   The first push of the package is private. The organization owner makes it public in the package settings, and the
   failed `check-public` job is run again.
 - **ConanCenter and vcpkg**: recipes only, no binaries. Consumers download the source tarball from the
