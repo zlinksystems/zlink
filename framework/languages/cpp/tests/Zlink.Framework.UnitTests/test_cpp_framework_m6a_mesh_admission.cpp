@@ -597,7 +597,7 @@ void verify_unadmitted_route (bool repeat_hello)
         (void) port.poll (0ms);
     assert (!source.routes_snapshot ().empty ());
     const auto wire_kind = [] (const zlink::received_t &received) {
-        service::v1::ServiceRecord record;
+        ::zlink::framework::service::v1::ServiceRecord record;
         assert (!received.parts ().empty ());
         assert (protocol::parse_service_record_head (
           protocol::record_octets (
