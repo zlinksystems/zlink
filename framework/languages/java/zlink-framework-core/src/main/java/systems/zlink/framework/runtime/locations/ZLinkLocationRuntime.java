@@ -399,9 +399,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     String parentKey = execution.parent.get();
                                     Execution parent =
                                             parentKey == null ? null : executions.get(parentKey);
-                                    return parent == null
-                                            || parent.discarded()
-                                            || parent.settled();
+                                    return parent == null || parent.discarded() || parent.settled();
                                 })
                         .distinct()
                         .toList();
@@ -1445,7 +1443,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private CompletionStage<Void> claimInPreparedStore(CompletableFuture<Void> lifecycle) {
-        return prepareStore(lifecycle::isCancelled)
+        long prepareDeadline =
+                saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos());
+        return withinDeadline(() -> prepareStore(lifecycle::isCancelled), prepareDeadline)
                 .thenCompose(
                         ignored ->
                                 stateLane.runAsync(
@@ -1948,8 +1948,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private void installOwnerLeaseCore(Attempt attempt, ZLinkOwnerLeaseClaimed claimed) {
         // A lease that an exact read found has already used up a part of its TTL (§10).
         Duration age =
-                ownerLeaseTtl.minus(
-                        Duration.between(claimed.storeNow(), claimed.leaseExpiresAt()));
+                ownerLeaseTtl.minus(Duration.between(claimed.storeNow(), claimed.leaseExpiresAt()));
         right.leaseClaimed(
                 attempt,
                 claimed.token(),

@@ -243,9 +243,9 @@ final class ZLinkAuthorityIsolation {
     /**
      * The lease commit is fenced by the revision after missing acknowledgments are written.
      *
-     * @param discard closes the admission of every isolated ID and answers with the IDs whose
-     *     local cleanup has not ended (null when there is none). Only their acknowledgment is left
-     *     to a later heartbeat; the lease is written now (§3.5 item 3).
+     * @param discard closes the admission of every isolated ID and answers with the IDs whose local
+     *     cleanup has not ended (null when there is none). Only their acknowledgment is left to a
+     *     later heartbeat; the lease is written now (§3.5 item 3).
      */
     CompletionStage<ZLinkStoreWriteResult> writeLease(
             ZLinkStoreWriteRequest request,

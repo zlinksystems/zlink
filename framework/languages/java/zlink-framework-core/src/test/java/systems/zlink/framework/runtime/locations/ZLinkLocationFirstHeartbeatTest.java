@@ -45,6 +45,72 @@ final class ZLinkLocationFirstHeartbeatTest {
         assertFirstHeartbeat(false, true);
     }
 
+    /** A lease found by an exact read already spent part of its TTL before this attempt. */
+    @Test
+    void aLeaseFoundByReadCountsItsIsolationFromItsWrite() throws Exception {
+        var clock = new AtomicLong(Duration.ofSeconds(1).toNanos());
+        var scheduler = new RecordingScheduler();
+        var storeNow = Instant.EPOCH.plusSeconds(20);
+        var store =
+                new ZLinkLocationStoreTestAdapter() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+                            String ownerId, Duration ttl) {
+                        return CompletableFuture.completedFuture(
+                                new systems.zlink.framework.runtime.internal.locations
+                                        .ZLinkOwnerLeaseClaimConflict());
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(
+                            String ownerId) {
+                        // TTL is 30 s and only 10 s remain: the lease is 20 s old.
+                        return CompletableFuture.completedFuture(
+                                new systems.zlink.framework.runtime.internal.locations
+                                        .ZLinkOwnerLeaseFound(
+                                        new ZLinkLocationOwnerToken(ownerId, 1),
+                                        storeNow.plusSeconds(10),
+                                        storeNow));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseRenewed(storeNow.plus(ttl), storeNow));
+                    }
+
+                    @Override
+                    public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken token) {
+                        return CompletableFuture.completedFuture(0L);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseReleaseResult> releaseOwnerLease(
+                            ZLinkLocationOwnerToken token) {
+                        return CompletableFuture.completedFuture(
+                                ZLinkOwnerLeaseReleaseResult.RELEASED);
+                    }
+                };
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        "read-age",
+                        Duration.ofSeconds(30),
+                        Duration.ofSeconds(35),
+                        Duration.ofSeconds(10),
+                        clock::get,
+                        scheduler)) {
+            runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
+            assertEquals(true, runtime.isOwnerAdmissionOpen());
+            // Default isolation timeout is 60 s; 20 s were already spent before this read.
+            clock.addAndGet(Duration.ofSeconds(40).minusNanos(1).toNanos());
+            assertEquals(true, runtime.isOwnerAdmissionOpen());
+            clock.addAndGet(1L);
+            assertEquals(false, runtime.isOwnerAdmissionOpen());
+        }
+    }
+
     private void assertFirstHeartbeat(boolean failClaim, boolean delayMetrics) throws Exception {
         var clock = new AtomicLong(Duration.ofSeconds(1).toNanos());
         var scheduler = new RecordingScheduler();

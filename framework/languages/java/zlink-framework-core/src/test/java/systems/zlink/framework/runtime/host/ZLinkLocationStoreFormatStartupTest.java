@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStat
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreId;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.testsupport.ZLinkLocationContentionFixture;
 
@@ -277,12 +278,12 @@ final class ZLinkLocationStoreFormatStartupTest {
     }
 
     private static Throwable conversionFailure(
-            ZLinkLocationStore store, BooleanSupplier cancelled) {
+            CountingConversionStore store, BooleanSupplier cancelled) {
         return assertThrows(
                         CompletionException.class,
                         () ->
                                 new ZLinkProviderLocationRepository(store)
-                                        .convertStoreFormat(cancelled::getAsBoolean)
+                                        .convertStoreFormat(store.storeId, cancelled::getAsBoolean)
                                         .toCompletableFuture()
                                         .orTimeout(10, TimeUnit.SECONDS)
                                         .join())
@@ -379,7 +380,13 @@ final class ZLinkLocationStoreFormatStartupTest {
     /** Records read/scan/write counts and lets tests intercept writes per key attempt. */
     private static final class CountingConversionStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkStoreId storeId = ZLinkStoreId.random();
         private final AtomicInteger reads = new AtomicInteger();
+
+        CountingConversionStore() {
+            put(inner, STORE_ID, storeId.bytes());
+        }
+
         private final AtomicInteger scans = new AtomicInteger();
         private final List<ZLinkStoreKey> writes = new CopyOnWriteArrayList<>();
         private final Map<ZLinkStoreKey, AtomicInteger> attempts =

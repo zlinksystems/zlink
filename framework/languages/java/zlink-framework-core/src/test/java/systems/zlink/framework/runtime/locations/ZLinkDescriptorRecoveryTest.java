@@ -62,6 +62,63 @@ import java.util.stream.Stream;
 final class ZLinkDescriptorRecoveryTest {
     private static final Duration RELEASE_WAIT = Duration.ofSeconds(35);
 
+    @org.junit.jupiter.api.Test
+    void aStuckDescriptorRemovalTimesOutAndTheNextRenewalRecovers() throws Exception {
+        var backend = new Backend(false);
+        var failUpdate = new AtomicBoolean(true);
+        var holdRemove = new AtomicBoolean();
+        var removeStarted = new CompletableFuture<Void>();
+        var heldRemove = new CompletableFuture<ZLinkLocationWriteStatus>();
+        ZLinkLocationRepository proxy =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (ignored, method, arguments) -> {
+                                    if (method.getName().equals("updateMeshNode")
+                                            && failUpdate.compareAndSet(true, false)) {
+                                        return CompletableFuture.failedFuture(
+                                                new ZLinkFrameworkException(
+                                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                        "Store unavailable"));
+                                    }
+                                    if (method.getName().equals("removeMeshNode")
+                                            && holdRemove.compareAndSet(true, false)) {
+                                        removeStarted.complete(null);
+                                        return heldRemove;
+                                    }
+                                    try {
+                                        return method.invoke(backend.repository, arguments);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        try (var host = backend.start(proxy, false, Duration.ofMillis(150))) {
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.PREPARING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            var firstToken =
+                    ZLinkFrameworkRuntimeTestAccess.locationRuntime(host)
+                            .descriptorPublicationOwnerToken();
+            await(backend.repository.releaseOwnerLease(firstToken));
+            holdRemove.set(true);
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host)));
+            assertTrue(removeStarted.isDone());
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.PREPARING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            assertFalse(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host)));
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.SERVING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+        } finally {
+            heldRemove.complete(ZLinkLocationWriteStatus.STORED);
+        }
+    }
+
     @ParameterizedTest(name = "{displayName}, provider={0}, repetition={1}")
     @MethodSource("backends")
     void recoveryCannotReplaceAnotherExpiredOwnerBeforeFixedRidReleaseWait(
@@ -469,11 +526,17 @@ final class ZLinkDescriptorRecoveryTest {
 
         ZLinkFrameworkRuntime start(ZLinkLocationRepository target, boolean otherMesh)
                 throws Exception {
+            return start(target, otherMesh, Duration.ofSeconds(2));
+        }
+
+        ZLinkFrameworkRuntime start(
+                ZLinkLocationRepository target, boolean otherMesh, Duration renewTimeout)
+                throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(store);
             options.configureLocations().setOwnerLeaseTtl(Duration.ofHours(1));
             options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(10));
-            options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(2));
+            options.configureLocations().setOwnerLeaseRenewTimeout(renewTimeout);
             options.configureLocations().setOwnerIsolationTimeout(Duration.ofHours(2));
             options.configureLocations().setPollingInterval(Duration.ofHours(1));
             options.addRouteMesh("game")

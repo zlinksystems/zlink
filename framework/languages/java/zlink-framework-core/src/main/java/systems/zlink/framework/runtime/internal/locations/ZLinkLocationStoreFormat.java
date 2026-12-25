@@ -60,8 +60,7 @@ final class ZLinkLocationStoreFormat {
 
     /** Called once for each instance. */
     CompletionStage<ZLinkStoreFormatResult> convert() {
-        return decide()
-                .handle(
+        return decide().handle(
                         (ignored, failure) -> {
                             if (failure == null) return ZLinkStoreFormatResult.READY;
                             if (unwrap(failure) instanceof StoreChanged)
@@ -371,15 +370,17 @@ final class ZLinkLocationStoreFormat {
                                         new ZLinkStoreWriteRequest(bound, request.mutations()),
                                         cancellation))
                 .thenCompose(
-                        result ->
-                                result instanceof ZLinkStoreWriteConflict
-                                        ? storeIds.isCurrent(storeId, cancellation)
-                                                .thenApply(
-                                                        current -> {
-                                                            if (!current) throw new StoreChanged();
-                                                            return result;
-                                                        })
-                                        : CompletableFuture.completedFuture(result));
+                        result -> {
+                            if (!(result instanceof ZLinkStoreWriteConflict))
+                                return CompletableFuture.completedFuture(result);
+                            if (cancellation.isCancellationRequested()) return cancelled();
+                            return storeIds.isCurrent(storeId, cancellation)
+                                    .thenApply(
+                                            current -> {
+                                                if (!current) throw new StoreChanged();
+                                                return result;
+                                            });
+                        });
     }
 
     private static final class StoreChanged extends RuntimeException {

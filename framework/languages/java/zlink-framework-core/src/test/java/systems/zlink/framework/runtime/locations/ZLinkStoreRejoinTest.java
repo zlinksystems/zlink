@@ -169,17 +169,140 @@ final class ZLinkStoreRejoinTest {
         }
     }
 
+    /** The host renews after a format Put committed whose reply arrived after renew timeout. */
+    @Test
+    void aDelayedFormatReplyTimesOutAndTheNextAttemptContinues() {
+        var backing = new ZLinkReplaceableStore();
+        var holdFormat = new java.util.concurrent.atomic.AtomicBoolean();
+        var formatCommitted = new CompletableFuture<Void>();
+        var releaseFormat = new CompletableFuture<Void>();
+        var formatKey = new ZLinkStoreKey("zlink:v12:format");
+        var store =
+                new systems.zlink.framework.locationprovider.ZLinkLocationStore() {
+                    @Override
+                    public CompletionStage<
+                                    systems.zlink.framework.locationprovider.ZLinkStoreReadResult>
+                            read(
+                                    ZLinkStoreKey key,
+                                    systems.zlink.framework.locationprovider.ZLinkStoreCancellation
+                                            cancellation) {
+                        return backing.read(key, cancellation);
+                    }
+
+                    @Override
+                    public CompletionStage<
+                                    systems.zlink.framework.locationprovider.ZLinkStoreWriteResult>
+                            write(
+                                    ZLinkStoreWriteRequest request,
+                                    systems.zlink.framework.locationprovider.ZLinkStoreCancellation
+                                            cancellation) {
+                        boolean isFormat =
+                                request.mutations().stream()
+                                        .anyMatch(
+                                                mutation ->
+                                                        mutation instanceof ZLinkStorePut put
+                                                                && put.key().equals(formatKey));
+                        var result = backing.write(request, cancellation);
+                        if (isFormat && holdFormat.compareAndSet(true, false)) {
+                            return result.thenCompose(
+                                    written -> {
+                                        formatCommitted.complete(null);
+                                        return releaseFormat.thenApply(ignored -> written);
+                                    });
+                        }
+                        return result;
+                    }
+
+                    @Override
+                    public CompletionStage<
+                                    systems.zlink.framework.locationprovider.ZLinkStoreScanResult>
+                            scan(
+                                    systems.zlink.framework.locationprovider.ZLinkStoreScanRequest
+                                            request,
+                                    systems.zlink.framework.locationprovider.ZLinkStoreCancellation
+                                            cancellation) {
+                        return backing.scan(request, cancellation);
+                    }
+                };
+        var repository = new ZLinkProviderLocationRepository(store);
+        try (var host = start(store, repository, true, Duration.ofMillis(150))) {
+            backing.empty();
+            holdFormat.set(true);
+            assertFalse(renew(host));
+            assertTrue(formatCommitted.isDone());
+            assertFalse(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+            var stored =
+                    assertInstanceOf(
+                            systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                            await(backing.read(formatKey, () -> false)));
+            assertEquals(
+                    "single-store", new String(stored.value().bytes(), StandardCharsets.UTF_8));
+
+            assertTrue(renew(host));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+        } finally {
+            releaseFormat.complete(null);
+        }
+    }
+
+    /** A Store regression ends the right before the state lane runs its cleanup turn. */
+    @Test
+    void aStoreThatWentBackEndsAdmissionBeforeItsLaneTurnRuns() {
+        var store = new ZLinkReplaceableStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        try (var host = start(store, repository, true)) {
+            var runtime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
+            assertTrue(runtime.isOwnerAdmissionOpen());
+            var laneHeld = new CompletableFuture<Void>();
+            var releaseLane = new CompletableFuture<Void>();
+            var held =
+                    runtime.stateLane.runAsync(
+                            () -> {
+                                laneHeld.complete(null);
+                                releaseLane.join();
+                                return null;
+                            });
+            try {
+                await(laneHeld);
+                var counter =
+                        new ZLinkStorePut(
+                                new ZLinkStoreKey("zlink:v11:owner-counter"),
+                                "1".getBytes(StandardCharsets.UTF_8),
+                                null);
+                await(
+                        store.write(
+                                new ZLinkStoreWriteRequest(List.of(), List.of(counter)),
+                                () -> false));
+                await(repository.claimOwnerLease("somebody", Duration.ofHours(1)));
+                assertFalse(
+                        runtime.isOwnerAdmissionOpen(),
+                        "the regression must close the right before the lane turn runs");
+            } finally {
+                releaseLane.complete(null);
+                await(held);
+            }
+        }
+    }
+
     private static ZLinkFrameworkRuntime start(ZLinkReplaceableStore store, boolean fixedRid) {
         return start(store, new ZLinkProviderLocationRepository(store), fixedRid);
     }
 
     private static ZLinkFrameworkRuntime start(
             ZLinkReplaceableStore store, ZLinkLocationRepository repository, boolean fixedRid) {
+        return start(store, repository, fixedRid, Duration.ofSeconds(30));
+    }
+
+    private static ZLinkFrameworkRuntime start(
+            systems.zlink.framework.locationprovider.ZLinkLocationStore store,
+            ZLinkLocationRepository repository,
+            boolean fixedRid,
+            Duration renewTimeout) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setOwnerLeaseTtl(Duration.ofHours(1));
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(10));
-        options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(30));
+        options.configureLocations().setOwnerLeaseRenewTimeout(renewTimeout);
         options.configureLocations().setOwnerIsolationTimeout(Duration.ofHours(2));
         options.configureLocations().setPollingInterval(Duration.ofHours(1));
         var mesh = options.addRouteMesh("game").listen("inproc://rejoin-" + UUID.randomUUID());

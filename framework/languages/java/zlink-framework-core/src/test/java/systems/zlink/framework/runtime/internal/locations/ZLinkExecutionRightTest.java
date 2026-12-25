@@ -509,6 +509,19 @@ final class ZLinkExecutionRightTest {
     }
 
     @Test
+    void aStallIsCountedFromTheStartOfTheLastRenewalNotItsEnd() {
+        open();
+        advance(INTERVAL);
+        var attempt = right.startAttempt();
+        advance(Duration.ofSeconds(3));
+        right.leaseRenewed(attempt, TOKEN, STORE_START.plusSeconds(35), STORE_START.plusSeconds(5));
+        advance(Duration.ofSeconds(5));
+        assertEquals(Admission.ALLOWED, right.check(0), "8 s from the start is no stall");
+        advance(Duration.ofNanos(1));
+        assertEquals(Admission.PAUSED, right.check(0), "8 s and 1 ns from the start is a stall");
+    }
+
+    @Test
     void anAnswerBeforeTheRenewalEndsDoesNotOpen() {
         openWithCompanion();
         var attempt = stall();

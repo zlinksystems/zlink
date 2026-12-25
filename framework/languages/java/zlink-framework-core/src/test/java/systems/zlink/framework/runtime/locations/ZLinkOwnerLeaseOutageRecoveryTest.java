@@ -383,7 +383,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     })
     void aLostLeaseEndsACreationWhoseObjectStillInitializes(String id, boolean entrySpotDecides)
             throws Exception {
-        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+        try (var warnings = new DisposalWarnings();
+                var f = new RetainedHost("source", null, RetainedHost.store())) {
             var initializing =
                     f.holdNext(entrySpotDecides ? f.state.deciding : f.state.initializing);
             var readyWrites = new AtomicInteger();
@@ -410,6 +411,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             get(cleanedUp);
             assertEquals(next.next(), f.probe(id), "the ended creation changed nothing");
             assertEquals(1, readyWrites.get(), "only the second creation wrote Ready");
+            assertEquals(0, warnings.count(), "the ended creation was not cleaned up");
         }
     }
 
@@ -519,6 +521,31 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             f.now.incrementAndGet();
             get(f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null));
             assertEquals(1, isolationAcknowledgments(backing), f.locations::lastError);
+        }
+    }
+
+    /** While local cleanup of a discarded object still runs, settling its ID fails at once. */
+    @Test
+    void settleEndedCreationRefusesAtOnceWhileLocalCleanupRuns() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(id);
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(id, CompletableFuture.completedFuture(null));
+            get(handling.started());
+            var ended = f.locations.currentOwnerToken();
+            f.endLease();
+            var withCleanup = f.locations.renewOwnerLeaseOnce();
+            RetainedHost.awaitCondition(
+                    "no lease was taken after the lost one",
+                    () ->
+                            f.locations.isOwnerAdmissionOpen()
+                                    && !f.locations.currentOwnerToken().equals(ended));
+            var settled = f.locations.settleEndedCreation(RetainedHost.key(id));
+            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, settled);
+            handling.release().complete(null);
+            get(running.handle((reply, failure) -> null));
+            assertTrue(get(withCleanup), f.locations::lastError);
         }
     }
 
@@ -692,7 +719,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                             ? "handled " + reply.handled()
                                             : String.valueOf(failure));
             get(CompletableFuture.anyOf(removalAsked, outcome));
-            assertFalse(again.isDone(), () -> "the ID of the ended Spot answered: " + outcome.join());
+            assertFalse(
+                    again.isDone(), () -> "the ID of the ended Spot answered: " + outcome.join());
             assertEquals(ready.objectGeneration(), f.authorityOf(id).objectGeneration());
 
             removal.complete(null);
