@@ -6,7 +6,7 @@ import java.net.URI
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.context.annotation.Bean
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 import systems.zlink.framework.spring.*
 
 @EnableZLinkFramework
@@ -14,17 +14,16 @@ import systems.zlink.framework.spring.*
 class Program {
     @Bean(destroyMethod = "shutdown")
     fun redis(config: NodeConfig): RedisClient {
-        val endpoint = config.redisEndpoint
+        val endpoint = requireNotNull(config.redisEndpoint)
         return RedisClient.create(if ("://" in endpoint) endpoint else "redis://$endpoint")
     }
 
     @Bean
     fun framework(
         config: NodeConfig,
-        locations: ZLinkRedisLocationStore,
-        relocations: ZLinkRedisRelocationStore,
+        locations: ZLinkEtcdLocationStore,
     ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations, relocations)
+        configure(options, locations)
         options.addHandlersFromPackageOf<Program>()
         val endpoint = URI.create(requireNotNull(config.apiEndpoint))
         options

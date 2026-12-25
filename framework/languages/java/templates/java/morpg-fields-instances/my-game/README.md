@@ -18,7 +18,7 @@ flowchart LR
   fieldB -->|border pub/sub|fieldA
   fieldB -->|GetOrCreate|instanceA
   instanceA <-->|host relocation|instanceB
-  fieldB -->|Location / lease|location[Redis]
+  fieldB -->|Location / lease|location[(Location server)]
 ```
 
 ## Prerequisites
@@ -38,7 +38,7 @@ Docker with Compose v2, and PowerShell 7 on Windows. The Gradle wrapper is inclu
 
 ## Local server
 
-Install JDK 25 and keep Docker with Compose v2 running for Redis. Run the command from this project directory.
+Install JDK 25 and keep Docker with Compose v2 running for the Location server. Run the command from this project directory.
 
 ```sh
 ./run-server.sh
@@ -50,7 +50,7 @@ On Windows, install PowerShell 7 and run the CMD wrapper.
 .\run-server.cmd
 ```
 
-The server builds the Java distributions, starts the nodes and Redis, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and Redis. A second server invocation is refused.
+The server builds the Java distributions, starts the nodes and the Location server, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and the Location server. A second server invocation is refused.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to use the running server. The runner detects `.logs/server.json` and prints `Using the running server`. With the server stopped, the default runner starts an isolated Docker stack. Attached runs skip `update` because it drains and replaces a play node.
 
@@ -64,7 +64,7 @@ Send `LeaveDungeonRequest` and wait for `DungeonLeft`. The Dungeon counts the pl
 
 ### Endpoint and first packet
 
-Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Redis endpoints are not client endpoints.
+Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Location server endpoints are not client endpoints.
 
 The default WebSocket endpoint uses the root path (`/`) and supports browsers, Unity WebGL and Cocos Creator web. An HTTPS page needs a reachable `wss://` endpoint. Loopback is reachable only from the same host/network namespace. The Docker e2e runner owns and removes its temporary deployment. For an external client, keep a deployment running, bind a reachable interface and port, expose the container port, and use the server's reachable host.
 
@@ -155,7 +155,7 @@ For local process debugging, install JDK 25 and use `./run-e2e.sh --local` or `.
 .\run-e2e.cmd -Scenario field,dungeon,reconnect,update
 ```
 
-The Java runner checks the structure, starts an isolated Redis Compose project and starts the Field, Instance and Session entrypoints. Redis and Framework listeners bind ephemeral loopback ports. Every run uses a unique Redis prefix and `.logs/run-<id>/` directory. Normal message-flow diagnostics are recorded in node stderr. Cleanup failures produce a nonzero exit code.
+The Java runner checks the structure, starts an isolated Location server and starts the Field, Instance and Session entrypoints. Framework listeners bind ephemeral loopback ports. Every run uses its own Location server and `.logs/run-<id>/` directory. Normal message-flow diagnostics are recorded in node stderr. Cleanup failures produce a nonzero exit code.
 
 | Scenario | Assertion |
 | --- | --- |
@@ -186,7 +186,7 @@ Border subscriptions use Framework 0.34.2 `addSubscribe(handlerType, channelName
 
 ## Deployment sequence
 
-Configure Redis and a unique key prefix in `server/config`. Start fieldA and bootstrap field-1..2, then fieldB and bootstrap field-3..4. Each play node (field) has capacity 2 and an Entry Spot. Start instanceA and instanceB, each with Dungeon capacity 1, then session. Every role has a separate `MyGame.<role>.Program` entrypoint in its installed distribution and accepts a configuration path. READY reports the actual Framework endpoints.
+Start the Location server and set its `locationEndpoint` and `locationNamespace` in `server/config`. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. Start fieldA and bootstrap field-1..2, then fieldB and bootstrap field-3..4. Each play node (field) has capacity 2 and an Entry Spot. Start instanceA and instanceB, each with Dungeon capacity 1, then session. Every role has a separate `MyGame.<role>.Program` entrypoint in its installed distribution and accepts a configuration path. READY reports the actual Framework endpoints.
 
 Send `drain` to the play node (dungeon)ing the party. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Verify Session identity and Dungeon state, send `shutdown`, and verify `STOPPED` and successful process exit. Start the replacement with the same configuration. The other instance retains the relocated Dungeon; its capacity is occupied, so the new party is allocated to the replacement instance.
 

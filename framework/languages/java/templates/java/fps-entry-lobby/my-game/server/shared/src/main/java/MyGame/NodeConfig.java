@@ -2,8 +2,8 @@ package MyGame;
 
 public record NodeConfig(
         String id,
-        String redisEndpoint,
-        String keyPrefix,
+        String locationEndpoint,
+        String locationNamespace,
         String meshEndpoint,
         String streamEndpoint,
         int roomCapacity,

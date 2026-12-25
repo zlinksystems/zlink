@@ -75,8 +75,6 @@ try {
         }
         if ($CheckStructure -or $CheckDomain) { $result = 0 }
         else {
-            & docker @compose up -d --wait --wait-timeout 30 redis *> (Join-Path $logs 'redis-start.log')
-            if ($LASTEXITCODE -ne 0) { throw 'Redis startup failed.' }
             & docker @compose run --rm --no-deps -T --name "$project-control" runner @RunnerArguments
             $result = $LASTEXITCODE
         }
@@ -90,8 +88,6 @@ finally {
         & docker rm -f @containers *> (Join-Path $logs 'containers-stop.log')
         if ($LASTEXITCODE -ne 0) { $result = 1 }
     }
-    & docker @compose logs --no-color redis *> (Join-Path $logs 'redis.log')
-    if ($LASTEXITCODE -ne 0) { $result = 1 }
     & docker @compose down --volumes *> (Join-Path $logs 'cleanup.log')
     if ($LASTEXITCODE -ne 0) { $result = 1 }
     foreach ($image in @("$project-node", "$project-runner")) {

@@ -1,4 +1,8 @@
 services:
+  location:
+    image: &location-image ghcr.io/zlinksystems/zlink-location:0.37.0
+    ports:
+      - "127.0.0.1::2379"
   redis:
     image: redis:7-alpine
     ports:
@@ -27,6 +31,7 @@ services:
       DOCKER_CONFIG: /template/.logs/docker-config
       MY_GAME_DOCKER_PROJECT: ${COMPOSE_PROJECT_NAME}
       MY_GAME_NODE_IMAGE: ${COMPOSE_PROJECT_NAME}-node
+      MY_GAME_LOCATION_IMAGE: *location-image
       MY_GAME_RUNNER_CONTAINER: ${COMPOSE_PROJECT_NAME}-control
     labels:
       my-game.e2e: ${COMPOSE_PROJECT_NAME}
