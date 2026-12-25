@@ -33,8 +33,10 @@ The sample scripts have not been verified on macOS.
   `JAVA_HOME` at it, or a plain `installDist`/`build` (outside the run
   scripts) fails immediately with `No matching toolchain found`.
 - **Docker Desktop.** Each sample run script starts and removes its own
-  Redis container (`redis-common.ps1` / `runner-common.sh`); Docker must be
-  running first.
+  Location server container (`location-common.ps1` / `location-common.sh`);
+  Docker must be running first. The image name and version are in
+  `../location-server-image.txt`, and the first run downloads the image. A
+  sample that keeps its own data in Redis also starts one Redis container.
 
 No Python is required. The Linux port-reservation helper
 (`runner-common.sh`'s `zlink_sample_reserve_ports_in_range`) runs as a JDK
@@ -83,9 +85,9 @@ running any scenario:
 Every sample root owns a `run_sample.sh` and a `run_sample.ps1`, and one
 invocation runs one sample end to end. The
 [common sample document](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)
-owns this rule in its "The Sample Run Script And Redis Isolation Standard"
-section. Redis needs no separate setup: each script starts and removes its
-own container (see "Prerequisites" — Docker is the only requirement).
+owns this rule. The Location server and Redis need no separate setup: each
+script starts and removes its own containers (see "Prerequisites" — Docker is
+the only requirement).
 
 Linux/WSL:
 
@@ -146,8 +148,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\kotlin\ZoneWorld\run_sample.ps1
 Examples smoke runs this block exactly as written.
 
 Each sample runner starts role-specific Spring processes, waits for readiness,
-runs the probe or client scenario, and removes the processes and Redis
-container it created. Application role code starts only its own role. After the
+runs the probe or client scenario, and removes the processes and
+containers it created. Application role code starts only its own role. After the
 probe completes, the runner allows up to 90 seconds to observe the runtime's
 30-second drain deadline and its bounded owner/resource cleanup before using
 SIGKILL. A Framework process that reached `ZLINK_FRAMEWORK_READY` must also
@@ -162,10 +164,13 @@ success.
   Temurin 25 install steps in Prerequisites.
 - **`Connection refused` (Docker).** Docker Desktop isn't running. Start it
   and run again.
-- **`No bindable ... Redis host port remained` or a sample port conflict.**
+- **`The Location server image ... is not available`.** The image could not be
+  downloaded. Check the network and the name in
+  `../location-server-image.txt`, then run again.
+- **`No bindable ... host port remained` or a sample port conflict.**
   Two samples of the same language are running at once, or a previous run
   didn't clean up. Each language uses its own port range (see
-  `zlink_sample_configure_port_pool` in `gradle/zlink-jvm-runtime.sh`), so
+  `zlink_sample_configure_port_pool` in `runner-common.sh`), so
   don't run two same-language samples concurrently.
 - **`UnsupportedClassVersionError`.** `JAVA_HOME` at run time is older than
   JDK 25. The runner tries to find and set JDK 25 itself (see
@@ -180,13 +185,13 @@ success.
 
 | Sample | Main framework behavior | Peer topology |
 |---|---|---|
-| `Bingo` | Session gateway, Entry and room Spots, Actor binding, timers, and bound-session push | Redis location store |
-| `TicTacToe` | Two API roles, two Play roles, room lookup, Actor turns, and real-time messages | Manual MeshNode peers; Redis room route store |
-| `SupportChat` | Conversation ownership, agent assignment, reconnect, idle timeout, and close notifications | Redis location store |
-| `DeliveryDispatch` | Courier selection, timeout reassignment, tracking, and customer push | Redis location store |
-| `GameQuest` | Player quest owner Spots, event streams, and projections | Redis location store |
-| `ShoppingMall` | Channel service selection, order workflow, event streams, projections, and fanout events | Redis location store |
-| `ZoneWorld` | Gateway, two ZoneNodes, and Ops roles: Actor transfer across zones, zone Logical Multicast, Node direct operations, and runtime events | Redis location store |
+| `Bingo` | Session gateway, Entry and room Spots, Actor binding, timers, and bound-session push | Location Store |
+| `TicTacToe` | Two API roles, two Play roles, room lookup, Actor turns, and real-time messages | Manual MeshNode peers; Location Store for room lookup |
+| `SupportChat` | Conversation ownership, agent assignment, reconnect, idle timeout, and close notifications | Location Store |
+| `DeliveryDispatch` | Courier selection, timeout reassignment, tracking, and customer push | Location Store |
+| `GameQuest` | Player quest owner Spots, event streams, and projections | Location Store |
+| `ShoppingMall` | Channel service selection, order workflow, event streams, projections, and fanout events | Location Store |
+| `ZoneWorld` | Gateway, two ZoneNodes, and Ops roles: Actor transfer across zones, zone Logical Multicast, Node direct operations, and runtime events | Location Store |
 
 Each language directory contains these seven sample roots. Its internal file layout may differ.
 
@@ -221,11 +226,11 @@ execution, or layout guidance; the absence of a per-sample README does not
 change the supported sample inventory.
 
 TicTacToe is the only sample that configures MeshNode peers manually. Every
-other sample uses the Redis location store to resolve Spot and Actor locations
+other sample uses the Location Store to resolve Spot and Actor locations
 and establish MeshNode peers.
 
 For TicTacToe, a manual endpoint is only connection intent. When the runtime
-matches that endpoint to a Redis Location Store descriptor for an object peer,
+matches that endpoint to a Location Store descriptor for an object peer,
 it carries the descriptor's RID, lifecycle generation, and security identity
 through the admission handshake. The sample does not configure those values
 or call raw transport APIs.

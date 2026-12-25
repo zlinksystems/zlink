@@ -1,9 +1,8 @@
 package systems.zlink.samples.kotlin.shoppingmall.server.configuration
 
-import java.time.Duration
 import org.springframework.boot.context.properties.ConfigurationProperties
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.samples.kotlin.shoppingmall.shared.contracts.OrderState
 import systems.zlink.samples.kotlin.shoppingmall.shared.contracts.OrderStatuses
 
@@ -13,8 +12,8 @@ data class SampleTopology(
     val httpEndpoint: String? = null,
     val logDirectory: String? = null,
     val channelEndpoint: String? = null,
-    val redisEndpoint: String? = null,
-    val redisKeyPrefix: String? = null,
+    val locationEndpoint: String? = null,
+    val locationNamespace: String? = null,
     val storeDirectory: String? = null,
 ) {
     fun role(): Role =
@@ -28,8 +27,8 @@ data class SampleTopology(
 
     fun location(): Location =
         Location(
-            required(redisEndpoint, "redisEndpoint"),
-            required(redisKeyPrefix, "redisKeyPrefix"),
+            required(locationEndpoint, "locationEndpoint"),
+            required(locationNamespace, "locationNamespace"),
         )
 
     fun requiredStoreDirectory(): String = required(storeDirectory, "storeDirectory")
@@ -55,7 +54,7 @@ data class SampleTopology(
         val storeDirectory: String,
     )
 
-    data class Location(val redisEndpoint: String, val redisKeyPrefix: String)
+    data class Location(val endpoint: String, val namespace: String)
 
     companion object {
         fun configPath(args: Array<String>): String {
@@ -73,13 +72,12 @@ data class SampleTopology(
 }
 
 object SampleLocationStore {
-    fun create(topology: SampleTopology): ZLinkRedisLocationStore {
+    fun create(topology: SampleTopology): ZLinkEtcdLocationStore {
         val location = topology.location()
-        return ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(location.redisEndpoint)
-                .setKeyPrefix("${location.redisKeyPrefix}locations:")
-                .setCommandTimeout(Duration.ofMillis(500))
+        return ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(location.endpoint))
+                .setNamespace(location.namespace)
         )
     }
 }

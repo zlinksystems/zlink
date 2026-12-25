@@ -16,7 +16,7 @@ dependencies {
     implementation(sampleProject("Server:Configuration"))
     implementation(zlinkLibs.zlink.framework.core)
     implementation(zlinkLibs.zlink.framework.codec.protobuf)
-    implementation(zlinkLibs.zlink.framework.locations.redis)
+    implementation(zlinkLibs.zlink.framework.locations.etcd)
     implementation(zlinkLibs.zlink.framework.spring.boot.starter)
     implementation(zlinkLibs.zlink.framework.kotlin)
     implementation("io.lettuce:lettuce-core:6.3.2.RELEASE")
