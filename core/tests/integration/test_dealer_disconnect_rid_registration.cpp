@@ -651,43 +651,43 @@ void run_reconnecting_second_candidate_case (bool tcp_)
     TEST_ASSERT_EQUAL_INT (ENOENT, req_errno.load (std::memory_order_acquire));
 }
 
-void test_tcp_rid_keeps_registration ()
+void test_tcp_rid_registration ()
 {
     run_single_case (true, true);
 }
-void test_inproc_rid_keeps_registration ()
+void test_inproc_rid_registration ()
 {
     run_single_case (false, true);
 }
-void test_tcp_endpoint_removes_registration ()
+void test_tcp_endpoint_registration ()
 {
     run_single_case (true, false);
 }
-void test_inproc_endpoint_removes_registration ()
+void test_inproc_endpoint_registration ()
 {
     run_single_case (false, false);
 }
-void test_tcp_disconnect_one_of_two_keeps_waits ()
+void test_tcp_multi_endpoint_wait_state ()
 {
     run_two_active_candidates_case (true, true);
 }
-void test_inproc_disconnect_one_of_two_keeps_waits ()
+void test_inproc_multi_endpoint_wait_state ()
 {
     run_two_active_candidates_case (false, true);
 }
-void test_tcp_disconnect_active_with_reconnecting_peer_keeps_waits ()
+void test_tcp_pending_endpoint_wait_state ()
 {
     run_reconnecting_second_candidate_case (true);
 }
-void test_inproc_disconnect_active_with_pending_peer_keeps_waits ()
+void test_inproc_pending_endpoint_wait_state ()
 {
     run_reconnecting_second_candidate_case (false);
 }
-void test_tcp_other_candidate_room_unblocks_none_waits ()
+void test_tcp_multi_endpoint_wait_resume ()
 {
     run_two_active_candidates_case (true, false);
 }
-void test_inproc_other_candidate_room_unblocks_none_waits ()
+void test_inproc_multi_endpoint_wait_resume ()
 {
     run_two_active_candidates_case (false, false);
 }
@@ -697,15 +697,15 @@ int main ()
 {
     setup_test_environment ();
     UNITY_BEGIN ();
-    RUN_TEST (test_tcp_rid_keeps_registration);
-    RUN_TEST (test_inproc_rid_keeps_registration);
-    RUN_TEST (test_tcp_endpoint_removes_registration);
-    RUN_TEST (test_inproc_endpoint_removes_registration);
-    RUN_TEST (test_tcp_disconnect_one_of_two_keeps_waits);
-    RUN_TEST (test_inproc_disconnect_one_of_two_keeps_waits);
-    RUN_TEST (test_tcp_disconnect_active_with_reconnecting_peer_keeps_waits);
-    RUN_TEST (test_inproc_disconnect_active_with_pending_peer_keeps_waits);
-    RUN_TEST (test_tcp_other_candidate_room_unblocks_none_waits);
-    RUN_TEST (test_inproc_other_candidate_room_unblocks_none_waits);
+    RUN_TEST (test_tcp_rid_registration);
+    RUN_TEST (test_inproc_rid_registration);
+    RUN_TEST (test_tcp_endpoint_registration);
+    RUN_TEST (test_inproc_endpoint_registration);
+    RUN_TEST (test_tcp_multi_endpoint_wait_state);
+    RUN_TEST (test_inproc_multi_endpoint_wait_state);
+    RUN_TEST (test_tcp_pending_endpoint_wait_state);
+    RUN_TEST (test_inproc_pending_endpoint_wait_state);
+    RUN_TEST (test_tcp_multi_endpoint_wait_resume);
+    RUN_TEST (test_inproc_multi_endpoint_wait_resume);
     return UNITY_END ();
 }

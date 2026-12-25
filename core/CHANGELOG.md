@@ -12,16 +12,13 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
-### Fixed
-
-- On a DEALER socket, waiting send tokens and blocking `zlink_send()` / `zlink_request()` calls now treat all candidates (connected peers and registered `zlink_connect()` addresses) as one target. Removing the last candidate ends them with `NOT_FOUND` (`ENOENT`), removing one while another remains does not, and another candidate opening room lets the call proceed (#1033).
-
 ### Changed
 
 - A SUB socket copies large messages less. In our benchmark, PUB/SUB over TCP received 65,536-byte messages 2.4 times as fast as before (#56).
 
 ### Fixed
 
+- Improved DEALER waiting send and request handling when endpoints change (#1033).
 - One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
 - Library state that other threads can use stays valid until the process ends (#1060).
 - A `zlink_request()` that waits for its peer to make room sleeps. Before, it could use a full CPU core until room came or `ZLINK_OPT_SNDTIMEO` passed, when no poller received the socket's completions. When the time is up it tries once more, like `zlink_reply()` (#56).
