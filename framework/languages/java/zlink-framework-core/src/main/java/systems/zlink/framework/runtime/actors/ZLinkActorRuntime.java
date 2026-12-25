@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -5535,7 +5536,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         }
 
         private ZLinkActorSpotJoinCall.Request encodeJoinRequest(Object request) {
-            if (request instanceof ZLinkMessage message && message.isEmpty()) {
+            // A received message can have a codec and no bytes; that is still a request.
+            if (request instanceof ZLinkMessage message
+                    && message.isEmpty()
+                    && ZLinkReceivedPayload.contentType(message, null) == null) {
                 return ZLinkActorSpotJoinCall.Request.empty();
             }
             ZLinkPayloadEncoding.EncodedPayload encoded =

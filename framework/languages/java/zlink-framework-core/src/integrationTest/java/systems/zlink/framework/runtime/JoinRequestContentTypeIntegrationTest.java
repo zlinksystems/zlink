@@ -164,6 +164,40 @@ final class JoinRequestContentTypeIntegrationTest {
     }
 
     @Test
+    void receivedEmptyProtobufRequestKeepsItsCodecWhenForwarded() throws Exception {
+        joinResult = ZLinkSpotActorJoinResult.reject();
+        try (var nodes = new TwoNodes(false)) {
+            createRoom(nodes.room);
+            assertRejectedJoin(nodes, PROTOBUF, StringValue.getDefaultInstance());
+            var received = await(joinRequest);
+            assertTrue(received.isEmpty());
+            assertRejectedJoin(nodes, PROTOBUF, received);
+        }
+    }
+
+    @Test
+    void acceptedReplyFromAnotherNodeDoesNotTakeTheMultipartContentType() throws Exception {
+        joinResult = ZLinkSpotActorJoinResult.accept(TICKET);
+        try (var nodes = new TwoNodes(false)) {
+            createRoom(nodes.room);
+            requestJoin(nodes.actor, actor -> actor.joinSpot(ROOM_ID, TICKET));
+
+            var accepted =
+                    assertInstanceOf(
+                            ZLinkActorJoinCompletion.Accepted.class, await(joinCompletion));
+            var reply = accepted.reply();
+            assertEquals(TICKET, reply.decode(StringValue.class));
+            var serializer =
+                    new ZLinkCodecRegistration()
+                            .serializerWithFallback(new ZLinkJsonMessageSerializer());
+            var encoded = ZLinkPayloadEncoding.encode(serializer, reply);
+            try (var ignored = encoded.payload()) {
+                assertEquals(JSON, encoded.contentType());
+            }
+        }
+    }
+
+    @Test
     void everyRequestCarriesTheContentTypeOfItsCodec() throws Exception {
         joinResult = ZLinkSpotActorJoinResult.reject();
         try (var nodes = new TwoNodes(false)) {
