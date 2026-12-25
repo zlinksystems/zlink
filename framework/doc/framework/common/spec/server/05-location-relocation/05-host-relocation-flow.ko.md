@@ -368,7 +368,8 @@ Entry Spot 자체는 이전하지 않는다. Source Entry Spot의 Actor는 Actor
 Entry Spot에 이전한다. `PerActor` User Spot도 Spot application state를 이전하지 않고 Actor를
 같은 단위로 이전한다.
 
-Source runtime은 새 create, Join과 `LeaveActor`의 수락을 먼저 닫는다. 그전에 수락한 것이 모두 terminal 상태가 되면
+Source runtime은 새 create, Join과 `LeaveActor`의 수락을 먼저 닫는다. Join에서는 이 시점이 `Relocate` seal이며, 그전에 claim을
+얻은 Join이 먼저 수락한 것이다. 먼저 수락한 것이 모두 terminal 상태가 되면
 active state를 한 번 읽어 inventory를 확정하고 host를 `Relocating`으로 바꾼다. 이 기다림은 `Relocate`의 deadline까지다. Host가
 `Relocating`이 되지 못하고 `Serving`으로 남으면 수락을 다시 연다.
 
@@ -384,7 +385,8 @@ placement는 받지 않는다.
 - 다른 node에서 이 host가 owner인 Spot으로 들어오는 Join
 - 이 host의 Actor를 Entry Spot으로 보내는 `LeaveActor`
 
-거부된 요청은 membership을 바꾸지 않고 `OnLeaveActor`도 호출하지 않는다. Actor는 원래 membership 그대로 이전 대상이다.
+거부된 요청은 membership을 바꾸지 않고 `OnLeaveActor`도 호출하지 않는다. 이전이 성공하면 이 host의 Actor는 원래
+membership으로 target에 있고, 다른 node에서 Join을 요청한 Actor는 원래 node에 남는다.
 수락을 닫은 것만으로 Actor destroy와 Spot `Close`를 거부하지는 않는다. 두 작업의 결과는
 `Closing` CAS와 source seal 가운데 먼저 확정된 쪽을 따른다. `PerActor` User Spot의 authority가 target으로 바뀐 뒤 그 Spot으로
 오는 Join은 target이 처리한다.
@@ -955,17 +957,16 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
 - Target을 기다리는 동안 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
 - 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
   끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
-- Host가 `Relocating`이고 source가 아직 User Spot의 owner이며 그 unit을 seal하지 않았을 때 다음 셋을 요청하면 모두
-  `Unavailable`로 끝나고 `OnLeaveActor`는 호출되지 않는다. `SpotWide`와 `PerActor`에서 같다.
-  - 그 Spot의 member Actor에 `LeaveActor`
-  - 이 host의 Actor가 다른 node의 Spot으로 Join
-  - 다른 node의 Actor가 이 host의 User Spot으로 Join
+- Host가 `Relocating`이고 source가 User Spot과 그 member인 Actor A와 B의 owner일 때 다음 셋을 요청한다. `SpotWide`는 aggregate를
+  seal하기 전, `PerActor`는 A와 B를 각각 seal하기 전이다. 셋 모두 `Unavailable`로 끝나고 `OnLeaveActor`는 호출되지 않는다.
+  - A에 `LeaveActor`
+  - B가 다른 node의 Spot으로 Join
+  - 다른 node가 owner인 Actor C가 이 User Spot으로 Join
 
-  이어서 이전이 성공하면 앞의 두 Actor는 원래 membership으로 target에 있고 셋째 Actor는 원래 node에 남는다. 결과는
-  `Relocated/None`이다.
+  이어서 `Relocated/None`으로 끝나면 A와 B는 원래 membership으로 target에 있고 C는 원래 node에 남는다.
 - 수락을 닫기 전에 받은 create, Join이나 `LeaveActor`가 진행 중일 때 `Relocate`를 호출하면, 그것이 terminal 상태가 되기 전에는
-  host가 `Relocating`이 되지 않는다. 끝난 뒤 source가 owner인 Actor는 최종 membership으로 한 번만 이전되고, 다른 node로
-  Join한 Actor는 그 node에 남는다.
+  host가 `Relocating`이 되지 않는다. 이어서 `Relocated/None`으로 끝나면, inventory를 확정할 때 source가 owner인 Actor는 최종
+  membership으로 한 번만 이전되고 그전에 다른 node의 Spot으로 Join한 Actor는 그 node에 남는다.
 
 **SpotWide·PerActor handoff**
 

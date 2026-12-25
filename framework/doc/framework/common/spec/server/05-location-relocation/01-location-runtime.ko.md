@@ -1291,6 +1291,11 @@ object의 ref를 돌려주는 답이며 저장하지 않는다. `Rejected`의 re
 확실하면 답을 잃은 것이 아니므로 위 표의 첫 행처럼 다른 후보를 고른다. `Rejected`를 받은 operation은 다른 target에
 제출하지 않는다.
 
+이 읽기는 답을 잃은 때부터 owner lease의 renew timeout(기본 3초)까지만 기다린다. 그 안에 Store의 답이 없거나 Store에
+닿지 못하면 원래의 실패로 끝내고, 읽은 record를 decode할 수 없으면 `DataLost`로 끝낸다. 그래서 deadline이 지나 답을 잃은
+호출은 deadline보다 최대 이 시간만큼 늦게 끝날 수 있다. Application이 호출을 취소했으면 읽지 않고, 읽는 중이었으면 더
+기다리지 않고 바로 취소로 끝낸다.
+
 **한 operation은 object를 둘 만들지 않는다.** 늦게 도착한 요청은 deadline 검사에서 끝난다. Deadline 안에 도착하면
 `Reserve`의 앞 두 조건이 막는다. 앞의 시도가 진행 중이거나 성공했으면 authority가 있고, 거절됐거나 만든 object가 이미
 지워졌으면 최종 결과가 있다. 최종 결과는 최초 deadline 뒤 5분까지 남는다. 생성하는 동안 같은 operation이 같은 target에
@@ -2258,6 +2263,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽어, `Create`는 `AlreadyExists`,
   `GetOrCreate`는 `Existing`으로 끝난다.
 - Actor와 User Spot에서 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고, 요청을 다시 보내지 않는다.
+- Command 20을 잃은 뒤 Store가 답하지 않으면 생성 호출은 renew timeout 안에 원래의 실패로 끝난다. 그 읽기 중에
+  application이 취소하면 바로 취소로 끝난다.
 - 거절된 operation의 요청이 deadline 안에 다시 도착하고 그 `Reserve`의 응답까지 잃어도, target은 다시 제출하지 않고
   저장된 `Rejected`로 답한다.
 - User Spot 생성이 거절되면 처음 받은 답, 다시 도착한 요청의 답과 source가 저장된 결과를 읽어 만든 답의 `SpotRef`와

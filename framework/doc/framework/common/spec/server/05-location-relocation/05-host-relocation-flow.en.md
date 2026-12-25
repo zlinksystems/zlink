@@ -401,8 +401,8 @@ The Entry Spot itself doesn't move. A source Entry Spot's Actor moves as an Acto
 the target node's Entry Spot. A `PerActor` User Spot also moves its Actors as the same
 unit without moving Spot application state.
 
-The source runtime first stops accepting new creates, Joins, and `LeaveActor` calls. When everything accepted
-before that has reached a terminal state, it reads active state once, fixes the inventory, and moves the host to
+The source runtime first stops accepting new creates, Joins, and `LeaveActor` calls. For a Join, this moment is the
+`Relocate` seal, and a Join that obtained its claim before it counts as accepted. When everything accepted before that has reached a terminal state, it reads active state once, fixes the inventory, and moves the host to
 `Relocating`. It waits no longer than the deadline of `Relocate`. If the host does not become `Relocating` and stays
 `Serving`, acceptance opens again.
 
@@ -420,8 +420,9 @@ inventory and would belong to no unit. All three of the following are rejected w
 - A Join that arrives from another node at a Spot this host owns
 - A `LeaveActor` that sends an Actor of this host to the Entry Spot
 
-A rejected request changes no membership and does not call `OnLeaveActor`. The Actor is still relocated with its original
-membership. Closing acceptance does not by itself reject an Actor destroy or a Spot `Close`; their result follows whichever
+A rejected request changes no membership and does not call `OnLeaveActor`. When the move succeeds, an Actor of this host is on
+the target with its original membership, and an Actor that requested the Join from another node stays on its original node.
+Closing acceptance does not by itself reject an Actor destroy or a Spot `Close`; their result follows whichever
 of the `Closing` CAS and the source seal is settled first. After the authority of a `PerActor` User Spot has moved to the
 target, the target handles a Join to that Spot.
 
@@ -1069,17 +1070,19 @@ this section covers only items observable at the host level. Each item maps to o
   deadline.
 - While `Capture` runs for an Actor or a Spot that preserves its state, a destroy or `Close` called on the owner node ends
   with `Unavailable`. When the move then succeeds, the object is on the target.
-- While the host is `Relocating`, the source is still the owner of a User Spot, and that unit has not been sealed, all three of
-  the following requests end with `Unavailable` and `OnLeaveActor` is not called. This is the same for `SpotWide` and `PerActor`.
-  - `LeaveActor` on a member Actor of that Spot
-  - A Join by an Actor of this host to a Spot on another node
-  - A Join by an Actor of another node to the User Spot of this host
+- While the host is `Relocating` and the source is the owner of a User Spot and its member Actors A and B, make the following
+  three requests: before the aggregate is sealed for `SpotWide`, and before A and B are each sealed for `PerActor`. All three end
+  with `Unavailable` and `OnLeaveActor` is not called.
+  - `LeaveActor` on A
+  - A Join by B to a Spot on another node
+  - A Join to this User Spot by Actor C, which another node owns
 
-  When the move then succeeds, the first two Actors are on the target with their original membership and the third Actor stays
-  on its original node. The result is `Relocated/None`.
+  When the call then ends with `Relocated/None`, A and B are on the target with their original membership and C stays on its
+  original node.
 - When `Relocate` is called while a create, Join, or `LeaveActor` accepted before acceptance was closed is in progress, the host
-  does not become `Relocating` until it reaches a terminal state. After that, each Actor the source owns is relocated once with
-  its final membership, and an Actor that joined a Spot on another node stays on that node.
+  does not become `Relocating` until it reaches a terminal state. When the call then ends with `Relocated/None`, each Actor
+  the source owned when the inventory was fixed is relocated once with its final membership, and an Actor that joined a Spot on
+  another node before that stays on that node.
 
 **SpotWide/PerActor handoff**
 
