@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Service;
 
@@ -9,6 +11,87 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_lane")]
+    private static extern ref ZLinkStateLane GetQueueLane(ZLinkApplicationJobQueue queue);
+
+    // A granted permit reaches its requester. Once returned, the queue has its place back.
+    [Fact]
+    public async Task Granted_permit_reaches_its_requester_and_returns_to_the_queue()
+    {
+        var bound = TimeSpan.FromSeconds(10);
+        // Not in a using statement: its Dispose waits for the queue's turns without a bound.
+        var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        var lane = GetQueueLane(queue);
+        const ZLinkApplicationJobOrigin origin = ZLinkApplicationJobOrigin.Remote;
+        var taken = await queue.AcquireAsync(CancellationToken.None, origin);
+        using var close = new CancellationTokenSource();
+
+        // Each step waits in the queue behind the one before it.
+        var beforeRequest = await HoldAsync();
+        var request = Run(() =>
+            queue.AcquireBatchAsync(1, close.Token, origin).AsTask().GetAwaiter().GetResult()
+        );
+        await QueuedAsync(1);
+        var beforeGrant = HoldAsync();
+        await QueuedAsync(2);
+        var grant = Run(() =>
+        {
+            taken.Dispose();
+            return true;
+        });
+        await QueuedAsync(3);
+        beforeRequest.TrySetResult();
+        var held = await beforeGrant.WaitAsync(bound);
+        // The grant, and the next turn of the request.
+        await QueuedAsync(2);
+        var cancel = Run(() =>
+        {
+            close.Cancel();
+            return true;
+        });
+        await QueuedAsync(3);
+        held.TrySetResult();
+
+        (await request.WaitAsync(bound)).Dispose();
+        await grant.WaitAsync(bound);
+        await cancel.WaitAsync(bound);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
+        queue.Dispose();
+
+        static Task<T> Run<T>(Func<T> work) =>
+            Task.Factory.StartNew(work, TaskCreationOptions.LongRunning);
+
+        async Task QueuedAsync(int turns)
+        {
+            using var guard = new CancellationTokenSource(bound);
+            while (lane.QueuedWorkCount != turns)
+                await Task.Delay(1, guard.Token);
+        }
+
+        // Ends when the turn has begun. The turn ends with the returned completion.
+        Task<TaskCompletionSource> HoldAsync()
+        {
+            var begun = new TaskCompletionSource<TaskCompletionSource>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = lane.RunAsync(
+                    (Func<ValueTask>)(
+                        () =>
+                        {
+                            begun.SetResult(end);
+                            return new ValueTask(end.Task);
+                        }
+                    )
+                )
+                .AsTask();
+            return begun.Task;
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
