@@ -31,20 +31,59 @@ internal abstract partial class ZLinkSpotActivation
                     "The Spot execution right is closed."
                 );
         ArgumentNullException.ThrowIfNull(actor);
-        if (
-            ZLinkBoundSessionDispatchScope.TryDefer(
-                actor.Context.ActorId,
-                ct => LeaveActorCoreAsync(actor, ct)
+        var leaveLease = _runtime.DrainAdmission.EnterSpotAdmission();
+        try
+        {
+            var scopeEnd = ZLinkBoundSessionDispatchScope.CurrentEnd(actor.Context.ActorId);
+            if (
+                ZLinkBoundSessionDispatchScope.TryDefer(
+                    actor.Context.ActorId,
+                    async ct =>
+                    {
+                        using (leaveLease)
+                            await LeaveActorCoreAsync(actor, ct).ConfigureAwait(false);
+                    }
+                )
             )
-        )
-            return ValueTask.CompletedTask;
+            {
+                _ = scopeEnd?.ContinueWith(
+                    static (_, state) =>
+                        ((ZLinkDrainAdmissionGate.ActorAdmissionLease)state!).Dispose(),
+                    leaveLease,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+                return ValueTask.CompletedTask;
+            }
 
-        return ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this)
-            ? LeaveActorCoreAsync(actor, cancellationToken)
-            : _serial.ExecuteLifecycleAsync(
-                (activation, ct) => activation.LeaveActorCoreAsync(actor, ct),
-                cancellationToken
-            );
+            return RunLeaveWithLeaseAsync(actor, leaveLease, cancellationToken);
+        }
+        catch
+        {
+            leaveLease.Dispose();
+            throw;
+        }
+    }
+
+    private async ValueTask RunLeaveWithLeaseAsync(
+        IZLinkActor actor,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease leaveLease,
+        CancellationToken cancellationToken
+    )
+    {
+        using (leaveLease)
+        {
+            if (ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this))
+                await LeaveActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
+            else
+                await _serial
+                    .ExecuteLifecycleAsync(
+                        (activation, ct) => activation.LeaveActorCoreAsync(actor, ct),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+        }
     }
 
     public bool TryResolveActorJoinDescriptor(out ZLinkSpotActorJoinDescriptor? descriptor)
@@ -777,7 +816,12 @@ internal abstract partial class ZLinkSpotActivation
             ValueTask<ZLinkActorJoinResult> JoinEntryAsync(CancellationToken ct)
             {
                 using var suppressed = ZLinkSerialTurn.Suppress();
-                return _runtime.JoinActorEntrySpotAsync(NodeRid, actor, ZLinkMessage.Empty, ct);
+                return _runtime.JoinActorEntrySpotFromLeaveAsync(
+                    NodeRid,
+                    actor,
+                    ZLinkMessage.Empty,
+                    ct
+                );
             }
 
             // Actor ingress uses this same gate. Keep the lifecycle record
