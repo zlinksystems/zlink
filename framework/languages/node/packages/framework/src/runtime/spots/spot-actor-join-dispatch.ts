@@ -1,5 +1,8 @@
 import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
-import type { ServiceSpotTargetAdmission } from '../foundation/service-stateful-runtime';
+import type {
+  ServiceSpotPublishTurn,
+  ServiceSpotTargetAdmission
+} from '../foundation/service-stateful-runtime';
 import type {
   RoutingId,
   ZLinkActor,
@@ -167,14 +170,16 @@ export class ZLinkSpotActorJoinDispatch {
     parts: readonly RuntimeMessage[],
     sourceRid: RoutingId | null,
     applicationMetadata?: ServiceMetadataWire | null,
-    relocationAdmission?: ServiceSpotTargetAdmission
+    relocationAdmission?: ServiceSpotTargetAdmission,
+    turn?: ServiceSpotPublishTurn
   ): Promise<void> {
     await this.subscriptions.dispatchRecord(
       topic,
       parts,
       sourceRid,
       applicationMetadata,
-      relocationAdmission
+      relocationAdmission,
+      turn
     );
   }
 

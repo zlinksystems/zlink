@@ -2298,6 +2298,30 @@ export function freezeReadyInstanceSpot(
   );
 }
 
+/** Freezes a publish that a relocating User Spot accepted and did not run. */
+export function freezeSpotPublish(
+  source: ServiceWireRequestSourceFence,
+  value: Extract<ServiceStatefulWireRecord, { readonly kind: 'logicalMulticast' }>,
+  payload: ServiceApplicationPayload,
+  metadataFrame?: ServiceMetadataWire
+): ServiceWireFrozenRecord {
+  const { channelName, topic, sourceSpotId } = value;
+  return projectFrozenRecord(
+    {
+      source: { case_2: { ...toGeneratedRequestSourceFence(source), sourceSpotId } },
+      metadata: metadataFrame,
+      body: {
+        case_7: {
+          channelName,
+          topic,
+          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
+        }
+      }
+    },
+    payload.payload
+  );
+}
+
 export function projectRelocationSavedWork(
   record: ServiceWireValue,
   payload: Uint8Array,

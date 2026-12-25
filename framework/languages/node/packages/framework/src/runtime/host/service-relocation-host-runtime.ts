@@ -1939,10 +1939,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       signal
     );
     const aggregateId = this.reserveRelocationId();
-    const freezeIngress = () =>
-      spotMessageFollowSeal === undefined || kind !== 'instance_spot'
-        ? Promise.resolve([])
-        : this.freezeSpotRelocationIngress(meshName, spotMessageFollowSeal);
     const spotUnit: ServiceRelocationCaptureUnit = {
       authorityKey: spotKey.value,
       objectKind: kind,
@@ -1988,10 +1984,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         spotCapture = await spotCaptureOperation;
         return {
           boundSessionState: Buffer.alloc(0),
-          queuedMessages: (await freezeIngress()).map((record, index) => ({
-            sequence: BigInt(index + 1),
-            payload: record
-          })),
+          queuedMessages: await this.captureSpotIngress(meshName, spotMessageFollowSeal),
           timers: spotCapture!.timers.map(toServiceTimer)
         };
       },
@@ -2087,11 +2080,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         if (spotMessageFollowSeal !== undefined) {
           try {
-            const node = this.requireMeshNode(meshName);
-            const abort = node.abortSpotMessageFollowIngress;
-            if (abort === undefined || !abort.call(node, spotMessageFollowSeal)) {
-              throw new Error('Spot Message Follow abort fence became stale.');
-            }
+            this.restoreSpotIngress(meshName, activation, spotMessageFollowSeal);
           } catch (error) {
             cleanupFailures.push(error);
           }
@@ -2183,7 +2172,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           startedAt: interruptionStartedAt,
           executionMode: kind === 'user_spot' ? 'spot_wide' : undefined
         },
-        freezeIngress
+        () => this.freezeSpotBoundary(meshName, activation, spotMessageFollowSeal)
       );
     } catch (error) {
       if (
@@ -2425,7 +2414,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         spotCapture = await spotCaptureOperation;
         return {
           boundSessionState: Buffer.alloc(0),
-          queuedMessages: [],
+          queuedMessages: await this.captureSpotIngress(meshName, spotMessageFollowSeal),
           timers: []
         };
       },
@@ -2450,11 +2439,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         if (spotMessageFollowSeal !== undefined) {
           try {
-            const node = this.requireMeshNode(meshName);
-            const abort = node.abortSpotMessageFollowIngress;
-            if (abort === undefined || !abort.call(node, spotMessageFollowSeal)) {
-              throw new Error('Spot Message Follow abort fence became stale.');
-            }
+            this.restoreSpotIngress(meshName, activation, spotMessageFollowSeal);
           } catch (error) {
             if (onCleanupError === undefined) throw error;
             onCleanupError(error);
@@ -2487,7 +2472,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         undefined,
         undefined,
         relocationMetric,
-        { startedAt: interruptionStartedAt, executionMode: 'per_actor' }
+        { startedAt: interruptionStartedAt, executionMode: 'per_actor' },
+        () => this.freezeSpotBoundary(meshName, activation, spotMessageFollowSeal)
       );
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
@@ -6155,13 +6141,50 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   private async freezeSpotRelocationIngress(
     meshName: string,
-    seal: ServiceSpotMessageFollowSeal
+    seal: ServiceSpotMessageFollowSeal | undefined
   ): Promise<readonly ServiceWireFrozenRecord[]> {
+    if (seal === undefined) return [];
     const node = this.requireMeshNode(meshName);
     if (node.freezeSpotRelocationIngress === undefined) {
       throw new Error('Spot relocation ingress capture is unavailable.');
     }
     return await node.freezeSpotRelocationIngress(seal);
+  }
+
+  /** The held work that belongs to the relocation payload. */
+  private async captureSpotIngress(
+    meshName: string,
+    seal: ServiceSpotMessageFollowSeal | undefined
+  ): Promise<readonly ServiceRelocationQueuedMessage[]> {
+    const records = await this.freezeSpotRelocationIngress(meshName, seal);
+    return records.map((payload, index) => ({ sequence: BigInt(index + 1), payload }));
+  }
+
+  /** §4.4: the turn that fixes the boundary also ends the source's subscriptions. */
+  private freezeSpotBoundary(
+    meshName: string,
+    activation: ZLinkSpotActivation,
+    seal: ServiceSpotMessageFollowSeal | undefined
+  ): Promise<readonly ServiceWireFrozenRecord[]> {
+    activation.actorDispatch?.closeSubscriptions();
+    return this.freezeSpotRelocationIngress(meshName, seal);
+  }
+
+  /** Returns the held work to the source queue, then matches publishes to the Spot again. */
+  private restoreSpotIngress(
+    meshName: string,
+    activation: ZLinkSpotActivation,
+    seal: ServiceSpotMessageFollowSeal
+  ): void {
+    const node = this.requireMeshNode(meshName);
+    const abort = node.abortSpotMessageFollowIngress;
+    try {
+      if (abort === undefined || !abort.call(node, seal)) {
+        throw new Error('Spot Message Follow abort fence became stale.');
+      }
+    } finally {
+      activation.actorDispatch?.openSubscriptions();
+    }
   }
 
   /**

@@ -31,7 +31,10 @@ import { resolveLifecycleHandler } from '../handlers/handler-instance-scope';
 import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
 import { ZLINK_RECV_DONT_WAIT } from './spot-native-flags';
-import type { ServiceSpotTargetAdmission } from '../foundation/service-stateful-runtime';
+import type {
+  ServiceSpotPublishTurn,
+  ServiceSpotTargetAdmission
+} from '../foundation/service-stateful-runtime';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -114,14 +117,16 @@ export class ZLinkSpotSubscriptionDispatch {
     parts: readonly Message[],
     sourceRid: RoutingId | null,
     applicationMetadata?: ServiceMetadataWire | null,
-    relocationAdmission?: ServiceSpotTargetAdmission
+    relocationAdmission?: ServiceSpotTargetAdmission,
+    turn?: ServiceSpotPublishTurn
   ): Promise<void> {
     await this.dispatch({
       topic,
       parts,
       routingId: sourceRid,
       applicationMetadata,
-      relocationAdmission
+      relocationAdmission,
+      turn
     });
   }
 
@@ -152,6 +157,7 @@ export class ZLinkSpotSubscriptionDispatch {
     readonly applicationMetadata?: ServiceMetadataWire | null;
     readonly routingId: RoutingId | unknown | null;
     readonly relocationAdmission?: ServiceSpotTargetAdmission;
+    readonly turn?: ServiceSpotPublishTurn;
   }): Promise<void> {
     const receivedAt = new Date();
     let envelope: ReturnType<typeof decodeChannelEnvelope> | undefined;
@@ -220,10 +226,13 @@ export class ZLinkSpotSubscriptionDispatch {
       undefined
     );
     const { serial } = this.options;
-    const { relocationAdmission } = message;
+    const { relocationAdmission, turn } = message;
     try {
+      // A relocation that sealed the Spot carries this publish.
+      if (turn?.pending === false) return;
       const runHandlers = () =>
         runWithFlow(inboundFlow, async () => {
+          if (turn?.take() === false) return;
           // Payload deserialization belongs to the Spot serial turn. Queue
           // admission and execution authority therefore precede this work.
           for (const registration of registrations) {

@@ -2854,6 +2854,7 @@ class MailboxClaim implements RawClaim {
       } catch (error) {
         record.applicationJob?.close();
         if (error instanceof ServiceWireProtocolError) {
+          (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
           this.runtime.mailbox.releaseClaimedPayload(record);
           continue;
         }
@@ -3135,6 +3136,7 @@ function decodeStatefulRecord(
       : {
           spotTargetAdmission: stateful.spotTargetAdmission
         }),
+    ...(stateful.publishTurn === undefined ? {} : { publishTurn: stateful.publishTurn }),
     statefulMailboxRecord: record,
     commandId: record.ingress?.command,
     domain: readyDomain(record.domain),

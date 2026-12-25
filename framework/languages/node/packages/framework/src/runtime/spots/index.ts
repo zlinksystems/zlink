@@ -2065,9 +2065,15 @@ export class DefaultZLinkSpotManager {
           record.parts,
           record.sourceNodeRid as unknown as RoutingId | null,
           record.applicationMetadata,
-          record.spotTargetAdmission
+          record.spotTargetAdmission,
+          record.publishTurn
         );
-      await (admit === undefined ? dispatch() : admit(dispatch));
+      try {
+        await (admit === undefined ? dispatch() : admit(dispatch));
+      } finally {
+        // A publish that ended without a handler turn is no longer the Spot's work.
+        record.publishTurn?.take();
+      }
       return;
     }
     const tracer = this.options.dispatchErrors?.flow;

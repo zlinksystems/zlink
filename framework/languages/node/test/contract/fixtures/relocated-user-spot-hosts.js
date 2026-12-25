@@ -64,7 +64,7 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource 
   let warmActors = 0;
   let joined;
   // Tests replace these to hold or fail one relocation step.
-  const hooks = { capture: undefined, restore: undefined };
+  const hooks = { capture: undefined, restore: undefined, handle: undefined };
 
   const releases = [];
 
@@ -137,8 +137,9 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource 
       }
     }
     class ConfiguredSubscription {
-      handle(...args) {
+      async handle(...args) {
         record('room')(...args);
+        await hooks.handle?.(label, args[1].marker);
       }
     }
     class DecoratedSubscription extends ConfiguredSubscription {}
@@ -291,9 +292,9 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource 
         item.marker === marker
     );
 
-  async function submitPublish(marker, publishedTopics, metadata = {}) {
+  async function submitPublish(marker, publishedTopics, metadata = {}, from = 'P') {
     for (const topic of publishedTopics) {
-      const call = client('P', nest.ZLINK_SPOT_PUBLISHER_CLIENT).publish(
+      const call = client(from, nest.ZLINK_SPOT_PUBLISHER_CLIENT).publish(
         mesh,
         channel,
         topic,
@@ -340,9 +341,12 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource 
       await client(host, nest.ZLINK_ACTOR_CLIENT).requestToActor(actorId, new Join()).submit();
       assert.equal((await completed).status, 'accepted');
     },
-    /** Publishes from P and returns once the Entry Spot of each named node ran its handler. */
-    async publish(marker, { receivedBy = servers(), publishedTopics = topics, metadata } = {}) {
-      await submitPublish(marker, publishedTopics, metadata);
+    /** Publishes and returns once the Entry Spot of each named node ran its handler. */
+    async publish(
+      marker,
+      { receivedBy = servers(), publishedTopics = topics, metadata, from } = {}
+    ) {
+      await submitPublish(marker, publishedTopics, metadata, from);
       for (const host of receivedBy)
         for (const topic of publishedTopics)
           await until(
