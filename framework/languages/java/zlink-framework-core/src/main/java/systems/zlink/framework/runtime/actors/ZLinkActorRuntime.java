@@ -84,6 +84,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.SpotHandle;
@@ -3976,7 +3977,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         Map.of(),
                         null,
                         request ? ZLinkServiceOperationIds.next() : null,
-                        request ? ZLinkChannelEnvelope.deadlineAfter(defaultRequestTimeout) : null);
+                        request ? ZLinkRequestDeadline.after(defaultRequestTimeout) : null);
         List<Message> parts =
                 ZLinkActorSpotRoutePackets.createActorPacketParts(
                         actorRef, header, payload, null, null, acceptedJournalRecord);

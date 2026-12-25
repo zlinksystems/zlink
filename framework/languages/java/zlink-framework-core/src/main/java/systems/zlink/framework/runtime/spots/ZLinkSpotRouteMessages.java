@@ -9,11 +9,11 @@ import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartV
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -83,7 +83,7 @@ final class ZLinkSpotRouteMessages {
                 null,
                 metadata,
                 flowState,
-                ZLinkChannelEnvelope.deadlineAfter(remaining));
+                ZLinkRequestDeadline.after(remaining));
     }
 
     /** Publish envelope (kind 4) with the topic carried in the header. */
@@ -116,7 +116,7 @@ final class ZLinkSpotRouteMessages {
             String topic,
             Map<String, String> metadata,
             ZLinkFlowContext.State flowState,
-            Instant deadline) {
+            String deadline) {
         if (packetName.isEmpty()) {
             return List.of(payload);
         }
@@ -141,7 +141,7 @@ final class ZLinkSpotRouteMessages {
             String topic,
             Map<String, String> metadata,
             ZLinkFlowContext.State flowState,
-            Instant deadline) {
+            String deadline) {
         return ZLinkChannelEnvelope.create(
                 kind,
                 channelName,

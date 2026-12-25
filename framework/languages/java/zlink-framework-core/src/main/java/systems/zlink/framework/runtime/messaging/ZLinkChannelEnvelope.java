@@ -22,10 +22,8 @@ import zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -205,6 +203,7 @@ public final class ZLinkChannelEnvelope {
                 null);
     }
 
+    /** {@code deadline} is the {@link ZLinkRequestDeadline} text of a request, or null. */
     public static Header create(
             int kind,
             String channelName,
@@ -214,14 +213,14 @@ public final class ZLinkChannelEnvelope {
             Map<String, String> metadata,
             ZLinkFlowContext.State flowState,
             UUID operationId,
-            Instant deadline) {
+            String deadline) {
         return new Header(
                 kind,
                 channelName,
                 messageName,
                 contentType,
                 kind == KIND_REQUEST ? ZLinkServiceOperationIds.correlationId(operationId) : null,
-                deadline == null ? null : deadline.toString(),
+                deadline,
                 topic,
                 null,
                 null,
@@ -720,11 +719,6 @@ public final class ZLinkChannelEnvelope {
         }
     }
 
-    /** The deadline that a request with this much time left carries to its receiver. */
-    public static Instant deadlineAfter(Duration remaining) {
-        return Instant.ofEpochMilli(System.currentTimeMillis() + remaining.toMillis());
-    }
-
     /**
      * The time until the deadline of a received request. Empty when the header has no deadline, or
      * one that cannot be read or has already passed by the clock of this host: such a request
@@ -732,15 +726,11 @@ public final class ZLinkChannelEnvelope {
      */
     public static Optional<Duration> remainingTime(List<Message> parts) {
         Header header = tryDecodeHeader(parts, false);
-        if (header == null || header.deadline() == null) return Optional.empty();
-        try {
-            return Optional.of(
-                            Duration.between(
-                                    Instant.now(), OffsetDateTime.parse(header.deadline())))
-                    .filter(Duration::isPositive);
-        } catch (DateTimeException unreadable) {
-            return Optional.empty();
-        }
+        Instant deadline = header == null ? null : ZLinkRequestDeadline.parse(header.deadline());
+        return deadline == null
+                ? Optional.empty()
+                : Optional.of(Duration.between(Instant.now(), deadline))
+                        .filter(Duration::isPositive);
     }
 
     public static Header decodeDispatchHeader(List<Message> parts, boolean captureFlow) {

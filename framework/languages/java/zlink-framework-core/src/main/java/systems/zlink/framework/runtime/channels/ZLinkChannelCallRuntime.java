@@ -26,7 +26,6 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -442,7 +441,7 @@ final class ZLinkChannelCallRuntime {
             String contentType,
             Map<String, String> metadata,
             UUID operationId,
-            Instant deadline,
+            String deadline,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names) {
         return envelopeParts(
@@ -535,7 +534,7 @@ final class ZLinkChannelCallRuntime {
             String contentType,
             Map<String, String> metadata,
             UUID operationId,
-            Instant deadline,
+            String deadline,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names) {
         if (packetName == null) {
