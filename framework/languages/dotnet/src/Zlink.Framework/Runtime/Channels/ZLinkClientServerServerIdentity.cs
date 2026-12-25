@@ -20,6 +20,10 @@ internal sealed class ZLinkClientServerServerIdentity(
     private readonly TimeProvider _time = time;
     private readonly ZLinkStateLane _lane = new();
     private readonly Dictionary<RoutingId, Peer> _peers = [];
+
+    // Peers whose accepted hello has an admission reply on its way. Their records follow the
+    // hello, so its size bound already applies. Updates and probes wait for the reply's outcome.
+    private readonly Dictionary<RoutingId, Admitting> _admitting = [];
     private ulong _revision = 1;
     private int _weight = weight;
     private int _servingWeight = weight;
@@ -93,31 +97,106 @@ internal sealed class ZLinkClientServerServerIdentity(
             if (ReferenceEquals(_router, router))
                 _router = null;
             _peers.Clear();
+            _admitting.Clear();
         });
 
-    internal ValueTask AdmitPeerAsync(
+    // Comes with an accepted hello. The sender of the reply reads its content with
+    // ReadAdmissionAsync, then AdmitPeerAsync follows a sent reply and AbandonAdmissionAsync a
+    // failed one.
+    internal ValueTask<Admitting> BeginAdmissionAsync(
         RoutingId routingId,
         uint normalizedEffectiveMaxMessageBytes,
         ulong connectionId
-    )
-    {
-        var now = _time.GetTimestamp();
-        return _lane.RunAsync(() =>
+    ) =>
+        _lane.RunAsync(() =>
         {
-            var liveness =
-                _peers.TryGetValue(routingId, out var current)
-                && current.ConnectionId == connectionId
-                    ? current.Liveness
-                    : new ZLinkServiceLiveness(now, _time);
-            liveness.RecordReceived(now);
-            _peers[routingId] = new Peer(
-                routingId,
+            // A hello that follows another one on its connection takes over the updates that
+            // the connection has not had since the first.
+            var knownRevision =
+                _admitting.TryGetValue(routingId, out var previous)
+                && previous.ConnectionId == connectionId
+                    ? previous.KnownRevision
+                    : _revision;
+            return _admitting[routingId] = new Admitting(
+                connectionId,
                 normalizedEffectiveMaxMessageBytes,
-                liveness,
-                connectionId
+                knownRevision
             );
         });
+
+    internal ValueTask<Snapshot> ReadAdmissionAsync(Admitting admission) =>
+        _lane.RunAsync(() =>
+        {
+            admission.SentRevision = _revision;
+            return ReadOnLane();
+        });
+
+    internal ValueTask AdmitPeerAsync(RoutingId routingId, Admitting admission)
+    {
+        var now = _time.GetTimestamp();
+        return EndAdmissionAsync(
+            routingId,
+            admission,
+            () =>
+            {
+                var liveness =
+                    _peers.TryGetValue(routingId, out var current)
+                    && current.ConnectionId == admission.ConnectionId
+                        ? current.Liveness
+                        : new ZLinkServiceLiveness(now, _time);
+                liveness.RecordReceived(now);
+                _peers[routingId] = new Peer(
+                    routingId,
+                    admission.MaximumMessageBytes,
+                    liveness,
+                    admission.ConnectionId
+                );
+                return admission.SentRevision;
+            }
+        );
     }
+
+    internal ValueTask AbandonAdmissionAsync(RoutingId routingId, Admitting admission) =>
+        EndAdmissionAsync(routingId, admission, () => admission.KnownRevision);
+
+    // The end of the peer's connection, or of the listener, has already ended an admission
+    // that is no longer marked. Otherwise the peer gets the update it missed meanwhile.
+    private async ValueTask EndAdmissionAsync(
+        RoutingId routingId,
+        Admitting admission,
+        Func<ulong> readKnownRevision
+    )
+    {
+        var (router, maximumMessageBytes, missed) = await _lane
+            .RunAsync(() =>
+            {
+                if (
+                    !_admitting.TryGetValue(routingId, out var latest)
+                    || latest.ConnectionId != admission.ConnectionId
+                )
+                    return default;
+                var knownRevision = readKnownRevision();
+                if (!ReferenceEquals(latest, admission))
+                    return default;
+                _admitting.Remove(routingId);
+                return
+                    knownRevision != _revision
+                    && _peers.TryGetValue(routingId, out var peer)
+                    && peer.ConnectionId == admission.ConnectionId
+                    ? (_router, peer.NormalizedEffectiveMaxMessageBytes, ReadOnLane())
+                    : default;
+            })
+            .ConfigureAwait(false);
+        if (router is not null)
+            PushUpdate(router, routingId, maximumMessageBytes, missed);
+    }
+
+    internal ValueTask RemovePeerAsync(RoutingId routingId) =>
+        _lane.RunAsync(() =>
+        {
+            _peers.Remove(routingId);
+            _admitting.Remove(routingId);
+        });
 
     internal ValueTask<(bool Found, uint MaximumMessageBytes)> ObserveReceivedRecordAsync(
         RoutingId routingId,
@@ -125,11 +204,12 @@ internal sealed class ZLinkClientServerServerIdentity(
     ) =>
         _lane.RunAsync(() =>
         {
-            if (!_peers.TryGetValue(routingId, out var peer))
-                return (false, 0u);
-            if (peer.ConnectionId == connectionId)
+            var found = _peers.TryGetValue(routingId, out var peer);
+            if (found && peer!.ConnectionId == connectionId)
                 peer.Liveness.RecordReceived(_time.GetTimestamp());
-            return (true, peer.NormalizedEffectiveMaxMessageBytes);
+            if (_admitting.TryGetValue(routingId, out var admitting))
+                return (true, admitting.MaximumMessageBytes);
+            return found ? (true, peer!.NormalizedEffectiveMaxMessageBytes) : (false, 0u);
         });
 
     internal ValueTask AcceptLivenessAckAsync(
@@ -211,22 +291,30 @@ internal sealed class ZLinkClientServerServerIdentity(
         if (router is null)
             return;
         foreach (var peer in peers)
-            ZLinkUnawaitedSubmit.Observe(
-                SendOwnedAsync(
-                    router,
-                    peer.RoutingId,
-                    ZLinkClientServerControlProtocol.EncodeUpdate(
-                        ToAdmission(snapshot) with
-                        {
-                            NormalizedEffectiveMaxMessageBytes = peer.MaximumMessageBytes,
-                        }
-                    ),
-                    CancellationToken.None
-                ),
-                nameof(PushUpdate),
-                errorSink
-            );
+            PushUpdate(router, peer.RoutingId, peer.MaximumMessageBytes, snapshot);
     }
+
+    private void PushUpdate(
+        IRouterSocket router,
+        RoutingId routingId,
+        uint maximumMessageBytes,
+        Snapshot snapshot
+    ) =>
+        ZLinkUnawaitedSubmit.Observe(
+            SendOwnedAsync(
+                router,
+                routingId,
+                ZLinkClientServerControlProtocol.EncodeUpdate(
+                    ToAdmission(snapshot) with
+                    {
+                        NormalizedEffectiveMaxMessageBytes = maximumMessageBytes,
+                    }
+                ),
+                CancellationToken.None
+            ),
+            nameof(PushUpdate),
+            errorSink
+        );
 
     private Snapshot ReadOnLane() => new(_revision, _weight, _state, AdvertisedEndpoint);
 
@@ -269,6 +357,8 @@ internal sealed class ZLinkClientServerServerIdentity(
         var nextWait = Timeout.InfiniteTimeSpan;
         foreach (var (key, peer) in _peers.ToArray())
         {
+            if (_admitting.ContainsKey(key))
+                continue;
             if (peer.Liveness.IsExpired(now))
             {
                 _peers.Remove(key);
@@ -291,7 +381,8 @@ internal sealed class ZLinkClientServerServerIdentity(
         (
             _router,
             _peers
-                .Values.Select(static peer =>
+                .Values.Where(peer => !_admitting.ContainsKey(peer.RoutingId))
+                .Select(static peer =>
                     (peer.RoutingId, peer.NormalizedEffectiveMaxMessageBytes)
                 )
                 .ToArray()
@@ -338,6 +429,20 @@ internal sealed class ZLinkClientServerServerIdentity(
         ZLinkFrameworkRuntimeState State,
         string AdvertisedEndpoint
     );
+
+    internal sealed class Admitting(
+        ulong connectionId,
+        uint maximumMessageBytes,
+        ulong knownRevision
+    )
+    {
+        internal ulong ConnectionId { get; } = connectionId;
+        internal uint MaximumMessageBytes { get; } = maximumMessageBytes;
+
+        // The revision that the peer has when no admission reply reaches it.
+        internal ulong KnownRevision { get; } = knownRevision;
+        internal ulong SentRevision { get; set; }
+    }
 
     private sealed class Peer(
         RoutingId routingId,
