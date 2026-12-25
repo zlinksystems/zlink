@@ -39,7 +39,8 @@ class app_state_t::framework_assembly_t
         const std::string &application_mesh_name;
     };
 
-    using wrap_creation_payload_t = message_t (*) (zlink::message_t, const serializer_registry_t *);
+    using wrap_creation_payload_t =
+      message_t (*) (zlink::message_t, const serializer_registry_t *, std::string_view);
     using advertise_hosts_accessor_t =
       std::map<std::string, std::string> &(zlink_framework_options_t::*) () const noexcept;
 

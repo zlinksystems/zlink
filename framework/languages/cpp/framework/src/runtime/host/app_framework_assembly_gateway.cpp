@@ -43,7 +43,7 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
               auto call = actor_manager.get_or_create (actor_id_t (std::move (actor_id)),
                                                        std::move (actor_type));
               if (creation_payload)
-                  call.creation_request (wrap_creation_payload (*creation_payload, serializers));
+                  call.creation_request (wrap_creation_payload (*creation_payload, serializers, {}));
               const auto created = call.async ().result ();
               if (!created)
                   return result_t<actor_ref_t>::failure (
