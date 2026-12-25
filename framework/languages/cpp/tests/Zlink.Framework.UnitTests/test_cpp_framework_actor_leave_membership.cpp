@@ -6,6 +6,7 @@
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/host_lifecycle_wait.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
@@ -123,12 +124,16 @@ struct shared_t
     std::atomic<int> room_left{0};
     std::atomic<int> entry_joined{0};
     std::atomic<int> entry_left{0};
+    std::atomic<bool> deferred_leave_failed{false};
     signal_t join_completed;
     signal_t entry_joined_entered;
     signal_t entry_left_entered;
     signal_t room_leave_entered;
     signal_t room_leave_release;
     signal_t room_leave_finished;
+    signal_t deferred_leave_scheduled;
+    signal_t deferred_leave_noop;
+    signal_t deferred_leave_finished;
 };
 
 class member_t final : public fw::actor_t
@@ -310,6 +315,21 @@ class ActorLeaveMembership : public testing::Test
     void configure ()
     {
         auto &options = host.app.add_zlink_framework ();
+        auto &dispatch = options.configure_dispatch ();
+        dispatch.message_flow (fw::message_flow_log_mode_t::detailed);
+        fw::detail::dispatch_options_access_t::set_observer_for_tests (
+          dispatch, [shared = shared] (const fw::message_flow_event_t &event) {
+              if (event.packet_name == "actor_leave_deferred")
+                  shared->deferred_leave_scheduled.set ();
+              if (event.packet_name == "actor_leave_noop")
+                  shared->deferred_leave_noop.set ();
+              if (event.packet_name == "actor_leave_deferred_complete"
+                  || event.packet_name == "actor_leave_deferred_failed") {
+                  shared->deferred_leave_failed =
+                    event.packet_name == "actor_leave_deferred_failed";
+                  shared->deferred_leave_finished.set ();
+              }
+          });
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin = 1ms;
         options.add_location_store (store);
@@ -703,6 +723,82 @@ TEST_F (ActorLeaveMembership, SameRoomRejoinSurvivesAnOlderLeave)
     const auto actor = native->resolve_actor_async (*member).result ().value ();
     ASSERT_TRUE (actor);
     EXPECT_EQ (room_id, native->objects ().actor_membership (*actor));
+    ASSERT_NO_FATAL_FAILURE (expect_served (61));
+    ASSERT_NO_FATAL_FAILURE (close_room (false));
+}
+
+TEST_F (ActorLeaveMembership, DeferredLeaveIgnoresARejoinedMembership)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    const auto entry_state = node->lane.run_sync ([&] {
+        const auto found = node->spot_contexts_by_id.find (std::string (*entry_id));
+        return found == node->spot_contexts_by_id.end ()
+                 ? nullptr
+                 : fw::detail::spot_context_access_t::state (found->second);
+    });
+    ASSERT_TRUE (entry_state);
+    const auto key = std::string (member_type) + ":" + member_id;
+    const auto epoch_before_move =
+      node->lane.run_sync ([&] { return node->actor_membership_epochs.at (key); });
+    auto entry_turn = entry_state->run_serial_task ("defer-leave", [this] () -> fw::task_t<void> {
+        left = co_await rt::await_result (leave ());
+        callback_before_return = shared->room_leave_entered.is_set ();
+        entered.set ();
+        co_await go.wait ();
+    });
+    ASSERT_TRUE (entered.reached ()) << "The Entry Spot turn did not start";
+    ASSERT_TRUE (left && *left);
+    EXPECT_FALSE (callback_before_return) << "on_leave_actor started inside the calling turn";
+    ASSERT_TRUE (shared->deferred_leave_scheduled.reached ())
+      << "The leave did not take the deferred path";
+    EXPECT_FALSE (shared->deferred_leave_noop.is_set ());
+    EXPECT_FALSE (shared->deferred_leave_finished.is_set ());
+
+    ASSERT_NO_FATAL_FAILURE (join_other_room ());
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    EXPECT_EQ (1, shared->room_left.load ());
+    shared->room_joined_work = [this] () -> fw::task_t<void> {
+        finish.set ();
+        co_return;
+    };
+    ASSERT_NO_FATAL_FAILURE (send_move (room_id));
+    ASSERT_TRUE (finish.reached ());
+    ASSERT_NO_FATAL_FAILURE (expect_served (59));
+    // Both room_id and other-room use room_t, so wait for other-room's leave callback too.
+    ASSERT_TRUE (
+      host_lifecycle::wait_until ([this] { return shared->room_left.load () == 2; }, signal_limit));
+    const auto epoch_after_rejoin =
+      node->lane.run_sync ([&] { return node->actor_membership_epochs.at (key); });
+    EXPECT_GT (epoch_after_rejoin, epoch_before_move);
+    ASSERT_EQ (room_id, stored_spot ());
+    const auto row_before = repository->read_authority (authority_key).result_for (signal_limit);
+    ASSERT_TRUE (row_before && *row_before);
+    const auto *snapshot_before = std::get_if<fw::authority_snapshot_t> (&row_before->value ());
+    ASSERT_TRUE (snapshot_before);
+    const auto version_before = snapshot_before->store_version;
+
+    go.set ();
+    const auto turn_done = entry_turn.result_for (signal_limit);
+    ASSERT_TRUE (turn_done && *turn_done);
+    ASSERT_TRUE (shared->deferred_leave_finished.reached ()) << "The deferred leave did not finish";
+    EXPECT_FALSE (shared->deferred_leave_failed);
+    EXPECT_TRUE (shared->deferred_leave_noop.reached ())
+      << "The deferred leave did not exit as a no-op";
+    const auto row_after = repository->read_authority (authority_key).result_for (signal_limit);
+    ASSERT_TRUE (row_after && *row_after);
+    const auto *snapshot_after = std::get_if<fw::authority_snapshot_t> (&row_after->value ());
+    ASSERT_TRUE (snapshot_after);
+    EXPECT_EQ (version_before, snapshot_after->store_version);
+    EXPECT_EQ (room_id, stored_spot ());
+    EXPECT_EQ (room_id, std::string (*spots->actor_spot (*member)));
+    const auto native = node->native_node.lock ();
+    ASSERT_TRUE (native);
+    const auto actor = native->resolve_actor_async (*member).result ().value ();
+    ASSERT_TRUE (actor);
+    EXPECT_EQ (room_id, native->objects ().actor_membership (*actor));
+    EXPECT_EQ (0, shared->entry_joined.load ());
+    EXPECT_EQ (2, shared->room_left.load ());
     ASSERT_NO_FATAL_FAILURE (expect_served (61));
     ASSERT_NO_FATAL_FAILURE (close_room (false));
 }

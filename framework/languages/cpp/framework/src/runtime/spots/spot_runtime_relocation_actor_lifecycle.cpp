@@ -573,7 +573,8 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
   spot_id_t source_spot_id,
   std::shared_ptr<void> actor_instance,
   std::function<void (void *, const actor_ref_t &)> update_actor_ref,
-  std::chrono::steady_clock::time_point deadline)
+  std::chrono::steady_clock::time_point deadline,
+  std::optional<std::uint64_t> expected_source_membership_epoch)
 {
     const auto state = _state;
     spot_node_runtime_t owner (state);
@@ -591,14 +592,23 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
         const auto member = state->actor_spot_ids.find (key);
         if (member == state->actor_spot_ids.end ())
             return result_t<plan_t>::success (plan_t{});
-        if (member->second != source_spot_id)
+        if (member->second != source_spot_id) {
+            if (expected_source_membership_epoch)
+                return result_t<plan_t>::success (plan_t{});
             return result_t<plan_t>::failure (framework_error_kind_t::not_found,
                                               "actor is not joined to this SPOT");
+        }
         const auto generation = state->actor_generations.find (key);
         if (generation != state->actor_generations.end ()
             && generation->second != actor.object_generation ())
             return detail::boundary_failure<plan_t> (detail::boundary_error_t::stale_generation,
                                                      "actor generation is stale");
+        const auto epoch = state->actor_membership_epochs.find (key);
+        const auto current_membership_epoch =
+          epoch == state->actor_membership_epochs.end () ? std::uint64_t{0} : epoch->second;
+        if (expected_source_membership_epoch
+            && current_membership_epoch != *expected_source_membership_epoch)
+            return result_t<plan_t>::success (plan_t{});
         plan_t plan;
         plan.entry = entry_spot_state_on_lane (*state);
         if (!plan.entry)
@@ -611,9 +621,8 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
         if (state->location_lifecycle)
             plan.services = state->root_services;
         plan.node_rid = detail::effective_spot_node_rid (state->snapshot);
-        if (const auto epoch = state->actor_membership_epochs.find (key);
-            epoch != state->actor_membership_epochs.end ())
-            plan.source_membership_epoch = epoch->second;
+        plan.source_membership_epoch =
+          expected_source_membership_epoch.value_or (current_membership_epoch);
         return result_t<plan_t>::success (std::move (plan));
     });
     if (!planned)
@@ -689,11 +698,20 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)) + ":"
       + std::string (actor_ref.actor_id ().value ());
     const auto turn = detail::capture_current_serial_turn ();
+    enum class leave_acceptance_t
+    {
+        accepted,
+        already_left,
+        not_in_source,
+        stale_generation
+    };
     struct admission_t
     {
         // Keeps the Actor until the leave ends, whatever its Entry Spot does with it.
         std::shared_ptr<void> instance;
         bool follows_turn = false;
+        leave_acceptance_t acceptance = leave_acceptance_t::already_left;
+        std::uint64_t source_membership_epoch = 0;
     };
     const auto admission =
       node->lane
@@ -712,17 +730,49 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
             result.follows_turn = detail::turn_holds_any (
               turn, {queue_ref_t (state->serial_queue), actor_queue,
                      entry ? queue_ref_t (entry->serial_queue) : queue_ref_t{}});
+            const auto member = node->actor_spot_ids.find (key);
+            if (member == node->actor_spot_ids.end ()) {
+                result.acceptance = leave_acceptance_t::already_left;
+            } else if (member->second != state->spot_id) {
+                result.acceptance = leave_acceptance_t::not_in_source;
+            } else if (const auto generation = node->actor_generations.find (key);
+                       generation != node->actor_generations.end ()
+                       && generation->second != actor_ref.object_generation ()) {
+                result.acceptance = leave_acceptance_t::stale_generation;
+            } else {
+                result.acceptance = leave_acceptance_t::accepted;
+                if (const auto epoch = node->actor_membership_epochs.find (key);
+                    epoch != node->actor_membership_epochs.end ())
+                    result.source_membership_epoch = epoch->second;
+            }
             return result;
         })
         .get ();
+    if (admission.acceptance == leave_acceptance_t::not_in_source) {
+        co_return result_t<actor_ref_t>::failure (framework_error_kind_t::not_found,
+                                                  "actor is not joined to this SPOT");
+    }
+    if (admission.acceptance == leave_acceptance_t::stale_generation) {
+        co_return detail::boundary_failure<actor_ref_t> (detail::boundary_error_t::stale_generation,
+                                                         "actor generation is stale");
+    }
+    if (admission.acceptance == leave_acceptance_t::already_left) {
+        report_spot_dispatch_trace (node, message_flow_outcome_t::replied,
+                                    dispatch_error_surface_t::spot_actor,
+                                    dispatch_message_kind_t::actor_request, "actor_leave_noop", {},
+                                    state->spot_id, actor_ref.actor_id ().value ());
+        co_return result_t<actor_ref_t>::success (actor_ref);
+    }
     const auto start = [node, actor_ref, actor_type, source_spot_id = state->spot_id,
+                        expected_source_membership_epoch = admission.source_membership_epoch,
                         instance = admission.instance
                                      ? admission.instance
                                      : std::shared_ptr<void> (std::shared_ptr<void>{}, actor),
                         update_actor_ref = std::move (update_actor_ref)] {
         return detail::spot_node_runtime_t (node).return_actor_to_entry_spot (
           actor_ref, actor_type, source_spot_id, instance, update_actor_ref,
-          std::chrono::steady_clock::now () + actor_join_call_t::default_timeout);
+          std::chrono::steady_clock::now () + actor_join_call_t::default_timeout,
+          expected_source_membership_epoch);
     };
     if (!admission.follows_turn)
         co_return co_await start ();

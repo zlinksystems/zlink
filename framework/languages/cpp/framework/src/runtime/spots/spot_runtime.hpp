@@ -2056,13 +2056,14 @@ class spot_node_runtime_t
       std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt);
     /* Commits the membership in this node's Entry Spot, runs its joined callback and submits
      * the leave callback of the source Spot. Completes before the leave callback runs. */
-    task_t<actor_ref_t>
-    return_actor_to_entry_spot (actor_ref_t actor,
-                                std::type_index actor_type,
-                                spot_id_t source_spot_id,
-                                std::shared_ptr<void> actor_instance,
-                                std::function<void (void *, const actor_ref_t &)> update_actor_ref,
-                                std::chrono::steady_clock::time_point deadline);
+    task_t<actor_ref_t> return_actor_to_entry_spot (
+      actor_ref_t actor,
+      std::type_index actor_type,
+      spot_id_t source_spot_id,
+      std::shared_ptr<void> actor_instance,
+      std::function<void (void *, const actor_ref_t &)> update_actor_ref,
+      std::chrono::steady_clock::time_point deadline,
+      std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt);
     task_t<void> replay_actor_handoff_batch (actor_ref_t actor_ref,
                                              std::vector<handoff_packet_t> backlog,
                                              service_provider_t services,
