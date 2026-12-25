@@ -1,15 +1,13 @@
 package systems.zlink.samples.kotlin.deliverydispatch.server.configuration
 
-import java.time.Duration
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 
 object SampleLocationStore {
-    fun create(): ZLinkRedisLocationStore =
-        ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(SampleTopology.RedisEndpoint)
-                .setKeyPrefix(SampleTopology.RedisKeyPrefix + "locations:")
-                .setCommandTimeout(Duration.ofMillis(500))
+    fun create(): ZLinkEtcdLocationStore =
+        ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(SampleTopology.LocationEndpoint))
+                .setNamespace(SampleTopology.LocationNamespace)
         )
 }

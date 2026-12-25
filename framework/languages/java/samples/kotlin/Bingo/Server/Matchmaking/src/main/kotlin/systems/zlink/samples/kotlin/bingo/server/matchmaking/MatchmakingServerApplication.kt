@@ -8,8 +8,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.core.env.StandardEnvironment
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
 import systems.zlink.samples.kotlin.bingo.server.configuration.SampleLocationStore
@@ -29,13 +27,6 @@ class MatchmakingServerApplication {
             options.configureDispatch { messageFlow(topology.diagnosticsLevel) }
             options.configureLocations()
             options.addLocationStore(SampleLocationStore.create(topology))
-            options.addRelocationStore(
-                ZLinkRedisRelocationStore(
-                    ZLinkRedisRelocationOptions()
-                        .setConnectionString(topology.redisEndpoint)
-                        .setKeyPrefix(topology.redisKeyPrefix + "relocation:")
-                )
-            )
             options.addHandlersFromPackageOf<MatchmakingServerApplication>()
             options
                 .addRouteMesh(SampleNames.MatchmakingMesh)

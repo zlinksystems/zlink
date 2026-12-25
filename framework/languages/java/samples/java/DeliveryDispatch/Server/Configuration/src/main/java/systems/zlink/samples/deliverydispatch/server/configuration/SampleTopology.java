@@ -17,8 +17,8 @@ public record SampleTopology(
         String courierActorNode1SpotEndpoint,
         String courierActorNode2SpotEndpoint,
         String courierSessionSpotEndpoint,
-        String redisEndpoint,
-        String redisKeyPrefix,
+        String locationEndpoint,
+        String locationNamespace,
         String courierNode,
         String logDirectory) {
 
@@ -38,8 +38,8 @@ public record SampleTopology(
         courierActorNode2SpotEndpoint =
                 value(courierActorNode2SpotEndpoint, "tcp://127.0.0.1:48114");
         courierSessionSpotEndpoint = value(courierSessionSpotEndpoint, "tcp://127.0.0.1:48119");
-        redisEndpoint = required(redisEndpoint, "redisEndpoint");
-        redisKeyPrefix = value(redisKeyPrefix, "deliverydispatch:java:");
+        locationEndpoint = required(locationEndpoint, "locationEndpoint");
+        locationNamespace = required(locationNamespace, "locationNamespace");
         courierNode = value(courierNode, "node1");
         logDirectory = required(logDirectory, "logDirectory");
     }

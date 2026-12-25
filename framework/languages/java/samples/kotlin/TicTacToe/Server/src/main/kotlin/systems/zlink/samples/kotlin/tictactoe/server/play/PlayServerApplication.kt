@@ -11,8 +11,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.core.env.StandardEnvironment
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
@@ -32,13 +30,6 @@ class PlayServerApplication {
         return ZLinkFrameworkConfigurer { options ->
             options.configureLocations()
             options.addLocationStore(SampleLocationStore.create(settings))
-            options.addRelocationStore(
-                ZLinkRedisRelocationStore(
-                    ZLinkRedisRelocationOptions()
-                        .setConnectionString(settings.redisEndpoint)
-                        .setKeyPrefix(settings.redisKeyPrefix + "relocation:")
-                )
-            )
             server.configure(options)
         }
     }

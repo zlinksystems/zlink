@@ -15,12 +15,12 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $FlowLogDir "*.log")
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
+$LocationContainer = $null
 $CleanedUp = $false
 
 function Cleanup {
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) { Stop-ZlinkSampleProcessTree -Process $Processes[$i] }
-    if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
+    if ($LocationContainer) { Remove-ZlinkSampleLocation $LocationContainer }
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ConfigDir
 }
 
@@ -97,10 +97,8 @@ try {
     $courierNode2Spot = Split-Endpoint $endpoints[11]
     $courierSessionSpot = Split-Endpoint $endpoints[12]
 
-    $redis = Start-ZlinkSampleRedis "zlink-redis-java-sample-deliverydispatch" -Language Java
-    $RedisContainer = $redis.ContainerId
-    $redisEndpoint = $redis.Endpoint
-    $redisKeyPrefix = "deliverydispatch:java:${PID}:$([Guid]::NewGuid().ToString('N')):"
+    $location = Start-ZlinkSampleLocation "zlink-location-java-sample-deliverydispatch" -Language Java
+    $LocationContainer = $location.ContainerId
 
     function Write-SampleConfig {
         param([string]$Name, [string]$Role, [string]$CourierNode = "node1")
@@ -114,8 +112,8 @@ try {
             return $path
         }
         $lines = [System.Collections.Generic.List[string]]::new()
-        $lines.Add("sample.redisEndpoint=$redisEndpoint")
-        $lines.Add("sample.redisKeyPrefix=$redisKeyPrefix")
+        $lines.Add("sample.locationEndpoint=$($location.Endpoint)")
+        $lines.Add("sample.locationNamespace=$($location.Namespace)")
         $lines.Add("sample.logDirectory=$FlowLogDir")
         switch ($Role) {
             "tracking" { $lines.AddRange([string[]]@("sample.trackingChannelEndpoint=tcp://$($tracking.Host):$($tracking.Port)", "sample.trackingSpotEndpoint=tcp://$($trackingSpotRouter.Host):$($trackingSpotRouter.Port)", "sample.trackingSpotPubEndpoint=tcp://$($trackingSpotPub.Host):$($trackingSpotPub.Port)")) }
@@ -137,7 +135,7 @@ try {
     $dispatchConfig = Write-SampleConfig "dispatch" "dispatch"
     $clientConfig = Write-SampleConfig "client" "client"
 
-    Invoke-ZlinkSampleFrameworkJarBuild -FrameworkRoot "../../.." -GradleExecutable $Gradle -Arguments @("--no-daemon", ":zlink-framework-core:jar", ":zlink-framework-spring-boot-starter:jar", ":zlink-framework-locations-redis:jar", ":zlink-stream-connector:jar", "--quiet")
+    Invoke-ZlinkSampleFrameworkJarBuild -FrameworkRoot "../../.." -GradleExecutable $Gradle -Arguments @("--no-daemon", ":zlink-framework-core:jar", ":zlink-framework-spring-boot-starter:jar", ":zlink-framework-locations-etcd:jar", ":zlink-stream-connector:jar", "--quiet")
     Invoke-ZlinkSampleGradleBuild -GradleExecutable $Gradle -SettingsPath "standalone.settings.gradle.kts" -Arguments @("--no-daemon", ":Server:Tracking:installDist", ":Server:CustomerGateway:installDist", ":Server:CourierSession:installDist", ":Server:CourierSpotNode:installDist", ":Server:Dispatch:installDist", ":Client:installDist", "--quiet")
 
     Start-AppRole "Server/Tracking" "Tracking" $trackingConfig "tracking.log"

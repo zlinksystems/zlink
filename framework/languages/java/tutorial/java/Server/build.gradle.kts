@@ -18,7 +18,7 @@ dependencies {
     implementation(project(":java:Shared"))
     implementation(libs.zlink.framework.core)
     // Spot 단계가 쓰는 Location Store·Relocation Store 구현이다.
-    implementation(libs.zlink.framework.locations.redis)
+    implementation(libs.zlink.framework.locations.etcd)
     // DI and lifecycle registration (EnableZLinkFramework).
     implementation(libs.zlink.framework.spring.boot.starter)
     // The admin endpoint that changes a channel weight at runtime is the only HTTP

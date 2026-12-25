@@ -20,7 +20,7 @@ self-check가 실행 코드와 runner에서 실제로 검증되는지이다.
 | OrderWorkflow 역할 | `Server/OrderWorkflow/src/main/kotlin/...` | 완료 | 이벤트 스트림 재생, 기대 버전 append, 상태 전이, projection fold, 명시 재개를 담당한다. |
 | 업무 상태 저장소 | `Server/Configuration/src/main/kotlin/.../CommerceStore.kt` | 완료 | 장바구니, 재고, 결제, idempotency, event stream, read model을 실행별 store에 둔다. |
 | client self-check | `Client/src/main/kotlin/.../ShoppingMallClientScenario.kt` | 완료 | 성공 주문, 중복 시작, 동시 시작 경쟁, pending 복구, 명시 재개, 재고 실패, 결제 실패 보상, projection rebuild, 조회 일관성, scale-out을 검증한다. |
-| runner | `run_sample.sh`, `run_sample.ps1` | 완료 | 실행별 Redis Docker 컨테이너, 임시 endpoint, key prefix, log directory를 만들고 client/server evidence marker를 확인한다. |
+| runner | `run_sample.sh`, `run_sample.ps1` | 완료 | 실행별 Location 서버 컨테이너, 임시 endpoint, namespace, log directory를 만들고 client/server evidence marker를 확인한다. |
 | sample-local README | `README.md` | 완료 | 실행 방법, 역할 구성, 성공 marker를 설명한다. |
 
 ## 시나리오별 상태
@@ -52,7 +52,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File ./run_sample.ps1
 ```
 
 2026-07-07 현재 checkout에서 `nice -n 10 timeout 600s ./run_sample.sh`가 통과했다. runner는
-`CommerceApi` 2개, `OrderWorkflow` 2개, client, 실행별 Redis를 띄웠고, client log에서
+`CommerceApi` 2개, `OrderWorkflow` 2개, client, 실행별 Location 서버를 띄웠고, client log에서
 `shoppingmall-concurrent=completed`, `shoppingmall-pending=completed`, `shoppingmall-resume=completed`,
 `shoppingmall-inventory-failure=completed`, `shoppingmall-payment-failure=completed`,
 `shoppingmall-rebuild=completed`, `shoppingmall-consistency=completed`, `shoppingmall-scaleout=completed`,
