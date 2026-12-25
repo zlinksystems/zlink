@@ -1333,6 +1333,27 @@ export class ZLinkFrameworkRuntimeHost
               blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
             );
           }
+          const pollIntervalMs =
+            this.options.registration.locations.options.pollingIntervalMs ??
+            zlinkDefaultLocationOptions.pollingIntervalMs;
+          await waitForPreflightPoll(
+            Math.min(pollIntervalMs, Math.max(1, deadlineAtMs - performance.now())),
+            stopStartingSignal
+          );
+          if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(
+                mode,
+                effectiveTargetApplicationVersion,
+                ZLinkFrameworkRelocationReason.ShutdownRequested
+              )
+            );
+          }
+          if (performance.now() >= deadlineAtMs) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
+            );
+          }
           continue;
         }
         break;

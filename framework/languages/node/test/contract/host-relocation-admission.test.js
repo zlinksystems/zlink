@@ -1052,16 +1052,20 @@ test(
   'target wait keeps admission open for create, Join, LeaveActor, and new stream sessions until target joins',
   { timeout: 60_000 },
   async (t) => {
+    const connector = require('../../packages/stream-connector/dist');
     const nonce = randomUUID().slice(0, 8);
     const mesh = `reloc-target-wait-${nonce}`;
     const provider = new ZLinkInMemoryProviderLocationStore();
     const relocationStore = new MemoryRelocationStore();
     const apps = [];
+    const clients = [];
     const leaveCalls = [];
     const joinCompletions = [];
     const actorRefs = new Map();
+    let streamSessionsCreated = 0;
 
     t.after(async () => {
+      for (const client of clients.reverse()) await client.close().catch(() => {});
       for (const app of apps.reverse()) await app.close();
     });
 
@@ -1127,7 +1131,23 @@ test(
           return { host: label, spotId: String(spot.context.spotId) };
         }
       }
-      const providers = [PlayerFactory, Entry, Room, JoinHandler, LeaveHandler, WhoHandler];
+      class PingSessionFactory {
+        create(context) {
+          streamSessionsCreated += 1;
+          return {
+            context,
+            async onDispatch(dispatch) {
+              if (dispatch.packetName === 'Ping') {
+                await context.client.reply({ pong: true }).submit();
+              }
+            }
+          };
+        }
+      }
+      const providers =
+        label === 'source'
+          ? [PlayerFactory, Entry, Room, JoinHandler, LeaveHandler, WhoHandler, PingSessionFactory]
+          : [PlayerFactory, Entry, Room, JoinHandler, LeaveHandler, WhoHandler];
       for (const type of providers) Injectable()(type);
       nest.zlinkEntrySpotActorRequestHandler({
         entrySpot: () => Entry,
@@ -1173,6 +1193,9 @@ test(
         .addEntrySpot(Entry, 'player')
         .addActorFactory('player', PlayerFactory, (factory) => factory.recreateOnRelocation())
         .addSpotFactory('room', Room, (factory) => factory.recreateOnRelocation());
+      if (label === 'source') {
+        builder.addStreamNode('clients').bind('ws://127.0.0.1:0').registerSession(PingSessionFactory);
+      }
 
       class App {}
       Module({
@@ -1225,7 +1248,19 @@ test(
     assert.equal(source.host.admission.acceptsNewWork, true);
     assert.equal(source.host.admission.accepts(mesh), true);
 
-    // While waiting for a target, create, Join, and LeaveActor remain open.
+    // While waiting for a target, create, Join, LeaveActor, and new stream sessions remain open.
+    const streamClient = connector.zlinkStreamConnectorFactory.create({
+      endpoint: source.host.getListenerStatus('stream', 'clients').endpoint,
+      dispatchMode: connector.ZlinkStreamDispatchMode.Immediate,
+      codec: connector.zlinkStreamJsonCodec
+    });
+    clients.push(streamClient);
+    await streamClient.connect();
+    assert.deepEqual(await streamClient.request({ probe: true }).packetName('Ping').submit(), {
+      pong: true
+    });
+    assert.equal(streamSessionsCreated, 1);
+
     await spots.getOrCreate(room2, 'room').inMesh(mesh).submit();
     await actors.getOrCreate(actorB, 'player').inMesh(mesh).submit();
     await source.app
@@ -1368,6 +1403,39 @@ test('target disappearing after step 2 drain reopens admission and loops back un
   assert.equal(harness.prepareCalls, 2);
   assert.equal(harness.rollbackCalls, 1);
   assert.equal(harness.relocateCalls, 1);
+});
+
+test('repeated step 3 target unavailability waits one poll interval between attempts', async () => {
+  const pollIntervalMs = 40;
+  const harness = createPreflightLoopHost({
+    initialWork: true,
+    initialTargetReady: true,
+    pollingIntervalMs: pollIntervalMs
+  });
+  let checkInIteration = 0;
+  harness.hooks.onPeerCheck = async () => {
+    checkInIteration += 1;
+    // Step 1 observes a ready target; step 3 observes it absent.
+    return checkInIteration % 2 === 1;
+  };
+
+  const result = await harness.host.runRelocation(
+    ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    1n,
+    130,
+    new AbortController().signal
+  );
+
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.TargetUnavailable);
+  assert.equal(harness.admission.isMembershipAdmissionOpen, true);
+  assert.equal(harness.state, ZLinkFrameworkRuntimeState.Serving);
+  assert.equal(harness.relocateCalls, 0);
+  assert.equal(harness.rollbackCalls, harness.prepareCalls);
+  assert.ok(
+    harness.prepareCalls >= 1 && harness.prepareCalls <= 5,
+    `Expected poll-paced retries within deadline, got ${harness.prepareCalls} prepare calls`
+  );
 });
 
 test('target disappearing after step 2 drain past deadline reopens admission and returns TargetUnavailable', async () => {
