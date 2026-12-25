@@ -2168,20 +2168,18 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
     endpoint_runtime ().inprocs.erase_pipe (pipe_);
 
     uint32_t ready_count = 0;
-    bool ready_changed = false;
     {
         scoped_lock_t lock (monitor_runtime ().sync);
         endpoint_runtime ().detach_pipe (pipe_);
-        ready_changed = monitor_runtime ().erase_ready_connection (
-          endpoint_pair, routing_id_data, routing_id_size, &ready_count,
-          pair_id, pair_generation);
-    }
-    if (ready_changed) {
-        uint64_t values[1] = {ready_count};
-        event (endpoint_pair, routing_id_data, routing_id_size, values, 1,
-               ZLINK_EVENT_CONNECTION_READY, 0,
-               transport_lane_application,
-               pair_id, pair_generation);
+        if (monitor_runtime ().erase_ready_connection (
+              endpoint_pair, routing_id_data, routing_id_size, &ready_count,
+              pair_id, pair_generation)) {
+            uint64_t values[1] = {ready_count};
+            commit_monitor_event_locked (
+              endpoint_pair, routing_id_data, routing_id_size, values, 1,
+              ZLINK_EVENT_CONNECTION_READY, 0, transport_lane_application,
+              pair_id, pair_generation);
+        }
     }
 
     const std::string &identifier = pipe_->get_endpoint_pair ().identifier ();
