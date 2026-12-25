@@ -561,3 +561,33 @@ test('membership operation scheduled from completed async context is rejected af
   await gate.awaitMembershipDrain();
   assert.equal(await timerDone, ZLinkFrameworkErrorKind.Unavailable);
 });
+
+test('nested cross-gate async context rejects timer on outer gate after outer gate closes', async () => {
+  const {
+    ZLinkRuntimeAdmissionGate
+  } = require('../../packages/framework/dist/runtime/admission');
+  const outerGate = new ZLinkRuntimeAdmissionGate();
+  const innerGate = new ZLinkRuntimeAdmissionGate();
+  let timerFired;
+  const timerDone = new Promise((resolve) => {
+    timerFired = resolve;
+  });
+
+  await outerGate.runMembershipOperation('Outer operation', async () => {
+    await innerGate.runMembershipOperation('Inner operation', async () => {
+      setTimeout(() => {
+        try {
+          const release = outerGate.claimMembershipOperation('Later Join on outer');
+          release();
+          timerFired('ACCEPTED');
+        } catch (error) {
+          timerFired(error instanceof ZLinkFrameworkException ? error.kind : String(error));
+        }
+      }, 30);
+    });
+  });
+
+  outerGate.closeMembershipAdmission();
+  await outerGate.awaitMembershipDrain();
+  assert.equal(await timerDone, ZLinkFrameworkErrorKind.Unavailable);
+});

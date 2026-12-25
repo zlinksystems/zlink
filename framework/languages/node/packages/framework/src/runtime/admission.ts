@@ -7,7 +7,9 @@ import { isPromiseLike } from './abort';
 import { ReceiveKind, type ReceiveRecord } from './foundation/service-runtime-contracts';
 export type ZLinkExecutionDecision = 'allowed' | 'paused' | 'lost';
 
-const membershipTrackingContext = new AsyncLocalStorage<Set<ZLinkRuntimeAdmissionGate>>();
+const membershipTrackingContext = new AsyncLocalStorage<
+  Map<ZLinkRuntimeAdmissionGate, { active: boolean }>
+>();
 
 export interface ZLinkExecutionPolicy {
   executionDecision(
@@ -90,7 +92,7 @@ export class ZLinkRuntimeAdmissionGate {
   /** Claims an accepted create, Join, or LeaveActor slot; nested calls share the outer claim. */
   claimMembershipOperation(operation: string): () => void {
     const active = membershipTrackingContext.getStore();
-    if (active?.has(this) === true) return () => {};
+    if (active?.get(this)?.active === true) return () => {};
     this.requireMembershipAdmission(operation);
     this.inFlightMembership += 1;
     let released = false;
@@ -108,13 +110,15 @@ export class ZLinkRuntimeAdmissionGate {
 
   async runMembershipOperation<T>(operation: string, work: () => Promise<T> | T): Promise<T> {
     const active = membershipTrackingContext.getStore();
-    if (active?.has(this) === true) return await work();
+    if (active?.get(this)?.active === true) return await work();
     const release = this.claimMembershipOperation(operation);
-    const next = new Set<ZLinkRuntimeAdmissionGate>(active);
-    next.add(this);
+    const token = { active: true };
+    const next = new Map<ZLinkRuntimeAdmissionGate, { active: boolean }>(active);
+    next.set(this, token);
     try {
       return await membershipTrackingContext.run(next, work);
     } finally {
+      token.active = false;
       next.delete(this);
       release();
     }
