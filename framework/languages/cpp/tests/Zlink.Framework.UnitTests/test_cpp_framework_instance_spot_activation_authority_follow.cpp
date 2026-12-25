@@ -380,7 +380,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestCountsWithoutWaitingForP
     auto app = fw::app_t::create ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin = 1s;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.configure_locations ().polling_interval = 5ms;
     // One waiting job already pauses the peers, and this limit gives 5% to jobs.
     options.configure_inbound_dispatch ()
@@ -408,7 +409,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestCountsWithoutWaitingForP
         auto services = app.advanced ().services ().build_provider ();
         fw::location_reclaim_test_access_t clock;
         clock.bind (services.get_required<fw::location_repository_t> (),
-                    [clock] { clock.advance (15s); });
+                    [clock] { clock.advance (fw::location_reclaim_test_access_t::default_wait); });
     }
     char command[] = "counted-first";
     char *argv[] = {command};

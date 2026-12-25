@@ -358,7 +358,7 @@ TEST (ZLinkFrameworkStartupLease, PreparingUntilServingDescriptorIsStored)
     auto *runtime = runtime_future.get ();
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
     EXPECT_FALSE (app.is_ready ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     const auto blocked =
       app.relocate ({.mode = relocation_mode_t::planned_maintenance}).result ().value ();
     EXPECT_EQ (relocation_outcome_t::blocked, blocked.outcome);
@@ -395,7 +395,7 @@ TEST (ZLinkFrameworkStartupLease, PreparingUntilServingDescriptorIsStored)
     const auto published_claims = store->fanout_claims.load ();
     EXPECT_TRUE (fanout_runtime->republish_after_store_recovery ().result ().value ());
     EXPECT_EQ (published_claims, store->fanout_claims.load ());
-    const auto descriptors = store->list_mesh_nodes ("startup-lease").result ().value ();
+    const auto descriptors = store->list_mesh_nodes_core ("startup-lease").result ().value ();
     EXPECT_EQ (1u, descriptors.items.size ());
     if (!descriptors.items.empty ()) {
         EXPECT_EQ (framework_runtime_state_t::serving, descriptors.items.front ().state);
@@ -445,7 +445,7 @@ TEST (ZLinkFrameworkStartupLease, ProviderErrorStartsPreparingAndStopsWithoutLea
     EXPECT_EQ (-1, host.exit_code.load ());
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
     EXPECT_FALSE (app.is_ready ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
 }
 
 TEST (ZLinkFrameworkStartupLease, DefinitiveClaimRejectionFailsStartup)
@@ -460,7 +460,7 @@ TEST (ZLinkFrameworkStartupLease, DefinitiveClaimRejectionFailsStartup)
         EXPECT_NE (0, app.run (1, argv));
         EXPECT_EQ (framework_runtime_state_t::error, app.runtime_state ());
         EXPECT_FALSE (app.is_ready ());
-        EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+        EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     }
 }
 } // namespace
@@ -557,14 +557,14 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeInsideReleaseWaitIsPublis
     started.wait ();
     ASSERT_EQ (-1, host.exit_code.load ());
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     auto services = app.advanced ().services ().build_provider ();
     auto &options = services.get_required<route_mesh_runtime_options_t> ();
 
     EXPECT_NO_THROW (options.mesh ("startup-lease").placement_weight (77));
 
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     std::promise<void> serving;
     auto ready = serving.get_future ();
     std::once_flag observed;
@@ -575,7 +575,7 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeInsideReleaseWaitIsPublis
     store->waiting_mesh_writes.store (0);
     ready.wait ();
     EXPECT_TRUE (app.is_ready ());
-    const auto published = store->list_mesh_nodes ("startup-lease").result ().value ();
+    const auto published = store->list_mesh_nodes_core ("startup-lease").result ().value ();
     ASSERT_EQ (1u, published.items.size ());
     EXPECT_EQ (77, published.items.front ().placement_weight);
 
@@ -583,7 +583,7 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeInsideReleaseWaitIsPublis
     EXPECT_NO_THROW (options.mesh ("startup-lease").placement_weight (55));
     int stored_weight = 0;
     for (int attempt = 0; attempt < 500 && stored_weight != 55; ++attempt) {
-        const auto rows = store->list_mesh_nodes ("startup-lease").result ().value ();
+        const auto rows = store->list_mesh_nodes_core ("startup-lease").result ().value ();
         stored_weight = rows.items.empty () ? 0 : rows.items.front ().placement_weight;
         if (stored_weight != 55)
             std::this_thread::sleep_for (std::chrono::milliseconds (10));
@@ -619,7 +619,7 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeDuringInFlightPublication
 
     int stored_weight = 0;
     for (int attempt = 0; attempt < 500 && stored_weight != 66; ++attempt) {
-        const auto rows = store->list_mesh_nodes ("startup-lease").result ().value ();
+        const auto rows = store->list_mesh_nodes_core ("startup-lease").result ().value ();
         stored_weight = rows.items.empty () ? 0 : rows.items.front ().placement_weight;
         if (stored_weight != 66)
             std::this_thread::sleep_for (std::chrono::milliseconds (10));
@@ -684,7 +684,7 @@ TEST_P (ChannelWeightPublication, PublishesBeforeNextDiscoveryOrRenewal)
     if (change_during_publication)
         store->release_renew_write.complete (result_t<void>::success ());
     ASSERT_EQ (std::future_status::ready, new_weight.wait_for (2s));
-    const auto rows = store->list_mesh_nodes ("startup-lease").result ().value ();
+    const auto rows = store->list_mesh_nodes_core ("startup-lease").result ().value ();
     ASSERT_EQ (1u, rows.items.size ());
     EXPECT_EQ (77, rows.items.front ().channel_weights.at ("profile"));
 }
@@ -823,7 +823,8 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         auto *runtime = location.get ();
         EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
         EXPECT_FALSE (app.is_ready ());
-        EXPECT_TRUE (runtime->owner_lease_usable ());
+        EXPECT_TRUE (runtime->owner_lease_healthy ());
+        EXPECT_FALSE (runtime->owner_lease_usable ());
         EXPECT_EQ (1, attempts->load ());
         std::promise<void> serving;
         auto ready = serving.get_future ();

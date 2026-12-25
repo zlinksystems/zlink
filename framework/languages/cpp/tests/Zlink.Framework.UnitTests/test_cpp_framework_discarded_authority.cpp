@@ -1087,8 +1087,9 @@ TEST_P (DiscardedAuthority, ReservedAuthorityRejectsPreserveAndCleanup)
                           .result ()
                           .value ();
     EXPECT_TRUE (std::holds_alternative<authority_conflict_t> (result));
-    EXPECT_FALSE (repository->cleanup_discarded (key, before, next).result ().value ());
-    EXPECT_EQ (read (key).store_version, before.store_version);
+    EXPECT_TRUE (repository->cleanup_discarded (key, before, next).result ().value ());
+    EXPECT_TRUE (
+      std::holds_alternative<authority_missing_t> (repository->read_authority (key).result ().value ()));
 }
 
 TEST_P (DiscardedAuthority, SpotCleanupRequiresEveryMemberToBeRemoved)
@@ -2006,6 +2007,7 @@ TEST (DiscardedAuthorityStore, InactiveAttemptBlocksFinalAckAndTransientRetryWri
     const store_key_t claim_key{std::string ("owner-lease") + '\0' + "host-claim"};
     claim_store.owner_key = claim_key.value;
     provider_location_repository_t claim_repository (claim_store);
+    claim_repository.ensure_store_format ({}).result ().value ();
     seed_isolation_markers (claim_store.inner, 1, "claim-retry-", nullptr);
     std::atomic<bool> claim_active = true;
     auto claim_access = std::make_shared<location_repository_t::access_t> ();

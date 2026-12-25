@@ -133,6 +133,13 @@ class generated_user_spot_collision_client_t final : public zlink::framework::ho
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
     {
         try {
+            const auto &locations =
+              services.get_required<zlink::framework::runtime::location_runtime_t> ();
+            const auto ready_deadline =
+              std::chrono::steady_clock::now () + std::chrono::seconds (5);
+            while (!locations.owner_lease_usable ()
+                   && std::chrono::steady_clock::now () < ready_deadline)
+                std::this_thread::yield ();
             auto &manager = services.get_required<zlink::framework::spot_manager_t> ();
             const auto collision = zlink::framework::spot_id_t ("user:spot-collision-node:1");
             auto occupied = manager.get_or_create (collision, "occupied")
@@ -204,6 +211,12 @@ class source_cleanup_client_t final : public zlink::framework::hosted_service_t
 
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
     {
+        const auto &locations =
+          services.get_required<zlink::framework::runtime::location_runtime_t> ();
+        const auto ready_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+        while (!locations.owner_lease_usable ()
+               && std::chrono::steady_clock::now () < ready_deadline)
+            std::this_thread::yield ();
         auto &manager = services.get_required<zlink::framework::spot_manager_t> ();
         const auto result =
           manager.get_or_create (zlink::framework::spot_id_t ("source-cleanup"), "failing")

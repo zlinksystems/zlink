@@ -243,7 +243,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 if (isolated.contains (id))
                     result.unfinished.insert (id);
             for (const auto &[id, pending] : state.pending_spot_creations_by_id) {
-                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                if (state.stopping.load (std::memory_order_acquire)) {
                     result.unfinished = isolated;
                     return result;
                 }
@@ -272,7 +272,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 cleanup->ids.push_back (std::move (id));
             };
             for (const auto &[_, context] : state.spot_contexts_by_id) {
-                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                if (state.stopping.load (std::memory_order_acquire)) {
                     result.unfinished = isolated;
                     return result;
                 }
@@ -333,7 +333,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 cleanup->spots->push_back ({spot, {}, status_t::ownership_lost});
             }
             for (const auto &[id, type] : state.actor_types_by_id) {
-                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                if (state.stopping.load (std::memory_order_acquire)) {
                     result.unfinished = isolated;
                     return result;
                 }
@@ -363,10 +363,9 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                     continue;
                 }
                 const auto generation_it = state.actor_generations.find (key);
-                if (generation_it == state.actor_generations.end ()) {
-                    result.unfinished.insert (std::move (authority));
-                    continue;
-                }
+                if (generation_it == state.actor_generations.end ())
+                    throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                                 "Isolated actor generation is missing");
                 const auto generation = generation_it->second;
                 const auto cleanup =
                   result.cleanups.emplace_back (std::make_shared<isolated_cleanup_t> ());

@@ -362,20 +362,34 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                         runtime->record_lease_metric_on_lane (true);
                         return true;
                     });
-                co_await heartbeat_failure (attempt, failure);
                 const auto exact = co_await heartbeat_confirm (attempt, failure);
-                if (!exact)
+                if (!exact) {
+                    co_await heartbeat_failure (attempt, failure);
                     co_return outcome;
+                }
                 const auto *found = std::get_if<owner_lease_found_t> (&*exact);
                 if (found && found->token.owner_id == owner_token->owner_id
-                    && found->token.lease_generation == owner_token->lease_generation) {
+                    && found->token.lease_generation == owner_token->lease_generation
+                    && found->lease_expires_at > found->store_now) {
                     // The lease is still ours, but nothing shows which renewal reached the Store.
-                    // The next renewal settles it.
+                    // The next renewal settles the execution right; health recovers here.
+                    co_await lease_lane (attempt, [runtime, owner_token] {
+                        const auto current = runtime->current_owner_token_unchecked ();
+                        if (current && current->owner_id == owner_token->owner_id
+                            && current->lease_generation == owner_token->lease_generation) {
+                            runtime->update_owner_lease_on_lane (
+                              [] (auto &lease) { lease.healthy = true; });
+                            runtime->_last_error.reset ();
+                        }
+                    });
                     outcome.result =
                       owner_lease_renewed_t{found->lease_expires_at, found->store_now};
                     co_return outcome;
                 }
+                co_await heartbeat_failure (attempt, failure);
                 co_await heartbeat_lost (attempt, request.attempt (), *owner_token);
+                if (!scheduled)
+                    co_return outcome;
             }
         }
 

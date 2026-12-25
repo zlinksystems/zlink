@@ -430,7 +430,7 @@ void ended_actor_creation (bool exclusive, bool has_target)
     EXPECT_EQ (std::get<fw::authority_snapshot_t> (original.read_authority (key).result ().value ())
                  .store_version,
                before.store_version);
-    clock.advance (15s);
+    clock.advance (fw::location_reclaim_test_access_t::default_wait);
     const auto created = create ();
     const auto after = original.read_authority (key).result ().value ();
     if (has_target) {

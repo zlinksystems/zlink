@@ -82,7 +82,10 @@ class degraded_location_host_probe_t final : public zlink::framework::hosted_ser
               !_app.is_ready ()
               && _app.runtime_state () == zlink::framework::framework_runtime_state_t::preparing;
             descriptor_blocked =
-              locations.list_mesh_nodes ("degraded-location-host").result ().value ().items.empty ()
+              locations.list_mesh_nodes_core ("degraded-location-host")
+                .result ()
+                .value ()
+                .items.empty ()
               && locations.list_client_servers ("degraded-client-server")
                    .result ()
                    .value ()
@@ -116,7 +119,7 @@ class degraded_location_host_probe_t final : public zlink::framework::hosted_ser
             const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
             while (std::chrono::steady_clock::now () < deadline) {
                 const auto mesh =
-                  locations.list_mesh_nodes ("degraded-location-host").result ().value ();
+                  locations.list_mesh_nodes_core ("degraded-location-host").result ().value ();
                 const auto client_server =
                   locations.list_client_servers ("degraded-client-server").result ().value ();
                 const auto fanout =
