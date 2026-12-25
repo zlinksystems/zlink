@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.LocationProvider;
@@ -2004,6 +2005,76 @@ public sealed class ExecutionRightHostTests
         var isolation = ZLinkLocationTimeRules.IsolationTimeout(options);
         time.AdvanceMonotonic(isolation);
         Assert.False(runtime.IsOwnerAdmissionOpen);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConcurrentCloseAndReopenResumesHeldExecution(bool late)
+    {
+        var time = new ControllableTimeProvider();
+        var store = new ZLinkInMemoryLocationStore(time);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.True(runtime.IsOwnerAdmissionOpen);
+
+        var actor = new ZLinkActorRuntimeState("held", time);
+        actor.BeginExecutionIncarnation(runtime.CurrentTerm, runtime.CurrentAttemptNumber);
+        runtime.CaptureExecutions = () => new HashSet<object> { actor };
+        var resumed = 0;
+        var resumedSignal = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        runtime.ExecutionResumed += _ =>
+        {
+            if (Interlocked.Increment(ref resumed) > 0)
+                resumedSignal.TrySetResult();
+        };
+        await Task.Delay(200);
+        Interlocked.Exchange(ref resumed, 0);
+        resumedSignal = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        time.AdvanceMonotonicWithoutTimers(
+            options.OwnerLeaseRenewInterval + options.OwnerLeaseRenewTimeout + TimeSpan.FromTicks(1)
+        );
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var first = 0;
+        Thread? closer = null;
+        time.TimestampRead = () =>
+        {
+            if (!late || Thread.CurrentThread != closer || first != 0)
+                return;
+            var stack = new StackTrace().ToString();
+            if (!stack.Contains("OnExecutionRightChanged"))
+                return;
+            first = 1;
+            held.Set();
+            release.Wait();
+        };
+        closer = new Thread(() => _ = runtime.IsOwnerAdmissionOpen);
+        closer.Start();
+        if (late)
+            Assert.True(held.Wait(TimeSpan.FromSeconds(10)));
+        else
+            closer.Join();
+        Assert.Equal(ZLinkObjectExecutionStatus.Paused, runtime.GetExecutionStatus(actor));
+
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, runtime.GetExecutionStatus(actor));
+        release.Set();
+        closer.Join();
+        for (var i = 0; i < 3; i++)
+        {
+            time.Advance(options.OwnerLeaseRenewInterval);
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        }
+        await resumedSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, runtime.GetExecutionStatus(actor));
+        Assert.True(Volatile.Read(ref resumed) > 0);
     }
 
     private sealed class RelocationProbeActor(IZLinkActorContext context) : IZLinkActor

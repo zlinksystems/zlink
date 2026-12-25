@@ -95,7 +95,7 @@ public final class Structure {
                 require(node.path("config").isNull(), "External config must be null");
             else {
                 var file = configPath(root, text(node, "config"));
-                if (!role.equals("location-store")) {
+                if (!Set.of("location-store", "player-db").contains(role)) {
                     var config = Json.MAPPER.readTree(file.toFile());
                     require(
                             config.path("id").asText().equals(id),
@@ -213,7 +213,7 @@ public final class Structure {
                         new Edge("playA", "matchmaker", "match requests", ""),
                         new Edge("playA", "api", "loadPlayer / commitRound", ""),
                         new Edge("playB", "api", "loadPlayer / commitRound", ""),
-                        new Edge("api", "location", "Player records / round results", ""),
+                        new Edge("api", "redis", "Player records / round results", ""),
                         new Edge("matchmaker", "playA", "room preparation", ""),
                         new Edge("playA", "location", "Location / lease", "location-authority")))
             require(declaredEdges.contains(required), "Missing required edge: " + required);
@@ -224,7 +224,8 @@ public final class Structure {
         var id = text(node, "owner");
         require(
                 roles.containsKey(id)
-                        && !Set.of("external", "location-store").contains(roles.get(id)),
+                        && !Set.of("external", "location-store", "player-db")
+                                .contains(roles.get(id)),
                 "Invalid owner: " + id);
         return id;
     }

@@ -31,7 +31,7 @@ DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-
                 "examples-dotnet"]
 BINDING_BUILD = ["resolve-dotnet-binding", "prepare-dotnet-native", "build-dotnet-binding", "check-dotnet-binding"]
 BINDING = [*BINDING_BUILD, "publish-dotnet-binding"]
-CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp"]
+CPP_BUILD = ["test-cpp", "source-scan-cpp", "source-cpp", "prebuilt-cpp"]
 CPP_ALL_PLATFORMS = ["examples-cpp", "packages-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
@@ -287,6 +287,10 @@ class WorkflowTest(unittest.TestCase):
         conditions = re.findall(r"^ +if (.*EVENT_NAME.*); then$", text, re.M)
         self.assertEqual(conditions, ['[ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]',
                                       '[ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]'])
+
+    def test_daily_schedule_batches_only_windows_cpp_tests_and_releases_stay_unbatched(self):
+        test_cpp = self.job_bodies("framework-release")["test-cpp"]
+        self.assertIn("windows_batch_kb: ${{ github.event_name == 'schedule' && 256 || 0 }}", test_cpp)
 
 
 class NodeNativeFilesTest(unittest.TestCase):

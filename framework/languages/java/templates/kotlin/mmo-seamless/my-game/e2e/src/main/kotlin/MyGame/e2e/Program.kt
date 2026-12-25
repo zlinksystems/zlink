@@ -43,10 +43,29 @@ fun main(args: Array<String>) = runBlocking {
         if (server != null) {
             run(ScenarioTarget(server))
         } else {
-            Nodes(root, logDirectory = results.logs).use { nodes ->
-                println("Logs: ${nodes.logs}")
-                nodes.start()
-                run(nodes.target())
+            val nodes = Nodes(root, logDirectory = results.logs)
+            val shutdown =
+                Thread(
+                    {
+                        try {
+                            nodes.close()
+                        } catch (failure: Exception) {
+                            failure.printStackTrace(System.err)
+                        }
+                    },
+                    "e2e-shutdown",
+                )
+            Runtime.getRuntime().addShutdownHook(shutdown)
+            try {
+                nodes.use {
+                    println("Logs: ${nodes.logs}")
+                    nodes.start()
+                    run(nodes.target())
+                }
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdown)
+                } catch (_: IllegalStateException) {}
             }
         }
     } catch (failure: Exception) {

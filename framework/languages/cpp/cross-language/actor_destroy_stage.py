@@ -87,8 +87,9 @@ def snapshot(host, label):
 
 
 def order(fixture, *hosts):
-    # The probe events identify the request by label in all four hosts.
-    probe_events = {
+    # These events identify the request by label in all four hosts.
+    labeled_events = {
+        ("destroyReturned", "retry"): "retryDestroyReturned",
         ("probeReturned", "pending-cas"): "pendingCasProbeReturned",
         ("probeHandled", "retry"): "retryProbeHandled",
         ("probeReturned", "post-commit"): "postCommitProbeReturned",
@@ -96,7 +97,7 @@ def order(fixture, *hosts):
     observed = {}
     for host in hosts:
         for row in host.read():
-            name = probe_events.get((row["event"], row.get("label")), row["event"])
+            name = labeled_events.get((row["event"], row.get("label")), row["event"])
             timestamp = int(row["timeUs"])
             observed[name] = min(observed.get(name, timestamp), timestamp)
     for earlier, later in fixture["requiredOrder"]:
@@ -260,14 +261,13 @@ def run(fixture, root, run_id, scenario, control, caller_language):
         expect(retry_probe["generation"], ready["generation"], "retry probe generation")
         owner.count("probeHandled", steps[3]["probeHandlerCallsForRequest"], label="retry")
         owner.send("hold-delete")
-        owner.send("destroy", "retry")
-        owner.wait("ownerDeleteHeld", before=(owner, "destroyReturned", {"label": "retry"}))
+        owner.result("destroy", "destroyReturned", "retry", kind=str(steps[4]["value"]).lower())
+        owner.wait("ownerDeleteHeld")
         verify_closing(snapshot(owner, "cas-retry"), ready, fixture)
         owner.result("probe", "probeReturned", "post-commit", kind=steps[5]["kind"])
         owner.count("probeHandled", 0, label="post-commit")
         owner.send("resume-delete")
-        retry = owner.wait("destroyReturned", label="retry")
-        expect(retry["kind"], str(steps[6]["value"]).lower(), "retry Destroy result")
+        owner.wait("ownerDeleteCommitted")
         expect(snapshot(owner, "deleted"), {"read": "Missing"}, "retry Delete")
         owner.count("closingCommitted", steps[4]["closingCommitsByA"])
         owner.count("ownerDeleteCommitted", steps[6]["ownerDeleteCommitsByA"])
@@ -279,8 +279,9 @@ def run(fixture, root, run_id, scenario, control, caller_language):
             caller.send("placement", "100")
             caller.send("peer-placement", "0")
         owner.send("hold-delete")
-        caller.send("destroy", "remote")
-        owner.wait("ownerDeleteHeld", before=(caller, "destroyReturned", {"label": "remote"}))
+        accepted = steps[1 if scenario == "a" else 0]
+        caller.result("destroy", "destroyReturned", "remote", kind=str(accepted["value"]).lower())
+        owner.wait("ownerDeleteHeld")
         closing = snapshot(caller, "closing")
         verify_closing(closing, ready, fixture)
         owner.count("closingCommitted", 1)
@@ -294,16 +295,14 @@ def run(fixture, root, run_id, scenario, control, caller_language):
             expect(caller.wait("createPending")["value"], "true", "GetOrCreate while Closing")
             caller.count("newFactoryStarted", 0)
         if scenario == "b":
-            owner.send("destroy", "duplicate")
-            owner.result("pending-destroy", "ownerDuplicatePending", "duplicate", value="true")
+            owner.result("destroy", "ownerDuplicateReturned", "duplicate",
+                         kind=str(steps[0]["value"]).lower())
         if scenario in ("a", "b"):
-            caller.result("pending-destroy", "destroyPending", "remote", value="true")
+            owner.count("ownerDeleteCommitted", 0)
             owner.send("resume-delete")
-            remote = caller.wait("destroyReturned", label="remote")
-            returned = steps[4 if scenario == "a" else 1]
-            key = "destroy" if scenario == "a" else "remoteDestroy"
-            expect(remote["kind"], str(returned["value"][key]).lower(), "remote Destroy result")
-            owner.count("ownerDeleteCommitted", returned["ownerDeleteCommitsByA"])
+            owner.wait("ownerDeleteCommitted")
+            owner.count("ownerDeleteCommitted",
+                        steps[4 if scenario == "a" else 1]["ownerDeleteCommitsByA"])
             caller.count("releaseCommitted", 0)
         if scenario == "a":
             replacement = verify_new(caller, ready, fixture, steps[4]["value"]["getOrCreate"]["kind"])
@@ -315,14 +314,11 @@ def run(fixture, root, run_id, scenario, control, caller_language):
             except (ValueError, OSError, KeyError) as error:
                 raise ValueError(f"c: {error}") from error
         if scenario == "b":
-            duplicate = owner.wait("ownerDuplicateReturned", label="duplicate")
-            expect(duplicate["kind"], str(steps[1]["value"]["ownerDuplicateDestroy"]).lower(),
-                   "duplicate Destroy result")
             expect(snapshot(caller, "deleted"), {"read": "Missing"}, "duplicate Delete")
+            owner.count("closingCommitted", steps[1]["closingCommitsByA"])
+            owner.wait("cleanup")
             owner.count("cleanup", steps[1]["cleanupCallsByA"])
         if scenario == "d":
-            remote = caller.wait("destroyReturned", label="remote")
-            expect(remote["kind"], steps[0]["kind"], "live-owner Destroy result")
             caller.result("lease", "lease", "before-exit", kind="valid")
             stop_owner(owner)
             caller.result("lease", "lease", "after-exit", kind="valid")
@@ -338,15 +334,16 @@ def run(fixture, root, run_id, scenario, control, caller_language):
             owner.count("ownerDeleteCommitted", 0)
         if scenario == "f":
             caller.wait("callerObservedClosingWithValidLease")
-            caller.result("pending-destroy", "destroyPending", "remote", value="true")
-            caller.count("releaseCommitted", 0)
             owner.send("end-lease")
-            verify_release(caller, closing, steps[1]["releaseBatch"],
-                           "destroyReturned", label="remote")
+            owner.wait("ownerLeaseEnded")
+            caller.count("releaseCommitted", steps[1]["releaseCommitsByB"])
+            caller.send("destroy", "retry")
+            verify_release(caller, closing, steps[2]["releaseBatch"],
+                           "destroyReturned", label="retry")
             owner.count("ownerLeaseEnded", 1)
             caller.count("ownerLeaseEnded", 0)
-            remote = caller.wait("destroyReturned", label="remote")
-            expect(remote["kind"], str(steps[2]["value"]).lower(), "ended-owner Destroy result")
+            released = caller.wait("destroyReturned", label="retry")
+            expect(released["kind"], str(steps[2]["value"]).lower(), "ended-owner Destroy result")
             expect(snapshot(caller, "released"), {"read": "Missing"}, "release removes authority")
             owner.count("ownerDeleteCommitted", 0)
 

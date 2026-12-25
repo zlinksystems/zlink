@@ -269,8 +269,7 @@ struct authority_put_t
                   runtime::decode_ready_user_spot_authority_payload (current.payload).has_value ();
             } else if (current.allocation.object_kind == placement_object_kind_t::instance_spot) {
                 const auto spot = runtime::decode_instance_spot_authority_payload (current.payload);
-                ready = spot && spot->state == runtime::instance_spot_authority_state_t::ready
-                        && !spot->activation_recovery;
+                ready = spot && spot->state == runtime::instance_spot_authority_state_t::ready;
             }
         }
         if (!ready)
@@ -351,9 +350,6 @@ struct object_creation_key_t
 struct object_creation_intent_t
 {
     std::string stable_type;
-    std::string request_content_reference;
-    std::array<std::byte, 32> request_sha256{};
-    std::uint64_t request_encoded_size = 0;
 };
 
 using creation_operation_id_t = runtime::call_id_t;
@@ -365,6 +361,14 @@ struct creation_operation_identity_t
     creation_operation_id_t operation_id;
 };
 
+// One reservation as its caller knows it before the Store answers (location runtime §7.1).
+struct object_reservation_attempt_t
+{
+    std::string reservation_id;
+    // The last Reserve submitted a write and got no answer to it, so the write can still land.
+    bool unanswered = false;
+};
+
 struct object_reserve_request_t
 {
     object_creation_key_t key;
@@ -374,13 +378,15 @@ struct object_reserve_request_t
     placement_capacity_bundle_t capacity_bundle;
     std::chrono::system_clock::time_point operation_deadline{};
     std::vector<std::byte> creation_request;
+    // Without it, the repository issues the reservation identity.
+    std::shared_ptr<object_reservation_attempt_t> attempt;
 
-    // The only place that maps an object kind to where its request bytes live.
+    // The only place that maps an object kind to where its request bytes live. An Instance
+    // Spot keeps its first message in memory, so its reservation names no request.
     pending_object_creation_t describe_creation (const std::string &reservation_id) const
     {
         if (!stores_creation_request_record (key.kind))
-            return {reservation_id, intent.request_content_reference, intent.request_sha256,
-                    static_cast<std::uint32_t> (intent.request_encoded_size)};
+            return {.reservation_id = reservation_id};
         return {reservation_id, std::string (pending_object_creation_t::record_reference),
                 runtime::sha256 (creation_request),
                 static_cast<std::uint32_t> (creation_request.size ())};
@@ -405,19 +411,6 @@ inline const object_capability_t *find_object_capability (const mesh_node_descri
     return found == descriptor.object_capabilities.end () ? nullptr : &*found;
 }
 
-inline void require_disabled_creation_policy (const object_reserve_request_t &request,
-                                              const mesh_node_descriptor_t *target)
-{
-    if (target && target->lifecycle_generation == request.target.node_lifecycle_generation) {
-        const auto *capability =
-          find_object_capability (*target, request.key.kind, request.intent.stable_type);
-        if (capability && capability->policy == maintenance_policy_kind_t::disabled)
-            return;
-    }
-    throw framework_exception_t (framework_error_kind_t::unavailable,
-                                 "Object owner lease is unavailable");
-}
-
 struct object_reservation_fence_t
 {
     std::string reservation_id;
@@ -431,6 +424,31 @@ struct object_reserved_t
 {
     object_reservation_fence_t fence;
     authority_snapshot_t creating;
+};
+// The fence of the reservation that a Creating record names.
+inline std::optional<object_reservation_fence_t>
+reservation_fence (const authority_snapshot_t &creating)
+{
+    if (!creating.pending_creation)
+        return std::nullopt;
+    object_reservation_fence_t fence;
+    fence.reservation_id = creating.pending_creation->reservation_id;
+    fence.expected_store_version = creating.store_version;
+    fence.object_generation = creating.object_generation;
+    fence.authority_owner_generation = creating.authority_owner_generation;
+    fence.target = creating.allocation.target;
+    fence.capacity_bundle = creating.allocation.capacity_bundle;
+    return fence;
+}
+// A reservation that no activation of its owner uses any more.
+struct discarded_reservation_t
+{
+    object_creation_key_t key;
+    authority_key_t authority_key;
+    std::string reservation_id;
+    location_owner_token_t owner;
+    // The owner saw this reservation in the Store, so no write of it is still under way.
+    bool stored = false;
 };
 struct object_already_exists_t
 {
@@ -817,12 +835,16 @@ class location_repository_t
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     location_store_cancellation_t cancellation = {})
     {
-        return read_admitted_authority (std::move (key), cancellation,
-                                        framework_error_kind_t::unavailable);
-    }
-    task_t<authority_read_result_t> read_actor_creation_authority (authority_key_t key)
-    {
-        return read_admitted_authority (std::move (key), {}, framework_error_kind_t::shutting_down);
+        require_admission ();
+        auto result = co_await read_authority_core (key, cancellation);
+        const auto access = std::atomic_load (&_access);
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
+        if (access && access->observe_route)
+            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
+                                                 : std::nullopt);
+        if (access && access->observe && snapshot)
+            access->observe (std::move (key), *snapshot);
+        co_return result;
     }
     virtual task_t<authority_read_result_t>
     read_authority_core (authority_key_t key, location_store_cancellation_t cancellation = {}) = 0;
@@ -924,6 +946,36 @@ class location_repository_t
         }
         co_return co_await release_ended_reservation (key, current->store_version, cancellation,
                                                       std::nullopt, std::move (discarded));
+    }
+    // Location runtime §7.1: the target deletes its own reservations of one object. Returns those
+    // that can still appear. The release of an ended owner belongs to §6.1.
+    task_t<std::vector<discarded_reservation_t>>
+    cleanup_reservations (std::vector<discarded_reservation_t> discarded,
+                          location_owner_token_t current_owner)
+    {
+        std::erase_if (discarded, [&] (const auto &item) {
+            return item.owner.owner_id != current_owner.owner_id
+                   || item.owner.lease_generation != current_owner.lease_generation;
+        });
+        if (discarded.empty ())
+            co_return discarded;
+        const auto read = co_await read_authority_core (discarded.front ().authority_key);
+        const auto *current = std::get_if<authority_snapshot_t> (&read);
+        auto fence = current ? reservation_fence (*current) : std::nullopt;
+        const auto stored = fence ? fence->reservation_id : std::string{};
+        const auto own =
+          std::ranges::find (discarded, stored, &discarded_reservation_t::reservation_id);
+        bool deleted = false;
+        if (own != discarded.end ()) {
+            object_abort_request_t request{own->key, std::move (*fence)};
+            const auto result = co_await abort (std::move (request));
+            deleted = std::holds_alternative<object_aborted_t> (result)
+                      || std::holds_alternative<object_already_aborted_t> (result);
+        }
+        std::erase_if (discarded, [&] (const auto &item) {
+            return item.reservation_id == stored ? deleted : item.stored;
+        });
+        co_return discarded;
     }
     task_t<object_reserve_result_t> reserve (object_reserve_request_t request,
                                              std::stop_token cancellation = {})
@@ -1033,29 +1085,12 @@ class location_repository_t
     virtual task_t<std::optional<std::vector<std::byte>>>
     read_creation_request_bytes (std::string reservation_id) = 0;
     std::shared_ptr<const access_t> _access;
-    void
-    require_admission (framework_error_kind_t closed = framework_error_kind_t::unavailable) const
+    void require_admission () const
     {
         const auto access = std::atomic_load (&_access);
         if (access && access->admit && !access->admit ())
-            throw framework_exception_t (closed, "Location admission is closed");
-    }
-
-    task_t<authority_read_result_t>
-    read_admitted_authority (authority_key_t key,
-                             location_store_cancellation_t cancellation,
-                             framework_error_kind_t closed)
-    {
-        require_admission (closed);
-        auto result = co_await read_authority_core (key, cancellation);
-        const auto access = std::atomic_load (&_access);
-        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
-        if (access && access->observe_route)
-            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
-                                                 : std::nullopt);
-        if (access && access->observe && snapshot)
-            access->observe (std::move (key), *snapshot);
-        co_return result;
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Location admission is closed");
     }
 
   protected:

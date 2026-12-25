@@ -1,7 +1,7 @@
 {
   "id": "sessionB",
-  "redisEndpoint": "localhost:6380",
-  "keyPrefix": "my-game-world-b:",
+  "locationEndpoint": "http://127.0.0.1:2380",
+  "locationNamespace": "zlink",
   "meshEndpoint": "tcp://127.0.0.1:0",
   "worldId": "B",
   "streamEndpoint": "ws://127.0.0.1:0",

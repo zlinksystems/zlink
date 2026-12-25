@@ -406,7 +406,15 @@ task_t<bool> spot_node_runtime_t::relocation_ready_async () const
     return state->lane.run_task ([state] {
         for (const auto &[_, context] : state->spot_contexts_by_id) {
             const auto state = context._state;
-            if (!state || !state->uses_application_readiness ())
+            if (!state)
+                continue;
+            // The first message of an Instance Spot exists only in this node's memory. Its
+            // preparation holds the queue until that handler ends, so the Spot moves after it.
+            if (state->is_instance_spot () && !state->closed && state->close_reservation == 0
+                && state->spot_serial_executor
+                && state->spot_serial_executor->preparation_operation ())
+                return false;
+            if (!state->uses_application_readiness ())
                 continue;
             // A target Spot that waits for its commit is not a source readiness.
             if (state->relocation_ready.phase != relocation_ready_phase_t::source_registered)

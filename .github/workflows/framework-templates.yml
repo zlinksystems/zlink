@@ -27,10 +27,14 @@ on:
         description: 'Comma list of template names (empty: all)'
         required: false
         type: string
+  # Once a day (03:00 KST) main builds and tests all genre templates with local packages.
+  # Owner decision 2026-12-25.
+  schedule:
+    - cron: '0 18 * * *'
 
 # A new commit on the same PR cancels the older run.
 concurrency:
-  group: framework-templates-${{ github.ref }}
+  group: framework-templates-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -60,10 +64,8 @@ jobs:
       packages: ${{ steps.plan.outputs.packages }}
       source: ${{ steps.plan.outputs.source }}
       framework_version: ${{ steps.plan.outputs.framework_version }}
-      # A repository variable holding a JSON label list moves the C++ jobs to the
-      # self-hosted build PC, but only for manual runs: pull request code (including
-      # forks) never runs on the self-hosted build machine.
-      cpp_runner: ${{ toJSON(github.event_name == 'workflow_dispatch' && vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04') }}
+      # C++ template jobs always run on GitHub-hosted ubuntu-24.04 runners.
+      cpp_runner: ${{ toJSON('ubuntu-24.04') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -98,7 +100,7 @@ jobs:
             FRAMEWORK_VERSION="$(python3 -c 'import json; print(json.load(open("framework/languages/node/packages/framework/package.json"))["version"])')"
           fi
           if [ "${GITHUB_EVENT_NAME}" = schedule ]; then
-            LANGUAGES=node
+            LANGUAGES=''
             TEMPLATES=''
           fi
           case "${SOURCE}" in

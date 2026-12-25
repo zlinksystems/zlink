@@ -408,7 +408,7 @@ internal sealed class ZLinkStreamSessionTable(
 
         if (_sessions.TryGetValue(routingId, out var existing))
             return new(existing, null, false, false, false, cancellationToken);
-        var reject = _rejectionCancellationToken.HasValue || drainAdmission.IsDraining;
+        var reject = _rejectionCancellationToken.HasValue || drainAdmission.IsSealedOrShuttingDown;
         if (reject)
             return new(
                 null,
@@ -442,7 +442,7 @@ internal sealed class ZLinkStreamSessionTable(
             return new(null, true, false, CancellationToken.None);
         if (_sessions.TryGetValue(routingId, out var existing))
             return new(existing, true, false, CancellationToken.None);
-        if (_rejectionCancellationToken.HasValue || drainAdmission.IsDraining)
+        if (_rejectionCancellationToken.HasValue || drainAdmission.IsSealedOrShuttingDown)
             return new(null, true, true, _rejectionCancellationToken ?? cancellationToken);
 
         _sessions.Add(routingId, created);

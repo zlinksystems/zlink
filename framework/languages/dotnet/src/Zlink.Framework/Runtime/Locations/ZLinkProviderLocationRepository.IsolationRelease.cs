@@ -37,7 +37,6 @@ internal sealed partial class ZLinkProviderLocationRepository
     // Re-read the marker and raw record after the lease and acknowledgments commit.
     internal void ScheduleIsolatedAuthorityRelease(
         IsolationScan isolated,
-        TimeSpan _,
         CancellationToken cancellationToken
     )
     {

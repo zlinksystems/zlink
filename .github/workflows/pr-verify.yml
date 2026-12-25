@@ -8,13 +8,14 @@ name: PR Verify
 # scripts/ci/pr_verify_select.py가 base와의 diff로 어느 job을 돌릴지 정한다. GitHub의 paths
 # 필터는 workflow 단위라 job별로 다르게 줄 수 없으므로 trigger에 경로 목록을 두지 않는다.
 
-# On 2026-12-24 the user approved running this workflow on every push to main: merged changes were
-# checked only when someone started it. The user's decision of 2026-09-14 (0b8d1c30a1) still holds for
-# everything else: a branch or a PR runs only when it is requested, so do not add pull_request.
+# On 2026-12-25 the owner replaced the automatic push-to-main trigger (enabled 2026-12-24) with
+# a single daily 03:00 KST run on main. scripts/ci/pr_verify_select.py skips jobs already run in
+# full by the other daily workflows (build.yml, framework-release.yml, release-dotnet.yml).
+# A branch or a PR still runs only when requested, so do not add pull_request.
 on:
-  push:
-    branches:
-      - main
+#  push:
+#    branches:
+#      - main
   workflow_dispatch:
     inputs:
       full:
@@ -22,6 +23,8 @@ on:
         required: false
         type: boolean
         default: false
+  schedule:
+    - cron: '0 18 * * *'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -89,7 +92,8 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.base }}
           FULL: ${{ inputs.full }}
-        run: python3 scripts/ci/pr_verify_select.py --base "${BASE}" --ref "${GITHUB_REF}" --full "${FULL}"
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/ci/pr_verify_select.py --base "${BASE}" --ref "${GITHUB_REF}" --full "${FULL}" --event "${EVENT_NAME}"
 
   # Builds nothing, so it runs without selecting on the changed files.
   scripts:
@@ -143,6 +147,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_pr_verify_select.py
 
+      - name: Linux runner selection script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_select_linux_runner.py
+
       # Every package build starts with this check, so a version that moves alone breaks them all on main.
       - name: Core, binding, framework and template versions
         if: ${{ !cancelled() }}
@@ -170,7 +178,12 @@ jobs:
     name: Framework source format
     needs: changes
     if: needs.changes.outputs.framework_format == 'true'
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-format.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: pr-verify-format
 

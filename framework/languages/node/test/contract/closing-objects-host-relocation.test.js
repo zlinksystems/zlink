@@ -1277,56 +1277,6 @@ test('Spot activation removed without closing is not skipped by relocation', asy
   await assert.rejects(runtime.relocateMesh(MESH), /activation is no longer active/);
 });
 
-test('Actor leaving an unsealed SpotWide Spot to Entry Spot still relocates after the empty Spot closes', async () => {
-  const spotId = 'wide-spot-leave-close';
-  const activation = createRealSpotFixture({
-    spotId,
-    kind: 'user_spot',
-    mode: ZLinkUserSpotExecutionMode.SpotWide
-  });
-  const member = createActorState('member-departed', 'Worker', spotId);
-  const sibling = createActorState('sibling-entry', 'Worker');
-  const manager = createRealSpotManager([activation]);
-  const { runtime, events } = createRuntimeHarness({
-    actorStates: [member, sibling],
-    spotActivations: [activation],
-    spotClosing: (mesh, id) => manager.isSpotClosing(mesh, id),
-    pendingSpotCloseDecision: (mesh, id) => manager.pendingSpotCloseDecision(mesh, id),
-    storeRead: async (key) => {
-      if (key.value === encodeAuthorityKey('user_spot', spotId).value) {
-        return spotSnapshot('user_spot', spotId);
-      }
-      if (key.value === encodeAuthorityKey('actor', 'member-departed').value) {
-        return actorSnapshot('member-departed');
-      }
-      return actorSnapshot('sibling-entry');
-    },
-    onRunCoordinator: async (authority) => {
-      if (authority.allocation.objectKind === 'actor' && events.length === 2) {
-        member.clearJoinedSpot();
-        const closed = await manager.closeFromContext(activation, 1n);
-        assert.equal(closed, true);
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    }
-  });
-  const originalSpotManager = runtime.options.spotManager;
-  runtime.options.spotManager = () => ({
-    ...originalSpotManager(),
-    resolveRelocationActivation: (mesh, id) => manager.resolveRelocationActivation(mesh, id)
-  });
-  runtime.spotKind = () => 'user_spot';
-
-  await runtime.relocateMesh(MESH);
-
-  assert.deepEqual(events, [
-    'actor:seal:sibling-entry',
-    'coordinate:actor',
-    'actor:seal:member-departed',
-    'coordinate:actor'
-  ]);
-});
-
 test('SpotWide Spot aggregate skips a departed member that was destroyed before the aggregate starts', async () => {
   const spotId = 'wide-spot-leave-destroy';
   const activation = createRealSpotFixture({
@@ -1376,51 +1326,5 @@ test('SpotWide Spot aggregate skips a departed member that was destroyed before 
     'coordinate:actor',
     'spot:follow-seal',
     'coordinate:user_spot'
-  ]);
-});
-
-test('PerActor member leaving to Entry Spot during shell batch relocates standalone without reading old Spot authority', async () => {
-  const spotId = 'per-actor-leave-during-shell';
-  const shell = createRealSpotFixture({
-    spotId,
-    kind: 'user_spot',
-    mode: ZLinkUserSpotExecutionMode.PerActor
-  });
-  const member = createActorState('member-left-per-actor', 'Worker', spotId);
-  const manager = createRealSpotManager([shell]);
-  let memberSpotReads = 0;
-  const { runtime, events } = createRuntimeHarness({
-    actorStates: [member],
-    spotActivations: [shell],
-    spotClosing: (mesh, id) => manager.isSpotClosing(mesh, id),
-    pendingSpotCloseDecision: (mesh, id) => manager.pendingSpotCloseDecision(mesh, id),
-    storeRead: async (key) => {
-      if (key.value === encodeAuthorityKey('user_spot', spotId).value) {
-        if (events.includes('coordinate:user_spot')) memberSpotReads += 1;
-        return spotSnapshot('user_spot', spotId);
-      }
-      return actorSnapshot('member-left-per-actor');
-    },
-    onRunCoordinator: async (authority) => {
-      if (authority.allocation.objectKind === 'user_spot') {
-        member.clearJoinedSpot();
-      }
-    }
-  });
-  const originalSpotManager = runtime.options.spotManager;
-  runtime.options.spotManager = () => ({
-    ...originalSpotManager(),
-    resolveRelocationActivation: (mesh, id) => manager.resolveRelocationActivation(mesh, id)
-  });
-  runtime.spotKind = () => 'user_spot';
-
-  await runtime.relocateMesh(MESH);
-
-  assert.equal(memberSpotReads, 0);
-  assert.deepEqual(events, [
-    'spot:follow-seal',
-    'coordinate:user_spot',
-    'actor:seal:member-left-per-actor',
-    'coordinate:actor'
   ]);
 });

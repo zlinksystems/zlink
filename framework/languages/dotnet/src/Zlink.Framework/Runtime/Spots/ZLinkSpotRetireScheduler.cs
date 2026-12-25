@@ -58,6 +58,8 @@ internal sealed class ZLinkRetirePreflightPlan
 {
     private readonly Dictionary<(ZLinkMeshName MeshName, RoutingId NodeRid), Usage> _usage = [];
 
+    internal bool HasReservations => _usage.Count != 0;
+
     internal bool TryReserve(
         ZLinkMeshNodeDescriptor descriptor,
         ZLinkCapacityVector capacity,
@@ -499,7 +501,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 return ZLinkRelocationUnitResult.Terminal(
                     MapFailureReason(exception, committed: false),
                     ZLinkRelocationCommitKnowledge.NotCommitted,
-                    sourceTerminalized: false
+                    sourceTerminalized: true
                 );
             }
 

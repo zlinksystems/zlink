@@ -1279,7 +1279,7 @@ class entry_spot_context_t : public spot_context_t
     /* Resolves the actor's identity from the live instance registered on
      * this node, so a stale instance (already destroyed or superseded by a
      * newer generation) is a successful no-op and never destroys the new
-     * actor. */
+     * actor. Returns once the destroy is accepted, like actor_manager_t::destroy. */
     template <typename TActor> task_t<void> destroy_actor (TActor &actor)
     {
         return destroy_actor_instance_erased (std::addressof (actor));

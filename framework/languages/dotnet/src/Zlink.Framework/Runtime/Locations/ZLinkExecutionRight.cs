@@ -73,6 +73,7 @@ internal sealed class ZLinkExecutionRight
     private readonly Dictionary<PeerConnection, StoreNews?> _readyPeers = [];
     private readonly Dictionary<ZLinkLocationOwnerToken, ZLinkElapsedPoint> _endedLeaseTimes = [];
     private long _term;
+    private long _openEpoch;
     private long _storeEpoch;
     private ZLinkStoreId? _storeId;
     private Lease? _lease;
@@ -138,6 +139,18 @@ internal sealed class ZLinkExecutionRight
             if (IsDue(_judgment))
                 Apply(static _ => { });
             return _judgment;
+        }
+    }
+
+    /// <summary>Latest published judgment, confirmation, and open epoch without notifying.</summary>
+    internal (Judgment Judgment, Confirmation? Confirmation, long OpenEpoch) Snapshot()
+    {
+        lock (_gate)
+        {
+            var confirmation = _stall is null
+                ? null
+                : new Confirmation(_stall.Number, !_stall.RenewalStarted, [.. _stall.Unanswered]);
+            return (_judgment, confirmation, _openEpoch);
         }
     }
 
@@ -406,6 +419,8 @@ internal sealed class ZLinkExecutionRight
             change(now);
             Judge(now);
             var after = new Judgment(IsOpen(), _term, NextDeadline());
+            if (after.IsOpen && !before.IsOpen)
+                _openEpoch++;
             _judgment = after;
             changed =
                 after.IsOpen != before.IsOpen

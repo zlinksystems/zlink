@@ -430,6 +430,33 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     }
   }
 
+  async rollbackHostRetire(deadlineMs: number): Promise<void> {
+    if (!this.hostRetiringPrepared) return;
+    const entries = [...this.states.entries()];
+    const rollback = new AbortController();
+    const rollbackTimer = setTimeout(
+      () =>
+        rollback.abort(
+          createDeadlineExceededError('Relocation descriptor rollback deadline exceeded.')
+        ),
+      Math.min(Math.max(1, deadlineMs), MAX_ROUTE_MESH_OBSERVATION_WAIT_MS)
+    );
+    try {
+      await Promise.all(
+        entries.map(([meshName]) => this.options.rollbackRetiring(meshName, rollback.signal))
+      );
+    } catch {
+      throw new ZLinkRetiringRollbackError();
+    } finally {
+      clearTimeout(rollbackTimer);
+      this.hostRetiringPrepared = false;
+    }
+  }
+
+  clearHostRetiringPrepared(): void {
+    this.hostRetiringPrepared = false;
+  }
+
   /**
    * Relocates stateful resources without closing application transport.
    * Shutdown owns admission sealing, peer/listener teardown and owner cleanup.
