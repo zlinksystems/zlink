@@ -743,10 +743,7 @@ struct mesh_source_t
         host->start (provider).result ().value ();
     }
     ~mesh_source_t () { host->stop (); }
-    auto listener () const
-    {
-        return listeners->find (fw::listener_kind_t::route_mesh, mesh_name);
-    }
+    auto listener () const { return listeners->find (fw::listener_kind_t::route_mesh, mesh_name); }
     bool closed () const
     {
         const auto until = std::chrono::steady_clock::now () + 5s;
