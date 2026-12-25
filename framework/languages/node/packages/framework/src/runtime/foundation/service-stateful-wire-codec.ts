@@ -222,6 +222,8 @@ export interface ServiceWireFrozenRecord {
       };
   readonly applicationPayload?: NonNullable<ServiceMaintenanceReplyRelay['payload']>;
   readonly instanceSpot?: ServiceReadyInstanceRecord;
+  readonly publish?: { readonly channelName: string; readonly topic: string };
+  readonly sourceSpotId?: string;
   readonly metadataFrame?: ServiceMetadataWire;
   readonly wire: ServiceWireValue;
   /** Exact protobuf FrozenRecord body from the sender. */
@@ -2387,6 +2389,10 @@ function projectFrozenRecord(
           applicationPayload: { ...descriptor, bytes: payload }
         }),
     ...(instanceSpot?.activation === 'ready' ? { instanceSpot } : {}),
+    ...(recordCase === 'case_7'
+      ? { publish: { channelName: record.channelName as string, topic: record.topic as string } }
+      : {}),
+    ...(sourceSpotId === undefined ? {} : { sourceSpotId }),
     wire,
     ...(recordBytes === undefined ? {} : { recordBytes }),
     ...(payload === undefined ? {} : { rawPayload: payload }),

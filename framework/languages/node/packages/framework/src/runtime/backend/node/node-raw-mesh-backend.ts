@@ -3053,31 +3053,41 @@ function replyActorJoinNotSupported(): SubmitResultValue {
   return SubmitResult.NotSupported;
 }
 
-export function decodeRelocatedInstanceSpotRecord(
+export function decodeRelocatedSpotRecord(
   frozen: import('../../foundation/service-stateful-wire-codec').ServiceWireFrozenRecord,
+  spotId: string,
   reply: NonNullable<ServiceStatefulMailboxData['reply']>,
   spotTargetAdmission: NonNullable<ServiceStatefulMailboxData['spotTargetAdmission']>
 ): ReceiveRecord {
-  const record = frozen.instanceSpot!;
+  const { instanceSpot, publish, replyRouteId } = frozen;
   const payload = frozen.applicationPayload!;
   const mailbox: ServiceMailboxRecord = {
-    owner: `spot:${record.route.targetSpotId}`,
+    owner: `spot:${spotId}`,
     domain: 'application',
     parts: [],
     sourceRoutingId: frozen.source.nodeRid,
-    correlation: record.replyRouteId
+    correlation: replyRouteId
   };
+  const request = replyRouteId !== undefined;
   return {
     ...decodeStatefulRecord(
       mailbox,
       {
-        receiveKind: ReceiveKind.InstanceSpotActivation,
+        receiveKind:
+          instanceSpot !== undefined
+            ? ReceiveKind.InstanceSpotActivation
+            : publish !== undefined
+              ? ReceiveKind.SpotMulticast
+              : request
+                ? ReceiveKind.SpotRequest
+                : ReceiveKind.SpotSend,
         operationKind: frozen.operationKind,
-        sourceSpotId: record.sourceSpotId,
-        activationRecord: record,
+        sourceSpotId: frozen.sourceSpotId,
+        ...publish,
+        activationRecord: instanceSpot,
         spotTargetAdmission,
         applicationMetadata: frozen.metadataFrame,
-        ...(record.replyRouteId === undefined ? {} : { reply })
+        ...(request ? { reply } : {})
       },
       {
         packetName: payload.packetName,
