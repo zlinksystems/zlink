@@ -198,6 +198,20 @@ test('submitRequest uses remaining timeout after encode, skips submit when expir
   );
   assert.equal(submitCalls, 0);
 
+  // The codec cancels its own request -> submitRequest NOT called.
+  const controller = new AbortController();
+  const canceling = {
+    get delayMs() {
+      controller.abort();
+      return 0;
+    }
+  };
+  await assert.rejects(
+    () => outbound.requestResult('orders', 'SlowEncode', canceling, 100, controller.signal).pending,
+    { name: 'AbortError' }
+  );
+  assert.equal(submitCalls, 0);
+
   // (c) Post-submit throw in onAdmitted (Ok) and a deadline that passed during submit (Backpressured)
   // must consume submission.admitted and submission.reply without unhandledRejection and close late reply.
   const unhandled = [];

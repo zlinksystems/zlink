@@ -260,6 +260,8 @@ export class ZLinkChannelOutboundOperations {
         `Channel request '${channelName}'`,
         deadlineMs
       );
+      // The user codec can cancel the request while it encodes.
+      if (isSignalAborted(signal)) throw signal!.reason ?? createAbortError();
       let submission: import('../backend/contracts').ZLinkBackendRequestSubmission;
       try {
         submission = dealer.submitRequest(payload, submitTimeoutMs, deadlineMs);
@@ -670,6 +672,8 @@ export class ZLinkChannelOutboundOperations {
             correlationId,
             targetRid: targetNodeRid
           });
+          // The user codec can cancel the request while it encodes.
+          if (!requestOperation.isPending()) return;
           router.request(targetNodeRid, parts, timeoutMs, onAdmitted, requestOperation, receiver);
         },
         (raw) => {

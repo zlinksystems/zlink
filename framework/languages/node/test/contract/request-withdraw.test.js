@@ -12,18 +12,37 @@ const {
 const {
   RequestRuntime
 } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
+const {
+  ZLinkChannelOutboundOperations
+} = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
 
 const ANY_LOOPBACK_PORT = 'tcp://127.0.0.1:*';
 const LONG_MS = 30_000;
 const WITHDRAW = Symbol.for('@zlink-systems/zlink:withdraw-request');
 
 class Work {
-  constructor(id) {
+  constructor(id, encoding) {
     this.id = id;
+    Object.defineProperty(this, 'encoding', { value: encoding });
   }
 }
 
-/** Starts a target host and a client host; the target's ROUTER can be paused. */
+/** An application codec. A request can carry a callback that runs while it is encoded. */
+const WORK_CONTENT_TYPE = 'application/x-test-work';
+const workSerializer = {
+  serialize(value) {
+    value.encoding?.();
+    return framework.ZLinkEncodedPayload.from(Buffer.from(JSON.stringify(value)));
+  },
+  deserialize(payload) {
+    return JSON.parse(Buffer.from(payload.data()).toString());
+  }
+};
+
+/**
+ * Starts a target host and a client host; the target's ROUTER can be paused.
+ * `submitted` has the result of every request given to the binding.
+ */
 async function startHosts(t, path) {
   const arrived = [];
   class WorkHandler {
@@ -34,18 +53,35 @@ async function startHosts(t, path) {
   }
   const handlers = [{ packetName: 'Work', handlerType: WorkHandler }];
   const routers = [];
-  const createRouterSocket = zlink.createRouterSocket;
-  t.mock.method(zlink, 'createRouterSocket', (context) => {
-    const router = createRouterSocket(context);
-    routers.push(router);
-    return router;
-  });
+  const submitted = [];
+  for (const factory of ['createRouterSocket', 'createDealerSocket']) {
+    const create = zlink[factory];
+    t.mock.method(zlink, factory, (context) => {
+      const socket = create(context);
+      if (factory === 'createRouterSocket') routers.push(socket);
+      const request = socket.request;
+      t.mock.method(socket, 'request', (...target) => {
+        const operation = request.apply(socket, target);
+        const submit = operation.submit;
+        operation.submit = () => {
+          const submission = submit.call(operation);
+          submitted.push(submission.result);
+          return submission;
+        };
+        return operation;
+      });
+      return socket;
+    });
+  }
   const hosts = [];
   t.after(async () => {
     for (const host of hosts.reverse()) await host.stop();
   });
   const start = async (options) => {
-    const registration = framework.createFrameworkRegistration(options);
+    const registration = framework.createFrameworkRegistration({
+      ...options,
+      codecs: { serializers: [{ contentType: WORK_CONTENT_TYPE, serializer: workSerializer }] }
+    });
     const host = new framework.ZLinkFrameworkRuntimeHost({
       registration,
       providerResolver: { resolve: (type) => new type() }
@@ -64,7 +100,7 @@ async function startHosts(t, path) {
       channels: { work: { client: { manualConnections: [endpoint] } } }
     });
     const client = new framework.DefaultZLinkChannelClient(registration, host.channelTransport);
-    return { arrived, router, call: (work) => client.requestToChannel('work', work) };
+    return { arrived, submitted, router, call: (work) => client.requestToChannel('work', work) };
   }
   const target = await start({
     spotNodes: {
@@ -98,6 +134,7 @@ async function startHosts(t, path) {
   );
   return {
     arrived,
+    submitted,
     router,
     call: (work) =>
       path === 'RouteMesh node'
@@ -107,43 +144,45 @@ async function startHosts(t, path) {
 }
 
 for (const path of ['RouteMesh node', 'RouteMesh channel', 'ClientServer']) {
-  for (const end of ['deadline', 'cancellation']) {
+  for (const end of ['deadline', 'cancellation', 'cancellation in its codec']) {
     test(
       `${path} requests that ended by ${end} before they were sent never arrive`,
       { timeout: 60_000 },
       async (t) => {
-        const { arrived, router, call } = await startHosts(t, path);
-        const request = (id, timeoutMs, signal) =>
-          call(new Work(id)).timeout(timeoutMs).submit(signal);
+        const { arrived, submitted, router, call } = await startHosts(t, path);
+        const request = (id, timeoutMs, signal, encoding) =>
+          call(new Work(id, encoding)).timeout(timeoutMs).submit(signal);
         assert.deepEqual(await request('first', LONG_MS), { id: 'first' });
 
-        // The sender hears of the pause on its own time. Until then a request is admitted.
+        // The sender hears of the pause on its own time. Until then the binding sends a request.
         router.setReceiveFlowState(zlink.ReceiveFlowState.PAUSED);
-        for (let admitted = true; admitted; ) {
+        do {
           const probe = request('probe', 200);
-          const ended = probe.then(
-            () => {},
-            () => {}
-          );
-          admitted = await probe.admitted.then(
-            () => true,
-            () => false
-          );
-          await ended;
-        }
+          probe.admitted.catch(() => {});
+          await probe.catch(() => {});
+        } while (submitted.at(-1) !== zlink.SubmitResult.Backpressured);
         arrived.length = 0;
+        submitted.length = 0;
 
+        const inCodec = end === 'cancellation in its codec';
         const controller = new AbortController();
-        const ended = Array.from({ length: 10 }, (_, index) =>
-          request(`ended-${index}`, end === 'deadline' ? 200 : LONG_MS, controller.signal)
-        );
-        const results = ended.flatMap((pending) => [
-          assert.rejects(pending, isEndedBy(end)),
-          assert.rejects(pending.admitted, isEndedBy(end))
-        ]);
-        await turn();
+        const results = Array.from({ length: 10 }, (_, index) => {
+          const own = inCodec ? new AbortController() : controller;
+          const pending = request(
+            `ended-${index}`,
+            end === 'deadline' ? 200 : LONG_MS,
+            own.signal,
+            inCodec ? () => own.abort() : undefined
+          );
+          return [
+            assert.rejects(pending, isEndedBy(end)),
+            assert.rejects(pending.admitted, isEndedBy(end))
+          ];
+        }).flat();
+        if (!inCodec) while (submitted.length < 10) await turn();
         if (end === 'cancellation') controller.abort();
         await Promise.all(results);
+        const waited = submitted.splice(0);
 
         const live = request('live', LONG_MS);
         router.setReceiveFlowState(zlink.ReceiveFlowState.RUNNING);
@@ -151,10 +190,40 @@ for (const path of ['RouteMesh node', 'RouteMesh channel', 'ClientServer']) {
         // The ended requests came first. One more round trip lets any of them arrive.
         assert.deepEqual(await request('after', LONG_MS), { id: 'after' });
         assert.deepEqual(arrived, ['live', 'after']);
+        assert.deepEqual(
+          waited,
+          inCodec ? [] : Array(10).fill(zlink.SubmitResult.Backpressured),
+          'every request that reached the binding waited there for room'
+        );
       }
     );
   }
 }
+
+test('a route channel request that its codec cancels is not submitted', async () => {
+  const requests = new RequestRuntime();
+  let submissions = 0;
+  const outbound = new ZLinkChannelOutboundOperations(
+    {
+      routeRouter: () => ({ request: () => (submissions += 1) }),
+      routeMemberStatus: () => 'connected'
+    },
+    { serializers: new Map([[WORK_CONTENT_TYPE, workSerializer]]) },
+    { flowCreationEnabled: () => false, beginOutbound: () => undefined },
+    requests
+  );
+  const controller = new AbortController();
+  const work = new Work('canceled', () => controller.abort());
+  try {
+    await assert.rejects(
+      outbound.routeRequest('route', 'target', 'Work', work, LONG_MS, controller.signal),
+      { name: 'AbortError' }
+    );
+    assert.equal(submissions, 0);
+  } finally {
+    requests.close();
+  }
+});
 
 function isEndedBy(end) {
   return (error) =>
