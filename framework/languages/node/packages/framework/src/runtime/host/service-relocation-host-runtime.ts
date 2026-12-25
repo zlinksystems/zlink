@@ -3135,7 +3135,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return true;
   }
 
-  private async targetProgress(
+  /** @internal */
+  async targetProgress(
     stage: LocalStage,
     authority: ZLinkAuthoritySnapshot,
     phase: 'activating' | 'activated' | 'cleaning' | 'completed',
@@ -6836,7 +6837,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return 'active';
   }
 
-  private async awaitSpotCloseDecision(
+  /** @internal */
+  async awaitSpotCloseDecision(
     meshName: string,
     spotId: RoutingId,
     signal?: AbortSignal
