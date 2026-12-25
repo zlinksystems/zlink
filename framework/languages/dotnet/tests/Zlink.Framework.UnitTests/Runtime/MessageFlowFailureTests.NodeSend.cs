@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Runtime;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -109,9 +110,9 @@ public sealed partial class MessageFlowFailureTests
                 }
                 return new NodePair(source, target);
             }
-            catch
+            catch (Exception failure)
             {
-                await StopAsync(source, target);
+                await StopAsync(source, target, failure);
                 throw;
             }
         }
@@ -135,15 +136,22 @@ public sealed partial class MessageFlowFailureTests
 
         public ValueTask DisposeAsync() => StopAsync(source, target);
 
-        private static async ValueTask StopAsync(IHost? source, IHost target)
+        // Stops and disposes both hosts whatever fails, and reports the primary failure first.
+        private static async ValueTask StopAsync(
+            IHost? source,
+            IHost target,
+            Exception? primaryFailure = null
+        )
         {
-            using (target)
-            using (source)
+            var failures = new ZLinkFailureCollector(primaryFailure);
+            foreach (var host in new[] { source, target })
             {
-                if (source is not null)
-                    await source.StopAsync();
-                await target.StopAsync();
+                if (host is null)
+                    continue;
+                await failures.CaptureAsync(() => new ValueTask(host.StopAsync()));
+                failures.Capture(host.Dispose);
             }
+            failures.ThrowIfAny();
         }
     }
 }
