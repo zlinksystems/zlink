@@ -19,20 +19,18 @@ class Program {
     }
 
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        options.addHandlersFromPackageOf<Program>()
-        val endpoint = URI.create(requireNotNull(config.apiEndpoint))
-        options
-            .addClientServerChannel(Names.PLAYER_DATA)
-            .server()
-            .setBindHost(endpoint.host)
-            .listen(endpoint.port)
-            .addHandlerGroup(Names.PLAYER_DATA)
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options.addHandlersFromPackageOf<Program>()
+            val endpoint = URI.create(requireNotNull(config.apiEndpoint))
+            options
+                .addClientServerChannel(Names.PLAYER_DATA)
+                .server()
+                .setBindHost(endpoint.host)
+                .listen(endpoint.port)
+                .addHandlerGroup(Names.PLAYER_DATA)
+        }
 }
 
 fun main(args: Array<String>) = runNode(Program::class.java, args)

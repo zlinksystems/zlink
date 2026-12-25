@@ -14,23 +14,21 @@ import systems.zlink.framework.streams.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        options
-            .addRouteMesh(Names.mesh(requireNotNull(config.worldId)))
-            .listen(requireNotNull(config.meshEndpoint))
-            .setRoutingIdPrefix(config.id)
-            .objects()
-            .client()
-        options
-            .addStreamNode(Names.STREAM)
-            .bind(requireNotNull(config.streamEndpoint))
-            .enableActorDispatch()
-            .registerSession<GameSession>()
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options
+                .addRouteMesh(Names.mesh(requireNotNull(config.worldId)))
+                .listen(requireNotNull(config.meshEndpoint))
+                .setRoutingIdPrefix(config.id)
+                .objects()
+                .client()
+            options
+                .addStreamNode(Names.STREAM)
+                .bind(requireNotNull(config.streamEndpoint))
+                .enableActorDispatch()
+                .registerSession<GameSession>()
+        }
 }
 
 fun main(args: Array<String>) = runNode(Program::class.java, args)
@@ -61,11 +59,7 @@ class GameSession(
         payload: ZLinkMessage,
     ) {
         if (dispatch.packetName() !in allowedClientPackets) {
-            session
-                .client()
-                .kotlin()
-                .send(ActionRejected(Rejection.PACKET_NOT_ALLOWED, 0))
-                .await()
+            session.client().kotlin().send(ActionRejected(Rejection.PACKET_NOT_ALLOWED, 0)).await()
             return
         }
         when (dispatch.packetName()) {

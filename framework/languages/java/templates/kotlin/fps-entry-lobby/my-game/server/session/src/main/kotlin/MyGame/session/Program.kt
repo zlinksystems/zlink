@@ -14,23 +14,21 @@ import systems.zlink.framework.streams.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        options
-            .addRouteMesh(Names.MESH)
-            .listen(config.meshEndpoint)
-            .setRoutingIdPrefix(config.id)
-            .objects()
-            .client()
-        options
-            .addStreamNode(Names.STREAM)
-            .bind(requireNotNull(config.streamEndpoint))
-            .enableActorDispatch()
-            .registerSession<GameSession>()
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options
+                .addRouteMesh(Names.MESH)
+                .listen(config.meshEndpoint)
+                .setRoutingIdPrefix(config.id)
+                .objects()
+                .client()
+            options
+                .addStreamNode(Names.STREAM)
+                .bind(requireNotNull(config.streamEndpoint))
+                .enableActorDispatch()
+                .registerSession<GameSession>()
+        }
 }
 
 fun main(args: Array<String>) = runNode(Program::class.java, args)
@@ -71,25 +69,30 @@ class GameSession(private val session: ZLinkSessionContext, private val actors: 
         }
         if (packetName == SessionInfoRequest::class.java.simpleName) {
             val actor = session.actors().bound().single()
-            session.client().kotlin().reply(
-                SessionInfo(
-                    session.sessionId(),
-                    actor.actorId(),
-                    actor.ref().objectGeneration(),
-                ),
-            ).await()
+            session
+                .client()
+                .kotlin()
+                .reply(
+                    SessionInfo(
+                        session.sessionId(),
+                        actor.actorId(),
+                        actor.ref().objectGeneration(),
+                    )
+                )
+                .await()
             return
         }
         session.actors().bound().single().kotlin().relay(dispatch, payload).await()
     }
 
     private companion object {
-        val ALLOWED_PACKETS = setOf(
-            QueueRequest::class.java.simpleName,
-            RoomViewRequest::class.java.simpleName,
-            MoveRequest::class.java.simpleName,
-            ShootRequest::class.java.simpleName,
-            SessionInfoRequest::class.java.simpleName,
-        )
+        val ALLOWED_PACKETS =
+            setOf(
+                QueueRequest::class.java.simpleName,
+                RoomViewRequest::class.java.simpleName,
+                MoveRequest::class.java.simpleName,
+                ShootRequest::class.java.simpleName,
+                SessionInfoRequest::class.java.simpleName,
+            )
     }
 }

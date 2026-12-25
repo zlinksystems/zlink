@@ -11,18 +11,19 @@ import systems.zlink.framework.spring.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        // The mesh listener is the starting point for adding nodes; no objects are registered.
-        options.addRouteMesh(Names.MESH).listen(config.meshEndpoint).setRoutingIdPrefix(config.id)
-        options
-            .addStreamNode(Names.STREAM)
-            .bind(config.streamEndpoint)
-            .registerSession<PlayerSession>()
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            // The mesh listener is the starting point for adding nodes; no objects are registered.
+            options
+                .addRouteMesh(Names.MESH)
+                .listen(config.meshEndpoint)
+                .setRoutingIdPrefix(config.id)
+            options
+                .addStreamNode(Names.STREAM)
+                .bind(config.streamEndpoint)
+                .registerSession<PlayerSession>()
+        }
 }
 
 fun main(args: Array<String>) = runNode(Program::class.java, args)

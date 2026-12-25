@@ -64,7 +64,8 @@ internal object DockerRuntime {
         return LocationServer(container, "http://$alias:2379")
     }
 
-    // SIGQUIT makes HotSpot print a thread dump to stdout; failures here must not hide the real error.
+    // SIGQUIT makes HotSpot print a thread dump to stdout; failures here must not hide the real
+    // error.
     fun threadDump(process: Process) {
         try {
             if (enabled) {

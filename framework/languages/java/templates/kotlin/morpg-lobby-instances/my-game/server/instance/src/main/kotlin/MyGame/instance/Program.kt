@@ -14,29 +14,27 @@ import systems.zlink.framework.spring.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        options.addHandlersFromPackageOf<Program>()
-        options.addHandlersFromPackageOf<EntryActions>()
-        options
-            .addRouteMesh(Names.MESH)
-            .listen(config.meshEndpoint)
-            .setRoutingIdPrefix(config.id)
-            .objects()
-            .server()
-            .addEntrySpot<Entry>()
-            .addActorFactory<Player, PlayerFactory>(Names.PLAYER) {
-                preserveStateWith<Player, PlayerTransfer>()
-            }
-            .addSpotFactory<Dungeon>(Names.DUNGEON) {
-                stableTypeLimit(config.dungeonCapacity)
-                executionMode(ZLinkUserSpotExecutionMode.SPOT_WIDE)
-                preserveStateWith<Dungeon, DungeonTransfer>()
-            }
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options.addHandlersFromPackageOf<Program>()
+            options.addHandlersFromPackageOf<EntryActions>()
+            options
+                .addRouteMesh(Names.MESH)
+                .listen(config.meshEndpoint)
+                .setRoutingIdPrefix(config.id)
+                .objects()
+                .server()
+                .addEntrySpot<Entry>()
+                .addActorFactory<Player, PlayerFactory>(Names.PLAYER) {
+                    preserveStateWith<Player, PlayerTransfer>()
+                }
+                .addSpotFactory<Dungeon>(Names.DUNGEON) {
+                    stableTypeLimit(config.dungeonCapacity)
+                    executionMode(ZLinkUserSpotExecutionMode.SPOT_WIDE)
+                    preserveStateWith<Dungeon, DungeonTransfer>()
+                }
+        }
 }
 
 fun main(args: Array<String>) = runNode(Program::class.java, args)

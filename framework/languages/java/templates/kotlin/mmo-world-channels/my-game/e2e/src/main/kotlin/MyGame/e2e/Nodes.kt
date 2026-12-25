@@ -52,8 +52,8 @@ class Nodes(
 
     private fun startLocations(): Map<String, String> {
         if (DockerRuntime.enabled) {
-            for (world in listOf(Names.WORLD_A, Names.WORLD_B))
-                locations[world] = DockerRuntime.startLocation()
+            for (world in listOf(Names.WORLD_A, Names.WORLD_B)) locations[world] =
+                DockerRuntime.startLocation()
             return locations.mapValues { it.value.endpoint }
         }
         return mapOf(

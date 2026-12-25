@@ -12,23 +12,21 @@ import systems.zlink.framework.spring.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        options
-            .addRouteMesh(Names.MESH)
-            .listen(config.meshEndpoint)
-            .setRoutingIdPrefix(config.id)
-            .objects()
-            .client()
-        options
-            .addStreamNode(Names.STREAM)
-            .bind(requireNotNull(config.streamEndpoint))
-            .enableActorDispatch()
-            .registerSession<GameSession>()
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options
+                .addRouteMesh(Names.MESH)
+                .listen(config.meshEndpoint)
+                .setRoutingIdPrefix(config.id)
+                .objects()
+                .client()
+            options
+                .addStreamNode(Names.STREAM)
+                .bind(requireNotNull(config.streamEndpoint))
+                .enableActorDispatch()
+                .registerSession<GameSession>()
+        }
 }
 
 fun main(args: Array<String>) = runNode(Program::class.java, args)

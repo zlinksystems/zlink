@@ -16,20 +16,18 @@ import systems.zlink.framework.spring.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        options.addHandlersFromPackageOf<Program>()
-        options
-            .addRouteMesh(Names.MESH)
-            .listen(config.meshEndpoint)
-            .setRoutingIdPrefix(config.id)
-            .objects()
-            .server()
-            .addSpotFactory<Dungeon>(Names.DUNGEON) { recreateOnRelocation() }
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options.addHandlersFromPackageOf<Program>()
+            options
+                .addRouteMesh(Names.MESH)
+                .listen(config.meshEndpoint)
+                .setRoutingIdPrefix(config.id)
+                .objects()
+                .server()
+                .addSpotFactory<Dungeon>(Names.DUNGEON) { recreateOnRelocation() }
+        }
 }
 
 // A game instance is a User Spot, not an actor-free Framework Instance Spot.

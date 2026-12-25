@@ -12,31 +12,29 @@ import systems.zlink.framework.spring.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkEtcdLocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations)
-        options.addHandlersFromPackageOf<Program>()
-        options.addClientServerChannel(Names.PLAYER_DATA).client()
-        options
-            .addRouteMesh(Names.MESH)
-            .listen(config.meshEndpoint)
-            .setRoutingIdPrefix(config.id)
-            .objects()
-            .server()
-            .addEntrySpot<Entry>()
-            .addSpotFactory<Table>(Names.TABLE) {
-                if (config.tableCapacity > 0) stableTypeLimit(config.tableCapacity)
-                preserveStateWith<Table, TableTransfer>()
-            }
-            .addInstanceSpotFactory<RoomProvisioner>(Names.ROOM_PROVISIONER) {
-                recreateOnRelocation()
-            }
-            .addActorFactory<Player, PlayerFactory>(Names.PLAYER) {
-                preserveStateWith<Player, PlayerTransfer>()
-            }
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options.addHandlersFromPackageOf<Program>()
+            options.addClientServerChannel(Names.PLAYER_DATA).client()
+            options
+                .addRouteMesh(Names.MESH)
+                .listen(config.meshEndpoint)
+                .setRoutingIdPrefix(config.id)
+                .objects()
+                .server()
+                .addEntrySpot<Entry>()
+                .addSpotFactory<Table>(Names.TABLE) {
+                    if (config.tableCapacity > 0) stableTypeLimit(config.tableCapacity)
+                    preserveStateWith<Table, TableTransfer>()
+                }
+                .addInstanceSpotFactory<RoomProvisioner>(Names.ROOM_PROVISIONER) {
+                    recreateOnRelocation()
+                }
+                .addActorFactory<Player, PlayerFactory>(Names.PLAYER) {
+                    preserveStateWith<Player, PlayerTransfer>()
+                }
+        }
 }
 
 fun main(args: Array<String>) {
