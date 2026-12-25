@@ -5189,6 +5189,7 @@ export class ServiceStatefulRuntime {
               internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation)
             )
           : this.executeUserSpotOperation(handler, record, requestPayload);
+      const retainReplayAfterSettle = record.kind === 'userSpotClose';
       admitted = {
         request: encodedRequest,
         replayExpiresAtMs,
@@ -5199,7 +5200,12 @@ export class ServiceStatefulRuntime {
       void result
         .finally(() => {
           const current = this.admittedUserSpotOperations.get(operationKey);
-          if (current?.result === result) current.settled = true;
+          if (current?.result !== result) return;
+          if (retainReplayAfterSettle) {
+            current.settled = true;
+          } else {
+            this.admittedUserSpotOperations.delete(operationKey);
+          }
         })
         .catch(() => undefined);
     }

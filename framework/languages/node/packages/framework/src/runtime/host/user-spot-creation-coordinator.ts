@@ -62,6 +62,7 @@ import {
   ZLinkUnconfirmedReservationTracker,
   createTargetLeaseLostSignal,
   decodeTerminalOrDataLost,
+  isTargetOutcomeUnconfirmedError,
   readStoredCreationTerminalOnce,
   reserveTargetCreation,
   settleTargetCreationWithKey
@@ -242,6 +243,11 @@ export class ZLinkUserSpotCreationCoordinator {
             nodeRid: target.nodeRid,
             nodeGeneration: target.nodeGeneration
           };
+          const localOperation: ZLinkCreationOperationIdentity = {
+            sourceNodeRid: source.nodeRid,
+            sourceNodeGeneration: source.nodeGeneration,
+            operationId
+          };
           const record: ServiceUserSpotCreateRecord & { readonly meshName: string } = {
             kind: 'userSpotCreate',
             meshName: target.meshName,
@@ -256,14 +262,16 @@ export class ZLinkUserSpotCreationCoordinator {
             targetNodeGeneration: target.nodeGeneration,
             payloadDescriptor
           };
+          const localPending = this.handleRemoteCreate(
+            record,
+            request.requestPayload,
+            (_payload, authority, localSignal) => materialize(target, authority, localSignal),
+            discard,
+            signal
+          );
+          localPending.catch(() => undefined);
           try {
-            return await this.handleRemoteCreate(
-              record,
-              request.requestPayload,
-              (_payload, authority, localSignal) => materialize(target, authority, localSignal),
-              discard,
-              signal
-            );
+            return await awaitWithAbort(localPending, signal);
           } catch (error) {
             if (isRouteNotConnected(error)) {
               lastUnavailable = error;
@@ -273,6 +281,27 @@ export class ZLinkUserSpotCreationCoordinator {
             if (isSpotMoving(error)) {
               await wait(this.options.pollIntervalMs ?? DEFAULT_USER_SPOT_POLL_INTERVAL_MS, signal);
               continue;
+            }
+            if (isSignalAborted(request.signal)) throw request.signal!.reason ?? error;
+            if (isSignalAborted(signal)) throw signal.reason ?? error;
+            if (isTargetOutcomeUnconfirmedError(error)) {
+              const retained = await readStoredCreationTerminalOnce(
+                this.options.store,
+                localOperation,
+                signal,
+                deadlineMs - performance.now(),
+                this.options.ownerLeaseRenewTimeoutMs ??
+                  zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs,
+                request.signal
+              );
+              if (retained?.kind === 'found') {
+                return decodeTerminalOrDataLost(() =>
+                  this.replayCreation(record, retained.terminalEnvelope)
+                );
+              }
+              if (isSignalAborted(request.signal)) throw request.signal!.reason ?? error;
+              if (isSignalAborted(signal)) throw signal.reason ?? error;
+              throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, error.message);
             }
             throw error;
           }

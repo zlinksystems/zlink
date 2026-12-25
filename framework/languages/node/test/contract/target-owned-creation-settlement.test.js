@@ -72,7 +72,8 @@ const {
   decodeRouteMeshIngress
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const {
-  encodeActorCreateHeader
+  encodeActorCreateHeader,
+  encodeUserSpotCreateHeader
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const { ZLinkSpotKind } = require('../../packages/framework/dist/contracts/Spots');
 
@@ -2031,4 +2032,518 @@ test('reserveTargetCreation throws TargetOutcomeUnconfirmedError when abort is u
       }),
     (err) => isTargetOutcomeUnconfirmedError(err)
   );
+});
+
+test('ServiceStatefulRuntime re-executes resent Actor and User Spot creation after prior attempt settled', async () => {
+  const replies = [];
+  let receive;
+  let actorInvocations = 0;
+  let spotInvocations = 0;
+  const runtime = new ServiceStatefulRuntime(
+    {
+      setServiceIngress(h) {
+        receive = h;
+      },
+      replyService(_i, parts) {
+        replies.push(parts);
+      }
+    },
+    TARGET_RID,
+    TARGET_GEN
+  );
+  runtime.registerUserSpotOperationHandler({
+    async create(record) {
+      spotInvocations++;
+      if (spotInvocations === 1) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.SpotMoving,
+          'retryable spot conflict',
+          true
+        );
+      }
+      return {
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        tail: {
+          kind: 'userSpotCreate',
+          createResult: 'created',
+          spotId: record.spotId,
+          objectGeneration: 5n
+        }
+      };
+    },
+    async close() {
+      assert.fail('unused');
+    },
+    async createActor(record) {
+      actorInvocations++;
+      if (actorInvocations === 1) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+          'stale',
+          true
+        );
+      }
+      return {
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        tail: {
+          kind: 'actorCreate',
+          createResult: 'created',
+          actor: { actorId: record.actorId, generation: 9n, nodeRid: TARGET_RID }
+        }
+      };
+    }
+  });
+  try {
+    const deadlineUnixMs = BigInt(Date.now() + 5_000);
+    for (const seq of [1n, 2n]) {
+      const head = encodeActorCreateHeader(
+        makeActorRecord('a-resend', 'Player', makeOp(800n), { correlation: seq, deadlineUnixMs })
+      );
+      const parts = [head, Buffer.from('req')];
+      await receive({
+        wire: decodeRouteMeshIngress(parts, true).wire,
+        parts,
+        requestSequence: seq,
+        sourceRoutingId: SOURCE_RID,
+        sourceNodeGeneration: SOURCE_GEN
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const secondActor = decodeStatefulReply(replies[1], 2n, 'actorCreate', TARGET_RID);
+    assert.equal(actorInvocations, 2);
+    assert.equal(secondActor.terminalResult, RequestResult.Ok);
+
+    for (const seq of [3n, 4n]) {
+      const head = encodeUserSpotCreateHeader(
+        makeSpotRecord('s-resend', 'Room', makeOp(801n), { correlation: seq, deadlineUnixMs })
+      );
+      const parts = [head, Buffer.from('req')];
+      await receive({
+        wire: decodeRouteMeshIngress(parts, true).wire,
+        parts,
+        requestSequence: seq,
+        sourceRoutingId: SOURCE_RID,
+        sourceNodeGeneration: SOURCE_GEN
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const secondSpot = decodeStatefulReply(replies[3], 4n, 'userSpotCreate', TARGET_RID);
+    assert.equal(spotInvocations, 2);
+    assert.equal(secondSpot.terminalResult, RequestResult.Ok);
+  } finally {
+    runtime.close();
+  }
+});
+
+test('second concurrent Actor caller creates Actor after first caller is rejected', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const host = makeTargetHost(
+    { value: owner },
+    { value: ZLinkFrameworkRuntimeState.Serving },
+    { value: TARGET_GEN }
+  );
+  const gate = deferred();
+  const firstReserved = deferred();
+  let callbacks = 0;
+  let receive;
+  const waiting = new Map();
+  const runtime = new ServiceStatefulRuntime(
+    {
+      setServiceIngress(h) {
+        receive = h;
+      },
+      replyService(ingress, parts) {
+        waiting.get(ingress.requestSequence)(parts);
+      }
+    },
+    TARGET_RID,
+    TARGET_GEN
+  );
+  let seq = 0n;
+  let sends = 0;
+  let coord;
+  const materialize = async (_p, auth) => {
+    callbacks++;
+    if (callbacks === 1) {
+      firstReserved.resolve();
+      await gate.promise;
+      return { result: 'rejected' };
+    }
+    return {
+      result: 'created',
+      actor: {
+        actorId: 'a-two',
+        objectGeneration: auth.objectGeneration,
+        meshName: MESH,
+        nodeRid: TARGET_RID
+      },
+      entrySpotId: ENTRY_SPOT_ID,
+      entrySpotGeneration: TARGET_GEN
+    };
+  };
+  runtime.registerUserSpotOperationHandler({
+    async create() {
+      assert.fail('unused');
+    },
+    async close() {
+      assert.fail('unused');
+    },
+    createActor: (record, payload, signal) =>
+      coord.handleRemoteCreate(record, payload.payload, materialize, signal, MESH)
+  });
+  coord = new ZLinkActorPlacementCoordinator({
+    store: repo,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    targetHost: () => host,
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    target: async () => ({
+      meshName: MESH,
+      nodeRid: TARGET_RID,
+      nodeGeneration: TARGET_GEN,
+      owner,
+      entrySpotId: ENTRY_SPOT_ID,
+      sourceNodeRid: SOURCE_RID,
+      sourceNodeGeneration: SOURCE_GEN
+    }),
+    remoteCreate: async (_mesh, _rid, request, payload) => {
+      const mine = ++seq;
+      sends++;
+      if (sends === 2) await firstReserved.promise;
+      const head = encodeActorCreateHeader({ kind: 'actorCreate', correlation: mine, ...request });
+      const parts = [head, payload.payload];
+      const reply = new Promise((resolve) => waiting.set(mine, resolve));
+      await receive({
+        wire: decodeRouteMeshIngress(parts, true).wire,
+        parts,
+        requestSequence: mine,
+        sourceRoutingId: SOURCE_RID,
+        sourceNodeGeneration: SOURCE_GEN
+      });
+      return decodeStatefulReply(await reply, mine, 'actorCreate', TARGET_RID);
+    }
+  });
+  try {
+    const call = () => coord.create('a-two', 'Player', false, MESH, Buffer.from('req'), 3_000);
+    const first = call();
+    const second = call();
+    setTimeout(() => gate.resolve(), 100);
+    const results = await Promise.all([first, second]);
+    assert.deepEqual(
+      results.map((r) => r.status),
+      ['rejected', 'created']
+    );
+  } finally {
+    runtime.close();
+  }
+});
+
+test('second concurrent User Spot caller creates Spot after first caller is rejected', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const host = makeTargetHost(
+    { value: owner },
+    { value: ZLinkFrameworkRuntimeState.Serving },
+    { value: TARGET_GEN }
+  );
+  const gate = deferred();
+  const firstReserved = deferred();
+  let callbacks = 0;
+  let receive;
+  const waiting = new Map();
+  const runtime = new ServiceStatefulRuntime(
+    {
+      setServiceIngress(h) {
+        receive = h;
+      },
+      replyService(ingress, parts) {
+        waiting.get(ingress.requestSequence)(parts);
+      }
+    },
+    TARGET_RID,
+    TARGET_GEN
+  );
+  let seq = 0n;
+  let sends = 0;
+  let coord;
+  runtime.registerUserSpotOperationHandler({
+    create: async (record, payload, signal) => {
+      const res = await coord.handleRemoteCreate(
+        { ...record, meshName: MESH },
+        payload.payload,
+        async () => {
+          callbacks++;
+          if (callbacks === 1) {
+            firstReserved.resolve();
+            await gate.promise;
+            return { state: ZLinkSpotCreateState.Rejected };
+          }
+          return { state: ZLinkSpotCreateState.Created };
+        },
+        async () => undefined,
+        signal
+      );
+      return {
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        tail: {
+          kind: 'userSpotCreate',
+          createResult:
+            res.result.state === ZLinkSpotCreateState.Created
+              ? 'created'
+              : res.result.state === ZLinkSpotCreateState.Existing
+                ? 'existing'
+                : 'rejected',
+          spotId: String(res.spot.spotId),
+          objectGeneration: res.spot.objectGeneration
+        }
+      };
+    },
+    async close() {
+      assert.fail('unused');
+    }
+  });
+  coord = new ZLinkUserSpotCreationCoordinator({
+    store: repo,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    targetHost: () => host,
+    sourceNode: () => ({ nodeRid: SOURCE_RID, nodeGeneration: SOURCE_GEN }),
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    target: async () => ({
+      meshName: MESH,
+      nodeRid: TARGET_RID,
+      nodeGeneration: TARGET_GEN,
+      owner,
+      isLocal: false
+    }),
+    remoteCreate: async (_mesh, _rid, request, payload) => {
+      const mine = ++seq;
+      sends++;
+      if (sends === 2) await firstReserved.promise;
+      const head = encodeUserSpotCreateHeader({
+        kind: 'userSpotCreate',
+        correlation: mine,
+        ...request
+      });
+      const parts = [head, payload.payload];
+      const reply = new Promise((resolve) => waiting.set(mine, resolve));
+      await receive({
+        wire: decodeRouteMeshIngress(parts, true).wire,
+        parts,
+        requestSequence: mine,
+        sourceRoutingId: SOURCE_RID,
+        sourceNodeGeneration: SOURCE_GEN
+      });
+      return decodeStatefulReply(await reply, mine, 'userSpotCreate', TARGET_RID);
+    }
+  });
+  try {
+    const call = () =>
+      coord.getOrCreate(
+        {
+          spotId: 's-two',
+          stableType: 'Room',
+          requestPayload: Buffer.from('req'),
+          timeoutMs: 3_000
+        },
+        async () => assert.fail('remote path'),
+        async () => undefined
+      );
+    const first = call();
+    const second = call();
+    setTimeout(() => gate.resolve(), 100);
+    const results = await Promise.all([first, second]);
+    assert.deepEqual(
+      results.map((r) => r.result.state),
+      [ZLinkSpotCreateState.Rejected, ZLinkSpotCreateState.Created]
+    );
+  } finally {
+    runtime.close();
+  }
+});
+
+test('local User Spot creation respects caller deadline and handles unconfirmed target outcome via stored terminal', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const host = makeTargetHost(
+    { value: owner },
+    { value: ZLinkFrameworkRuntimeState.Serving },
+    { value: TARGET_GEN }
+  );
+  const never = deferred();
+  const hungStore = new Proxy(repo, {
+    get(target, name) {
+      if (name === 'completeCreation') return () => never.promise;
+      const v = target[name];
+      return typeof v === 'function' ? v.bind(target) : v;
+    }
+  });
+  const hungCoord = new ZLinkUserSpotCreationCoordinator({
+    store: hungStore,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    targetHost: () => host,
+    sourceNode: () => ({ nodeRid: TARGET_RID, nodeGeneration: TARGET_GEN }),
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    target: async () => ({
+      meshName: MESH,
+      nodeRid: TARGET_RID,
+      nodeGeneration: TARGET_GEN,
+      owner,
+      isLocal: true
+    })
+  });
+  const outcome = await Promise.race([
+    hungCoord
+      .getOrCreate(
+        {
+          spotId: 'room-local-deadline',
+          stableType: 'Room',
+          requestPayload: Buffer.from('r'),
+          timeoutMs: 250
+        },
+        async () => ({ state: ZLinkSpotCreateState.Created }),
+        async () => undefined
+      )
+      .then(
+        () => 'UNEXPECTED_OK',
+        (err) => err
+      ),
+    new Promise((r) => setTimeout(() => r('STILL_WAITING'), 3_000))
+  ]);
+  assert.notEqual(outcome, 'STILL_WAITING');
+  assert.ok(outcome instanceof ZLinkFrameworkException);
+  assert.equal(outcome.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+  host.notifyEnded();
+
+  // Case 2: unconfirmed local outcome reads stored terminal or maps to plain Unavailable (never TargetOutcomeUnconfirmedError).
+  const ownerRef = { value: owner };
+  const stateRef = { value: ZLinkFrameworkRuntimeState.Serving };
+  const host2 = makeTargetHost(ownerRef, stateRef, { value: TARGET_GEN });
+  const unconfirmedStore = new Proxy(repo, {
+    get(target, name) {
+      if (name === 'completeCreation') {
+        return async () => {
+          ownerRef.value = undefined;
+          host2.notifyEnded();
+          throw new Error('store write unconfirmed');
+        };
+      }
+      const v = target[name];
+      return typeof v === 'function' ? v.bind(target) : v;
+    }
+  });
+  const unconfirmedCoord = new ZLinkUserSpotCreationCoordinator({
+    store: unconfirmedStore,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    targetHost: () => host2,
+    sourceNode: () => ({ nodeRid: TARGET_RID, nodeGeneration: TARGET_GEN }),
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    target: async () => ({
+      meshName: MESH,
+      nodeRid: TARGET_RID,
+      nodeGeneration: TARGET_GEN,
+      owner,
+      isLocal: true
+    })
+  });
+  await assert.rejects(
+    () =>
+      unconfirmedCoord.getOrCreate(
+        {
+          spotId: 'room-local-unconfirmed',
+          stableType: 'Room',
+          requestPayload: Buffer.from('r'),
+          timeoutMs: 2_000
+        },
+        async () => ({ state: ZLinkSpotCreateState.Created }),
+        async () => undefined
+      ),
+    (err) =>
+      err instanceof ZLinkFrameworkException &&
+      err.kind === ZLinkFrameworkErrorKind.Unavailable &&
+      !isTargetOutcomeUnconfirmedError(err)
+  );
+});
+
+test('reserveTargetCreation backs off retries so event loop timers run when Store fails immediately', async () => {
+  const { repo, owner } = await createRepoFixture();
+  let attempts = 0;
+  const store = new Proxy(repo, {
+    get(target, name) {
+      if (name === 'reserve') {
+        return async (request) => {
+          attempts++;
+          request.onReserving?.();
+          throw new Error('write reply lost');
+        };
+      }
+      const v = target[name];
+      return typeof v === 'function' ? v.bind(target) : v;
+    }
+  });
+  const deadline = Date.now() + 500;
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 10);
+  const error = await reserveTargetCreation({
+    store,
+    tracker: new ZLinkUnconfirmedReservationTracker(),
+    request: {
+      key: { kind: 'actor', globalId: 'a-loop-backoff' },
+      intent: { stableType: 'Player' },
+      target: {
+        meshName: MESH,
+        nodeRid: TARGET_RID,
+        nodeLifecycleGeneration: TARGET_GEN,
+        owner
+      },
+      creatingPayload: encodeActorAuthorityIdentity({
+        actorType: 'Player',
+        actor: {
+          actorId: 'a-loop-backoff',
+          objectGeneration: 1n,
+          meshName: MESH,
+          nodeRid: TARGET_RID
+        },
+        meshName: MESH,
+        ownerNodeGeneration: TARGET_GEN,
+        owner,
+        state: 'creating',
+        spotId: ENTRY_SPOT_ID,
+        spotGeneration: TARGET_GEN,
+        spotKind: ZLinkSpotKind.Entry
+      }),
+      capacity: { actors: 1, spots: 0 },
+      operation: {
+        sourceNodeRid: SOURCE_RID,
+        sourceNodeGeneration: SOURCE_GEN,
+        operationId: makeOp(950n)
+      }
+    },
+    deadlineUnixMs: BigInt(deadline),
+    expired: () => Date.now() >= deadline,
+    ownsLive: () => true
+  }).then(
+    () => undefined,
+    (e) => e
+  );
+  clearInterval(timer);
+  assert.ok(error instanceof ZLinkFrameworkException);
+  assert.equal(error.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+  assert.ok(ticks >= 15, `expected timers to run during backoff, got ${ticks}`);
+  assert.ok(attempts < 50, `expected bounded retries, got ${attempts}`);
 });

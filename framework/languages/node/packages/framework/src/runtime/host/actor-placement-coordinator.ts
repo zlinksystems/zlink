@@ -328,7 +328,7 @@ export class ZLinkActorPlacementCoordinator {
             excluded.excludeNode(target);
             continue;
           }
-          // §7 (PR #1229): never resend or try another target; never exceed caller deadline.
+          // §7: never resend or try another target; never exceed caller deadline.
           // If caller cancelled or deadline expired, do NOT start the stored terminal read.
           if (isSignalAborted(signal)) throw signal!.reason ?? error;
           if (isSignalAborted(deadline.signal)) throw deadline.signal.reason ?? error;
@@ -352,7 +352,7 @@ export class ZLinkActorPlacementCoordinator {
           }
         }
         if (isUncertainRemoteTerminal(remote)) {
-          // §7 (PR #1229): indeterminate transport terminal (e.g. TimedOut with no failureCode).
+          // §7: indeterminate transport terminal (e.g. TimedOut with no failureCode).
           if (!isSignalAborted(signal) && !isSignalAborted(deadline.signal)) {
             const retained = await readStoredCreationTerminalOnce(
               this.options.store,

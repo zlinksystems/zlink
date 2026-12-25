@@ -285,6 +285,7 @@ export async function reserveTargetCreation(
     ...ctx.request,
     reservationId
   };
+  let retryDelayMs = RETRY_DELAY_MS;
 
   for (;;) {
     if (ctx.expired()) {
@@ -426,6 +427,12 @@ export async function reserveTargetCreation(
         tracked.finishProcessing();
         return result;
       }
+      if (ctx.expired()) {
+        tracked.finishProcessing();
+        throw creationDeadlineExceeded(failure);
+      }
+      await delayReserveRetry(retryDelayMs, ctx.deadlineUnixMs, ctx.signal);
+      retryDelayMs = nextCreationRetryDelayMs(retryDelayMs);
       if (ctx.expired()) {
         tracked.finishProcessing();
         throw creationDeadlineExceeded(failure);
@@ -654,6 +661,28 @@ async function abortAndFail(
 
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
+}
+
+function delayReserveRetry(
+  delayMs: number,
+  deadlineUnixMs: bigint,
+  signal?: AbortSignal
+): Promise<void> {
+  if (isAborted(signal)) return Promise.resolve();
+  const remainingMs = Number(deadlineUnixMs - BigInt(Date.now()));
+  if (remainingMs <= 0) return Promise.resolve();
+  const waitMs = Math.min(delayMs, remainingMs);
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      timer.cancel();
+      resolve();
+    };
+    const timer = scheduleDeadline(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, waitMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function delayWhileLive(
