@@ -270,11 +270,14 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                                     cancelledOp,
                                     cancelledAdmission),
                             cancelledAdmission);
-            assertSame(
+            var cancelledCause =
                     cancelledRequest
                             .handle((ignored, failure) -> failure)
                             .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS),
+                            .get(5, TimeUnit.SECONDS);
+            assertInstanceOf(java.util.concurrent.CancellationException.class, cancelledCause);
+            assertSame(
+                    cancelledCause,
                     cancelledAdmission
                             .handle((ignored, failure) -> failure)
                             .get(5, TimeUnit.SECONDS),
@@ -315,20 +318,30 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
             var localOp = operations.register(Duration.ofSeconds(5)).toCompletableFuture().join();
             var localAdmission = new CompletableFuture<Void>();
             var localPart = Message.from("local-intact");
-            spots.requestToSpot(
-                    sourceSpot,
-                    localRid,
-                    "local-moving-spot",
-                    1,
-                    localGen,
-                    MetadataFrame.getDefaultInstance(),
-                    List.of(localPart),
-                    operations,
-                    localOp,
-                    localAdmission);
-            assertThrows(
-                    java.util.concurrent.ExecutionException.class,
-                    () -> localAdmission.get(5, TimeUnit.SECONDS));
+            var localRequest =
+                    ZLinkRequestStages.observe(
+                            spots.requestToSpot(
+                                    sourceSpot,
+                                    localRid,
+                                    "local-moving-spot",
+                                    1,
+                                    localGen,
+                                    MetadataFrame.getDefaultInstance(),
+                                    List.of(localPart),
+                                    operations,
+                                    localOp,
+                                    localAdmission),
+                            localAdmission);
+            var localCause =
+                    localRequest
+                            .handle((ignored, failure) -> failure)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+            assertNotNull(localCause, "a request whose forward failed must fail");
+            assertSame(
+                    localCause,
+                    localAdmission.handle((ignored, failure) -> failure).get(5, TimeUnit.SECONDS),
+                    "a failed forward ends the admission with the reply's cause");
             assertEquals("local-intact", localObserved.get());
             localPart.close();
 
