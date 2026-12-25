@@ -715,6 +715,159 @@ class OverflowRoutingTest(unittest.TestCase):
                 self.assertEqual(expected, reason)
 
 
+class WindowsDefaultRunnerTest(unittest.TestCase):
+    WIN_OVERFLOW_LIST = ["self-hosted", "windows", "x64", "win-overflow"]
+    WIN_OVERFLOW_JSON = json.dumps(WIN_OVERFLOW_LIST)
+
+    def test_unset_variables_return_windows_2022(self):
+        fake_get, calls = make_http({})
+        runner, reason = selector.select_runner(
+            event_name="workflow_dispatch",
+            repository=ALLOWED_REPO,
+            default_runner="windows-2022",
+            http_get=fake_get,
+        )
+        self.assertEqual("windows-2022", runner)
+        self.assertEqual("no_overflow_runner_configured", reason)
+        self.assertEqual([], calls)
+
+    def test_pull_request_and_fork_always_return_windows_2022(self):
+        fake_get, calls = make_http({})
+        for event, repo in (
+            ("pull_request", ALLOWED_REPO),
+            ("pull_request_target", ALLOWED_REPO),
+            ("workflow_dispatch", "someone/zlink"),
+        ):
+            with self.subTest(event=event, repo=repo):
+                runner, reason = selector.select_runner(
+                    event_name=event,
+                    repository=repo,
+                    default_runner="windows-2022",
+                    explicit_runner_raw=self.WIN_OVERFLOW_JSON,
+                    overflow_runner_raw=self.WIN_OVERFLOW_JSON,
+                    gh_token="gh-tok",
+                    runner_status_token="status-tok",
+                    http_get=fake_get,
+                )
+                self.assertEqual("windows-2022", runner)
+                self.assertTrue(reason.startswith("security_boundary_"))
+                self.assertEqual([], calls)
+
+    def test_known_hosted_windows_override_used_directly(self):
+        fake_get, calls = make_http({})
+        for raw in ("windows-latest", "windows-2025", "windows-11-arm"):
+            with self.subTest(raw=raw):
+                runner, reason = selector.select_runner(
+                    event_name="workflow_dispatch",
+                    repository=ALLOWED_REPO,
+                    default_runner="windows-2022",
+                    explicit_runner_raw=raw,
+                    http_get=fake_get,
+                )
+                self.assertEqual(raw, runner)
+                self.assertEqual("explicit_override_hosted", reason)
+                self.assertEqual([], calls)
+
+    def test_queued_and_idle_online_windows_runner_routes_to_overflow(self):
+        fake_get, _ = make_http(
+            single_group_responses(
+                [make_runner(self.WIN_OVERFLOW_LIST, status="online", busy=False)],
+                queued_runs=[{"id": 999}],
+            )
+        )
+        runner, reason = selector.select_runner(
+            event_name="workflow_dispatch",
+            repository=ALLOWED_REPO,
+            run_id="1",
+            default_runner="windows-2022",
+            overflow_runner_raw=self.WIN_OVERFLOW_JSON,
+            gh_token="gh-tok",
+            runner_status_token="status-tok",
+            http_get=fake_get,
+        )
+        self.assertEqual(self.WIN_OVERFLOW_LIST, runner)
+        self.assertEqual("overflow_queued_1_runner_idle", reason)
+
+    def test_offline_busy_error_and_incomplete_read_fall_back_to_windows_2022(self):
+        cases = (
+            (
+                single_group_responses(
+                    [make_runner(self.WIN_OVERFLOW_LIST, status="offline", busy=False)],
+                    queued_runs=[{"id": 999}],
+                ),
+                "status-tok",
+                "overflow_queued_1_runners_offline",
+            ),
+            (
+                single_group_responses(
+                    [make_runner(self.WIN_OVERFLOW_LIST, status="online", busy=True)],
+                    queued_runs=[{"id": 999}],
+                ),
+                "status-tok",
+                "overflow_queued_1_runners_busy",
+            ),
+            (
+                {RUNS_URL: (200, {"workflow_runs": [{"id": 999}]}, None)},
+                "",
+                "overflow_queued_1_no_runner_status_token",
+            ),
+            (
+                {
+                    RUNS_URL: (200, {"workflow_runs": [{"id": 999}]}, None),
+                    GROUPS_URL: (502, None, "http_502"),
+                },
+                "status-tok",
+                "overflow_queued_1_runner_status_error:http_502",
+            ),
+            (
+                {
+                    RUNS_URL: (200, {"workflow_runs": [{"id": 999}]}, None),
+                    GROUPS_URL: (None, None, "IncompleteRead"),
+                },
+                "status-tok",
+                "overflow_queued_1_runner_status_error:IncompleteRead",
+            ),
+        )
+        for responses, status_token, expected_reason in cases:
+            with self.subTest(expected_reason=expected_reason):
+                fake_get, _ = make_http(responses)
+                runner, reason = selector.select_runner(
+                    event_name="schedule",
+                    repository=ALLOWED_REPO,
+                    run_id="1",
+                    default_runner="windows-2022",
+                    overflow_runner_raw=self.WIN_OVERFLOW_JSON,
+                    gh_token="gh-tok",
+                    runner_status_token=status_token,
+                    http_get=fake_get,
+                )
+                self.assertEqual("windows-2022", runner)
+                self.assertEqual(expected_reason, reason)
+
+    def test_cli_default_runner_windows_2022_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "github_output"
+            env = {
+                "EVENT_NAME": "workflow_dispatch",
+                "REPOSITORY": ALLOWED_REPO,
+                "GITHUB_OUTPUT": str(out_path),
+            }
+            with patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
+                code = selector.main(["--default-runner", "windows-2022"])
+            self.assertEqual(0, code)
+            kv = dict(line.split("=", 1) for line in out_path.read_text(encoding="utf-8").splitlines())
+            self.assertEqual("windows-2022", json.loads(kv["runner"]))
+            self.assertEqual("no_overflow_runner_configured", kv["reason"])
+
+    def test_untrusted_default_runner_falls_back_to_ubuntu_24_04(self):
+        runner, _ = selector.select_runner(
+            event_name="pull_request",
+            repository=ALLOWED_REPO,
+            default_runner="self-hosted",
+        )
+        self.assertEqual("ubuntu-24.04", runner)
+
+
 class HttpAndMainTest(unittest.TestCase):
     def test_incomplete_read_is_caught_and_falls_back_with_exit_zero(self):
         def raise_incomplete(*args, **kwargs):
@@ -798,6 +951,27 @@ class WorkflowStaticTest(unittest.TestCase):
                                 ),
                                 f"{name}:{job_name} missing needs: select-runner",
                             )
+
+    def test_framework_cpp_windows_uses_select_runner_and_caps_parallelism_at_8(self):
+        text = (WORKFLOWS / "framework-cpp.yml").read_text(encoding="utf-8")
+        jobs = self.job_bodies(text)
+        sel = jobs["select-runner"]
+        # Must run even when inputs.windows_only is true.
+        self.assertIsNone(re.search(r"^    if:", sel, re.M))
+        self.assertIn("windows_runner: ${{ steps.select-windows.outputs.runner }}", sel)
+        self.assertIn("ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER }}", sel)
+        self.assertIn("ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_CPP_WINDOWS_OVERFLOW_RUNNER }}", sel)
+        self.assertIn("python3 scripts/ci/select_linux_runner.py --default-runner windows-2022", sel)
+
+        win = jobs["framework-cpp-windows"]
+        self.assertIsNotNone(re.search(r"^    needs: select-runner$", win, re.M))
+        runs_on = re.search(r"^    runs-on: (.+)$", win, re.M)
+        self.assertIsNotNone(runs_on)
+        self.assertEqual("${{ fromJSON(needs.select-runner.outputs.windows_runner) }}", runs_on.group(1))
+        self.assertNotIn("vars.ZLINK_CPP_WINDOWS_RUNNER", runs_on.group(1))
+        self.assertIn("$cap = [math]::Min(8, $configured)", win)
+        self.assertIn("$value = [math]::Max(1, [math]::Min($cap, $byMemory))", win)
+        self.assertIn("$value = [math]::Max(1, $cap)", win)
 
     def test_framework_java_skips_select_runner_when_skip_tests_is_true(self):
         text = (WORKFLOWS / "framework-java.yml").read_text(encoding="utf-8")

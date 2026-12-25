@@ -166,8 +166,7 @@ env:
 
 jobs:
   select-runner:
-    name: Select Linux runner
-    if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
+    name: Select runners
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -176,6 +175,8 @@ jobs:
     outputs:
       runner: ${{ steps.select.outputs.runner }}
       reason: ${{ steps.select.outputs.reason }}
+      windows_runner: ${{ steps.select-windows.outputs.runner }}
+      windows_reason: ${{ steps.select-windows.outputs.reason }}
     steps:
       - name: Checkout runner selector script
         uses: actions/checkout@v5
@@ -196,6 +197,20 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           SINGLE_WORKER: ${{ inputs.single_worker && 'true' || 'false' }}
         run: python3 scripts/ci/select_linux_runner.py
+
+      - name: Choose Windows runner
+        id: select-windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_CPP_WINDOWS_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: ${{ inputs.single_worker && 'true' || 'false' }}
+        run: python3 scripts/ci/select_linux_runner.py --default-runner windows-2022
 
   framework-cpp:
     name: Framework C++ unit and contract tests
@@ -590,8 +605,11 @@ jobs:
     name: win-x64 / Framework C++ unit and contract tests
     # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
     if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
-    # A repository variable (a JSON label list) can name a self-hosted runner.
-    runs-on: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER && fromJSON(vars.ZLINK_CPP_WINDOWS_RUNNER) || 'windows-2022' }}
+    needs: select-runner
+    # Defaults to GitHub-hosted windows-2022; routes to a self-hosted overflow runner only when
+    # queued runs meet the threshold and an eligible runner is online and idle. Pull requests and
+    # forks always stay on windows-2022.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.windows_runner) }}
     env:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
@@ -599,6 +617,7 @@ jobs:
       # A hosted Windows runner has 4 cores and 16 GB. One unbatched MSVC compile peaks below
       # 2 GB, so unbatched builds use all 4 cores. A batched compile (-BatchKB > 0) peaks around
       # 6 GB per cl.exe process, so cap hosted batched builds at 2 to stay within 16 GB.
+      # Self-hosted Windows builds are capped at 8 parallel compiles (and further by free RAM when batched).
       - name: Choose build parallelism for this runner
         shell: pwsh
         run: |
@@ -608,12 +627,13 @@ jobs:
             $value = if ($batchKb -gt 0) { 2 } else { 4 }
           } else {
             $configured = [int]$env:BUILD_PARALLEL_SELF_HOSTED
+            $cap = [math]::Min(8, $configured)
             if ($batchKb -gt 0) {
               $freeKiB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
               $byMemory = [math]::Floor($freeKiB / (6 * 1024 * 1024))
-              $value = [math]::Max(1, [math]::Min($configured, $byMemory))
+              $value = [math]::Max(1, [math]::Min($cap, $byMemory))
             } else {
-              $value = $configured
+              $value = [math]::Max(1, $cap)
             }
           }
           Write-Host "BUILD_PARALLEL=$value (windows_batch_kb=$batchKb, runner=$env:RUNNER_ENVIRONMENT)"

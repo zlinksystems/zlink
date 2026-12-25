@@ -32,6 +32,10 @@ KNOWN_HOSTED_RUNNERS = frozenset({
     "ubuntu-20.04",
     "ubuntu-24.04-arm",
     "ubuntu-22.04-arm",
+    "windows-latest",
+    "windows-2022",
+    "windows-2025",
+    "windows-11-arm",
 })
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -284,6 +288,7 @@ def count_queued_runs(
 def select_eligible_runner(
     candidate: str | list[str],
     *,
+    fallback_runner: str = DEFAULT_RUNNER,
     api_url: str,
     repository: str,
     runner_status_token: str,
@@ -293,7 +298,7 @@ def select_eligible_runner(
 ) -> tuple[str | list[str], str]:
     status_token = (runner_status_token or "").strip()
     if not status_token:
-        return DEFAULT_RUNNER, f"{reason_prefix}_no_runner_status_token"
+        return fallback_runner, f"{reason_prefix}_no_runner_status_token"
 
     runners, err = fetch_accessible_runners(
         api_url,
@@ -303,7 +308,7 @@ def select_eligible_runner(
         timeout=timeout,
     )
     if err is not None or runners is None:
-        return DEFAULT_RUNNER, f"{reason_prefix}_runner_status_error:{err}"
+        return fallback_runner, f"{reason_prefix}_runner_status_error:{err}"
 
     req_labels = runner_labels(candidate)
     matching = [r for r in runners if isinstance(r, dict) and matches_labels(r, req_labels)]
@@ -312,8 +317,8 @@ def select_eligible_runner(
     if idle:
         return candidate, f"{reason_prefix}_runner_idle"
     if online:
-        return DEFAULT_RUNNER, f"{reason_prefix}_runners_busy"
-    return DEFAULT_RUNNER, f"{reason_prefix}_runners_offline"
+        return fallback_runner, f"{reason_prefix}_runners_busy"
+    return fallback_runner, f"{reason_prefix}_runners_offline"
 
 
 def select_runner(
@@ -327,31 +332,40 @@ def select_runner(
     gh_token: str = "",
     runner_status_token: str = "",
     queued_threshold: int = DEFAULT_QUEUED_THRESHOLD,
+    default_runner: str = DEFAULT_RUNNER,
     api_url: str = DEFAULT_API_URL,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     http_get: HttpGetFn = http_get_json,
 ) -> tuple[str | list[str], str]:
+    normalized_default = (default_runner or "").strip()
+    fallback_runner = (
+        normalized_default
+        if normalized_default.lower() in KNOWN_HOSTED_RUNNERS
+        else DEFAULT_RUNNER
+    )
+
     # 1. Security boundary: pull requests and forks never touch self-hosted runners.
     normalized_event = (event_name or "").strip().lower()
     if normalized_event in BLOCKED_EVENTS:
-        return DEFAULT_RUNNER, f"security_boundary_event:{normalized_event}"
+        return fallback_runner, f"security_boundary_event:{normalized_event}"
     normalized_repo = (repository or "").strip()
     if normalized_repo != ALLOWED_REPOSITORY:
-        return DEFAULT_RUNNER, "security_boundary_repo"
+        return fallback_runner, "security_boundary_repo"
 
-    # 2. single_worker runs always stay on GitHub-hosted ubuntu-24.04.
+    # 2. single_worker runs always stay on the default GitHub-hosted runner.
     if single_worker:
-        return DEFAULT_RUNNER, "single_worker"
+        return fallback_runner, "single_worker"
 
-    # 3. Explicit ZLINK_LINUX_RUNNER override (non-PR, non-fork, non-single_worker).
+    # 3. Explicit runner override (non-PR, non-fork, non-single_worker).
     if (explicit_runner_raw or "").strip():
         explicit = parse_runner_spec(explicit_runner_raw)
         if explicit is None:
-            return DEFAULT_RUNNER, "invalid_explicit_runner_fallback"
+            return fallback_runner, "invalid_explicit_runner_fallback"
         if is_known_hosted_runner(explicit):
             return explicit, "explicit_override_hosted"
         return select_eligible_runner(
             explicit,
+            fallback_runner=fallback_runner,
             api_url=api_url,
             repository=normalized_repo,
             runner_status_token=runner_status_token,
@@ -362,10 +376,10 @@ def select_runner(
 
     # 4. Automatic overflow routing when GitHub Actions queue is backed up.
     if not (overflow_runner_raw or "").strip():
-        return DEFAULT_RUNNER, "no_overflow_runner_configured"
+        return fallback_runner, "no_overflow_runner_configured"
     overflow = parse_runner_spec(overflow_runner_raw)
     if overflow is None:
-        return DEFAULT_RUNNER, "invalid_overflow_runner_fallback"
+        return fallback_runner, "invalid_overflow_runner_fallback"
 
     queued_count, err = count_queued_runs(
         api_url,
@@ -376,13 +390,14 @@ def select_runner(
         timeout=timeout,
     )
     if err is not None or queued_count is None:
-        return DEFAULT_RUNNER, f"queue_check_error:{err}"
+        return fallback_runner, f"queue_check_error:{err}"
     if queued_count < queued_threshold:
-        return DEFAULT_RUNNER, f"queue_below_threshold:{queued_count}<{queued_threshold}"
+        return fallback_runner, f"queue_below_threshold:{queued_count}<{queued_threshold}"
 
     # 5. Repository-accessible online/idle check to prevent 24-hour stalls.
     return select_eligible_runner(
         overflow,
+        fallback_runner=fallback_runner,
         api_url=api_url,
         repository=normalized_repo,
         runner_status_token=runner_status_token,
@@ -412,6 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=parse_threshold(os.environ.get("ZLINK_LINUX_QUEUED_THRESHOLD"), DEFAULT_QUEUED_THRESHOLD),
     )
+    parser.add_argument("--default-runner", default=os.environ.get("DEFAULT_RUNNER", DEFAULT_RUNNER))
     parser.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", DEFAULT_API_URL))
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
@@ -430,6 +446,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         gh_token=os.environ.get("GH_TOKEN", ""),
         runner_status_token=os.environ.get("RUNNER_STATUS_TOKEN", ""),
         queued_threshold=args.queued_threshold,
+        default_runner=args.default_runner,
         api_url=args.api_url,
         timeout=args.timeout,
     )
