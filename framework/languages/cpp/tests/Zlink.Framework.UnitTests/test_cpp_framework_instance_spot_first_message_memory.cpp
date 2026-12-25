@@ -674,13 +674,13 @@ TEST (InstanceSpotFirstMessageStoreAnswer, OneCleanupWatchesEveryReservationOfAS
     };
     leave ("first");
     leave ("second");
-    EXPECT_EQ (1u, lease_access::pending_store_operations (runtime));
+    EXPECT_EQ (1u, lease_access::pending_discarded_cleanups (runtime));
     land_and_renew ("second");
-    EXPECT_EQ (1u, lease_access::pending_store_operations (runtime));
+    EXPECT_EQ (1u, lease_access::pending_discarded_cleanups (runtime));
     land_and_renew ("first");
-    EXPECT_EQ (0u, lease_access::pending_store_operations (runtime));
+    EXPECT_EQ (0u, lease_access::pending_discarded_cleanups (runtime));
     leave ("third");
-    EXPECT_EQ (1u, lease_access::pending_store_operations (runtime));
+    EXPECT_EQ (1u, lease_access::pending_discarded_cleanups (runtime));
 }
 
 // The write landed, but the node could not see it. The renewal of its lease deletes it.

@@ -526,7 +526,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                 auto request = replay_instance_request;
                 request.has_metadata = false;
                 if (injected_activation_failure)
-                    request.target.spot_id = "instance-recover";
+                    request.target.spot_id = "instance-failing";
                 request.target.object_generation = ready.object_generation;
                 request.target.authority_owner_generation =
                   ready.authority_owner_generation + (injected_activation_failure ? 0 : 1);
