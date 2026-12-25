@@ -772,7 +772,11 @@ export function readActorCompletion(
     closeMeshCompletion(completion);
     throw mapRequestResult(completion.terminalResult, completion.failureCode, 'Actor request');
   }
-  const { parts } = completion;
+  return readActorReply(completion.parts);
+}
+
+/** Returns an Actor's reply frame without decoding the payload; an Error frame is thrown. */
+export function readActorReply(parts: readonly Message[]): ZLinkEncodedActorReply {
   try {
     const frame = parts.length === 1 ? tryDecodeStreamFrame(parts[0].data()) : undefined;
     if (frame === undefined) {

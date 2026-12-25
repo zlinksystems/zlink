@@ -740,7 +740,8 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
 2. `Draining` descriptor를 게시해 새 selection과 placement에서 제외한다. 게시의 terminal
    (성공 또는 실패)만 기다리며, 게시 뒤 전파를 위한 시간 대기는 두지 않는다.
 3. 이미 수락한 handler, request completion, relocation unit과 session barrier를 deadline까지
-   처리한다. Target으로 수락한 relocation attempt 중 검증된 cutover 전인 것은
+   처리한다. 이 host가 보내 아직 결과를 받지 못한 request도 여기에 든다. 아직 나가지 못한 request는
+   종료를 늦추지 않는다. Target으로 수락한 relocation attempt 중 검증된 cutover 전인 것은
    [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)에 따라 이 seal로 끝난다.
 4. 새 object relocation은 시작하지 않는다. [Cancellation과 shutdown §5.1](../01-execution/03-cancellation-and-shutdown.ko.md#51-application-완료-소스를-기다리는-대기의-종료)을
    따른 뒤, Actor membership과 local instance가 유효한 상태에서 모든 Entry, User, Instance
@@ -750,6 +751,9 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
    transport를 순서대로 정리한다.
 6. Deadline 안에 끝나면 `Stopped/None`, 끝나지 않으면 bounded teardown 뒤
    `ForceStopped/DeadlineExceeded` 또는 `ForceStopped/TeardownFailed`로 끝난다.
+
+Host를 닫는 공개 API(Java와 Kotlin의 `close()`)를 `Shutdown` 없이 부르면 이 host가 보내 아직 결과를
+받지 못한 request의 답을 기다리지 않는다. 그 request는 `ShuttingDown`으로 끝난다.
 
 Store 정리는 Shutdown의 단일 절대 deadline 안에서 수행한다. 만료 뒤에는 새 Store 작업을
 시작하지 않는다. 만료 때 진행 중인 Store 호출에 취소를 요청한다. 그때까지 terminal을

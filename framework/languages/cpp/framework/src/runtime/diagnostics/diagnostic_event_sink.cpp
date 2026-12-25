@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/diagnostics/telemetry_record.hpp"
 
 #include <array>
 #include <regex>
+#include <type_traits>
 #include <typeinfo>
 
 namespace zlink::framework::detail
@@ -46,5 +49,62 @@ diagnostic_event_sink_t::exception_summary (const std::exception_ptr &exception)
         summary.message.resize (error_message_max_length);
     return summary;
 }
+
+void dispatch_options_access_t::set_logger (dispatch_options_t &options,
+                                            std::optional<logger_t<>> logger)
+{
+    options._diagnostics_logger = std::move (logger);
+    ensure_registration (options);
+    if (options._diagnostics_logger)
+        diagnostic_event_sink_t::bind_log_registration (*options._diagnostics_logger,
+                                                        options._telemetry_registration->id);
+}
+
+template <typename Event>
+void dispatch_options_access_t::submit (const dispatch_options_t &options,
+                                        Event event,
+                                        message_flow_log_mode_t mode) noexcept
+{
+    try {
+        telemetry_record_t record;
+        record.mode = mode;
+        record.include_sizes = options.diagnostics.include_message_sizes ();
+        if constexpr (std::is_same_v<Event, message_flow_event_t>)
+            record.observer = options._message_flow_observer;
+        else
+            record.observer = options._dispatch_error_observer;
+        if (event.exception) {
+            auto exception = event.exception;
+            if constexpr (std::is_same_v<Event, message_dispatch_error_event_t>) {
+                if (event.reason == dispatch_error_reason_t::encode_error)
+                    exception =
+                      diagnostic_event_sink_t::innermost_exception (std::move (exception));
+            }
+            auto summary = diagnostic_event_sink_t::exception_summary (exception);
+            if constexpr (std::is_same_v<Event, message_dispatch_error_event_t>) {
+                event.error_type = std::move (summary.type);
+                event.error_message = std::move (summary.message);
+            } else {
+                record.error = std::move (summary);
+            }
+        }
+        if (!record.observer)
+            event.exception = nullptr;
+        record.event = std::move (event);
+        record.logger = options._diagnostics_logger;
+        submit_process_telemetry (options._telemetry_registration->id, std::move (record));
+    }
+    catch (...) {
+        telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
+    }
+}
+
+template void dispatch_options_access_t::submit (const dispatch_options_t &,
+                                                 message_flow_event_t,
+                                                 message_flow_log_mode_t) noexcept;
+
+template void dispatch_options_access_t::submit (const dispatch_options_t &,
+                                                 message_dispatch_error_event_t,
+                                                 message_flow_log_mode_t) noexcept;
 
 } // namespace zlink::framework::detail

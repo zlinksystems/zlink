@@ -201,7 +201,8 @@ function fixture(t, route) {
       const owner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),
-        received
+        received,
+        0
       );
       try {
         return await raw.processReceived(received, now, owner);
