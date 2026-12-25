@@ -698,6 +698,14 @@ internal abstract partial class ZLinkSpotActivation
                 try
                 {
                     state.Response = await activation.UserSpot.OnCreateAsync(state.Request, ct);
+                    if (state.DurableCreation)
+                        // A reply that cannot be encoded is a failure of this callback.
+                        state.Response = state.Response with
+                        {
+                            Reply = state.Response.Reply?.Snapshot(
+                                activation._runtime.Registration.Codecs
+                            ),
+                        };
                     if (!state.Response.Accepted)
                         return;
 
