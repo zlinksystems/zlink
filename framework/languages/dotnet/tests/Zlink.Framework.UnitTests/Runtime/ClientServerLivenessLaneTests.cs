@@ -301,10 +301,7 @@ public sealed class ClientServerLivenessLaneTests
             TimeProvider.System,
             failures
         );
-        await identity.AdmitPeerAsync(
-            rid,
-            await identity.BeginAdmissionAsync(rid, 4096, 1)
-        );
+        await identity.AdmitPeerAsync(rid, await identity.BeginAdmissionAsync(rid, 4096, 1));
         var tick = identity.TickLivenessAsync(router, new CurrentReceiveTurn(), cancellation.Token);
         try
         {

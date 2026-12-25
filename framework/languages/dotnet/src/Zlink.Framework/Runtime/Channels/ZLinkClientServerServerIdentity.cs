@@ -382,9 +382,7 @@ internal sealed class ZLinkClientServerServerIdentity(
             _router,
             _peers
                 .Values.Where(peer => !_admitting.ContainsKey(peer.RoutingId))
-                .Select(static peer =>
-                    (peer.RoutingId, peer.NormalizedEffectiveMaxMessageBytes)
-                )
+                .Select(static peer => (peer.RoutingId, peer.NormalizedEffectiveMaxMessageBytes))
                 .ToArray()
         );
 

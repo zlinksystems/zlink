@@ -121,7 +121,8 @@ internal sealed class ZLinkClientServerControlReplyQueue(
                 ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(
                     static queue =>
                         ZLinkRuntimeTaskRunner.StartDedicatedThread(
-                            static state => ((ZLinkClientServerControlReplyQueue)state!).RunSender(),
+                            static state =>
+                                ((ZLinkClientServerControlReplyQueue)state!).RunSender(),
                             queue
                         ),
                     this

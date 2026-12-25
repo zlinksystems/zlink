@@ -64,9 +64,7 @@ public sealed class ClientServerControlReplyTests
                     Assert.Equal(7UL, id);
                     break;
                 case "admission":
-                    Assert.True(
-                        ZLinkClientServerControlProtocol.TryDecodeAdmission(parts, out _)
-                    );
+                    Assert.True(ZLinkClientServerControlProtocol.TryDecodeAdmission(parts, out _));
                     break;
                 case "rejection":
                     Assert.True(ZLinkClientServerControlProtocol.TryDecodeReject(parts, out _));
@@ -225,10 +223,7 @@ public sealed class ClientServerControlReplyTests
         var failure = Assert.IsType<ZlinkSubmitException>(Assert.Single(server.Failures.Failures));
         Assert.Equal(ZlinkSubmitException.ErrorCode.Backpressured, failure.Result);
         Assert.Equal(0, await server.Identity.GetAdmittedPeerCountAsync());
-        Assert.Equal(
-            (false, 0U),
-            await server.Identity.ObserveReceivedRecordAsync(client.Rid, 1)
-        );
+        Assert.Equal((false, 0U), await server.Identity.ObserveReceivedRecordAsync(client.Rid, 1));
         Assert.False(admission.IsCompleted);
     }
 
@@ -399,6 +394,8 @@ public sealed class ClientServerControlReplyTests
             return;
         await using var server = new Server();
         var client = await server.ConnectAsync("client");
+        var waiting = await server.ConnectAsync("waiting");
+        server.FillSendRoom(waiting);
         using var release = new ManualResetEventSlim();
         using var workers = new CountdownEvent(ZLinkProcessExecutionPool.ApplicationWorkerCount);
         var applications = Enumerable
@@ -433,7 +430,16 @@ public sealed class ClientServerControlReplyTests
                 Thread.Sleep(1);
             Assert.True(ThreadPool.PendingWorkItemCount >= threads);
 
-            // This thread reads the answer itself: an await here would need the pool.
+            // The reply to the waiting peer takes the sender that already runs, so the next
+            // one needs another sender. This thread reads the answer itself: an await here
+            // would need the pool.
+            _ = waiting.Probe(1);
+            started = Stopwatch.GetTimestamp();
+            while (
+                server.Identity.ReceivedLivenessProbeCount == waiting.ProbesBefore
+                && Stopwatch.GetElapsedTime(started) < Guard
+            )
+                Thread.Sleep(1);
             var ack = client.Probe(5);
             started = Stopwatch.GetTimestamp();
             while (!ack.IsCompleted && Stopwatch.GetElapsedTime(started) < Guard)
@@ -783,7 +789,8 @@ public sealed class ClientServerControlReplyTests
         }
     }
 
-    private sealed class CurrentTurn : Zlink.Framework.Runtime.Backend.Contracts.IZLinkBackendSocketPoller
+    private sealed class CurrentTurn
+        : Zlink.Framework.Runtime.Backend.Contracts.IZLinkBackendSocketPoller
     {
         public ValueTask ResumeAsync() => ValueTask.CompletedTask;
 
