@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.channels;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -34,7 +33,7 @@ import java.util.function.BiConsumer;
 
 final class ZLinkClientServerSendTimeoutTest {
     @Test
-    void beginDrainAppliesMinTimeoutAndDisableAndBeginCloseSetZero() {
+    void serverRouterNeverWaitsForSendSpace() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addClientServerChannel("orders").server().listen(0);
         RecordingChannelBackend backend = new RecordingChannelBackend();
@@ -47,41 +46,18 @@ final class ZLinkClientServerSendTimeoutTest {
                         ZLinkHandlerActivator.services())) {
             assertEquals(1, backend.routers.size());
             RecordingRouterSocket router = backend.routers.getFirst();
-            assertEquals(Duration.ofSeconds(1), router.sendTimeout());
-
-            runtime.beginDrain(Duration.ofMillis(200));
-            assertEquals(Duration.ofMillis(200), router.sendTimeout());
-
-            // Must not raise sendTimeout above the current lower value.
-            runtime.beginDrain(Duration.ofMillis(500));
-            assertEquals(Duration.ofMillis(200), router.sendTimeout());
-
-            // Infinite (-1ms) must be lowered to the remaining deadline.
-            router.resetSendTimeout(Duration.ofMillis(-1));
-            runtime.beginDrain(Duration.ofMillis(200));
-            assertEquals(Duration.ofMillis(200), router.sendTimeout());
-
-            runtime.disableClientServerReplyWait();
+            assertEquals(Duration.ZERO, router.sendTimeoutAtBind);
             assertEquals(Duration.ZERO, router.sendTimeout());
 
-            // beginClose() also forces sendTimeout to ZERO.
-            router.resetSendTimeout(Duration.ofSeconds(1));
+            runtime.markClientServerDraining();
             runtime.beginClose();
-            assertEquals(Duration.ZERO, router.sendTimeout());
-
-            // Null / negative remaining deadlines normalize to ZERO.
-            router.resetSendTimeout(Duration.ofSeconds(1));
-            runtime.beginDrain(Duration.ofMillis(-5));
-            assertEquals(Duration.ZERO, router.sendTimeout());
-
-            router.resetSendTimeout(Duration.ofSeconds(1));
-            runtime.beginDrain(null);
+            runtime.releaseClientServerWaits();
             assertEquals(Duration.ZERO, router.sendTimeout());
         }
     }
 
     @Test
-    void liveClientReplyStillCompletesWhileDrainingWithPositiveSendTimeout() throws Exception {
+    void liveClientReplyStillCompletesWhileDraining() throws Exception {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addClientServerChannel("orders").server().listen(0);
         RecordingChannelBackend backend = new RecordingChannelBackend();
@@ -107,10 +83,6 @@ final class ZLinkClientServerSendTimeoutTest {
                         entered.complete(null);
                         return release.thenAccept(
                                 value -> {
-                                    assertTrue(
-                                            router.sendTimeout().compareTo(Duration.ZERO) > 0,
-                                            "ROUTER sendTimeout must remain positive while"
-                                                    + " draining");
                                     router.reply(RoutingId.from("live-client"), 1L, List.of());
                                     replies.incrementAndGet();
                                     replied.complete(value);
@@ -119,17 +91,13 @@ final class ZLinkClientServerSendTimeoutTest {
                     null);
 
             entered.get(2, TimeUnit.SECONDS);
-            runtime.beginDrain(Duration.ofMillis(200));
-            assertEquals(Duration.ofMillis(200), router.sendTimeout());
+            runtime.markClientServerDraining();
 
             release.complete("live-ok");
             assertEquals("live-ok", replied.get(2, TimeUnit.SECONDS));
             assertEquals(1, replies.get());
             assertEquals(1, router.replyCount.get());
             registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
-
-            runtime.disableClientServerReplyWait();
-            assertEquals(Duration.ZERO, router.sendTimeout());
         }
     }
 
@@ -182,9 +150,7 @@ final class ZLinkClientServerSendTimeoutTest {
         private volatile String lastEndpoint = "";
         final AtomicInteger replyCount = new AtomicInteger();
 
-        void resetSendTimeout(Duration value) {
-            sendTimeout.set(value);
-        }
+        volatile Duration sendTimeoutAtBind;
 
         @Override
         public String name() {
@@ -194,6 +160,7 @@ final class ZLinkClientServerSendTimeoutTest {
         @Override
         public void bind(String endpoint) {
             this.lastEndpoint = endpoint;
+            sendTimeoutAtBind = sendTimeout.get();
         }
 
         @Override

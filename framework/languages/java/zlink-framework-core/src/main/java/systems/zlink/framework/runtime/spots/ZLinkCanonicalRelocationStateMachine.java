@@ -1859,6 +1859,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 attempt.request()
                         .thenCompose(
                                 request -> {
+                                    target.openSubscriptions(request);
                                     CompletionStage<Void> chain =
                                             CompletableFuture.completedFuture(null);
                                     for (WireRecord record : verifiedBatch) {

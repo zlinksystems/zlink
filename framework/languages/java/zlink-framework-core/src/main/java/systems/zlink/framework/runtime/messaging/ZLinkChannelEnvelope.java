@@ -188,13 +188,36 @@ public final class ZLinkChannelEnvelope {
             Map<String, String> metadata,
             ZLinkFlowContext.State flowState,
             UUID operationId) {
+        return create(
+                kind,
+                channelName,
+                messageName,
+                contentType,
+                topic,
+                metadata,
+                flowState,
+                operationId,
+                null);
+    }
+
+    /** {@code deadline} is the {@link ZLinkRequestDeadline} text of a request, or null. */
+    public static Header create(
+            int kind,
+            String channelName,
+            String messageName,
+            String contentType,
+            String topic,
+            Map<String, String> metadata,
+            ZLinkFlowContext.State flowState,
+            UUID operationId,
+            String deadline) {
         return new Header(
                 kind,
                 channelName,
                 messageName,
                 contentType,
                 kind == KIND_REQUEST ? ZLinkServiceOperationIds.correlationId(operationId) : null,
-                null,
+                deadline,
                 topic,
                 null,
                 null,
