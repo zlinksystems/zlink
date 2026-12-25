@@ -246,21 +246,21 @@ void zlink::socket_base_t::finish_close_reap ()
         if (it->second.local_type == endpoint_type_bind)
             release_endpoint (it->second.endpoint);
     }
-    materialize_pending_inprocs_before_reap ();
+    release_pending_inprocs_before_reap ();
     static_cast<mailbox_t *> (_mailbox)->clear_signalers ();
 
     send_reap (this);
 }
 
-void zlink::socket_base_t::materialize_pending_inprocs_before_reap ()
+void zlink::socket_base_t::release_pending_inprocs_before_reap ()
 {
     // Async command processing is quiesced before this helper runs, and the
-    // socket has not reached the reaper yet. Materialization therefore cannot
+    // socket has not reached the reaper yet. The release therefore cannot
     // erase this socket's inproc map while it is traversed. Iterate the
     // existing keys directly so close does not add an allocation-failure path.
     endpoint_runtime ().inprocs.for_each_unique_endpoint (
       [this] (const std::string &endpoint_) {
-          (void) get_ctx ()->materialize_pending_inproc (endpoint_, this);
+          get_ctx ()->release_pending_inproc (endpoint_, this);
       });
 }
 
@@ -582,6 +582,8 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         if (transport_validated_)
             update_inproc_connection_attempt (application, true);
         notify_send_writable (application);
+        if (options.type == ZLINK_CORE_SOCKET_DEALER)
+            notify_submit_progress ();
     }
     if (ready_application && ready_completion
         && ready_completion != ready_application)

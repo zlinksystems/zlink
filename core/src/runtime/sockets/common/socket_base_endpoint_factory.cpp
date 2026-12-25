@@ -25,12 +25,13 @@
 #include "transports/tls/wss_address.hpp"
 #endif
 
-int zlink::socket_base_t::bind_inproc_endpoint (const char *endpoint_uri_)
+int zlink::socket_base_t::bind_inproc_endpoint (
+  const char *endpoint_uri_, std::vector<socket_base_t *> *progress_peers_)
 {
     const endpoint_t endpoint (this, options);
     const int rc = register_endpoint (endpoint_uri_, endpoint);
     if (rc == 0) {
-        connect_pending (endpoint_uri_, this);
+        connect_pending (endpoint_uri_, this, progress_peers_);
         endpoint_runtime ().set_last_endpoint (endpoint_uri_);
         options.connected = true;
     }

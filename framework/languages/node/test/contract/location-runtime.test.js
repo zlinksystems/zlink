@@ -225,7 +225,7 @@ test('authority key codec consumes the shared fixture and rejects non-canonical 
   }
 });
 
-test('an isolation racing renewal closes the old Actor before the same lease acknowledges it', async (t) => {
+test('an isolation racing renewal closes the old Actor first and acknowledges it after its cleanup', async (t) => {
   const provider = new internal.ZLinkInMemoryProviderLocationStore();
   const repository = testLocationStoreRepository(provider);
   const runtime = runtimeFor(repository, { ownerId: 'live' });
@@ -257,9 +257,11 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
     mutations: [{ kind: 'put', key: original, bytes: Buffer.from('{') }]
   });
   const renewals = [];
+  const decisions = [];
   t.mock.method(provider, 'write', async (batch, signal) => {
     if (batch.mutations.some((m) => m.kind === 'put' && m.key.value === leaseKey.value)) {
       renewals.push(batch);
+      decisions.push(runtime.executionDecision(actor));
       if (renewals.length === 1) {
         await assert.rejects(repository.readAuthority(key), {
           kind: framework.ZLinkFrameworkErrorKind.DataLost
@@ -269,11 +271,12 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
     return write(batch, signal);
   });
 
-  const renewal = runtime.renewOwnerLeaseOnce();
-  await Promise.race([closing.promise, renewal.then(() => assert.fail('renewed before disposal'))]);
-  assert.equal(runtime.executionDecision(actor), 'lost');
+  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+  await closing.promise;
+  // The renewal that saw the marker closed the admission of the old Actor before its write.
+  assert.deepEqual(decisions, ['allowed', 'lost']);
   assert.equal(runtime.executionDecision({}), 'allowed');
-  assert.deepEqual((await provider.read(leaseKey)).value.version, lease.value.version);
+  assert.notDeepEqual((await provider.read(leaseKey)).value.version, lease.value.version);
   const marker = JSON.parse(Buffer.from((await provider.read(markerKey)).value.bytes));
   assert.match(marker.isolationGeneration, /^[0-9a-f]{32}$/);
   assert.equal(marker.brokenRawVersion, bad.putVersions[0].version.value);
@@ -289,9 +292,10 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
   };
   assert.equal((await provider.read(ackKey)).kind, 'missing');
   closed.resolve();
-  assert.equal(await renewal, true);
+  await closed.promise;
+  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
   assert.deepEqual(runtime.currentOwnerToken, owner);
-  assert.equal(renewals.length, 2);
+  assert.equal(renewals.length, 3);
   assert.ok(
     renewals[0].conditions.some((c) => c.kind === 'missing' && c.key.value === revisionKey.value)
   );
@@ -304,7 +308,8 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
         c.expected.value === revision.value.version.value
     )
   );
-  assert.ok(renewals[1].mutations.some((m) => m.key.value === ackKey.value));
+  assert.ok(renewals[1].mutations.every((m) => m.key.value !== ackKey.value));
+  assert.ok(renewals[2].mutations.some((m) => m.key.value === ackKey.value));
   assert.deepEqual(JSON.parse(Buffer.from((await provider.read(ackKey)).value.bytes)), {
     recordVersion: 1,
     isolationGeneration: marker.isolationGeneration,
@@ -527,8 +532,8 @@ test('isolation on a new host rejects late activation and acknowledges its own l
   assert.equal(next.executionDecision(late), 'lost');
 });
 
-test('isolation withholds renewal while a local operation can still publish the old Actor', async (t) => {
-  const { provider, runtime, key, damage } = await isolationFixture(t);
+test('isolation withholds only the acknowledgment while a local operation can still publish the old Actor', async (t) => {
+  const { provider, runtime, key, marker, damage } = await isolationFixture(t);
   let settled = false;
   let discarded = 0;
   const actor = {};
@@ -544,14 +549,255 @@ test('isolation withholds renewal while a local operation can still publish the 
     key
   );
   await damage(Buffer.from('{'));
-  assert.equal(await runtime.renewOwnerLeaseOnce(), false);
+  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
   assert.equal(runtime.executionDecision(actor), 'lost');
   assert.equal(discarded, 0);
-  assert.deepEqual((await provider.read(lease)).value.version, original.value.version);
+  assert.notDeepEqual((await provider.read(lease)).value.version, original.value.version);
+  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
   settled = true;
   assert.equal(await runtime.renewOwnerLeaseOnce(), true);
   assert.equal(discarded, 1);
   assert.equal(runtime.executionDecision(actor), 'lost');
+  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
+});
+
+async function acknowledged(provider, marker, { ownerId, leaseGeneration }) {
+  const { isolationGeneration } = JSON.parse(
+    Buffer.from((await provider.read(marker)).value.bytes)
+  );
+  const [, kind, id] = marker.value.split('\0');
+  const ack = ['authority-isolation-ack', kind, id, isolationGeneration, ownerId, leaseGeneration];
+  return (await provider.read({ value: ack.join('\0') })).kind === 'found';
+}
+
+test('isolation keeps the row while an old callback runs and removes it after the callback ends', async (t) => {
+  const { provider, runtime, key, row, marker, damage, renew } = await isolationFixture(t);
+  const ended = deferred();
+  runtime.trackExecution(
+    {},
+    () => true,
+    () => ended.promise,
+    undefined,
+    key
+  );
+  await damage(Buffer.from('{'));
+  for (const at of [500, 1250, 2000, 2750]) {
+    await renew(at);
+    assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
+    assert.equal((await provider.read(row)).kind, 'found');
+  }
+  ended.resolve();
+  await ended.promise;
+  await renew(3000);
+  assert.equal((await provider.read(row)).kind, 'missing');
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+for (const failure of ['throw', 'reject']) {
+  test('isolation retries a failed cleanup in the next renewal, failure=' + failure, async (t) => {
+    const { provider, runtime, key, marker, damage, renew } = await isolationFixture(t);
+    let attempts = 0;
+    runtime.trackExecution(
+      {},
+      () => attempts === 0,
+      () => {
+        if (++attempts > 1) return Promise.resolve();
+        const error = new Error('Cleanup failed');
+        if (failure === 'throw') throw error;
+        return Promise.reject(error);
+      },
+      undefined,
+      key
+    );
+    await damage(Buffer.from('{'));
+    await renew(250);
+    assert.equal(attempts, 1);
+    assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
+    await renew(500);
+    assert.equal(attempts, 2);
+    await renew(750);
+    assert.equal(attempts, 2);
+    assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
+  });
+}
+
+test('isolation repeats only the failed cleanup step of an Actor', async (t) => {
+  const { provider, repository, runtime, marker, damage, renew } = await isolationFixture(t);
+  const lifecycle = new internal.ZLinkLocationLifecycle(
+    runtime,
+    repository,
+    'mesh',
+    repository,
+    repository
+  );
+  t.after(() => lifecycle.dispose());
+  class Player {
+    constructor(context) {
+      this.context = context;
+    }
+  }
+  const steps = [];
+  const failure = new Error('Session unbind failed');
+  const reported = [];
+  const actors = new internal.DefaultZLinkActorManager(
+    {
+      actorFactories: new Map([['Player', { create: (context) => new Player(context) }]]),
+      actorMeshNameProvider: () => 'mesh',
+      actorCreatedNodeRidProvider: () => 'node',
+      nativeActorNode: {
+        actorLookup: () => undefined,
+        createActor: (actorId) => ({ nodeRid: 'node', actorId, generation: 7n }),
+        status: () => ({ routingId: 'node', lifecycleGeneration: 1n }),
+        async destroyActor() {}
+      },
+      locationLifecycle: lifecycle,
+      discardActorActivation: () => steps.push('discard'),
+      async actorDestroyedCleanup() {
+        steps.push('cleanup');
+        if (steps.length === 2) throw failure;
+      }
+    },
+    {
+      runDetached(_name, task) {
+        void Promise.resolve()
+          .then(task)
+          .catch((error) => reported.push(...error.errors));
+      }
+    }
+  );
+  const actor = await actors.getOrCreateActor('damaged', 'Player');
+  await damage(Buffer.from('{'));
+  await renew(250);
+  assert.equal(runtime.executionDecision(actor), 'lost');
+  assert.deepEqual(steps, ['discard', 'cleanup']);
+  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
+  await renew(500);
+  assert.deepEqual(steps, ['discard', 'cleanup', 'cleanup']);
+  assert.deepEqual(reported, [failure]);
+  await renew(750);
+  assert.deepEqual(steps, ['discard', 'cleanup', 'cleanup']);
+  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
+});
+
+test('isolation resumes the failed cleanup of a Spot', async (t) => {
+  const { provider, repository, runtime, marker, damage, renew } = await isolationFixture(t, 'spot');
+  const lifecycle = new internal.ZLinkLocationLifecycle(
+    runtime,
+    repository,
+    'mesh',
+    repository,
+    repository
+  );
+  t.after(() => lifecycle.dispose());
+  class Room {}
+  const tasks = [];
+  let attempts = 0;
+  const spots = new internal.DefaultZLinkSpotManager({
+    spotFactories: [Room],
+    locationLifecycle: lifecycle,
+    nodeRid: 'node',
+    nodeRidProvider: () => 'node',
+    nodeGenerationProvider: () => 1n,
+    createNativeSpot: (_mesh, spotId) => ({
+      routingId: spotId,
+      lifecycleGeneration: 1n,
+      async dispose() {
+        if (++attempts === 1) throw new Error('Native Spot cleanup failed');
+      }
+    }),
+    createTopicMessage: () => ({}),
+    detachedTaskRunner: {
+      runDetached(_name, task) {
+        tasks.push(Promise.resolve().then(task));
+      }
+    }
+  });
+  await spots.getOrCreate('mesh', Room, 'damaged');
+  await damage(Buffer.from('{'));
+  await renew(250);
+  await Promise.allSettled(tasks);
+  assert.equal(attempts, 1);
+  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
+  await renew(500);
+  await Promise.allSettled(tasks);
+  assert.equal(attempts, 2);
+  await renew(750);
+  assert.equal(attempts, 2);
+  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
+});
+
+for (const lostReply of [false, true]) {
+  test('isolation lets a new claim proceed while a callback of the old lease runs, lost reply=' + lostReply, async (t) => {
+    const { provider, runtime, key, marker, damage, renew, advance } = await isolationFixture(t);
+    const ended = deferred();
+    runtime.trackExecution(
+      {},
+      () => true,
+      () => ended.promise,
+      undefined,
+      key
+    );
+    await damage(Buffer.from('{'));
+    await renew(250);
+    const before = runtime.currentOwnerToken;
+    const write = provider.write.bind(provider);
+    let claims = 0;
+    t.mock.method(provider, 'write', async (batch, signal) => {
+      const result = await write(batch, signal);
+      if (batch.mutations.some((m) => m.key.value === 'zlink:v11:owner-counter')) {
+        claims++;
+        if (lostReply) throw new Error('Lost claim reply');
+      }
+      return result;
+    });
+    advance(1251);
+    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+    assert.equal(claims, 1);
+    const claimed = runtime.currentOwnerToken;
+    assert.ok(claimed.leaseGeneration > before.leaseGeneration);
+    assert.equal(await acknowledged(provider, marker, claimed), false);
+    ended.resolve();
+    await ended.promise;
+    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+    assert.equal(await acknowledged(provider, marker, claimed), true);
+  });
+}
+
+test('isolation waits for the release delay after an observed lease without an acknowledgment ends', async (t) => {
+  const { provider, repository, runtime, key, row, damage, renew, advance } =
+    await isolationFixture(t);
+  runtime.trackExecution(
+    {},
+    () => true,
+    () => new Promise(() => {}),
+    undefined,
+    key
+  );
+  await damage(Buffer.from('{'));
+  let now = 0;
+  const observer = new internal.ZLinkLocationStoreRepository(
+    provider,
+    () => new Date(now),
+    undefined,
+    () => now,
+    100
+  );
+  const host = { close: () => new Set(), releaseAfterMs: 1250 };
+  const { token } = await repository.claimOwnerLease('observer', 10000, undefined, host);
+  const observe = async (at) => {
+    now = at;
+    advance(at);
+    assert.equal((await observer.renewOwnerLease(token, 10000, undefined, host)).kind, 'renewed');
+    await observer[inspectRuntime]().isolationRelease;
+    return (await provider.read(row)).kind;
+  };
+  await renew(500);
+  await renew(1250);
+  assert.equal(await observe(1300), 'found');
+  // The unacknowledged lease ends at 2250. Its end is first observed at 2300.
+  assert.equal(await observe(2300), 'found');
+  assert.equal(await observe(2599), 'found');
+  assert.equal(await observe(2600), 'missing');
 });
 
 for (const committed of [false, true]) {
@@ -750,7 +996,7 @@ test('isolation requires every live owner to acknowledge the same generation', a
   await renew(1250);
   assert.equal((await provider.read(row)).kind, 'found');
   assert.equal((await provider.read(marker)).kind, 'found');
-  const host = { async close() {}, releaseAfterMs: 3250 };
+  const host = { close: () => new Set(), releaseAfterMs: 3250 };
   assert.equal(
     (await repository.renewOwnerLease(previouslyLive.token, 3000, undefined, host)).kind,
     'renewed'
@@ -1058,7 +1304,7 @@ test('isolation writes the shared Store key and canonical value vectors', async 
   await assert.rejects(repository.readAuthority(key), { kind: framework.ZLinkFrameworkErrorKind.DataLost });
   random.mock.restore();
   const claim = await repository.claimOwnerLease(owner.ownerId, 1000, undefined, {
-    async close() {}, releaseAfterMs: 1250
+    close: () => new Set(), releaseAfterMs: 1250
   });
   assert.equal(claim.kind, 'claimed');
   function check(batch, record, name) {

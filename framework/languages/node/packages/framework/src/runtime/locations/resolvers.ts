@@ -310,7 +310,7 @@ export class ZLinkStoreLocationResolvers
   private requireRouteLookup(): void {
     if (this.options.admissionOpen?.() === false)
       throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestRejected,
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
         'A new route lookup requires Location owner admission.'
       );
   }

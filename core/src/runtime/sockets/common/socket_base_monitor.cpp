@@ -680,9 +680,9 @@ void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
         const int peer_type = pipe_->get_peer_socket_type ();
         const bool peer_paired_type = peer_type == ZLINK_CORE_SOCKET_DEALER
                                       || peer_type == ZLINK_CORE_SOCKET_ROUTER;
-        // Closing a connect-before-bind endpoint can materialize its pending
-        // pipe through an internal PAIR solely to finish termination. That is
-        // not a negotiated logical peer and must not publish readiness.
+        // A socket of another type can bind the address a DEALER or ROUTER
+        // waits for. That is not a negotiated logical peer and must not
+        // publish readiness.
         if (!local_paired_type || !peer_paired_type)
             return;
 
@@ -707,17 +707,6 @@ void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
         return;
     }
     event_connection_ready_changed (endpoint_pair, routing_id_data, routing_id.size ());
-}
-
-void zlink::socket_base_t::validate_inproc_connection (pipe_t *pipe_)
-{
-    if (!pipe_)
-        return;
-
-    // Pending inproc pipes enter the socket before a bind peer exists. Repeat
-    // pair admission only after the registry has assigned the immutable peer
-    // instance identity to this lane.
-    attach_pipe (pipe_, false, true, true);
 }
 
 void zlink::socket_base_t::emit_peer_weight_changed (

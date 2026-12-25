@@ -35,6 +35,7 @@
 namespace zlink
 {
 class ctx_t;
+struct inproc_accepted_t;
 class msg_t;
 class pipe_t;
 class io_thread_t;
@@ -447,6 +448,12 @@ class socket_base_t : public own_t,
       uint64_t transport_pair_generation_) const;
     int test_process_commands_only ();
     uint32_t test_command_waiter_count ();
+    //  Counts the submitters that sleep on the submit progress condition.
+    uint32_t test_submit_progress_sleeper_count ()
+    {
+        scoped_lock_t lock (submit_progress_runtime ().sync);
+        return submit_progress_runtime ().test_sleepers;
+    }
     //  Publishes receive progress that enqueues no mailbox command.
     void test_publish_receive_progress ();
     //  Reads the pipe's send-blocker causes without evaluating - and therefore
@@ -784,15 +791,20 @@ class socket_base_t : public own_t,
       transport_lane_t lane_,
       uint64_t pair_id_,
       uint64_t generation_);
-    void validate_inproc_connection (pipe_t *pipe_);
     void emit_inproc_connection_ready (pipe_t *pipe_);
+    void accept_pending_inproc_connection (
+      socket_base_t *connector_,
+      const options_t &connect_options_,
+      const options_t &bind_options_,
+      pipe_t *connect_pipe_,
+      pipe_t *bind_pipe_,
+      std::vector<socket_base_t *> *progress_peers_);
     int materialize_inproc_completion_lane (
       socket_base_t *bind_socket_,
       const options_t &bind_options_,
       const std::string &endpoint_uri_,
       uint64_t pair_id_,
       uint64_t pair_generation_,
-      bool bind_side_direct_,
       const std::shared_ptr<connection_attempt_result_t> &attempt_);
 
     //  Query the state of a specific peer. The default implementation
@@ -1136,12 +1148,17 @@ class socket_base_t : public own_t,
     void finish_inproc_endpoint_termination (
       std::vector<pipe_t *> *terminating_pipes_,
       std::vector<socket_base_t *> *progress_peers_);
+    void progress_inproc_peers (
+      std::vector<socket_base_t *> *progress_peers_);
     int term_endpoint_internal (
       const char *endpoint_uri_, std::vector<pipe_t *> *terminating_pipes_,
       std::vector<socket_base_t *> *progress_peers_,
       std::vector<own_t *> *bound_children_,
       endpoint_type_t endpoint_filter_);
-    int bind_inproc_endpoint (const char *endpoint_uri_);
+    int bind_internal (const char *endpoint_uri_,
+                       std::vector<socket_base_t *> *progress_peers_);
+    int bind_inproc_endpoint (const char *endpoint_uri_,
+                              std::vector<socket_base_t *> *progress_peers_);
     int bind_transport_listener (const std::string &protocol_,
                                  const std::string &address_,
                                  io_thread_t *io_thread_);
@@ -1454,7 +1471,7 @@ class socket_base_t : public own_t,
     void schedule_finalize_destroy ();
     void finalize_destroy ();
     void finish_close_reap ();
-    void materialize_pending_inprocs_before_reap ();
+    void release_pending_inprocs_before_reap ();
     void process_async_mailbox ();
     int wait_blocking_receive (uint64_t observed_epoch_, int timeout_ms_);
     int wait_receive_progress (uint64_t observed_epoch_, int timeout_ms_);
@@ -1512,8 +1529,11 @@ class socket_base_t : public own_t,
         return _test_received_source_pipe_pin_count.load (
           std::memory_order_acquire);
     }
+    uint32_t test_empty_target_blocking_send_waiter_count () const;
   private:
 #endif
+    bool has_dealer_candidate (const std::string &excluded_endpoint_,
+                               endpoint_type_t excluded_type_) const;
     void fail_all_blocking_send_waits (int terminal_errno_);
     int try_admit_send_parts_scoped (
       zlink_msg_t *parts_, size_t part_count_,
@@ -1558,6 +1578,12 @@ class socket_base_t : public own_t,
       const routed_send_target_key_t *committed_dealer_target_or_null_,
       const zlink_routing_id_t *transient_routed_target_or_null_,
       completion_submit_wait_context_t &wait_);
+    int wait_for_dealer_request_submit_admission (
+      zlink_msg_t *parts_, size_t part_count_,
+      pipe_write_observer_fn admission_observer_,
+      void *admission_observer_userdata_,
+      submit_timeout_budget_t &timeout_,
+      bool *owner_progress_held_);
     request_admission_fast_result_t try_request_admission_submit_fast (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
@@ -1565,18 +1591,19 @@ class socket_base_t : public own_t,
       void *admission_observer_userdata_,
       request_submit_selection_t *selection_out_,
       std::optional<socket_public_send_scope_t> &send_scope_);
+    int commit_request_submit_target (request_submit_selection_t *selection_);
     int prepare_request_submit_target (
       const zlink_routing_id_t *target_rid_or_null_,
-      request_admission_fast_result_t fast_result_,
       submit_timeout_budget_t &timeout_,
       request_submit_selection_t *selection_,
-      routed_send_target_key_t *target_out_);
+      bool *owner_progress_held_);
     int wait_for_request_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
-      const routed_send_target_key_t &target_,
+      const request_submit_selection_t &selection_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
-      submit_timeout_budget_t &timeout_);
+      submit_timeout_budget_t &timeout_,
+      bool *owner_progress_held_);
     static void reaper_mailbox_handler (void *arg_);
     static void reaper_mailbox_pre_post (void *arg_);
     static void async_mailbox_handler (void *arg_);
@@ -1588,6 +1615,7 @@ class socket_base_t : public own_t,
     //  Handlers for incoming commands.
     void process_stop () ZLINK_FINAL;
     void process_bind (zlink::pipe_t *pipe_) ZLINK_FINAL;
+    void process_inproc_accepted (zlink::inproc_accepted_t *accepted_) ZLINK_FINAL;
     void process_term (int linger_) ZLINK_FINAL;
     void process_term_endpoint (std::string *endpoint_, uint64_t intent_id_) ZLINK_FINAL;
     void process_transport_pair_owner_request (
