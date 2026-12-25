@@ -2972,15 +2972,22 @@ final class ZLinkStreamRuntimeIngressTest {
         var stream = new FakeStream();
         stream.completeClosingControlSend = false;
         var events = new CopyOnWriteArrayList<String>();
+        var applied = new AtomicReference<Duration>();
+        var appliedAtClose = new AtomicReference<Duration>();
         stream.onSetLingerHook =
                 linger -> {
                     events.add("setLinger:" + linger);
                     if (refused && linger.isZero() && !events.contains("sessionClosed")) {
                         throw new IllegalStateException("linger refused");
                     }
+                    applied.set(linger);
                 };
         stream.onSessionClosingSendHook = () -> events.add("sendSessionClosing");
-        stream.onCloseHook = () -> events.add("close");
+        stream.onCloseHook =
+                () -> {
+                    events.add("close");
+                    appliedAtClose.set(applied.get());
+                };
         stream.enqueue(PEER_A, frame("initial-a", "{}"));
         stream.enqueue(PEER_B, frame("initial-b", "{}"));
 
@@ -3019,6 +3026,7 @@ final class ZLinkStreamRuntimeIngressTest {
                             "setLinger:PT0S",
                             "close"),
                     events);
+            assertEquals(Duration.ZERO, appliedAtClose.get());
         } finally {
             stream.closingControlCompletion.complete(null);
             forced.complete(new IllegalStateException("cleanup"));
