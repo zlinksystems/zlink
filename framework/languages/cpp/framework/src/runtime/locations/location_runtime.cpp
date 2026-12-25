@@ -715,27 +715,53 @@ void location_runtime_t::on_store_replaced (std::function<void ()> replaced)
 void location_runtime_t::request_execution_update (
   location_runtime_t *runtime,
   const std::shared_ptr<state_lane_t> &lane,
-  const std::shared_ptr<std::atomic_bool> &requested) noexcept
+  const std::shared_ptr<std::atomic<execution_update_state_t>> &state) noexcept
 {
-    if (requested->exchange (true, std::memory_order_acq_rel))
-        return;
+    // If idle, claim ownership (running). If running, mark pending so the active pass runs again
+    // before returning. If pending, a follow-up pass is already guaranteed.
+    auto current = state->load (std::memory_order_acquire);
+    for (;;) {
+        if (current == execution_update_state_t::pending)
+            return;
+        const auto next = current == execution_update_state_t::idle
+                            ? execution_update_state_t::running
+                            : execution_update_state_t::pending;
+        if (state->compare_exchange_weak (current, next, std::memory_order_acq_rel,
+                                          std::memory_order_acquire)) {
+            if (current != execution_update_state_t::idle)
+                return;
+            break;
+        }
+    }
     try {
         if (lane->is_on_lane ()) {
-            runtime->update_execution_on_lane ();
-            requested->store (false, std::memory_order_release);
-            return;
-        }
-        if (lane->try_post ([runtime, requested] {
-                // A change from now on needs another turn.
-                requested->store (false, std::memory_order_release);
+            for (;;) {
                 runtime->update_execution_on_lane ();
+                auto expected = execution_update_state_t::running;
+                if (state->compare_exchange_strong (expected, execution_update_state_t::idle,
+                                                    std::memory_order_acq_rel,
+                                                    std::memory_order_acquire))
+                    return;
+                state->store (execution_update_state_t::running, std::memory_order_release);
+            }
+        }
+        if (lane->try_post ([runtime, state] {
+                for (;;) {
+                    state->store (execution_update_state_t::running, std::memory_order_release);
+                    runtime->update_execution_on_lane ();
+                    auto expected = execution_update_state_t::running;
+                    if (state->compare_exchange_strong (expected, execution_update_state_t::idle,
+                                                        std::memory_order_acq_rel,
+                                                        std::memory_order_acquire))
+                        return;
+                }
             }))
             return;
     }
     catch (const std::exception &) {
         // Without memory for the turn the next change or renewal asks again.
     }
-    requested->store (false, std::memory_order_release);
+    state->store (execution_update_state_t::idle, std::memory_order_release);
 }
 
 void location_runtime_t::update_execution_on_lane ()

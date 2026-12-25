@@ -779,6 +779,16 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         store->hold_renewals = true;
         auto app = app_t::create ();
         configure (app, store);
+        auto &locations = app.add_zlink_framework ().configure_locations ();
+        // Drive renewal explicitly below so background renewal does not race into advance_to.
+        locations.owner_lease_renew_interval = std::chrono::hours (1);
+        locations.owner_lease_ttl =
+          locations.owner_lease_renew_interval * 2 + locations.owner_lease_renew_timeout;
+        locations.owner_isolation_timeout = locations.owner_lease_ttl
+                                            + locations.owner_lease_renew_interval
+                                            + std::chrono::seconds (30);
+        locations.owner_lease_fencing_margin = std::chrono::milliseconds (
+          (locations.owner_isolation_timeout->count () + 2'000'000 + 1998) / 1999);
         std::future<void> requested;
         task_completion_source_t<void> *release = nullptr;
         std::atomic_int *attempts = nullptr;
@@ -823,6 +833,8 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         auto *runtime = location.get ();
         EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
         EXPECT_FALSE (app.is_ready ());
+        EXPECT_TRUE (runtime->descriptor_publication_owner ().has_value ());
+        EXPECT_TRUE (runtime->owner_lease_healthy ());
         EXPECT_EQ (std::string_view (kind) != "MeshNode", runtime->owner_lease_usable ());
         EXPECT_EQ (1, attempts->load ());
         std::promise<void> serving;

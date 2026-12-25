@@ -94,6 +94,7 @@ class live_location_reader_t final
     struct mesh_observation_t
     {
         mesh_sources_t sources;
+        std::uint64_t generation = 0;
         mutable task_completion_source_t<void> changed;
     };
 
@@ -111,8 +112,9 @@ class live_location_reader_t final
                          std::chrono::steady_clock::time_point::max (),
                        std::stop_token cancellation = {})
     {
-        const auto observed = mesh_observation (mesh_name);
+        const auto generation = _next_poll_generation.fetch_add (1, std::memory_order_acq_rel) + 1;
         auto observation = std::make_shared<mesh_observation_t> ();
+        observation->generation = generation;
         auto &sources = observation->sources;
         std::map<std::string,
                  std::pair<owner_lease_read_result_t, std::chrono::steady_clock::time_point>>
@@ -159,7 +161,9 @@ class live_location_reader_t final
         auto previous = std::atomic_load_explicit (&_mesh_sources, std::memory_order_acquire);
         do {
             const auto current = previous->find (mesh_name);
-            if ((current == previous->end () ? nullptr : current->second) != observed)
+            const auto current_observation =
+              current == previous->end () ? nullptr : current->second;
+            if (current_observation && current_observation->generation >= observation->generation)
                 break;
             auto next = std::make_shared<mesh_source_catalog_t> (*previous);
             next->insert_or_assign (mesh_name, observation);
@@ -167,8 +171,8 @@ class live_location_reader_t final
             if (std::atomic_compare_exchange_weak_explicit (&_mesh_sources, &previous, published,
                                                             std::memory_order_release,
                                                             std::memory_order_acquire)) {
-                if (observed)
-                    observed->changed.complete (result_t<void>::success ());
+                if (current_observation)
+                    current_observation->changed.complete (result_t<void>::success ());
                 break;
             }
         } while (true);
@@ -318,6 +322,7 @@ class live_location_reader_t final
     using mesh_source_catalog_t = std::map<std::string, std::shared_ptr<const mesh_observation_t>>;
     std::shared_ptr<const mesh_source_catalog_t> _mesh_sources{
       std::make_shared<const mesh_source_catalog_t> ()};
+    std::atomic<std::uint64_t> _next_poll_generation{0};
     location_repository_t *_store;
     location_options_t _options;
 };

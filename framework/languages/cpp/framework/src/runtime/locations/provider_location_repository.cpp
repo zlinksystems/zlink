@@ -468,8 +468,6 @@ task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_l
     const auto access = host_access ();
     const auto expected_owner = access && access->owner ? access->owner () : std::nullopt;
     const auto owner_key = key_owner (owner_id);
-    if (!remembered_store_id ())
-        co_await validate_existing_format ();
     const auto store_id = co_await join_store ();
     auto attempt = begin_isolation_attempt (std::move (parent_attempt), expected_owner, store_id);
     if (!attempt.active ())

@@ -366,7 +366,7 @@ class provider_location_repository_t final : public location_repository_t
   private:
     class store_format_t;
     // Remembers the Store ID of this process; the first call reads it or creates it.
-    task_t<store_id_t> join_store ();
+    task_t<store_id_t> join_store (std::stop_token cancellation = {});
 
     using json_t = nlohmann::json;
     static constexpr std::string_view prefix = "zlink:v11:";

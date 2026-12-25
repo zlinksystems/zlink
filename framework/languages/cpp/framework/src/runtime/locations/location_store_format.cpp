@@ -1538,8 +1538,7 @@ provider_location_repository_t::ensure_store_format (std::stop_token cancellatio
 {
     if (_generation_floor.load (std::memory_order_relaxed) != 0)
         co_return store_format_result_t::ready;
-    co_await validate_existing_format (cancellation);
-    store_format_t format (_store, co_await join_store (), cancellation);
+    store_format_t format (_store, co_await join_store (cancellation), cancellation);
     const auto floor = co_await await_result (format.convert ());
     if (format.store_changed ())
         co_return store_format_result_t::store_changed;
@@ -1559,10 +1558,11 @@ provider_location_repository_t::read_store_id (location_store_cancellation_t can
     co_return decode_store_id (co_await _store.read (store_id_key, cancellation));
 }
 
-task_t<store_id_t> provider_location_repository_t::join_store ()
+task_t<store_id_t> provider_location_repository_t::join_store (std::stop_token cancellation)
 {
     if (const auto remembered = remembered_store_id ())
         co_return *remembered;
+    co_await validate_existing_format (cancellation);
     const auto joined = co_await read_or_create_store_id (_store);
     const std::lock_guard lock (_store_id_mutex);
     // A concurrent first use may have joined already; its conditions decide which Store is current.

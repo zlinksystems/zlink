@@ -716,5 +716,41 @@ TEST_P (StoreOutage, DiscardAllowsLifecycleAndLateCompletionWithoutNewHandler)
         EXPECT_EQ (0u, spot->pending_count ());
     }
 }
+
+TEST_P (StoreOutage, TermChangeDuringObserverDeliversDiscardWithoutExtraRenewal)
+{
+    location_runtime_t runtime (store (), options, "observer-recheck-owner");
+    claim (runtime);
+    const auto token = runtime.descriptor_publication_owner ();
+    ASSERT_TRUE (token);
+    std::atomic_bool changed{false};
+    std::atomic_int discards{0};
+    std::atomic_int discards_before_change{0};
+    runtime
+      .on_execution_discard (
+        [&] (auto) { discards.fetch_add (1, std::memory_order_acq_rel); }, {},
+        [&] {
+            if (!changed.exchange (true, std::memory_order_acq_rel)) {
+                discards_before_change.store (discards.load (std::memory_order_acquire),
+                                              std::memory_order_release);
+                std::thread changer (
+                  [&runtime, token = *token] { lease_access::right (runtime).lease_lost (token); });
+                changer.join ();
+            }
+        })
+      .result ()
+      .value ();
+    execution_right_test_access_t::withdraw_publication (lease_access::right (runtime));
+    ASSERT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
+    lease_access::right (runtime).descriptor_published (*token);
+    ASSERT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
+    ASSERT_TRUE (changed.load (std::memory_order_acquire));
+    const auto expected_discards = discards_before_change.load (std::memory_order_acquire) + 1;
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (discards.load (std::memory_order_acquire) < expected_discards
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    EXPECT_GE (discards.load (std::memory_order_acquire), expected_discards);
+}
 } // namespace
 } // namespace zlink::framework::runtime

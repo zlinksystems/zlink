@@ -767,7 +767,7 @@ bool verify_relocation_closed_admission_is_store_unavailable ()
     const bool peers_ready = wait_until (
       [&] {
           const auto listed =
-            source_repository.list_mesh_nodes (host_relocation_mesh_name).result ();
+            source_repository.list_mesh_nodes_core (host_relocation_mesh_name).result ();
           return listed && listed.value ().items.size () >= 2;
       },
       ready_timeout);

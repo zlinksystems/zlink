@@ -762,6 +762,31 @@ TEST (LocationStoreFormat, ClaimInAnOldStoreWritesNothing)
     EXPECT_EQ (store.rows (), before);
 }
 
+// A fresh repository renewing in an old or unknown Store validates the marker before creating a
+// Store ID (Location runtime §5.1).
+TEST (LocationStoreFormat, RenewInAnOldOrUnknownStoreWritesNothing)
+{
+    for (const char *name : {"earlierVersion", "unknownFormat"}) {
+        SCOPED_TRACE (name);
+        startup_store_t store;
+        store.seed_case (name);
+        const auto before = store.rows ();
+        std::size_t writes = 0;
+        store.before_write = [&] (const store_write_request_t &) -> task_t<void> {
+            ++writes;
+            co_return;
+        };
+        provider_location_repository_t repository (store);
+        const auto renewed =
+          repository.renew_owner_lease ({"host", 1}, std::chrono::seconds (30)).result ();
+        ASSERT_FALSE (renewed);
+        EXPECT_EQ (renewed.error_kind (), framework_error_kind_t::protocol_error);
+        EXPECT_EQ (writes, 0u);
+        EXPECT_EQ (store.value (store_id_key), std::nullopt);
+        EXPECT_EQ (store.rows (), before);
+    }
+}
+
 // put_missing propagates unavailable without retrying when the key is still missing, reconciles a
 // lost reply by reading the stored value once, and adopts a peer's floor on Conflict.
 TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLostReply)

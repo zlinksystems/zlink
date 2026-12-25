@@ -313,7 +313,8 @@ accepted_record_authority_resolver_t make_store_authority_resolver (location_rep
                   target_lease};
             }
             catch (const framework_exception_t &error) {
-                if (error.kind () == framework_error_kind_t::data_lost)
+                if (error.kind () == framework_error_kind_t::data_lost
+                    || error.kind () == framework_error_kind_t::shutting_down)
                     throw;
             }
             catch (...) {

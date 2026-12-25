@@ -154,7 +154,7 @@ bool verify_remote_actor_create_target_owns_completion ()
       source_services.get_required<zlink::framework::location_repository_t> ();
     const auto authority =
       location_repository
-        .read_authority (zlink::framework::runtime::actor_authority_key ("actor-a"))
+        .read_authority_core (zlink::framework::runtime::actor_authority_key ("actor-a"))
         .result ()
         .value ();
     const auto *authority_snapshot =
@@ -244,7 +244,8 @@ bool verify_remote_actor_create_target_owns_completion ()
            == factories_before;
     const auto closed_authority =
       location_repository
-        .read_authority (zlink::framework::runtime::actor_authority_key ("actor-closed-admission"))
+        .read_authority_core (
+          zlink::framework::runtime::actor_authority_key ("actor-closed-admission"))
         .result ();
     const bool closed_authority_missing =
       closed_authority
@@ -254,7 +255,7 @@ bool verify_remote_actor_create_target_owns_completion ()
         ? std::get_if<zlink::framework::authority_snapshot_t> (&closed_authority.value ())
         : nullptr;
     const auto descriptors =
-      location_repository.list_mesh_nodes ("host-remote-actor-create-mesh").result ().value ();
+      location_repository.list_mesh_nodes_core ("host-remote-actor-create-mesh").result ().value ();
     const auto target_descriptor =
       std::ranges::find (descriptors.items, zlink::routing_id_t::from ("host-remote-create-target"),
                          &zlink::framework::mesh_node_descriptor_t::rid);
@@ -285,7 +286,8 @@ bool verify_remote_actor_create_target_owns_completion ()
            == factories_before;
     // A failed terminal read ends the target operation before it reaches reservation cleanup.
     const auto failed_read_authority =
-      location_repository.read_authority (runtime::actor_authority_key (failed_read_actor.value ()))
+      location_repository
+        .read_authority_core (runtime::actor_authority_key (failed_read_actor.value ()))
         .result ()
         .value ();
     bool failed_read_released = std::holds_alternative<authority_missing_t> (failed_read_authority);
@@ -322,7 +324,7 @@ bool verify_remote_actor_create_target_owns_completion ()
                                  .async ();
     const bool entered =
       wait_until ([&] { return late_callback_started.load (); }, std::chrono::seconds (2));
-    const auto creating = location_repository.read_authority (late_key).result ().value ();
+    const auto creating = location_repository.read_authority_core (late_key).result ().value ();
     const auto *creating_snapshot = std::get_if<authority_snapshot_t> (&creating);
     const bool pending_request =
       creating_snapshot && creating_snapshot->pending_creation
@@ -334,7 +336,7 @@ bool verify_remote_actor_create_target_owns_completion ()
     const auto &late_failure = late_creation.result ();
     const auto authority_missing = [&] {
         return std::holds_alternative<authority_missing_t> (
-          location_repository.read_authority (late_key).result ().value ());
+          location_repository.read_authority_core (late_key).result ().value ());
     };
     const bool aborted = wait_until (authority_missing, std::chrono::seconds (2));
     release_late_callback.complete (result_t<void>::success ());

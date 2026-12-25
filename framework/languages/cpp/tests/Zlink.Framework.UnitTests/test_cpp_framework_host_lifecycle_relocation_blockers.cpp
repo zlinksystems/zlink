@@ -149,7 +149,7 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
     auto services = app.advanced ().services ().build_provider ();
     auto &locations_repository = services.get_required<zlink::framework::location_repository_t> ();
     location_store->wait_for_publication ([&] {
-        return !locations_repository.list_mesh_nodes ("degraded-relocation-host")
+        return !locations_repository.list_mesh_nodes_core ("degraded-relocation-host")
                   .result ()
                   .value ()
                   .items.empty ();
@@ -534,7 +534,7 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
     auto target_services = target.advanced ().services ().build_provider ();
     const auto authority =
       target_services.get_required<zlink::framework::location_repository_t> ()
-        .read_authority (zlink::framework::runtime::spot_authority_key ("retry-unit"))
+        .read_authority_core (zlink::framework::runtime::spot_authority_key ("retry-unit"))
         .result ();
     target_services.close ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();

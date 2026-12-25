@@ -693,12 +693,19 @@ class location_runtime_t
     static serial_execution_queue_t::execution_admission_t
     execution_policy (std::shared_ptr<execution_state_t> execution);
 
+    enum class execution_update_state_t : std::uint8_t
+    {
+        idle = 0,
+        running = 1,
+        pending = 2
+    };
+
     // Applies the current decision of the execution right in one lane turn. Changes that arrive
-    // before the turn share it.
-    static void
-    request_execution_update (location_runtime_t *runtime,
-                              const std::shared_ptr<state_lane_t> &lane,
-                              const std::shared_ptr<std::atomic_bool> &requested) noexcept;
+    // before or during the turn trigger a follow-up pass on the lane without recursion.
+    static void request_execution_update (
+      location_runtime_t *runtime,
+      const std::shared_ptr<state_lane_t> &lane,
+      const std::shared_ptr<std::atomic<execution_update_state_t>> &state) noexcept;
     void update_execution_on_lane ();
     std::chrono::steady_clock::time_point
     steady_time (execution_right_t::clock_t::time_point at) const;
@@ -934,8 +941,8 @@ class location_runtime_t
       std::make_shared<std::vector<execution_observer_t>> ();
     mutable std::shared_ptr<state_lane_t> _lane = std::make_shared<state_lane_t> ();
 
-    std::shared_ptr<std::atomic_bool> _execution_update_requested =
-      std::make_shared<std::atomic_bool> (false);
+    std::shared_ptr<std::atomic<execution_update_state_t>> _execution_update_requested =
+      std::make_shared<std::atomic<execution_update_state_t>> (execution_update_state_t::idle);
     std::shared_ptr<execution_state_t> _execution;
     // The rest belongs to the lane.
     // The term whose older objects were already told to clean up.
