@@ -35,7 +35,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var untouched = Request("untouched");
 
         await AssertWaiting(repository, first);
-        time.Advance(TimeSpan.FromSeconds(15) - TimeSpan.FromTicks(1));
+        time.Advance(ReleaseWaitTime - TimeSpan.FromTicks(1));
         await AssertWaiting(repository, first);
         time.Advance(TimeSpan.FromTicks(1));
         Assert.IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(first));
@@ -45,9 +45,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var restarted = CreateRepository();
         if (inMemory)
             _ = await SeedAsync(restarted);
+        else
+            _ = await ClaimAsync(restarted, "restarted-host");
         await AssertWaiting(restarted, untouched);
 
-        time.Advance(TimeSpan.FromSeconds(15));
+        time.Advance(ReleaseWaitTime);
         Assert.IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(newer));
         Assert.IsType<ZLinkObjectReserveResult.Reserved>(await restarted.ReserveAsync(untouched));
 

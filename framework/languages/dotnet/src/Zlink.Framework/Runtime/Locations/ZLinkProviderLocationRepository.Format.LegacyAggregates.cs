@@ -570,7 +570,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .Children.OrderBy(static row =>
                     row.Key.Value.EndsWith(":meta", StringComparison.Ordinal)
                 )
-                .Chunk(ZLinkLocationStoreLimits.MaximumUniqueKeys - 1)
+                // Each batch also names the aggregate root and the Store ID.
+                .Chunk(ZLinkLocationStoreLimits.MaximumUniqueKeys - 2)
         )
         {
             if (

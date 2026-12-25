@@ -65,6 +65,19 @@ internal abstract record ZLinkOwnerLeaseClaimResult
     public sealed record Conflict : ZLinkOwnerLeaseClaimResult;
 
     public sealed record GenerationExhausted : ZLinkOwnerLeaseClaimResult;
+
+    /// <summary>The Store no longer holds the Store ID this process joined.</summary>
+    public sealed record StoreChanged : ZLinkOwnerLeaseClaimResult;
+}
+
+internal abstract record ZLinkStorePreparationResult
+{
+    private protected ZLinkStorePreparationResult() { }
+
+    public sealed record Ready(ZLinkStoreId StoreId) : ZLinkStorePreparationResult;
+
+    /// <summary>The Store no longer holds the Store ID this process joined.</summary>
+    public sealed record StoreChanged : ZLinkStorePreparationResult;
 }
 
 internal abstract record ZLinkOwnerLeaseRenewResult
