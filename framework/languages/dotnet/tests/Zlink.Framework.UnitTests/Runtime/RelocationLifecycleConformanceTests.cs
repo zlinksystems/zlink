@@ -47,6 +47,7 @@ public sealed class RelocationLifecycleConformanceTests
             roots,
             registerTargetSpot: false
         );
+        await CreateActorAsync(source, actorId);
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
@@ -56,7 +57,6 @@ public sealed class RelocationLifecycleConformanceTests
         );
         trace.TargetNodeRid = target.LocalNodeRid;
 
-        await CreateActorAsync(source, actorId);
         var spot = await target
             .Services.GetRequiredService<IZLinkSpotManager>()
             .GetOrCreate($"lc-spot-{Guid.NewGuid():N}", RelocationBehaviorHost.SpotType)
@@ -147,6 +147,7 @@ public sealed class RelocationLifecycleConformanceTests
             roots,
             registerTargetSpot: false
         );
+        await CreateActorAsync(source, actorId);
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
@@ -156,7 +157,6 @@ public sealed class RelocationLifecycleConformanceTests
         );
         trace.TargetNodeRid = target.LocalNodeRid;
 
-        await CreateActorAsync(source, actorId);
         var spot = await target
             .Services.GetRequiredService<IZLinkSpotManager>()
             .GetOrCreate($"lc-spot-{Guid.NewGuid():N}", RelocationBehaviorHost.SpotType)
@@ -231,17 +231,6 @@ public sealed class RelocationLifecycleConformanceTests
             registerTargetSpot: true,
             relocateSpots: true
         );
-        await using var target = await RelocationBehaviorHost.StartAsync(
-            "target",
-            trace,
-            faultStore,
-            roots,
-            registerTargetSpot: true,
-            relocateSpots: true
-        );
-        trace.TargetNodeRid = target.LocalNodeRid;
-        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
-
         await CreateActorAsync(source, actorId);
         var spot = await source
             .Services.GetRequiredService<IZLinkSpotManager>()
@@ -256,6 +245,17 @@ public sealed class RelocationLifecycleConformanceTests
             .Timeout(DefaultTimeout)
             .Async<BehaviorAck>();
         await joinDone.WaitAsync(DefaultTimeout);
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            faultStore,
+            roots,
+            registerTargetSpot: true,
+            relocateSpots: true
+        );
+        trace.TargetNodeRid = target.LocalNodeRid;
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         var spotMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
@@ -331,6 +331,8 @@ public sealed class RelocationLifecycleConformanceTests
             roots,
             registerTargetSpot: false
         );
+        await CreateActorAsync(source, actorId);
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
@@ -340,8 +342,6 @@ public sealed class RelocationLifecycleConformanceTests
         );
         trace.TargetNodeRid = target.LocalNodeRid;
 
-        await CreateActorAsync(source, actorId);
-        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
         var spot = await target
             .Services.GetRequiredService<IZLinkSpotManager>()
             .GetOrCreate($"lc-spot-{Guid.NewGuid():N}", RelocationBehaviorHost.SpotType)
@@ -483,6 +483,7 @@ public sealed class RelocationLifecycleConformanceTests
                     f => f.PreserveStateWith<LifecycleSpotAdapter>()
                 )
         );
+        await CreateActorAsync(source, actorId);
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
@@ -508,7 +509,6 @@ public sealed class RelocationLifecycleConformanceTests
         trace.TargetNodeRid = target.LocalNodeRid;
         await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
-        await CreateActorAsync(source, actorId);
         // Populate source's route cache before the Actor moves.
         var sourceClient = source.Services.GetRequiredService<IZLinkActorClient>();
         Assert.Equal(
