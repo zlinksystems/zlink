@@ -131,7 +131,19 @@ internal sealed class ZLinkActorJoinCall : IZLinkActorJoinSpotCall, IZLinkActorJ
                 "Actor Join was already deferred."
             );
 
-        var snapshot = _request.Snapshot(_runtime.Registration.Codecs);
+        var snapshot = ZLinkOutboundEncoding.Encode(
+            _runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.SpotActor,
+                ZLinkDispatchMessageKind.ActorRequest,
+                MeshName: _actor.Context.MeshName,
+                SpotId: _targetSpotId,
+                ActorId: _actor.Context.ActorId,
+                MessageType: _request.DeclaredType
+            ),
+            (_request, _runtime.Registration.Codecs),
+            static state => state._request.Snapshot(state.Codecs)
+        );
         var join = new ZLinkDeferredActorJoin(
             _runtime,
             _actorState,

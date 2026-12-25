@@ -53,11 +53,23 @@ internal sealed class ZLinkPublishCall(
             source: channelName,
             includeDeadline: false
         );
-        var envelopedMsg = ZLinkEnvelopeCodec.EncodeParts(
-            header,
-            message,
-            message?.GetType(),
-            registration.Codecs
+        var envelopedMsg = ZLinkOutboundEncoding.Encode(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.ClassicFanout,
+                ZLinkDispatchMessageKind.Publish,
+                header.MessageName,
+                channelName,
+                Topic: topic
+            ),
+            (header, message, registration.Codecs),
+            static state =>
+                ZLinkEnvelopeCodec.EncodeParts(
+                    state.header,
+                    state.message,
+                    state.message?.GetType(),
+                    state.Codecs
+                )
         );
         return (publisher, envelopedMsg);
     }
