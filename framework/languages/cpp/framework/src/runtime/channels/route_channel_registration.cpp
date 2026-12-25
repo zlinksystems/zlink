@@ -11,7 +11,7 @@ namespace zlink::framework::detail
 namespace
 {
 
-bool is_blank (const std::string &value)
+bool is_blank_group_name (const std::string &value)
 {
     return std::all_of (value.begin (), value.end (),
                         [] (unsigned char ch) { return std::isspace (ch) != 0; });
@@ -90,7 +90,7 @@ route_channel_registration_t::default_request_timeout (std::chrono::milliseconds
 route_channel_registration_t &
 route_channel_registration_t::add_handler_group (std::string group_name)
 {
-    if (group_name.empty () || is_blank (group_name)) {
+    if (group_name.empty () || is_blank_group_name (group_name)) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "route handler group name is required");
     }

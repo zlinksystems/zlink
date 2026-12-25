@@ -18,6 +18,8 @@ import {
 
 import { ZLINK_MAX_SPOT_ID_BYTES } from '../../contracts/Common/CoreTypes';
 import type { ZLinkObjectFactoryRegistration } from '../../contracts/Configuration/RegistrationTypes';
+import { ZLinkDispatchErrorSurface } from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { ZLinkConfigurationException } from '../configuration';
 import { captureZLinkSpotSerialTurn, requireZLinkYieldTurn } from '../execution';
 import type { ServiceUserSpotOperationResult } from '../foundation/service-stateful-runtime';
@@ -30,7 +32,7 @@ import {
 } from '../framework-errors-internal';
 import type { ZLinkUserSpotCreationCoordinator } from '../host/user-spot-creation-coordinator';
 import type { ZLinkAuthoritySnapshot } from '../locations/internal-location-contracts';
-import { encodeFrameworkCreationPayload } from '../messaging/creation-payload-codec';
+import { encodeOutboundCreationPayload } from '../messaging/creation-payload-codec';
 import type { DefaultZLinkSpotManager } from './index';
 import type { ZLinkSpotRouteResolver } from './spot-routing-internal';
 
@@ -45,6 +47,7 @@ export interface ZLinkPublicSpotManagerOptions {
   readonly isLocalNode: (meshName: string, nodeRid: RoutingId) => boolean;
   readonly defaultTimeoutMs: number;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
+  readonly dispatchErrors?: ZLinkDispatchErrorReporter;
   readonly ridFactory?: () => SpotId;
   readonly forgetReadyRoute?: (spot: SpotRef, snapshot: ZLinkAuthoritySnapshot) => void;
   readonly remoteClose?: (
@@ -220,9 +223,13 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       );
     }
     state.submitted = true;
-    const requestBytes = encodeFrameworkCreationPayload(
-      state.request ?? null,
-      this.options.messageSerializers
+    const requestBytes = encodeOutboundCreationPayload(
+      state.request,
+      this.options.messageSerializers,
+      this.options.dispatchErrors,
+      ZLinkDispatchErrorSurface.SpotRoute,
+      String(spotId),
+      state.meshName
     );
     const timeoutMs = state.timeoutMs ?? this.options.defaultTimeoutMs;
     const deadline = performance.now() + timeoutMs;

@@ -10,6 +10,7 @@ import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProvider
 import type { ZLinkSubmitResult } from '../messaging/submission-result';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import type { ZLinkMessageFlowModeCell } from '../diagnostics';
+import type { ZLinkOutboundCall } from '../diagnostics/encode-failure';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import type { Message } from '../../contracts/Common/Message';
 import type { ReceiveRecord } from '../foundation/service-runtime-contracts';
@@ -95,7 +96,8 @@ export class ZLinkChannelRuntimeManager {
       codecs,
       spotRouteBridges,
       localSpotRouteDispatcher: options.localSpotRouteDispatcher,
-      flowCreationEnabled: () => dispatchServices.flowCreationEnabled()
+      flowCreationEnabled: () => dispatchServices.flowCreationEnabled(),
+      dispatchErrors: () => dispatchServices.outboundDispatchErrors()
     });
     this.outbound = new ZLinkChannelOutboundOperations(
       this.sockets,
@@ -357,9 +359,10 @@ export class ZLinkChannelRuntimeManager {
     spotRouteTarget: ZLinkSpotRouteTarget,
     packetName: string | undefined,
     message: unknown,
-    metadata?: ReadonlyMap<string, string>
+    metadata?: ReadonlyMap<string, string>,
+    call?: ZLinkOutboundCall
   ): Promise<void> {
-    return this.spotRoutes.routeSendToSpot(spotRouteTarget, packetName, message, metadata);
+    return this.spotRoutes.routeSendToSpot(spotRouteTarget, packetName, message, metadata, call);
   }
 
   routeRequestToSpot<TReply>(

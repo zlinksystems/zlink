@@ -55,5 +55,26 @@ class PublishedRecipesTests(unittest.TestCase):
         self.assertIsNone(self.exported("main", []))
 
 
+class LocationServerImageTests(unittest.TestCase):
+    def exported(self, lang, files):
+        def run(command):
+            path = command[-1].split(":")[-1]
+            return (path.encode() if "ls-tree" in command else files[path]) if path in files else b""
+
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(export_examples, "run", run):
+            export_examples.export_location_server_image(lang, "main", pathlib.Path(root))
+            name = pathlib.Path(root, "location-server-image.txt")
+            return name.read_bytes() if name.exists() else None
+
+    def test_kotlin_takes_the_image_of_java(self):
+        files = {"framework/languages/java/location-server-image.txt": b"example/location:1\n"}
+        for lang in ("java", "kotlin"):
+            with self.subTest(lang=lang):
+                self.assertEqual(self.exported(lang, files), b"example/location:1\n")
+
+    def test_a_release_without_the_image_exports_no_file(self):
+        self.assertIsNone(self.exported("java", {}))
+
+
 if __name__ == "__main__":
     unittest.main()
