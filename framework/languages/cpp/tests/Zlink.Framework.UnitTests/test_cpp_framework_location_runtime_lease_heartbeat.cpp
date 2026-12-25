@@ -268,7 +268,11 @@ TEST (ZLinkFrameworkLocationRuntime, LeaseRelationsDoNotOverflow)
     using namespace std::chrono_literals;
     constexpr auto longest = std::chrono::milliseconds::max ();
     location_options_t options;
+    options.owner_lease_ttl = longest - 30s - 1ms;
+    EXPECT_EQ (zlink::framework::detail::effective_owner_isolation_timeout (options),
+               longest - 1ms);
     options.owner_lease_ttl = longest;
+    EXPECT_EQ (zlink::framework::detail::effective_owner_isolation_timeout (options), longest);
     EXPECT_EQ (broken_relation (options), lease_relation_t::store_clock_error);
     options.owner_lease_fencing_margin = longest / 1000;
     EXPECT_EQ (broken_relation (options), lease_relation_t::none);

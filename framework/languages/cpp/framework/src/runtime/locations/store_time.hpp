@@ -1,21 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-#include <array>
+#include "runtime/locations/location_repository_values.hpp"
+
 #include <chrono>
-#include <cstddef>
-
-namespace zlink::framework
-{
-
-// Location Store §8.1. Names one namespace of one Location Store.
-struct store_id_t
-{
-    std::array<std::byte, 16> bytes{};
-    friend bool operator== (const store_id_t &, const store_id_t &) = default;
-};
-
-} // namespace zlink::framework
 
 namespace zlink::framework::runtime
 {

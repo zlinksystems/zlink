@@ -704,13 +704,8 @@ static void verify_ended_user_policy_source (bool provider, unsigned policy)
       fw::service_lifetime_t::singleton);
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-<<<<<<< HEAD
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
-=======
         // The Store clock advances by the release wait; the running host's lease must outlive it.
         options.configure_locations ().owner_lease_ttl = 600s;
->>>>>>> 2385b8d1cea013b600428128eddeff8557c869a4
         options.add_location_store (opaque);
         options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto request = options.add_route_mesh ("request-mesh");

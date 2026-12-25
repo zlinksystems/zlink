@@ -391,6 +391,8 @@ TEST (DiscardedAuthorityStore, RenewalAcknowledgmentsStayWithinProviderBatchLimi
             .value ()));
         seed_isolation_markers (store.inner, marker_count, "", 2000000000000LL);
 
+        // Joining the Store and claiming the lease came before the markers. Only the renewal counts.
+        store.writes.clear ();
         const auto renewed = repository.renew_owner_lease (token, 1h).result ().value ();
         ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (renewed));
         provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
@@ -408,14 +410,14 @@ TEST (DiscardedAuthorityStore, RenewalAcknowledgmentsStayWithinProviderBatchLimi
           });
         EXPECT_EQ (renewal_mutations, 1);
         EXPECT_TRUE (has_revision_fence (renewal, revision_key));
-        for (auto iterator = store.writes.begin () + 1; iterator != store.writes.end (); ++iterator)
+        for (auto iterator = store.writes.begin (); iterator != store.writes.end (); ++iterator)
             EXPECT_TRUE (has_revision_fence (*iterator, revision_key));
         if (marker_count <= 2046) {
             EXPECT_EQ (renewal.mutations.size (), marker_count + 1);
         } else {
             EXPECT_EQ (renewal.mutations.size (), 1u);
-            EXPECT_GT (store.writes.size (), 2u);
-            for (auto iterator = store.writes.begin () + 1; iterator != store.writes.end () - 1;
+            EXPECT_GT (store.writes.size (), 1u);
+            for (auto iterator = store.writes.begin (); iterator != store.writes.end () - 1;
                  ++iterator)
                 EXPECT_LE (iterator->mutations.size (), 2047u);
         }
@@ -473,6 +475,8 @@ TEST (DiscardedAuthorityStore, CleanupStoreDelayDoesNotDelayLeaseRenewal)
         store.release_owner_scan ();
     provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_TRUE (cleanup_started);
+    // The held scan answers with its old page from now on; the next cleanups need a new one.
+    store.block_owner_lease_scan = false;
 
     clock.advance (1min + location_reclaim_test_access_t::default_wait);
     store.fail_owner_lease_scan = true;

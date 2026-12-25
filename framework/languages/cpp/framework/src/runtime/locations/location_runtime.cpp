@@ -1526,7 +1526,7 @@ location_runtime_t::location_runtime_t (
     _store (&store), _options (options), _owner_id (std::move (owner_id))
 {
     _store->configure_release_wait (
-      owner_release_wait (default_owner_isolation_timeout (_options.owner_lease_ttl),
+      owner_release_wait (detail::effective_owner_isolation_timeout (_options),
                           _options.owner_lease_fencing_margin, _options.owner_lease_ttl));
     auto access = std::make_shared<location_repository_t::access_t> ();
     access->owner = [lease = _owner_lease] {

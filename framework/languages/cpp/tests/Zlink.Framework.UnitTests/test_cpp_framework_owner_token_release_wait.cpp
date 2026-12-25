@@ -105,6 +105,25 @@ TEST_P (OwnerTokenReleaseWait, ForgettingTheStoreDropsEveryObservation)
     EXPECT_TRUE (release ("first", first));
 }
 
+// Location runtime §6.1: the wait is the isolation timeout plus the margin minus the lease TTL.
+TEST_P (OwnerTokenReleaseWait, LocationRuntimeWaitsForItsConfiguredIsolationTimeout)
+{
+    const auto first = create ("first");
+    (void) replace_owner ();
+    location_options_t options;
+    options.owner_lease_ttl = 30s;
+    options.owner_lease_fencing_margin = 5s;
+    options.owner_isolation_timeout = 90s;
+    location_runtime_t runtime (*repository, options, "releasing-host");
+
+    EXPECT_FALSE (release ("first", first));
+    // The default isolation timeout would end the wait after 35 s.
+    clock.advance (65s - 1ms);
+    EXPECT_FALSE (release ("first", first));
+    clock.advance (1ms);
+    EXPECT_TRUE (release ("first", first));
+}
+
 INSTANTIATE_TEST_SUITE_P (Backends, OwnerTokenReleaseWait, ::testing::Bool ());
 
 // Location runtime §6.1: a batch that creates a record without the version of a record it read
