@@ -715,6 +715,9 @@ void zlink::socket_base_t::accept_pending_inproc_connection (
     }
 
     bind_pipe_->set_inproc_peer (connect_peer, bind_options_.type, lane_count);
+    // Publish the binder's inbound limit before queuing acceptance so the
+    // connector observes it on its next write even before processing the command.
+    connect_pipe_->set_max_message_bytes (bind_peer.max_message_bytes);
     if (!completion) {
         ctx_t *const ctx = get_ctx ();
         ctx->record_auto_hwm_endpoint_policy (
@@ -763,15 +766,18 @@ void zlink::socket_base_t::process_inproc_accepted (
         if (completion) {
             completion->set_inproc_peer (
               accepted->bind_peer, options.type, accepted->lane_count);
-            const std::string &endpoint_uri =
-              application->get_endpoint_pair ().identifier ();
-            if (endpoint_runtime ().inprocs.has_endpoint (endpoint_uri)) {
+            std::string endpoint_uri;
+            if (endpoint_runtime ().inprocs.endpoint_for_pipe (
+                  application, &endpoint_uri)) {
                 endpoint_runtime ().inprocs.emplace (
                   endpoint_uri.c_str (), completion,
                   endpoint_runtime ().inprocs.attempt_for_pipe (application));
+                attach_pipe (completion, false, true, true);
+                emit_inproc_connection_ready (completion);
+            } else {
+                completion->terminate (false);
+                attach_pipe (completion);
             }
-            attach_pipe (completion, false, true, true);
-            emit_inproc_connection_ready (completion);
         }
     } else {
         if (completion) {

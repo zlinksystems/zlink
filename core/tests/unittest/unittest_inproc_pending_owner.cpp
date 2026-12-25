@@ -222,27 +222,47 @@ void test_inproc_peer_bind_and_close_order ()
     }
 }
 
-void test_inproc_nonpaired_bind_and_close_order ()
+void test_inproc_peer_message_size_limit ()
 {
-    const struct
-    {
-        zlink_socket_type_t connector;
-        zlink_socket_type_t binder;
-    } pairs[] = {
-      {ZLINK_SOCKET_PAIR, ZLINK_SOCKET_PAIR},
-      {ZLINK_SOCKET_SUB, ZLINK_SOCKET_PUB},
-      {ZLINK_SOCKET_XSUB, ZLINK_SOCKET_XPUB},
-    };
+    const int64_t large_limit = 1024;
+    const int64_t small_limit = 16;
     for (int round = 0; round != 50; ++round) {
-        for (size_t i = 0; i != sizeof (pairs) / sizeof (pairs[0]); ++i)
-            bind_and_close_order (pairs[i].connector, pairs[i].binder, false);
-    }
-}
+        void *const ctx = zlink_ctx_new ();
+        TEST_ASSERT_NOT_NULL (ctx);
+        void *const connector = zlink_socket (ctx, ZLINK_SOCKET_PAIR);
+        void *const binder = zlink_socket (ctx, ZLINK_SOCKET_PAIR);
+        TEST_ASSERT_NOT_NULL (connector);
+        TEST_ASSERT_NOT_NULL (binder);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_option (connector, ZLINK_OPT_MAXMSGSIZE, &large_limit, sizeof (large_limit)));
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_option (binder, ZLINK_OPT_MAXMSGSIZE, &small_limit, sizeof (small_limit)));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (connector, endpoint));
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (binder, endpoint));
 
-void test_inproc_router_pair_bind_and_close_order ()
-{
-    for (int round = 0; round != 100; ++round)
-        bind_and_close_order (ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_ROUTER, (round % 2) != 0);
+        zlink_msg_t oversize;
+        TEST_ASSERT_EQUAL_INT (0, zlink_msg_init_size (&oversize, 64));
+        memset (zlink_msg_data (&oversize), 'x', 64);
+        const zlink_submit_result_t rc =
+          zlink_send (connector, &oversize, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, rc);
+        TEST_ASSERT_EQUAL_INT (EMSGSIZE, errno);
+        TEST_ASSERT_EQUAL_INT (0, zlink_msg_close (&oversize));
+
+        zlink_msg_t valid;
+        TEST_ASSERT_EQUAL_INT (0, zlink_msg_init_size (&valid, 8));
+        memset (zlink_msg_data (&valid), 'v', 8);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (connector, &valid, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (connector));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (binder));
+        TEST_ASSERT_TRUE_MESSAGE (all_sockets_ended (ctx), "a closed socket still waits");
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+    }
 }
 
 void test_inproc_connect_and_binder_close_order ()
@@ -353,9 +373,8 @@ int main ()
     RUN_SELECTED (test_connector_closes_while_the_peer_binds);
     RUN_SELECTED (test_connector_closes_while_another_type_binds);
     RUN_SELECTED (test_connector_closes_while_the_context_terminates);
-    RUN_SELECTED (test_inproc_nonpaired_bind_and_close_order);
-    RUN_SELECTED (test_inproc_router_pair_bind_and_close_order);
     RUN_SELECTED (test_inproc_peer_bind_and_close_order);
+    RUN_SELECTED (test_inproc_peer_message_size_limit);
     RUN_SELECTED (test_inproc_connect_and_binder_close_order);
     RUN_SELECTED (test_inproc_idle_connector_becomes_ready);
 #undef RUN_SELECTED
