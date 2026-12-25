@@ -2789,6 +2789,21 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         ZLinkBackendStreamSocket.DEFAULT_LINGER.toNanos()));
     }
 
+    private Duration applyStreamLinger(ZLinkBackendStreamSocket stream) {
+        Duration linger = streamLinger();
+        try {
+            stream.setLinger(linger);
+        } catch (RuntimeException failure) {
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "STREAM socket linger update failed for " + stream.name(),
+                    failure);
+        }
+        return linger;
+    }
+
     private CompletionStage<Void> finishSessions(
             List<SessionState> registered, boolean notifyServer) {
         List<SessionState> closing =
@@ -2816,8 +2831,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 })
                         .thenCompose(ignored -> awaitSessionTurns(registered));
 
+        var zeroLingerApplied = new ConcurrentHashMap<StreamReceiveLoop, AtomicBoolean>();
         for (var reader : receiveLoops.values()) {
-            reader.stream.setLinger(streamLinger());
+            zeroLingerApplied.put(
+                    reader, new AtomicBoolean(applyStreamLinger(reader.stream).isZero()));
         }
         for (SessionState state : closing) {
             CompletionStage<Void> notification =
@@ -2828,6 +2845,14 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             CompletableFuture.anyOf(notification.toCompletableFuture(), forcedStop)
                     .whenComplete(
                             (ignored, failure) -> {
+                                AtomicBoolean applied = zeroLingerApplied.get(state.reader);
+                                if (!applied.get() && streamLinger().isZero()) {
+                                    synchronized (applied) {
+                                        if (!applied.get()) {
+                                            applied.set(applyStreamLinger(state.stream()).isZero());
+                                        }
+                                    }
+                                }
                                 recordSessionClosed(
                                         state,
                                         notifyServer ? "server_shutdown" : "transport_error");
@@ -2870,7 +2895,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             return;
         }
         for (StreamReceiveLoop reader : receiveLoops.values()) {
-            reader.stream.setLinger(streamLinger());
+            applyStreamLinger(reader.stream);
             reader.stream.close();
         }
         if (ownsContext) {
