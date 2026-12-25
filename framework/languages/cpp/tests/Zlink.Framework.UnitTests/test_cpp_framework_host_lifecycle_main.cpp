@@ -16,6 +16,9 @@ int main (int argc, char **argv)
         return verify_relocated_actor_follow_and_shutdown () ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "relocated-aggregate-shutdown")
         return verify_relocated_actor_follow_and_shutdown (true) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "relocation-closed-admission")
+        return verify_relocation_closed_admission_is_store_unavailable () ? EXIT_SUCCESS
+                                                                          : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "accepted-source-shutdown")
         return verify_application_signaled_relocation (true) ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "application-signaled-relocation")
@@ -92,6 +95,9 @@ int main (int argc, char **argv)
         return EXIT_FAILURE;
 
     if (!verify_relocation_reject_reports_requested_target ())
+        return EXIT_FAILURE;
+
+    if (!verify_relocation_closed_admission_is_store_unavailable ())
         return EXIT_FAILURE;
 
     if (!verify_application_signaled_relocation (true))
