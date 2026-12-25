@@ -303,7 +303,7 @@
       },
       "expectedObservation": "Exact read가 bytes, version, optional expiry와 `StoreNow`를 같은 관측으로 반환한다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process"],
       "requiresStoreManager": true
     },
     {
@@ -314,7 +314,7 @@
       },
       "expectedObservation": "만료된 value는 provider clock 기준 `Missing`이고 durable value는 explicit delete 전까지 유지된다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process"],
       "requiresStoreManager": true
     },
     {
@@ -325,7 +325,7 @@
       },
       "expectedObservation": "Condition 하나가 실패하면 모든 mutation과 version 증가가 0이다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
       "requiresStoreManager": false
     },
     {
@@ -336,7 +336,7 @@
       },
       "expectedObservation": "만료된 key에 읽기 때 받은 version으로 `Version` 조건을 걸면 `Conflict`이고 mutation은 0이다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process"],
       "requiresStoreManager": true
     },
     {
@@ -347,7 +347,7 @@
       },
       "expectedObservation": "`Value`는 같은 bytes로 `Put`해 version과 expiry가 바뀌어도 참이고, bytes 변경·삭제·만료 시 거짓이며 그때 batch mutation은 0이다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process"],
       "requiresStoreManager": true
     },
     {
@@ -358,7 +358,7 @@
       },
       "expectedObservation": "최대 2,048 unique key와 encoded 4 MiB request가 하나의 atomic commit으로 적용된다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
       "requiresStoreManager": false
     },
     {
@@ -369,7 +369,7 @@
       },
       "expectedObservation": "Scan page가 같은 snapshot을 사용하며 snapshot 또는 cursor가 유효하지 않으면 `Expired`를 반환한다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
       "requiresStoreManager": false
     },
     {
@@ -380,7 +380,7 @@
       },
       "expectedObservation": "같은 snapshot의 모든 page가 첫 page와 같은 `StoreNow`를 반환하고, 첫 page 뒤에 만료 시각이 지난 item도 그 snapshot의 page에는 그대로 나온다. Provider host의 local clock을 Store 시각과 다르게 맞춰도 결과가 같다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process", "host-clock-control", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "store-manager-process", "host-clock-control"],
       "requiresStoreManager": true
     },
     {
@@ -391,7 +391,7 @@
       },
       "expectedObservation": "Cursor는 4,096 bytes까지 opaque하게 왕복하고 page는 1,000 item·4 MiB bound를 지킨다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
       "requiresStoreManager": false
     },
     {
@@ -402,7 +402,7 @@
       },
       "expectedObservation": "Cancellation이나 결과 유실 뒤 직접 읽기와 version으로 commit 여부를 재구성할 수 있다.",
       "level": "fault-injection",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "hold-proxy", "postgresql-18"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "hold-proxy"],
       "requiresStoreManager": false
     }
   ],
