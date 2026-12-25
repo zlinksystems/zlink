@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -226,5 +227,42 @@ final class ZLinkSpotCloseCoordinatorTest {
         resolved.complete(ZLinkRelocationClosingRace.UncertainClosingOutcome.CLOSING);
         assertFalse(close.committed());
         assertSame(0, committed.get());
+    }
+
+    @Test
+    void closeWhoseWriteSucceedsAfterDiscardEndsWithoutClosing() throws Exception {
+        var write = new CompletableFuture<Boolean>();
+        var writes = new AtomicInteger();
+        var steps = new AtomicInteger();
+        var committed = new AtomicInteger();
+        var close =
+                new ZLinkSpotCloseCoordinator(
+                        () -> {
+                            // A repeated write would never end the Close.
+                            if (writes.incrementAndGet() > 1) {
+                                return CompletableFuture.failedFuture(
+                                        new AssertionError("the Closing write was repeated"));
+                            }
+                            return write;
+                        },
+                        List.of(
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            steps.incrementAndGet();
+                                            return CompletableFuture.completedFuture(null);
+                                        })),
+                        ignored -> {},
+                        committed::incrementAndGet);
+        var result = close.close().toCompletableFuture();
+        var decision = close.closingDecision().toCompletableFuture();
+
+        close.discard();
+        write.complete(true);
+
+        assertFalse(result.get(3, TimeUnit.SECONDS));
+        assertFalse(decision.get(3, TimeUnit.SECONDS));
+        assertEquals(1, writes.get());
+        assertEquals(0, steps.get());
+        assertEquals(0, committed.get());
     }
 }

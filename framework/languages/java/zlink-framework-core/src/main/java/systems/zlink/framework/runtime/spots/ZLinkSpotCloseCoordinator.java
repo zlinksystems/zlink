@@ -397,8 +397,12 @@ final class ZLinkSpotCloseCoordinator {
                                 } else if (!Boolean.TRUE.equals(value)) {
                                     finishClosingDecision(decision, false, null);
                                     end(result, false, null);
+                                } else if (!markCommitted()) {
+                                    // The object was discarded during the write, so nothing is
+                                    // left to close, as for a Close that starts after it.
+                                    finishClosingDecision(decision, false, null);
+                                    end(result, false, null);
                                 } else {
-                                    markCommitted();
                                     advance(result);
                                 }
                             });
