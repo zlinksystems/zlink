@@ -56,6 +56,20 @@ public final class ZLinkRelocationClosingRace {
         }
     }
 
+    /** Outcome of re-reading Store authority after an uncertain {@code Closing} commit. */
+    public enum UncertainClosingOutcome {
+        /** Authority is {@code Closing} (or already removed when missing is allowed). */
+        CLOSING,
+        /** Authority is still {@code Ready} for the same incarnation. */
+        READY,
+        /** Re-read failed or authority matched neither state; keep sealed and retry later. */
+        STILL_UNCERTAIN
+    }
+
+    /** Classification and matched Store snapshot from re-reading an uncertain {@code Closing}. */
+    public record UncertainClosingResolution(
+            UncertainClosingOutcome outcome, ZLinkAuthoritySnapshot snapshot) {}
+
     /**
      * True when {@code current} shows that this exact incarnation is already {@code Closing} or
      * removed after closing on the local owner.
@@ -79,12 +93,14 @@ public final class ZLinkRelocationClosingRace {
             return allowMissing;
         }
         if (!(current instanceof ZLinkAuthoritySnapshot snapshot)
-                || snapshot.allocation().objectKind() != kind
-                || snapshot.objectGeneration() != objectGeneration
-                || !snapshot.allocation().descriptor().meshName().equals(meshName)
-                || !snapshot.allocation().descriptor().rid().equals(localNodeRid)
-                || snapshot.allocation().descriptorLifecycleGeneration() != localNodeGeneration
-                || !extraMatch.test(snapshot)) {
+                || !matchesIncarnation(
+                        kind,
+                        objectGeneration,
+                        meshName,
+                        localNodeRid,
+                        localNodeGeneration,
+                        extraMatch,
+                        snapshot)) {
             return false;
         }
         if (kind == ZLinkPlacementObjectKind.ACTOR) {
@@ -95,6 +111,88 @@ public final class ZLinkRelocationClosingRace {
                         .map(authority -> authority.state())
                         .orElse(null)
                 == ZLinkServiceAuthorityPayloadCodec.State.CLOSING;
+    }
+
+    /**
+     * True when {@code current} shows that this exact incarnation is still {@code Ready} (not
+     * {@code Closing} or relocating) on the local owner.
+     */
+    public static boolean isReadySameIncarnation(
+            ZLinkPlacementObjectKind kind,
+            String id,
+            long objectGeneration,
+            String meshName,
+            RoutingId localNodeRid,
+            long localNodeGeneration,
+            Predicate<ZLinkAuthoritySnapshot> extraMatch,
+            ZLinkAuthorityReadResult current) {
+        Objects.requireNonNull(kind, "kind");
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(meshName, "meshName");
+        Objects.requireNonNull(localNodeRid, "localNodeRid");
+        Objects.requireNonNull(extraMatch, "extraMatch");
+        return current instanceof ZLinkAuthoritySnapshot snapshot
+                && matchesIncarnation(
+                        kind,
+                        objectGeneration,
+                        meshName,
+                        localNodeRid,
+                        localNodeGeneration,
+                        extraMatch,
+                        snapshot)
+                && snapshot.steadyReady();
+    }
+
+    /**
+     * Re-reads Store authority after an uncertain {@code Closing} CAS and classifies the outcome in
+     * one place for Actor, User Spot, and Instance Spot.
+     */
+    public static CompletionStage<UncertainClosingResolution> resolveUncertainClosing(
+            Supplier<CompletionStage<ZLinkAuthorityReadResult>> readAuthority,
+            Predicate<ZLinkAuthorityReadResult> isClosingOrMissing,
+            Predicate<ZLinkAuthorityReadResult> isReadySameIncarnation) {
+        CompletionStage<ZLinkAuthorityReadResult> readStage;
+        try {
+            readStage = readAuthority.get();
+        } catch (RuntimeException failure) {
+            return CompletableFuture.completedFuture(
+                    new UncertainClosingResolution(UncertainClosingOutcome.STILL_UNCERTAIN, null));
+        }
+        return readStage.handle(
+                (read, readFailure) -> {
+                    if (readFailure != null) {
+                        return new UncertainClosingResolution(
+                                UncertainClosingOutcome.STILL_UNCERTAIN, null);
+                    }
+                    ZLinkAuthoritySnapshot snapshot =
+                            read instanceof ZLinkAuthoritySnapshot found ? found : null;
+                    if (isClosingOrMissing.test(read)) {
+                        return new UncertainClosingResolution(
+                                UncertainClosingOutcome.CLOSING, snapshot);
+                    }
+                    if (isReadySameIncarnation.test(read)) {
+                        return new UncertainClosingResolution(
+                                UncertainClosingOutcome.READY, snapshot);
+                    }
+                    return new UncertainClosingResolution(
+                            UncertainClosingOutcome.STILL_UNCERTAIN, null);
+                });
+    }
+
+    private static boolean matchesIncarnation(
+            ZLinkPlacementObjectKind kind,
+            long objectGeneration,
+            String meshName,
+            RoutingId localNodeRid,
+            long localNodeGeneration,
+            Predicate<ZLinkAuthoritySnapshot> extraMatch,
+            ZLinkAuthoritySnapshot snapshot) {
+        return snapshot.allocation().objectKind() == kind
+                && snapshot.objectGeneration() == objectGeneration
+                && snapshot.allocation().descriptor().meshName().equals(meshName)
+                && snapshot.allocation().descriptor().rid().equals(localNodeRid)
+                && snapshot.allocation().descriptorLifecycleGeneration() == localNodeGeneration
+                && extraMatch.test(snapshot);
     }
 
     /**

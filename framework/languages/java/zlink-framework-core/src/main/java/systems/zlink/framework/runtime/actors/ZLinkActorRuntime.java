@@ -407,13 +407,21 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     /**
+     * Re-reads Store authority for Actor destroys whose {@code Closing} CAS was uncertain, using
+     * the owner-lease heartbeat hook instead of a separate timer.
+     */
+    public CompletionStage<Void> reconcileUncertainDestroys() {
+        return dispatches.reconcileUncertainDestroys();
+    }
+
+    /**
      * Ends when every Join, move, and in-flight {@code Closing} CAS has settled, without waiting
-     * for post-CAS teardown cleanup (Host relocation §12).
+     * for post-CAS teardown cleanup (Host relocation §12). Uncertain {@code Closing} destroys start
+     * or join their authority re-read.
      */
     public CompletionStage<Void> awaitMembershipSettled() {
-        var running =
-                new ArrayList<CompletableFuture<Void>>(
-                        dispatches.destroyClosingState().pendingDecisions());
+        var running = new ArrayList<CompletableFuture<Void>>();
+        running.add(dispatches.awaitPendingDestroyDecisions().toCompletableFuture());
         actorRegistry.contexts().forEach(context -> running.add(context.membershipSettled()));
         return CompletableFuture.allOf(
                 running.stream()
@@ -2513,6 +2521,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                     entry.actorType(),
                                                     currentRef,
                                                     spotNode.localNodeGeneration()),
+                                    () ->
+                                            locations.resolveActorClosing(
+                                                    currentRef, spotNode.localNodeGeneration()),
                                     seal ->
                                             inStateLane(
                                                     () -> {

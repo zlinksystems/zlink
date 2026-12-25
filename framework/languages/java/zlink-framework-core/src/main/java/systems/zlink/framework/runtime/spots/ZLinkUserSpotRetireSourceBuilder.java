@@ -285,7 +285,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
             ZLinkStoreCancellation cancellation,
             Supplier<CompletionStage<T>> operation) {
         return ZLinkRelocationClosingRace.settle(
-                () -> unit.activation().closingDecision(),
+                () -> unit.activation().resolveClosingDecision(),
                 () -> locations.read(ZLinkAuthorityKeyCodec.spot(unit.id()), cancellation),
                 current ->
                         ZLinkRelocationClosingRace.isClosingOrMissing(

@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -23,6 +24,7 @@ import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
@@ -38,6 +40,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.SpotRef;
@@ -278,6 +281,117 @@ final class ZLinkClosingObjectsHostRelocationTest {
         }
     }
 
+    /**
+     * (가) When both the {@code Closing} CAS response and follow-up read fail after the CAS actually
+     * committed, the object finishes cleanup once Store recovers and heartbeat runs.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void uncertainClosingThatCommittedFinishesCleanupAfterStoreRecovers(Kind kind)
+            throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String id = hosts.createOnSource(kind, "uncertain-committed");
+            ZLinkStoreKey key = storeKey(kind, id);
+            var outage = new IllegalStateException("store unavailable");
+            hosts.sourceStore.failNextPutAndReads(key, outage, true);
+
+            var first =
+                    assertThrows(
+                            ExecutionException.class, () -> await(hosts.beginRemove(kind, id)));
+            assertTrue(
+                    ZLinkRelocationClosingRace.isUncertainCommit(first.getCause()),
+                    () -> "unexpected failure: " + first.getCause());
+            assertEquals(SOURCE, hosts.owner(kind, id));
+            if (kind == Kind.ACTOR) {
+                assertThrows(ExecutionException.class, () -> await(hosts.requestObject(kind, id)));
+            }
+
+            hosts.sourceStore.clearReadFailure(key);
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            awaitCondition(() -> hosts.owner(kind, id) == null);
+        }
+    }
+
+    /**
+     * (나) When both the {@code Closing} CAS response and follow-up read fail and the CAS did not
+     * commit, the object reopens after Store recovers and heartbeat runs, accepts messages again,
+     * and can be closed again.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void uncertainClosingThatDidNotCommitReopensAndAcceptsMessagesAfterStoreRecovers(Kind kind)
+            throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String id = hosts.createOnSource(kind, "uncertain-uncommitted");
+            ZLinkStoreKey key = storeKey(kind, id);
+            var outage = new IllegalStateException("store unavailable");
+            hosts.sourceStore.failNextPutAndReads(key, outage, false);
+
+            var first =
+                    assertThrows(
+                            ExecutionException.class, () -> await(hosts.beginRemove(kind, id)));
+            assertTrue(
+                    ZLinkRelocationClosingRace.isUncertainCommit(first.getCause()),
+                    () -> "unexpected failure: " + first.getCause());
+            assertEquals(SOURCE, hosts.owner(kind, id));
+
+            hosts.sourceStore.clearReadFailure(key);
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            awaitCondition(
+                    () -> {
+                        try {
+                            return SOURCE.toString().equals(await(hosts.requestObject(kind, id)));
+                        } catch (Exception ignored) {
+                            return false;
+                        }
+                    });
+            assertTrue(await(hosts.beginRemove(kind, id)));
+            awaitCondition(() -> hosts.owner(kind, id) == null);
+        }
+    }
+
+    /**
+     * (다) After an uncertain first Spot {@code Close}, host relocation starting while the second
+     * {@code Close} CAS is in flight follows the second attempt instead of failing with the stale
+     * exception.
+     */
+    @ParameterizedTest
+    @EnumSource(
+            value = Kind.class,
+            names = {"SPOT_WIDE_SPOT", "INSTANCE_SPOT"})
+    void secondCloseInFlightGuidesRelocationAfterUncertainFirstClose(Kind kind) throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String closingId = hosts.createOnSource(kind, "retry-close");
+            String keeper = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "keeper");
+            ZLinkStoreKey key = storeKey(kind, closingId);
+            var outage = new IllegalStateException("store unavailable");
+            hosts.sourceStore.failNextPutAndReads(key, outage, false);
+
+            var first =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> await(hosts.beginRemove(kind, closingId)));
+            assertTrue(
+                    ZLinkRelocationClosingRace.isUncertainCommit(first.getCause()),
+                    () -> "unexpected failure: " + first.getCause());
+
+            hosts.sourceStore.clearReadFailure(key);
+            var secondCasGate = new Gate();
+            hosts.sourceStore.holdNextPut(key, secondCasGate);
+            var secondClose = hosts.beginRemove(kind, closingId).toCompletableFuture();
+            await(secondCasGate.entered);
+
+            var relocation = hosts.relocate(WAIT).toCompletableFuture();
+            assertFalse(relocation.isDone());
+
+            secondCasGate.release.complete(null);
+            assertTrue(await(secondClose));
+            assertRelocated(relocation);
+            assertEquals(TARGET, hosts.owner(Kind.SPOT_WIDE_SPOT, keeper));
+            awaitCondition(() -> hosts.owner(kind, closingId) == null);
+        }
+    }
+
     private static ZLinkStoreKey storeKey(Kind kind, String id) {
         return ZLinkAuthorityKeyCodec.storeKey(
                 kind == Kind.ACTOR
@@ -421,6 +535,29 @@ final class ZLinkClosingObjectsHostRelocationTest {
             };
         }
 
+        CompletionStage<String> requestObject(Kind kind, String id) {
+            return switch (kind) {
+                case ACTOR ->
+                        source.actorClient()
+                                .requestToActor(id, new Touch())
+                                .timeout(WAIT)
+                                .submit(String.class);
+                case SPOT_WIDE_SPOT ->
+                        source.route()
+                                .requestToSpot(id, new Touch())
+                                .inMesh(MESH)
+                                .timeout(WAIT)
+                                .submit(String.class);
+                case INSTANCE_SPOT ->
+                        source.route()
+                                .requestToSpot(id, new Touch())
+                                .instanceSpot("instance")
+                                .inMesh(MESH)
+                                .timeout(WAIT)
+                                .submit(String.class);
+            };
+        }
+
         RoutingId owner(Kind kind, String id) {
             var read =
                     repository
@@ -451,13 +588,15 @@ final class ZLinkClosingObjectsHostRelocationTest {
 
     private record KeyedGate(ZLinkStoreKey key, Gate gate) {}
 
-    private record KeyedFailure(ZLinkStoreKey key, RuntimeException failure, boolean afterCommit) {}
+    private record KeyedFailure(
+            ZLinkStoreKey key, RuntimeException failure, boolean afterCommit, boolean failReads) {}
 
     private static final class InterceptingStore implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
         private final AtomicReference<KeyedGate> heldDelete = new AtomicReference<>();
         private final AtomicReference<KeyedGate> heldPut = new AtomicReference<>();
         private final AtomicReference<KeyedFailure> putFailure = new AtomicReference<>();
+        private final Map<ZLinkStoreKey, RuntimeException> readFailures = new ConcurrentHashMap<>();
 
         InterceptingStore(ZLinkLocationStore delegate) {
             this.delegate = delegate;
@@ -472,11 +611,23 @@ final class ZLinkClosingObjectsHostRelocationTest {
         }
 
         void failNextPut(ZLinkStoreKey key, RuntimeException failure) {
-            putFailure.set(new KeyedFailure(key, failure, false));
+            putFailure.set(new KeyedFailure(key, failure, false, false));
         }
 
         void failNextPutAfterCommit(ZLinkStoreKey key, RuntimeException failure) {
-            putFailure.set(new KeyedFailure(key, failure, true));
+            putFailure.set(new KeyedFailure(key, failure, true, false));
+        }
+
+        void failNextPutAndReads(ZLinkStoreKey key, RuntimeException failure, boolean afterCommit) {
+            putFailure.set(new KeyedFailure(key, failure, afterCommit, true));
+        }
+
+        void failReads(ZLinkStoreKey key, RuntimeException failure) {
+            readFailures.put(key, failure);
+        }
+
+        void clearReadFailure(ZLinkStoreKey key) {
+            readFailures.remove(key);
         }
 
         void releaseAll() {
@@ -484,11 +635,16 @@ final class ZLinkClosingObjectsHostRelocationTest {
             if (held != null) held.gate().release.complete(null);
             var put = heldPut.getAndSet(null);
             if (put != null) put.gate().release.complete(null);
+            readFailures.clear();
         }
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            var failure = readFailures.get(key);
+            if (failure != null) {
+                return CompletableFuture.failedFuture(failure);
+            }
             return delegate.read(key, cancellation);
         }
 
@@ -516,6 +672,9 @@ final class ZLinkClosingObjectsHostRelocationTest {
                                             mutation.key().equals(failure.key())
                                                     && mutation instanceof ZLinkStorePut)
                     && putFailure.compareAndSet(failure, null)) {
+                if (failure.failReads()) {
+                    readFailures.put(failure.key(), failure.failure());
+                }
                 if (!failure.afterCommit()) {
                     return CompletableFuture.failedFuture(failure.failure());
                 }
@@ -610,6 +769,11 @@ final class ZLinkClosingObjectsHostRelocationTest {
 
     public record Lobby(ZLinkEntrySpotContext context) implements ZLinkEntrySpot<Player> {
         @Override
+        public void configure() {
+            context.handlers().addHandler(PlayerTouchHandler.class);
+        }
+
+        @Override
         public CompletionStage<ZLinkActorCreateResponse> onCreateActor(
                 Player actor, ZLinkMessage request) {
             return CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
@@ -623,6 +787,14 @@ final class ZLinkClosingObjectsHostRelocationTest {
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class PlayerTouchHandler {
+        @ZLinkSpotActorRequest
+        public CompletionStage<String> touch(
+                Lobby entry, Player actor, ZLinkMessageContext context, Touch request) {
+            return CompletableFuture.completedFuture(entry.context().nodeRid().toString());
         }
     }
 
@@ -640,6 +812,11 @@ final class ZLinkClosingObjectsHostRelocationTest {
 
     public record WideRoom(ZLinkSpotContext context) implements ZLinkSpot<Player> {
         @Override
+        public void configure() {
+            context.handlers().addHandler(WideRoomTouchHandler.class);
+        }
+
+        @Override
         public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
             return pass("closing:" + context.spotId());
         }
@@ -652,6 +829,14 @@ final class ZLinkClosingObjectsHostRelocationTest {
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class WideRoomTouchHandler
+            implements ZLinkSpotRequestHandler<WideRoom, Touch, String> {
+        @Override
+        public CompletionStage<String> handle(WideRoom spot, Touch request) {
+            return CompletableFuture.completedFuture(spot.context().nodeRid().toString());
         }
     }
 

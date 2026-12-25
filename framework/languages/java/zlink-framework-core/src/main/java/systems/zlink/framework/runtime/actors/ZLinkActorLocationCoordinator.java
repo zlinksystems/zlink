@@ -444,39 +444,60 @@ final class ZLinkActorLocationCoordinator {
                                                                         failure, readFailure)))
                                         .thenCompose(
                                                 read -> {
-                                                    if (ZLinkRelocationClosingRace
-                                                            .isClosingOrMissing(
-                                                                    systems.zlink.framework
-                                                                            .locations
-                                                                            .ZLinkPlacementObjectKind
-                                                                            .ACTOR,
-                                                                    actor.actorId(),
-                                                                    actor.objectGeneration(),
-                                                                    actor.meshName(),
-                                                                    actor.nodeRid(),
-                                                                    nodeGeneration,
-                                                                    false,
-                                                                    snapshot -> {
-                                                                        var authority =
-                                                                                snapshot
-                                                                                        .requireActor(
-                                                                                                actor
-                                                                                                        .actorId());
-                                                                        return authority
-                                                                                        .currentSpotKind()
-                                                                                == 1;
-                                                                    },
-                                                                    read)) {
-                                                        if (read
-                                                                instanceof ZLinkAuthoritySnapshot) {
-                                                            // Lost CAS response whose authority is
-                                                            // already Closing for this incarnation.
-                                                            return CompletableFuture
-                                                                    .completedFuture(null);
-                                                        }
+                                                    if (isActorClosingAuthority(
+                                                                    actor, nodeGeneration, read)
+                                                            && read
+                                                                    instanceof
+                                                                    ZLinkAuthoritySnapshot) {
+                                                        // Lost CAS response whose authority is
+                                                        // already Closing for this incarnation.
+                                                        return CompletableFuture.completedFuture(
+                                                                null);
                                                     }
                                                     return CompletableFuture.failedFuture(failure);
                                                 }));
+    }
+
+    CompletionStage<ZLinkRelocationClosingRace.UncertainClosingOutcome> resolveActorClosing(
+            ActorRef actor, long nodeGeneration) {
+        if (lifecycle == null) {
+            return CompletableFuture.completedFuture(
+                    ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN);
+        }
+        return ZLinkRelocationClosingRace.resolveUncertainClosing(
+                        () -> lifecycle.readActorDestroyAuthority(actor.actorId(), () -> false),
+                        read -> isActorClosingAuthority(actor, nodeGeneration, read),
+                        read ->
+                                ZLinkRelocationClosingRace.isReadySameIncarnation(
+                                        systems.zlink.framework.locations.ZLinkPlacementObjectKind
+                                                .ACTOR,
+                                        actor.actorId(),
+                                        actor.objectGeneration(),
+                                        actor.meshName(),
+                                        actor.nodeRid(),
+                                        nodeGeneration,
+                                        snapshot ->
+                                                snapshot.requireActor(actor.actorId())
+                                                                .currentSpotKind()
+                                                        == 1,
+                                        read))
+                .thenApply(ZLinkRelocationClosingRace.UncertainClosingResolution::outcome);
+    }
+
+    private static boolean isActorClosingAuthority(
+            ActorRef actor,
+            long nodeGeneration,
+            systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult read) {
+        return ZLinkRelocationClosingRace.isClosingOrMissing(
+                systems.zlink.framework.locations.ZLinkPlacementObjectKind.ACTOR,
+                actor.actorId(),
+                actor.objectGeneration(),
+                actor.meshName(),
+                actor.nodeRid(),
+                nodeGeneration,
+                false,
+                snapshot -> snapshot.requireActor(actor.actorId()).currentSpotKind() == 1,
+                read);
     }
 
     CompletionStage<Void> releaseActorExact(String actorType, ActorRef actor) {

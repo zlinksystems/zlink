@@ -1,14 +1,18 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
+
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkSpotCloseCoordinatorTest {
     @Test
@@ -56,5 +60,68 @@ final class ZLinkSpotCloseCoordinatorTest {
                                 () -> close.close().toCompletableFuture().join())
                         .getCause();
         assertSame(original, failure);
+    }
+
+    @Test
+    void retryAfterUncertainCommitCreatesFreshClosingDecision() throws Exception {
+        var calls = new AtomicInteger();
+        var secondCommit = new CompletableFuture<Boolean>();
+        var uncertain =
+                new ZLinkSpotCloseCoordinator.UncertainCommitFailure(
+                        new IllegalStateException("write"), new IllegalStateException("read"));
+        var close =
+                new ZLinkSpotCloseCoordinator(
+                        () ->
+                                calls.incrementAndGet() == 1
+                                        ? CompletableFuture.failedFuture(uncertain)
+                                        : secondCommit,
+                        List.of(),
+                        ignored -> {});
+
+        var firstFailure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () -> close.close().toCompletableFuture().join());
+        assertSame(uncertain, firstFailure.getCause());
+        assertTrue(close.closingDecision().toCompletableFuture().isCompletedExceptionally());
+
+        var secondClose = close.close().toCompletableFuture();
+        var decision = close.resolveClosingDecision().toCompletableFuture();
+        assertFalse(decision.isDone());
+
+        secondCommit.complete(true);
+        assertTrue(decision.get(3, TimeUnit.SECONDS));
+        assertTrue(secondClose.get(3, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void idleUncertainCommitUsesResolverOnceForConcurrentWaiters() throws Exception {
+        var resolutions = new AtomicInteger();
+        var resolved = new CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome>();
+        var uncertain =
+                new ZLinkSpotCloseCoordinator.UncertainCommitFailure(
+                        new IllegalStateException("write"), new IllegalStateException("read"));
+        var close =
+                new ZLinkSpotCloseCoordinator(
+                        () -> CompletableFuture.failedFuture(uncertain), List.of(), ignored -> {});
+        close.setUncertainResolver(
+                ignored -> {
+                    resolutions.incrementAndGet();
+                    return resolved;
+                });
+
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> close.close().toCompletableFuture().join());
+
+        var first = close.resolveClosingDecision().toCompletableFuture();
+        var second = close.resolveClosingDecision().toCompletableFuture();
+        assertFalse(first.isDone());
+        assertFalse(second.isDone());
+        assertSame(1, resolutions.get());
+
+        resolved.complete(ZLinkRelocationClosingRace.UncertainClosingOutcome.READY);
+        assertFalse(first.get(3, TimeUnit.SECONDS));
+        assertFalse(second.get(3, TimeUnit.SECONDS));
     }
 }

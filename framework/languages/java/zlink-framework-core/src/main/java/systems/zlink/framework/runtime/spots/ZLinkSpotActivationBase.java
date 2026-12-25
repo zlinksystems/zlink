@@ -156,6 +156,22 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         return coordinator == null ? null : coordinator.closingDecision();
     }
 
+    /**
+     * Returns the {@code Closing} CAS decision, starting or joining an authority re-read when the
+     * previous {@code Closing} CAS outcome is uncertain and idle.
+     */
+    final CompletionStage<Boolean> resolveClosingDecision() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.resolveClosingDecision();
+    }
+
+    final CompletionStage<Void> reconcileUncertainClose() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null
+                ? CompletableFuture.completedFuture(null)
+                : coordinator.reconcileUncertainIfNeeded();
+    }
+
     final synchronized boolean closeStarted() {
         return closeCoordinator != null;
     }
@@ -174,6 +190,16 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         if (closeCoordinator == candidate && !candidate.committed()) {
             closeCoordinator = null;
         }
+    }
+
+    final synchronized boolean clearUncommittedCloseIfIdle(ZLinkSpotCloseCoordinator candidate) {
+        if (closeCoordinator == candidate
+                && !candidate.committed()
+                && !candidate.isAttemptActive()) {
+            closeCoordinator = null;
+            return true;
+        }
+        return false;
     }
 
     final CompletionStage<Void> closingCallback(Supplier<CompletionStage<Void>> callback) {

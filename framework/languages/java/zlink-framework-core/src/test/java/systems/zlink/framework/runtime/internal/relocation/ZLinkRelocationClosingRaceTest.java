@@ -183,4 +183,38 @@ final class ZLinkRelocationClosingRaceTest {
         assertTrue(result.get(3, TimeUnit.SECONDS).isEmpty());
         assertFalse(blocked.isDone());
     }
+
+    @Test
+    void resolveUncertainClosingClassifiesClosingReadyAndUncertain() throws Exception {
+        var closing =
+                ZLinkRelocationClosingRace.resolveUncertainClosing(
+                                () -> CompletableFuture.completedFuture(MISSING),
+                                ignored -> true,
+                                ignored -> true)
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+        assertEquals(ZLinkRelocationClosingRace.UncertainClosingOutcome.CLOSING, closing.outcome());
+
+        var ready =
+                ZLinkRelocationClosingRace.resolveUncertainClosing(
+                                () -> CompletableFuture.completedFuture(MISSING),
+                                ignored -> false,
+                                ignored -> true)
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+        assertEquals(ZLinkRelocationClosingRace.UncertainClosingOutcome.READY, ready.outcome());
+
+        var failed =
+                ZLinkRelocationClosingRace.resolveUncertainClosing(
+                                () ->
+                                        CompletableFuture.failedFuture(
+                                                new IllegalStateException("read failed")),
+                                ignored -> true,
+                                ignored -> true)
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+        assertEquals(
+                ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN,
+                failed.outcome());
+    }
 }

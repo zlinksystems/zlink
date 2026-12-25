@@ -14,6 +14,8 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace.UncertainClosingOutcome;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -332,7 +334,8 @@ final class ZLinkActorDispatchSerials {
                                             tracked == null ? null : tracked.incarnation(),
                                             null,
                                             null,
-                                            new HashSet<>()));
+                                            new HashSet<>(),
+                                            null));
                             return new RemovalClaim(
                                     tracked == null ? null : tracked.target(),
                                     null,
@@ -558,16 +561,83 @@ final class ZLinkActorDispatchSerials {
     /**
      * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
      * teardown is registered. A teardown without a {@code Closing} CAS is accepted at registration.
+     * When the previous CAS outcome is uncertain, this starts or joins an authority re-read.
      */
     CompletionStage<Boolean> closingDecision(String actorId) {
-        return stateLane.awaitResult(
-                () -> {
-                    TeardownSetup setup = teardowns.get(actorId);
-                    if (setup == null) {
-                        return null;
-                    }
-                    return closingDecisionOf(setup);
-                });
+        Supplier<CompletionStage<Boolean>> decision =
+                stateLane.awaitResult(
+                        () -> {
+                            TeardownSetup setup = teardowns.get(actorId);
+                            if (setup == null) {
+                                return null;
+                            }
+                            if (setup.uncertain() != null) {
+                                var uncertain = setup.uncertain();
+                                var resolution = claimUncertainResolutionLocked(uncertain);
+                                return () ->
+                                        driveUncertainResolution(actorId, setup, resolution)
+                                                .thenCompose(
+                                                        outcome ->
+                                                                switch (outcome) {
+                                                                    case CLOSING ->
+                                                                            CompletableFuture
+                                                                                    .completedFuture(
+                                                                                            true);
+                                                                    case READY ->
+                                                                            CompletableFuture
+                                                                                    .completedFuture(
+                                                                                            false);
+                                                                    case STILL_UNCERTAIN ->
+                                                                            CompletableFuture
+                                                                                    .failedFuture(
+                                                                                            uncertain
+                                                                                                    .failure);
+                                                                });
+                            }
+                            CompletionStage<Boolean> active = closingDecisionOf(setup);
+                            return () -> active;
+                        });
+        return decision == null ? null : decision.get();
+    }
+
+    /**
+     * Re-reads Store authority for every Actor teardown whose {@code Closing} CAS was uncertain.
+     */
+    CompletionStage<Void> reconcileUncertainDestroys() {
+        return stateLane
+                .runNowOrQueue(
+                        () -> {
+                            var work =
+                                    new java.util.ArrayList<
+                                            java.util.function.Supplier<
+                                                    CompletionStage<UncertainClosingOutcome>>>();
+                            teardowns.forEach(
+                                    (actorId, setup) -> {
+                                        if (setup.uncertain() != null) {
+                                            var resolution =
+                                                    claimUncertainResolutionLocked(
+                                                            setup.uncertain());
+                                            work.add(
+                                                    () ->
+                                                            driveUncertainResolution(
+                                                                    actorId, setup, resolution));
+                                        }
+                                    });
+                            return work;
+                        })
+                .thenCompose(
+                        work ->
+                                CompletableFuture.allOf(
+                                        work.stream()
+                                                .map(
+                                                        start ->
+                                                                start.get()
+                                                                        .toCompletableFuture()
+                                                                        .handle(
+                                                                                (ignored,
+                                                                                        failure) ->
+                                                                                        null))
+                                                .toArray(CompletableFuture[]::new)));
     }
 
     /** Snapshot of pending and accepted destroys for host relocation inventory (§12). */
@@ -582,7 +652,9 @@ final class ZLinkActorDispatchSerials {
                     teardowns.forEach(
                             (actorId, setup) -> {
                                 var accept = setup.accepted();
-                                if (accept == null) {
+                                if (setup.uncertain() != null) {
+                                    pending.add(new CompletableFuture<>());
+                                } else if (accept == null) {
                                     accepted.add(actorId);
                                 } else if (!accept.isDone()) {
                                     pending.add(accept);
@@ -595,6 +667,45 @@ final class ZLinkActorDispatchSerials {
                 });
     }
 
+    /**
+     * Waits for every in-flight {@code Closing} CAS and starts or joins authority re-reads for any
+     * teardown whose previous {@code Closing} CAS was uncertain.
+     */
+    CompletionStage<Void> awaitPendingDestroyDecisions() {
+        return stateLane
+                .runNowOrQueue(
+                        () -> {
+                            var pending = new java.util.ArrayList<CompletionStage<?>>();
+                            teardowns.forEach(
+                                    (actorId, setup) -> {
+                                        if (setup.uncertain() != null) {
+                                            var resolution =
+                                                    claimUncertainResolutionLocked(
+                                                            setup.uncertain());
+                                            pending.add(
+                                                    driveUncertainResolution(
+                                                            actorId, setup, resolution));
+                                        } else if (setup.accepted() != null
+                                                && !setup.accepted().isDone()) {
+                                            pending.add(setup.accepted());
+                                        }
+                                    });
+                            return pending;
+                        })
+                .thenCompose(
+                        pending ->
+                                CompletableFuture.allOf(
+                                        pending.stream()
+                                                .map(
+                                                        stage ->
+                                                                stage.toCompletableFuture()
+                                                                        .handle(
+                                                                                (ignored,
+                                                                                        failure) ->
+                                                                                        null))
+                                                .toArray(CompletableFuture[]::new)));
+    }
+
     private static CompletionStage<Boolean> closingDecisionOf(TeardownSetup setup) {
         var accept = setup.accepted();
         if (accept == null) {
@@ -605,8 +716,7 @@ final class ZLinkActorDispatchSerials {
                             if (failure == null) {
                                 return CompletableFuture.completedFuture(true);
                             }
-                            if (systems.zlink.framework.runtime.internal.relocation
-                                    .ZLinkRelocationClosingRace.isUncertainCommit(failure)) {
+                            if (ZLinkRelocationClosingRace.isUncertainCommit(failure)) {
                                 return CompletableFuture.<Boolean>failedFuture(failure);
                             }
                             return CompletableFuture.completedFuture(false);
@@ -689,13 +799,39 @@ final class ZLinkActorDispatchSerials {
             Supplier<CompletionStage<Void>> reopenAdmission,
             Supplier<CompletionStage<Void>> cleanup,
             Consumer<Throwable> reportCleanupFailure) {
+        return destroy(
+                actorId,
+                incarnation,
+                place,
+                caller,
+                publishClosing,
+                () -> CompletableFuture.completedFuture(UncertainClosingOutcome.STILL_UNCERTAIN),
+                closeAdmission,
+                reopenAdmission,
+                cleanup,
+                reportCleanupFailure);
+    }
+
+    CompletionStage<Void> destroy(
+            String actorId,
+            Object incarnation,
+            ZLinkActorDispatchTarget place,
+            Caller caller,
+            Supplier<CompletionStage<Void>> publishClosing,
+            Supplier<CompletionStage<UncertainClosingOutcome>> resolveClosing,
+            Consumer<BooleanSupplier> closeAdmission,
+            Supplier<CompletionStage<Void>> reopenAdmission,
+            Supplier<CompletionStage<Void>> cleanup,
+            Consumer<Throwable> reportCleanupFailure) {
         return registerTeardown(
                         actorId,
                         incarnation,
                         publishClosing,
+                        resolveClosing,
                         cleanup,
                         closeAdmission,
                         reopenAdmission,
+                        reportCleanupFailure,
                         turnToFollow(actorId, place, caller))
                 .thenCompose(
                         setup -> {
@@ -711,6 +847,35 @@ final class ZLinkActorDispatchSerials {
                                                                                         .accept(
                                                                                                 failure);
                                                                         }));
+                            } else if (setup.uncertain() != null) {
+                                var uncertain = setup.uncertain();
+                                var resolution =
+                                        onRegistry(() -> claimUncertainResolutionLocked(uncertain));
+                                return resolution
+                                        .thenCompose(
+                                                claimed ->
+                                                        driveUncertainResolution(
+                                                                actorId, setup, claimed))
+                                        .thenCompose(
+                                                outcome ->
+                                                        switch (outcome) {
+                                                            case CLOSING -> COMPLETED;
+                                                            case READY ->
+                                                                    destroy(
+                                                                            actorId,
+                                                                            incarnation,
+                                                                            place,
+                                                                            caller,
+                                                                            publishClosing,
+                                                                            resolveClosing,
+                                                                            closeAdmission,
+                                                                            reopenAdmission,
+                                                                            cleanup,
+                                                                            reportCleanupFailure);
+                                                            case STILL_UNCERTAIN ->
+                                                                    CompletableFuture.failedFuture(
+                                                                            uncertain.failure);
+                                                        });
                             }
                             return acceptance(setup);
                         });
@@ -724,6 +889,28 @@ final class ZLinkActorDispatchSerials {
             Supplier<CompletionStage<Void>> cleanup,
             Consumer<BooleanSupplier> closeAdmission,
             Supplier<CompletionStage<Void>> reopenAdmission,
+            ZLinkHandlerTurn turn) {
+        return registerTeardown(
+                actorId,
+                incarnation,
+                beforeStart,
+                () -> CompletableFuture.completedFuture(UncertainClosingOutcome.STILL_UNCERTAIN),
+                cleanup,
+                closeAdmission,
+                reopenAdmission,
+                ignored -> {},
+                turn);
+    }
+
+    private CompletionStage<TeardownSetup> registerTeardown(
+            String actorId,
+            Object incarnation,
+            Supplier<CompletionStage<Void>> beforeStart,
+            Supplier<CompletionStage<UncertainClosingOutcome>> resolveClosing,
+            Supplier<CompletionStage<Void>> cleanup,
+            Consumer<BooleanSupplier> closeAdmission,
+            Supplier<CompletionStage<Void>> reopenAdmission,
+            Consumer<Throwable> reportCleanupFailure,
             ZLinkHandlerTurn turn) {
         return onRegistry(
                         () -> {
@@ -740,6 +927,9 @@ final class ZLinkActorDispatchSerials {
                                         && !existing.teardown().toCompletableFuture().isDone()) {
                                     existing.turns().add(turn);
                                 }
+                                if (existing.uncertain() != null) {
+                                    return existing.asJoiner(current);
+                                }
                                 return new TeardownSetup(
                                         existing.accepted(),
                                         existing.teardown(),
@@ -748,7 +938,8 @@ final class ZLinkActorDispatchSerials {
                                         current,
                                         null,
                                         null,
-                                        existing.turns());
+                                        existing.turns(),
+                                        null);
                             }
                             CompletableFuture<Void> terminal = new CompletableFuture<>();
                             TeardownSetup setup =
@@ -764,7 +955,8 @@ final class ZLinkActorDispatchSerials {
                                                     ? lifecycleBarriers.remove(actorId)
                                                     : lifecycleBarriers.get(actorId),
                                             tracked == null ? null : tracked.activation(),
-                                            new HashSet<>());
+                                            new HashSet<>(),
+                                            null);
                             if (turn != null) setup.turns().add(turn);
                             // Reserve the operation before consulting another registry or claiming
                             // a queue.
@@ -811,7 +1003,8 @@ final class ZLinkActorDispatchSerials {
                                                                                 current,
                                                                                 setup.barrier(),
                                                                                 setup.activation(),
-                                                                                setup.turns());
+                                                                                setup.turns(),
+                                                                                null);
                                                             }))
                                     .thenCompose(
                                             resolved -> {
@@ -844,7 +1037,8 @@ final class ZLinkActorDispatchSerials {
                                                                             resolved.incarnation(),
                                                                             resolved.barrier(),
                                                                             accepted,
-                                                                            resolved.turns());
+                                                                            resolved.turns(),
+                                                                            null);
                                                             return onRegistry(
                                                                             () ->
                                                                                     actorTargets
@@ -866,11 +1060,13 @@ final class ZLinkActorDispatchSerials {
                                                                                                     claimed,
                                                                                                     setup,
                                                                                                     beforeStart,
+                                                                                                    resolveClosing,
                                                                                                     closeAdmission,
                                                                                                     reopenAdmission,
                                                                                                     previousTurn,
                                                                                                     turn,
-                                                                                                    cleanup)
+                                                                                                    cleanup,
+                                                                                                    reportCleanupFailure)
                                                                                             : startRegisteredTeardown(
                                                                                                     actorId,
                                                                                                     claimed,
@@ -963,11 +1159,13 @@ final class ZLinkActorDispatchSerials {
             TeardownSetup claimed,
             TeardownSetup registered,
             Supplier<CompletionStage<Void>> publishClosing,
+            Supplier<CompletionStage<UncertainClosingOutcome>> resolveClosing,
             Consumer<BooleanSupplier> closeAdmission,
             Supplier<CompletionStage<Void>> reopenAdmission,
             QueuedTurn previousTurn,
             ZLinkHandlerTurn startingTurn,
-            Supplier<CompletionStage<Void>> cleanup) {
+            Supplier<CompletionStage<Void>> cleanup,
+            Consumer<Throwable> reportCleanupFailure) {
         var lane = claimed.activation().relocationLane();
         var attempt = registered.accepted();
         try {
@@ -988,16 +1186,45 @@ final class ZLinkActorDispatchSerials {
             ZLinkSpotCloseCallAccess.sealActorDestroyAdmission(previous.relocationLane(), attempt);
         }
         return ZLinkHandlerStages.fromStageSupplier(publishClosing)
-                .handle(
+                .<CompletionStage<Void>>handle(
                         (ignored, failure) -> {
                             if (failure != null) {
-                                if (systems.zlink.framework.runtime.internal.relocation
-                                        .ZLinkRelocationClosingRace.isUncertainCommit(failure)) {
-                                    // Commit state is unknown: keep admission sealed and do not
-                                    // reopen or let relocation seal this Actor.
-                                    registered.accepted().completeExceptionally(failure);
-                                    registered.terminal().completeExceptionally(failure);
-                                    return null;
+                                if (ZLinkRelocationClosingRace.isUncertainCommit(failure)) {
+                                    // Commit state is unknown: keep admission sealed and attach the
+                                    // recovery record so heartbeat, retry destroy, and relocation
+                                    // share the same authority re-read.
+                                    var uncertain =
+                                            new UncertainClosing(
+                                                    claimed,
+                                                    registered,
+                                                    previousTurn,
+                                                    resolveClosing,
+                                                    reopenAdmission,
+                                                    cleanup,
+                                                    reportCleanupFailure,
+                                                    failure);
+                                    var uncertainSetup = registered.withUncertain(uncertain);
+                                    return this.<Void>onRegistry(
+                                                    () -> {
+                                                        teardowns.computeIfPresent(
+                                                                actorId,
+                                                                (id, current) ->
+                                                                        current.terminal()
+                                                                                        == registered
+                                                                                                .terminal()
+                                                                                ? uncertainSetup
+                                                                                : current);
+                                                        return null;
+                                                    })
+                                            .whenComplete(
+                                                    (done, error) -> {
+                                                        registered
+                                                                .accepted()
+                                                                .completeExceptionally(failure);
+                                                        registered
+                                                                .terminal()
+                                                                .completeExceptionally(failure);
+                                                    });
                                 }
                                 rejectDestroy(
                                         actorId,
@@ -1031,8 +1258,147 @@ final class ZLinkActorDispatchSerials {
                                                                 cleanup));
                                 claimed.accepted().complete(null);
                             }
-                            return null;
+                            return COMPLETED;
+                        })
+                .thenCompose(stage -> stage);
+    }
+
+    private ClaimedResolution claimUncertainResolutionLocked(UncertainClosing uncertain) {
+        if (uncertain.inFlight != null) {
+            return new ClaimedResolution(uncertain.inFlight, false);
+        }
+        var created = new CompletableFuture<UncertainClosingOutcome>();
+        uncertain.inFlight = created;
+        return new ClaimedResolution(created, true);
+    }
+
+    private CompletionStage<UncertainClosingOutcome> driveUncertainResolution(
+            String actorId, TeardownSetup setup, ClaimedResolution claimed) {
+        if (!claimed.owner()) {
+            return claimed.future().copy();
+        }
+        var uncertain = setup.uncertain();
+        var result = claimed.future();
+        CompletionStage<UncertainClosingOutcome> read;
+        try {
+            read = uncertain.resolve.get();
+        } catch (RuntimeException failure) {
+            read = CompletableFuture.completedFuture(UncertainClosingOutcome.STILL_UNCERTAIN);
+        }
+        read.handle(
+                        (outcome, error) ->
+                                error != null || outcome == null
+                                        ? UncertainClosingOutcome.STILL_UNCERTAIN
+                                        : outcome)
+                .whenComplete(
+                        (outcome, ignored) -> {
+                            switch (outcome) {
+                                case CLOSING -> promoteUncertainClosing(actorId, setup, result);
+                                case READY -> reopenUncertainClosing(actorId, setup, result);
+                                case STILL_UNCERTAIN ->
+                                        leaveUncertainClosing(uncertain, result, outcome);
+                            }
                         });
+        return result.copy();
+    }
+
+    private void promoteUncertainClosing(
+            String actorId,
+            TeardownSetup setup,
+            CompletableFuture<UncertainClosingOutcome> result) {
+        var uncertain = setup.uncertain();
+        CompletableFuture<Void> cleanupTerminal = new CompletableFuture<>();
+        var active =
+                new TeardownSetup(
+                        null,
+                        cleanupTerminal,
+                        uncertain.claimed.target(),
+                        cleanupTerminal,
+                        uncertain.claimed.incarnation(),
+                        setup.barrier(),
+                        uncertain.claimed.activation(),
+                        setup.turns(),
+                        null);
+        onRegistry(
+                        () -> {
+                            if (teardowns.get(actorId) != setup) {
+                                return false;
+                            }
+                            teardowns.put(actorId, active);
+                            return true;
+                        })
+                .whenComplete(
+                        (promoted, error) -> {
+                            if (Boolean.TRUE.equals(promoted)) {
+                                if (active.barrier() != null) {
+                                    active.barrier().complete(null);
+                                }
+                                active.terminal()
+                                        .whenComplete(
+                                                (ended, cleanupError) -> {
+                                                    if (cleanupError != null) {
+                                                        uncertain.reportCleanupFailure.accept(
+                                                                cleanupError);
+                                                    }
+                                                });
+                                startTeardown(
+                                        actorId, uncertain.claimed, active, uncertain.cleanup);
+                            }
+                            result.complete(UncertainClosingOutcome.CLOSING);
+                        });
+    }
+
+    private void reopenUncertainClosing(
+            String actorId,
+            TeardownSetup setup,
+            CompletableFuture<UncertainClosingOutcome> result) {
+        var uncertain = setup.uncertain();
+        ZLinkHandlerStages.fromStageSupplier(uncertain.reopenAdmission)
+                .thenCompose(
+                        ignored ->
+                                onRegistry(
+                                        () -> {
+                                            if (teardowns.get(actorId) != setup) {
+                                                return false;
+                                            }
+                                            actorTargets.compute(
+                                                    actorId, (id, turn) -> uncertain.previousTurn);
+                                            var attempt = uncertain.registered.accepted();
+                                            for (var closingLane :
+                                                    closingLanes(
+                                                            uncertain.claimed,
+                                                            uncertain.registered)) {
+                                                ZLinkSpotCloseCallAccess
+                                                        .reopenActorDestroyAdmission(
+                                                                closingLane, attempt);
+                                            }
+                                            teardowns.remove(actorId, setup);
+                                            return true;
+                                        }))
+                .whenComplete(
+                        (reopened, error) -> {
+                            if (error != null) {
+                                uncertain.failure.addSuppressed(error);
+                                leaveUncertainClosing(
+                                        uncertain, result, UncertainClosingOutcome.STILL_UNCERTAIN);
+                                return;
+                            }
+                            result.complete(UncertainClosingOutcome.READY);
+                        });
+    }
+
+    private void leaveUncertainClosing(
+            UncertainClosing uncertain,
+            CompletableFuture<UncertainClosingOutcome> result,
+            UncertainClosingOutcome outcome) {
+        onRegistry(
+                        () -> {
+                            if (uncertain.inFlight == result) {
+                                uncertain.inFlight = null;
+                            }
+                            return null;
+                        })
+                .whenComplete((ignored, error) -> result.complete(outcome));
     }
 
     private static void requireSameIncarnation(Object expected, Object current) {
@@ -1325,6 +1691,40 @@ final class ZLinkActorDispatchSerials {
                 });
     }
 
+    private record ClaimedResolution(
+            CompletableFuture<UncertainClosingOutcome> future, boolean owner) {}
+
+    private static final class UncertainClosing {
+        final TeardownSetup claimed;
+        final TeardownSetup registered;
+        final QueuedTurn previousTurn;
+        final Supplier<CompletionStage<UncertainClosingOutcome>> resolve;
+        final Supplier<CompletionStage<Void>> reopenAdmission;
+        final Supplier<CompletionStage<Void>> cleanup;
+        final Consumer<Throwable> reportCleanupFailure;
+        final Throwable failure;
+        CompletableFuture<UncertainClosingOutcome> inFlight;
+
+        UncertainClosing(
+                TeardownSetup claimed,
+                TeardownSetup registered,
+                QueuedTurn previousTurn,
+                Supplier<CompletionStage<UncertainClosingOutcome>> resolve,
+                Supplier<CompletionStage<Void>> reopenAdmission,
+                Supplier<CompletionStage<Void>> cleanup,
+                Consumer<Throwable> reportCleanupFailure,
+                Throwable failure) {
+            this.claimed = claimed;
+            this.registered = registered;
+            this.previousTurn = previousTurn;
+            this.resolve = resolve;
+            this.reopenAdmission = reopenAdmission;
+            this.cleanup = cleanup;
+            this.reportCleanupFailure = reportCleanupFailure;
+            this.failure = failure;
+        }
+    }
+
     private record TeardownSetup(
             CompletableFuture<Void> accepted,
             CompletionStage<Void> teardown,
@@ -1334,7 +1734,26 @@ final class ZLinkActorDispatchSerials {
             CompletableFuture<Void> barrier,
             ZLinkActorSerialExecutor activation,
             // Registry lane only: the calling turns that the teardown can need the end of.
-            Set<ZLinkHandlerTurn> turns) {}
+            Set<ZLinkHandlerTurn> turns,
+            UncertainClosing uncertain) {
+        TeardownSetup withUncertain(UncertainClosing state) {
+            return new TeardownSetup(
+                    accepted,
+                    teardown,
+                    target,
+                    terminal,
+                    incarnation,
+                    barrier,
+                    activation,
+                    turns,
+                    state);
+        }
+
+        TeardownSetup asJoiner(Object current) {
+            return new TeardownSetup(
+                    accepted, teardown, null, null, current, null, null, turns, uncertain);
+        }
+    }
 
     private record RemovalClaim(
             ZLinkActorDispatchTarget target,

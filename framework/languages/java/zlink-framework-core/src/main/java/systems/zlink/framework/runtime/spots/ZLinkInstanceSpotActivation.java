@@ -620,7 +620,22 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                         failure -> host.reportSpotLifecycleFailure(context.spotId(), failure),
                         this::markClosingCommitted);
         coordinatorOwner.set(coordinator);
+        coordinator.setUncertainResolver(
+                failedDecision ->
+                        host.reconcileUncertainInstanceSpotClose(
+                                this, coordinator, failedDecision));
         return coordinator;
+    }
+
+    void resumeCommittedClose(ZLinkSpotCloseCoordinator coordinator) {
+        var attempt = coordinator.reserve();
+        attempt.execute(run -> enqueueClose(coordinator, run, ZLinkSpotCloseReason.EXPLICIT_CLOSE));
+    }
+
+    void releaseUncommittedCloseIfIdle(ZLinkSpotCloseCoordinator coordinator) {
+        if (clearUncommittedCloseIfIdle(coordinator)) {
+            context.releaseClose(expectedAuthorityOwnerGeneration(), coordinator);
+        }
     }
 
     CompletionStage<Void> replayMessage(
