@@ -276,6 +276,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/locations/location_store_format.cpp
   framework/src/runtime/locations/location_runtime.cpp
   framework/src/runtime/locations/location_runtime_resolvers.cpp
+  framework/src/runtime/locations/target_reservation.cpp
   framework/src/runtime/locations/provider_location_repository.cpp
   framework/src/runtime/locations/provider_location_repository_aggregate.cpp
   framework/src/runtime/locations/service_descriptor_registry.cpp

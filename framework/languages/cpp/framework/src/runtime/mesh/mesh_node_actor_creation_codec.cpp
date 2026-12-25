@@ -39,7 +39,7 @@ actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
                 set_actor (*creation.mutable_case_2 ());
                 break;
             case protocol::actor_create_result_t::rejected:
-                creation.mutable_case_3 ();
+                set_actor (*creation.mutable_case_3 ());
                 break;
         }
     }
@@ -90,7 +90,10 @@ actor_result_from_terminal (const creation_terminal_record_t &terminal,
     }
     if (creation.has_case_2 ())
         return actor_create_created_t{actor_from (creation.case_2 ()), std::move (reply)};
-    return actor_create_rejected_t{std::move (reply)};
+    if (creation.has_case_3 ())
+        return actor_create_rejected_t{std::move (reply)};
+    throw framework_exception_t (framework_error_kind_t::data_lost,
+                                 "creation terminal is missing a recognized creation result");
 }
 
 std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind)
@@ -148,14 +151,21 @@ decode_actor_creation_terminal_reply (const std::vector<std::byte> &envelope,
     const auto &creation = decoded->creation ();
     if (creation.has_case_1 ()) {
         result.reply.result = protocol::actor_create_result_t::existing;
-        result.reply.node_routing_id = request.reservation.target_node_routing_id;
+        result.reply.node_routing_id = request.target_node_routing_id;
         result.reply.actor_id = creation.case_1 ().actor_id ();
         result.reply.object_generation = creation.case_1 ().actor_object_generation ();
     } else if (creation.has_case_2 ()) {
         result.reply.result = protocol::actor_create_result_t::created;
-        result.reply.node_routing_id = request.reservation.target_node_routing_id;
+        result.reply.node_routing_id = request.target_node_routing_id;
         result.reply.actor_id = creation.case_2 ().actor_id ();
         result.reply.object_generation = creation.case_2 ().actor_object_generation ();
+    } else if (creation.has_case_3 ()) {
+        result.reply.result = protocol::actor_create_result_t::rejected;
+        result.reply.node_routing_id = request.target_node_routing_id;
+        result.reply.actor_id = creation.case_3 ().actor_id ();
+        result.reply.object_generation = creation.case_3 ().actor_object_generation ();
+    } else {
+        return std::nullopt;
     }
     result.application_reply = decode_terminal_reply (*decoded);
     return result;
@@ -177,11 +187,24 @@ decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
         && !decoded->has_creation ())
         return result;
     if (decoded->terminal_result () != proto::REQUEST_TERMINAL_RESULT_OK
-        || !decoded->creation ().has_case_3 ())
+        || !decoded->has_creation ())
         return std::nullopt;
-    result.reply.result = proto::USER_SPOT_CREATE_RESULT_REJECTED;
-    result.reply.spot_id = request.spot_id;
-    result.reply.object_generation = request.reservation.object_generation;
+    const auto &creation = decoded->creation ();
+    if (creation.has_case_1 ()) {
+        result.reply.result = proto::USER_SPOT_CREATE_RESULT_EXISTING;
+        result.reply.spot_id = creation.case_1 ().actor_id ();
+        result.reply.object_generation = creation.case_1 ().actor_object_generation ();
+    } else if (creation.has_case_2 ()) {
+        result.reply.result = proto::USER_SPOT_CREATE_RESULT_CREATED;
+        result.reply.spot_id = creation.case_2 ().actor_id ();
+        result.reply.object_generation = creation.case_2 ().actor_object_generation ();
+    } else if (creation.has_case_3 ()) {
+        result.reply.result = proto::USER_SPOT_CREATE_RESULT_REJECTED;
+        result.reply.spot_id = creation.case_3 ().actor_id ();
+        result.reply.object_generation = creation.case_3 ().actor_object_generation ();
+    } else {
+        return std::nullopt;
+    }
     result.application_reply = decode_terminal_reply (*decoded);
     return result;
 }

@@ -395,10 +395,12 @@ class raw_mesh_node_owner_t
       std::optional<protocol::stream_bind_reply_tail_t> binding = std::nullopt);
     task_t<bool> request_user_spot_create (const std::vector<std::uint8_t> &target_routing_id,
                                            protocol::user_spot_create_header_t request,
+                                           std::vector<std::uint8_t> creation_payload,
                                            std::chrono::milliseconds timeout,
                                            foundation::operation_registry_t::callback_t callback);
     task_t<bool> request_actor_create (std::vector<std::uint8_t> target_routing_id,
                                        protocol::actor_create_header_t request,
+                                       std::vector<std::uint8_t> creation_payload,
                                        std::chrono::milliseconds timeout,
                                        foundation::operation_registry_t::callback_t callback);
     task_t<bool>
@@ -721,7 +723,8 @@ class raw_mesh_node_owner_t
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t callback,
       std::uint64_t target_lifecycle_generation = 0,
-      infrastructure_submit_t submit = {});
+      infrastructure_submit_t submit = {},
+      std::optional<std::vector<std::uint8_t>> payload_frame = std::nullopt);
     static void observe_request (std::shared_ptr<foundation::operation_registry_t> operations,
                                  foundation::call_id_t operation,
                                  std::uint64_t correlation,
