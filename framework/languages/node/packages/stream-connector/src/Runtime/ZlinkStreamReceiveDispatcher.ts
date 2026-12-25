@@ -10,7 +10,8 @@ import type { ZlinkStreamConnectorEvents } from './ZlinkStreamConnectorEvents';
 import type { ZlinkStreamFrameSender } from './ZlinkStreamFrameSender';
 import type { ZlinkStreamPendingRequests } from './ZlinkStreamPendingRequests';
 import type { ZlinkStreamReceivedMessages } from './ZlinkStreamReceivedMessages';
-import { connectorError, toStreamError, utf8Decode } from './ZlinkStreamSupport';
+import { utf8Decode } from '@zlink-systems/stream-wire';
+import { connectorError, toStreamError } from './ZlinkStreamSupport';
 import { decodeSessionClosing, ZLINK_SESSION_CLOSING } from './Protocol/ZlinkSessionClosing';
 import type { ZlinkStreamCloseReason } from '../Contracts';
 import {
