@@ -22,6 +22,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace zlink::framework
@@ -105,7 +106,7 @@ class missing_authority_port_t final : public stateful::authority_relocation_por
 
 stateful::relocation_result_t run_missing_authority (
   const std::shared_ptr<missing_authority_port_t> &authority,
-  std::chrono::milliseconds restore_window,
+  std::chrono::steady_clock::time_point restore_deadline,
   std::function<task_t<std::optional<std::chrono::steady_clock::time_point>> ()> observe_leave,
   std::atomic<int> *post_lost_delivered = nullptr,
   std::atomic<int> *post_lost_follow_targets = nullptr,
@@ -162,7 +163,7 @@ stateful::relocation_result_t run_missing_authority (
       .send_cutover = [] (const protocol::relocation_cutover_t &) -> task_t<bool> {
           co_return true;
       },
-      .restore_deadline = std::chrono::steady_clock::now () + restore_window,
+      .restore_deadline = restore_deadline,
       .observe_target_actor_leave = std::move (observe_leave),
       .abort_target_before_cutover = [] { return true; }};
 
@@ -199,6 +200,19 @@ stateful::relocation_result_t run_missing_authority (
         EXPECT_FALSE (claimed.has_value ());
     }
     return result;
+}
+
+stateful::relocation_result_t run_missing_authority (
+  const std::shared_ptr<missing_authority_port_t> &authority,
+  std::chrono::milliseconds restore_window,
+  std::function<task_t<std::optional<std::chrono::steady_clock::time_point>> ()> observe_leave,
+  std::atomic<int> *post_lost_delivered = nullptr,
+  std::atomic<int> *post_lost_follow_targets = nullptr,
+  bool verify_post_lost_enqueue = false)
+{
+    return run_missing_authority (authority, std::chrono::steady_clock::now () + restore_window,
+                                  std::move (observe_leave), post_lost_delivered,
+                                  post_lost_follow_targets, verify_post_lost_enqueue);
 }
 
 TEST (RelocationMissingAuthority, PostLostSettlementRejectsFollowupRequestsImmediately)
@@ -420,6 +434,75 @@ TEST (RelocationMissingAuthority, IndeterminateLeaseAcceptsEarlyActorLeft)
     EXPECT_EQ (result.terminal, stateful::relocation_terminal_t::completed);
     EXPECT_EQ (result.settlement.outcome, stateful::relocation_authority_t::target_committed);
     EXPECT_TRUE (result.settlement.follow_generations.empty ());
+}
+
+TEST (RelocationMissingAuthority, FirstUnknownLeaseUsesRestoreDeadlineForTimelyAndLateActorLeft)
+{
+    struct case_t
+    {
+        const char *name;
+        std::chrono::milliseconds offset;
+        bool expect_committed;
+    };
+    for (const auto &item :
+         {case_t{"before_deadline", -1ms, true}, case_t{"at_deadline", 0ms, false},
+          case_t{"after_deadline", 1ms, false}}) {
+        SCOPED_TRACE (item.name);
+        auto authority = std::make_shared<missing_authority_port_t> ();
+        const auto restore_deadline = std::chrono::steady_clock::now () + 200ms;
+        const auto arrived = restore_deadline + item.offset;
+        std::chrono::steady_clock::time_point lease_entered{};
+        authority->lease_fn = [restore_deadline, &lease_entered] (int) {
+            lease_entered = std::chrono::steady_clock::now ();
+            std::this_thread::sleep_until (restore_deadline + 20ms);
+            return stateful::owner_lease_observation_t{stateful::owner_lease_state_t::unknown, {}};
+        };
+        std::atomic<int> polls{0};
+        const auto result = run_missing_authority (
+          authority, restore_deadline,
+          [arrived, &polls] () -> task_t<std::optional<std::chrono::steady_clock::time_point>> {
+              polls.fetch_add (1, std::memory_order_relaxed);
+              co_return arrived;
+          });
+        ASSERT_LT (lease_entered, restore_deadline - 1ms);
+        EXPECT_EQ (polls.load (), 1);
+        EXPECT_EQ (authority->settle_calls.load (), 1);
+        EXPECT_EQ (authority->preserve_calls.load (), 0);
+        if (item.expect_committed) {
+            EXPECT_EQ (result.terminal, stateful::relocation_terminal_t::completed);
+            EXPECT_EQ (result.settlement.outcome,
+                       stateful::relocation_authority_t::target_committed);
+            EXPECT_TRUE (result.settlement.follow_generations.empty ());
+        } else {
+            EXPECT_EQ (result.terminal, stateful::relocation_terminal_t::recovery_required);
+            EXPECT_EQ (result.reason, stateful::relocation_reason_t::authority_missing);
+        }
+    }
+}
+
+TEST (RelocationMissingAuthority, IndeterminateLeasePreservesPriorLiveExpiry)
+{
+    auto authority = std::make_shared<missing_authority_port_t> ();
+    const auto restore_deadline = std::chrono::steady_clock::now () + 5s;
+    const auto live_expiry = std::chrono::steady_clock::now () + 200ms;
+    authority->lease_fn = [live_expiry] (int call) {
+        if (call == 0)
+            return stateful::owner_lease_observation_t{stateful::owner_lease_state_t::live,
+                                                       live_expiry};
+        return stateful::owner_lease_observation_t{stateful::owner_lease_state_t::unknown, {}};
+    };
+    const auto started = std::chrono::steady_clock::now ();
+    const auto result =
+      run_missing_authority (authority, restore_deadline,
+                             [] () -> task_t<std::optional<std::chrono::steady_clock::time_point>> {
+                                 co_return std::nullopt;
+                             });
+    const auto elapsed = std::chrono::steady_clock::now () - started;
+    EXPECT_EQ (result.terminal, stateful::relocation_terminal_t::recovery_required);
+    EXPECT_EQ (result.reason, stateful::relocation_reason_t::authority_missing);
+    EXPECT_GE (authority->lease_calls.load (), 2);
+    EXPECT_GE (elapsed, 180ms);
+    EXPECT_LT (elapsed, 2s);
 }
 
 TEST (RelocationMissingAuthority, MissingWithoutLeaveObserverEndsImmediatelyAsLost)

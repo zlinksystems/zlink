@@ -857,8 +857,7 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
             if (cancellation.stop_requested ())
                 co_return source_relocation_settlement_t{};
             if (arrived_at
-                && (*arrived_at <= *missing_observed_at
-                    || (lease_expires_at && *arrived_at < evidence_deadline)))
+                && (*arrived_at <= *missing_observed_at || *arrived_at < evidence_deadline))
                 co_return source_relocation_settlement_t{
                   relocation_authority_t::target_committed, {}, false};
             if (check_now >= evidence_deadline)

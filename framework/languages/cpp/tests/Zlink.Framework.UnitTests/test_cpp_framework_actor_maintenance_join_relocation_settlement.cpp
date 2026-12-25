@@ -561,12 +561,16 @@ void settlement_after_target_destroy (bool drain)
               << "Source Entry Spot OnLeaveActor did not fire after actorLeft confirmed Missing";
         }
         EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        const auto late_started = std::chrono::steady_clock::now ();
         const auto late = services.get_required<fw::actor_client_t> ()
                             .request (fw::actor_id_t (actor_id), probe_t{instance_probe})
                             .timeout (wait_budget)
                             .async<probe_t> ()
                             .result ();
+        const auto late_elapsed = std::chrono::steady_clock::now () - late_started;
         EXPECT_FALSE (late);
+        EXPECT_LT (late_elapsed, 2s);
+        EXPECT_NE (late.error_kind (), fw::framework_error_kind_t::deadline_exceeded);
     }
     evidence.release_leave.complete (fw::result_t<void>::success ());
     if (drain) {
@@ -584,6 +588,8 @@ void settlement_after_target_destroy (bool drain)
                                                : fw::termination_outcome_t::stopped);
     EXPECT_EQ (stopped.value ().reason, drain ? fw::termination_reason_t::deadline_exceeded
                                               : fw::termination_reason_t::none);
+    if (!drain)
+        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
     const fw::log_record_t *drain_log = nullptr;
     if (drain) {
         source.thread.join ();
