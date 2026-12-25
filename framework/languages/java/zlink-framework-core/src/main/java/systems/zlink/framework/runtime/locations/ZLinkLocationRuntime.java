@@ -2142,7 +2142,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     /** Waits for a Store operation that already started, at most for the renew timeout. */
-    <T> CompletionStage<T> withinRenewTimeout(CompletionStage<T> operation) {
+    public <T> CompletionStage<T> withinRenewTimeout(CompletionStage<T> operation) {
         return withinDeadline(
                 operation,
                 saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos()));

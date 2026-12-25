@@ -126,7 +126,8 @@ final class ZLinkObjectServerDescriptorPublisherTest {
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var base = new ZLinkProviderLocationRepository(backing, nanos::get, Duration.ZERO);
         var store = new ControlledDescriptorStore(base);
-        var options = new ZLinkLocationOptions().setOwnerLeaseRenewTimeout(Duration.ofMillis(200));
+        var options = new ZLinkLocationOptions();
+        options.setOwnerLeaseRenewTimeout(Duration.ofMillis(200));
         try (var runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(store), options, false)) {
