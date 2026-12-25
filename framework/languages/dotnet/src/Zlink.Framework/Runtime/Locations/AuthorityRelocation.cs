@@ -33,19 +33,22 @@ internal sealed record ZLinkPlacementAllocation(
 // requestSha256 is lowercase hex on the wire (21-location-runtime.md#2.4's
 // pendingCreation table), not System.Text.Json's byte[]/ReadOnlyMemory<byte>
 // default of base64.
+[JsonConverter(typeof(ZLinkReservedObjectCreationJsonConverter))]
 internal sealed record ZLinkReservedObjectCreation(
     string ReservationId,
-    string RequestContentReference,
-    [property: JsonConverter(typeof(ZLinkHexBytesJsonConverter))]
-        ReadOnlyMemory<byte> RequestSha256,
+    string? RequestContentReference,
+    ReadOnlyMemory<byte> RequestSha256,
     int RequestEncodedSize
 )
 {
     internal const string RecordReference = "record-v1";
 
+    // Location runtime section 3.4: an Instance Spot reservation names nothing but itself.
+    internal ZLinkReservedObjectCreation(string reservationId)
+        : this(reservationId, null, ReadOnlyMemory<byte>.Empty, 0) { }
+
     // Single owner of "does this creation keep a creation request record" (Location runtime
-    // section 7): Actor and User Spot reserve a record-v1 record; Instance Spot keeps its
-    // Relocation Store reference and has no record to write, read or delete.
+    // section 7): Actor and User Spot reserve a record-v1 record; Instance Spot has none.
     internal static bool KindKeepsRecord(ZLinkPlacementObjectKind kind) =>
         kind != ZLinkPlacementObjectKind.InstanceSpot;
 
@@ -75,22 +78,63 @@ internal sealed record ZLinkReservedObjectCreation(
         && CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes.Span), RequestSha256.Span);
 }
 
-internal sealed class ZLinkHexBytesJsonConverter : JsonConverter<ReadOnlyMemory<byte>>
+internal sealed class ZLinkReservedObjectCreationJsonConverter
+    : JsonConverter<ZLinkReservedObjectCreation>
 {
-    public override ReadOnlyMemory<byte> Read(
+    private const string ReservationId = "reservationId";
+    private const string RequestContentReference = "requestContentReference";
+    private const string RequestSha256 = "requestSha256";
+    private const string RequestEncodedSize = "requestEncodedSize";
+
+    public override ZLinkReservedObjectCreation Read(
         ref Utf8JsonReader reader,
         Type typeToConvert,
         JsonSerializerOptions options
-    ) =>
-        reader.GetString() is { } hex && hex.Length > 0
-            ? Convert.FromHexString(hex)
-            : ReadOnlyMemory<byte>.Empty;
+    )
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        var fields = document.RootElement;
+        try
+        {
+            var reservationId = fields.GetProperty(ReservationId).GetString() ?? string.Empty;
+            // A record with any other field is never the Instance Spot form.
+            return fields.EnumerateObject().Count() == 1
+                ? new(reservationId)
+                : new(
+                    reservationId,
+                    fields.GetProperty(RequestContentReference).GetString() ?? string.Empty,
+                    Convert.FromHexString(
+                        fields.GetProperty(RequestSha256).GetString() ?? string.Empty
+                    ),
+                    fields.GetProperty(RequestEncodedSize).GetInt32()
+                );
+        }
+        catch (Exception error)
+            when (error is KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new JsonException("The pending creation is invalid.", error);
+        }
+    }
 
     public override void Write(
         Utf8JsonWriter writer,
-        ReadOnlyMemory<byte> value,
+        ZLinkReservedObjectCreation value,
         JsonSerializerOptions options
-    ) => writer.WriteStringValue(Convert.ToHexString(value.Span).ToLowerInvariant());
+    )
+    {
+        writer.WriteStartObject();
+        writer.WriteString(ReservationId, value.ReservationId);
+        if (value.RequestContentReference is { } reference)
+        {
+            writer.WriteString(RequestContentReference, reference);
+            writer.WriteString(
+                RequestSha256,
+                Convert.ToHexString(value.RequestSha256.Span).ToLowerInvariant()
+            );
+            writer.WriteNumber(RequestEncodedSize, value.RequestEncodedSize);
+        }
+        writer.WriteEndObject();
+    }
 }
 
 internal sealed record ZLinkAuthoritySnapshot(
@@ -278,58 +322,37 @@ internal sealed record ZLinkObjectReservationRequest(
     ZLinkCapacityVector Capacity
 )
 {
-    internal ZLinkInstanceSpotReservationRecovery? ActivationRecovery { get; init; }
+    /// <summary>
+    /// Set by a caller that has to recognize its own reservation after a lost answer, and that
+    /// submits the same one again (Location runtime §7.1).
+    /// </summary>
+    internal string? ReservationId { get; init; }
 
     /// <summary>
-    /// Runs before the reservation is written to a Store whose answer can be lost. A failure without
-    /// this call, such as a refused release, has reserved nothing.
+    /// Runs with the object generation before the reservation is written to a Store whose answer
+    /// can be lost. A failure without this call, such as a refused release, has reserved nothing.
     /// </summary>
-    internal Action? OnReserving { get; init; }
+    internal Action<ulong>? OnReserving { get; init; }
 
     internal void ValidateCreationContent()
     {
-        if (ObjectKind == ZLinkPlacementObjectKind.InstanceSpot)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(ActivationRecovery?.Reference);
-            if (
-                !CreationRequest.IsEmpty
-                || ActivationRecovery.Sha256.Length != 32
-                || ActivationRecovery.EncodedSize
-                    is < 0
-                        or > ZLinkLocationStoreLimits.MaximumValueBytes
-            )
-                throw new ArgumentOutOfRangeException(nameof(ActivationRecovery));
-        }
-        else if (
-            ActivationRecovery is not null
-            || CreationRequest.Length > ZLinkLocationStoreLimits.MaximumValueBytes
+        if (
+            CreationRequest.Length > ZLinkLocationStoreLimits.MaximumValueBytes
+            || !CreationRequest.IsEmpty && !ZLinkReservedObjectCreation.KindKeepsRecord(ObjectKind)
         )
-        {
             throw new ArgumentOutOfRangeException(nameof(CreationRequest));
-        }
     }
 
     internal ZLinkReservedObjectCreation DescribeCreation(string reservationId) =>
-        ActivationRecovery is { } recovery
+        ZLinkReservedObjectCreation.KindKeepsRecord(ObjectKind)
             ? new(
-                reservationId,
-                recovery.Reference,
-                recovery.Sha256.ToArray(),
-                recovery.EncodedSize
-            )
-            : new(
                 reservationId,
                 ZLinkReservedObjectCreation.RecordReference,
                 SHA256.HashData(CreationRequest.Span),
                 CreationRequest.Length
-            );
+            )
+            : new(reservationId);
 }
-
-internal sealed record ZLinkInstanceSpotReservationRecovery(
-    string Reference,
-    ReadOnlyMemory<byte> Sha256,
-    int EncodedSize
-);
 
 internal readonly record struct ZLinkCreationAuthorityRecovery(
     ZLinkMeshNodeDescriptorKey TargetDescriptor,

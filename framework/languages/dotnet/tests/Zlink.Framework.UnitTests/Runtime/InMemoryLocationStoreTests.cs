@@ -1049,16 +1049,6 @@ internal static class AuthorityLocationTestFixture
                     payload,
                     capacity
                 )
-                {
-                    ActivationRecovery =
-                        objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                            ? new(
-                                $"inline:{key.Value}",
-                                System.Security.Cryptography.SHA256.HashData(intent),
-                                intent.Length
-                            )
-                            : null,
-                }
             )
         );
         return Assert
