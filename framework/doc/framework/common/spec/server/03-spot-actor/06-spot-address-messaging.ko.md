@@ -445,10 +445,21 @@ Spot ID로 주소를 정한 message(direct call과 Instance intent의 cold activ
 - **Timeout·cancellation·disconnect 뒤 재제출은 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)의 경계를 따른다.**
 
 <a id="ready-spot-arrival-order"></a>
-**`Ready`인 Spot으로 온 message는 target에 도착한 순서대로 그 Spot의 queue에 들어간다.** User Spot과 Instance Spot이 같다.
-Target이 message를 queue에 넣기 전에 Location Store를 읽거나 local Spot을 다시 준비하는 동안 뒤에 온 message는 앞 message를
-앞지르지 않고 기다린다. 앞 message가 그 사이에 실패하거나 deadline이 지나면 그 message만 끝내고 다음 message를 이어서 넣는다.
-기다림은 같은 Spot으로 온 message 사이에만 있다. 다른 Spot으로 온 message는 기다리지 않는다.
+**같은 Spot으로 온 message는 target이 받은 순서대로 그 Spot의 queue에 들어간다.** Target MeshNode가 Location Store를
+읽거나 local Spot을 준비하기 전에 그 message를 처음 받은 때가 순서의 기준이다. User Spot과 Instance Spot, 서로 다른
+source와 연결에서 온 message, 같은 host에서 보낸 message에 같은 기준을 쓴다. §4.2에서 activation에 합류한 message는
+`Ready`가 된 뒤에 받은 message보다 먼저 들어간다.
+
+- **기다림:** 앞 message의 Store 읽기나 local Spot 준비가 끝나지 않았으면 같은 Spot의 뒤 message는 기다린다. 앞 message가
+  실패하거나 만료되면 그 message만 끝내고 다음 message로 넘어간다. 각 message는 queue에 들어갈 때 이 절과
+  [§7](#7-close와-generation-경계)의 수락 조건을 따른다.
+- **기다림의 끝:** Request는 자기 deadline을 쓴다. Deadline이 없는 one-way send를 위한 Store 읽기에는 target MeshNode의 기본
+  request timeout을 쓴다. 그 안에 읽지 못하면 그 send를 실패로 끝내고 diagnostics에 남긴다.
+- **다른 일을 막지 않음:** 이 기다림은 그 연결의 receive를 멈추지 않는다. 다른 Spot의 message는
+  [Application job queue와 backpressure](../01-execution/04-application-job-queue-and-backpressure.ko.md)의 공용 한도 안에서 따로 진행한다.
+- **정하지 않는 순서:** 재연결 앞뒤로 source가 제출한 순서는 보장하지 않는다. Relocation 중 source가 보관한 message의 순서는
+  [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)를 따르며, 두 node가
+  받은 시각을 견주지 않는다.
 
 One-way call은 local outbound admission까지만 기다린다. Cold activation이 필요해도 application
 handler 실행은 기다리지 않는다. 여기서 outbound admission은 activation envelope가 선택한
@@ -660,8 +671,9 @@ Instance intent·`InMesh`, `SpotRef`, command 47·20·48의 wire tail, 반환값
   target에 제출한다.
 - 생성 권한을 얻은 target만 자신을 owner로 기록하고 factory를 실행하며, 그 Spot이 처리하는
   message 중 cold activation의 최초 message가 항상 먼저 처리된다.
-- `Ready`인 Spot으로 두 message가 잇달아 도착하고 앞 message의 Store 읽기가 뒤 message보다 늦게 끝나도, handler는 도착한
-  순서대로 실행된다. 앞 message가 실패하면 뒤 message는 이어서 실행된다. 그동안 다른 Spot의 message는 늦어지지 않는다.
+- 한 연결로 같은 `Ready` Spot에 A와 B를 차례로 보내고 A의 Store 응답을 늦춘다. Close와 relocation이 없고 수용 여력이 있을 때,
+  그동안 다른 Spot으로 보낸 C는 실행되고 B는 시작하지 않는다. A의 응답이 오면 A와 B의 handler가 차례로 시작하고, A의 읽기가
+  실패하거나 시한을 넘기면 B가 시작한다.
 - Store의 현재 authority와 일치하지 않는 local Instance에는 message를 전달하지 않는다. 생성
   권한을 얻지 못한 target은 별도 instance를 만들지 않는다.
 
