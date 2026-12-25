@@ -56,6 +56,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -122,25 +123,36 @@ public final class ZLinkActorCreationCoordinator
                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                             "Actor creation request exceeds 1 MiB"));
         }
+        var sentTarget = new AtomicReference<ZLinkMeshNodeDescriptor>();
         var caller =
                 ZLinkServiceOperationRegistry.<ZLinkActorCreateResult>prepareOperation(
                         ZLinkServiceOperationIds.next());
-        return operations.submit(
-                caller,
-                timeout,
-                () ->
-                        ZLinkObjectCreationDeadline.classify(
-                                resumeOrCreate(
-                                        operation,
-                                        actorId,
-                                        actorType,
-                                        requestPayload,
-                                        getOrCreate,
-                                        deadline,
-                                        Set.of(),
-                                        caller),
-                                deadline),
-                ignored -> {});
+        var submitted =
+                operations.submit(
+                        caller,
+                        timeout,
+                        () ->
+                                ZLinkObjectCreationDeadline.classify(
+                                        resumeOrCreate(
+                                                operation,
+                                                actorId,
+                                                actorType,
+                                                requestPayload,
+                                                getOrCreate,
+                                                deadline,
+                                                Set.of(),
+                                                sentTarget,
+                                                caller),
+                                        deadline),
+                        ignored -> {});
+        return ZLinkObjectCreationDeadline.endWithStoredResult(
+                operations,
+                submitted,
+                () -> sentTarget.get() != null,
+                () -> locations.readCreationTerminal(operation, OPEN),
+                envelope ->
+                        completedResult(
+                                envelope, sentTarget.get().meshName(), sentTarget.get().rid()));
     }
 
     private ZLinkCreationOperationIdentity newOperation() {
@@ -161,7 +173,8 @@ public final class ZLinkActorCreationCoordinator
             ZLinkServiceM6AWireCodec.ApplicationPayload requestPayload,
             boolean getOrCreate,
             long deadline,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
+            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return actors.locations
                 .settleEndedCreation(actorId)
@@ -190,6 +203,7 @@ public final class ZLinkActorCreationCoordinator
                                                             getOrCreate,
                                                             deadline,
                                                             excludedTargets,
+                                                            sentTarget,
                                                             terminal,
                                                             snapshot);
                                                 }
@@ -201,6 +215,7 @@ public final class ZLinkActorCreationCoordinator
                                                         getOrCreate,
                                                         deadline,
                                                         excludedTargets,
+                                                        sentTarget,
                                                         terminal);
                                             });
                         });
@@ -213,7 +228,8 @@ public final class ZLinkActorCreationCoordinator
             ZLinkServiceM6AWireCodec.ApplicationPayload requestPayload,
             boolean getOrCreate,
             long deadline,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
+            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             ZLinkAuthoritySnapshot snapshot) {
         var authority = snapshot.requireActor(actorId);
@@ -232,6 +248,7 @@ public final class ZLinkActorCreationCoordinator
                                 getOrCreate,
                                 deadline,
                                 excludedTargets,
+                                sentTarget,
                                 terminal);
         return snapshot.hasLiveOwner(locations)
                 .thenCompose(
@@ -259,7 +276,8 @@ public final class ZLinkActorCreationCoordinator
             ZLinkServiceM6AWireCodec.ApplicationPayload requestPayload,
             boolean getOrCreate,
             long deadline,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
+            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return selectTarget(actorType, excludedTargets, terminal)
                 .thenCompose(
@@ -273,6 +291,7 @@ public final class ZLinkActorCreationCoordinator
                                         deadline,
                                         target,
                                         excludedTargets,
+                                        sentTarget,
                                         terminal));
     }
 
@@ -284,7 +303,8 @@ public final class ZLinkActorCreationCoordinator
             boolean getOrCreate,
             long deadline,
             ZLinkMeshNodeDescriptor target,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
+            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         if (terminal.isDone() || System.currentTimeMillis() >= deadline) {
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
@@ -309,6 +329,7 @@ public final class ZLinkActorCreationCoordinator
                                 getOrCreate,
                                 deadline,
                                 excluding(excludedTargets, target),
+                                sentTarget,
                                 terminal);
         Supplier<CompletionStage<ZLinkActorCreateResult>> rereadAndRetry =
                 () ->
@@ -323,7 +344,9 @@ public final class ZLinkActorCreationCoordinator
                                                         getOrCreate,
                                                         deadline,
                                                         excludedTargets,
+                                                        sentTarget,
                                                         terminal));
+        sentTarget.set(target);
         return node.requestActorCreate(target.rid(), intent, remainingTimeout(deadline), terminal)
                 .thenCompose(
                         response ->
@@ -733,10 +756,17 @@ public final class ZLinkActorCreationCoordinator
             long entrySpotGeneration,
             ZLinkActorCreateResult result) {
         if (result instanceof ZLinkActorCreateResult.Rejected rejected) {
+            ActorRef rejectedRef =
+                    new ActorRef(
+                            request.intent().actorId(),
+                            reservation.objectGeneration(),
+                            meshName,
+                            node.status().routingId());
             byte[] envelope =
                     terminalEnvelope(
                             new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
-                                    ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED, null),
+                                    ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
+                                    rejectedRef),
                             rejected.reply(),
                             0,
                             FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
@@ -1174,7 +1204,7 @@ public final class ZLinkActorCreationCoordinator
                                 return completedResult(
                                         envelope, descriptor.meshName(), descriptor.rid());
                             }
-                            return completedResult(envelope, null, null);
+                            return completedResult(envelope, meshName, node.status().routingId());
                         });
     }
 
@@ -1252,7 +1282,7 @@ public final class ZLinkActorCreationCoordinator
 
     CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
             String actorType,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
             CompletableFuture<?> terminal) {
         return locationResolvers.selectPlacement(
                 meshName,
@@ -1300,14 +1330,10 @@ public final class ZLinkActorCreationCoordinator
                 ignored -> {});
     }
 
-    private static ZLinkMeshNodeDescriptorKey descriptorKey(ZLinkMeshNodeDescriptor descriptor) {
-        return new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
-    }
-
-    private static Set<ZLinkMeshNodeDescriptorKey> excluding(
-            Set<ZLinkMeshNodeDescriptorKey> current, ZLinkMeshNodeDescriptor descriptor) {
+    private static Set<ZLinkPlacementTarget> excluding(
+            Set<ZLinkPlacementTarget> current, ZLinkMeshNodeDescriptor descriptor) {
         var result = new HashSet<>(current);
-        result.add(descriptorKey(descriptor));
+        result.add(ZLinkPlacementTarget.of(descriptor));
         return Set.copyOf(result);
     }
 

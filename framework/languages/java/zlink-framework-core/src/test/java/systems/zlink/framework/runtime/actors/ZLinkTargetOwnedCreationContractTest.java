@@ -609,7 +609,11 @@ final class ZLinkTargetOwnedCreationContractTest {
                                         FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                         new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                                 ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
-                                                null),
+                                                new ActorRef(
+                                                        "actor-rejected",
+                                                        reserved.objectGeneration(),
+                                                        MESH,
+                                                        TARGET_A)),
                                         null));
         var terminal =
                 new ZLinkCreationOperationTerminal(
@@ -672,6 +676,8 @@ final class ZLinkTargetOwnedCreationContractTest {
                         .decodeCreationOperationTerminal(result.terminalEnvelope(), MESH, TARGET_A);
         assertEquals(
                 ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED, decoded.creation().result());
+        assertEquals("actor-rejected", decoded.creation().actor().actorId());
+        assertEquals(reserved.objectGeneration(), decoded.creation().actor().objectGeneration());
     }
 
     @Test

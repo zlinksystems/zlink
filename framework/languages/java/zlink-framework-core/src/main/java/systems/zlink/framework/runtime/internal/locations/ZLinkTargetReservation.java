@@ -92,7 +92,14 @@ public final class ZLinkTargetReservation {
                 tracker == null ? ZLinkUnconfirmedReservationTracker.NOOP : tracker;
         ZLinkUnconfirmedReservationTracker.Handle tracked =
                 safeTracker.track(request.authorityKey(), reservationId, request.targetOwner());
-        return submitReserve(locations, tracked, request, reservationId, expired, ownsTargetLive);
+        return submitReserve(
+                locations,
+                tracked,
+                request,
+                reservationId,
+                expired,
+                ownsTargetLive,
+                RETRY_DELAY_MILLIS);
     }
 
     private static CompletionStage<ZLinkObjectReserveResult> submitReserve(
@@ -101,7 +108,8 @@ public final class ZLinkTargetReservation {
             ZLinkObjectReservationRequest request,
             String reservationId,
             BooleanSupplier expired,
-            BooleanSupplier ownsTargetLive) {
+            BooleanSupplier ownsTargetLive,
+            long delayMillis) {
         if (expired.getAsBoolean()) {
             tracked.finishProcessing();
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
@@ -132,6 +140,7 @@ public final class ZLinkTargetReservation {
                     reservationId,
                     expired,
                     ownsTargetLive,
+                    delayMillis,
                     failure);
         }
         return attempt.handle(
@@ -154,6 +163,7 @@ public final class ZLinkTargetReservation {
                                                 reservationId,
                                                 expired,
                                                 ownsTargetLive,
+                                                delayMillis,
                                                 unwrap(failure)))
                 .thenCompose(stage -> stage);
     }
@@ -261,6 +271,7 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            long delayMillis,
             Throwable failure) {
         if (!isUnanswered(failure)) {
             write.answered();
@@ -274,7 +285,14 @@ public final class ZLinkTargetReservation {
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(failure));
         }
         return recoverAfterUnanswered(
-                locations, tracked, request, reservationId, expired, ownsTargetLive, failure);
+                locations,
+                tracked,
+                request,
+                reservationId,
+                expired,
+                ownsTargetLive,
+                delayMillis,
+                failure);
     }
 
     private static CompletionStage<ZLinkObjectReserveResult> recoverAfterUnanswered(
@@ -284,6 +302,7 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            long delayMillis,
             Throwable originalFailure) {
         if (expired.getAsBoolean()) {
             tracked.finishProcessing();
@@ -308,6 +327,7 @@ public final class ZLinkTargetReservation {
                                     reservationId,
                                     expired,
                                     ownsTargetLive,
+                                    delayMillis,
                                     observed.authority(),
                                     originalFailure);
                         })
@@ -330,6 +350,7 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            long delayMillis,
             ZLinkAuthorityReadResult read,
             Throwable originalFailure) {
         if (read instanceof ZLinkAuthorityMissing) {
@@ -338,8 +359,21 @@ public final class ZLinkTargetReservation {
                 return CompletableFuture.failedFuture(
                         ZLinkObjectCreationDeadline.exceeded(originalFailure));
             }
-            return submitReserve(
-                    locations, tracked, request, reservationId, expired, ownsTargetLive);
+            long nextDelay = nextRetryDelayMillis(delayMillis);
+            return CompletableFuture.supplyAsync(
+                            () -> null,
+                            ZLinkExecutionSubmission.delayedExecutor(
+                                    delayMillis, TimeUnit.MILLISECONDS))
+                    .thenCompose(
+                            ignored ->
+                                    submitReserve(
+                                            locations,
+                                            tracked,
+                                            request,
+                                            reservationId,
+                                            expired,
+                                            ownsTargetLive,
+                                            nextDelay));
         }
         if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
             tracked.finishProcessing();

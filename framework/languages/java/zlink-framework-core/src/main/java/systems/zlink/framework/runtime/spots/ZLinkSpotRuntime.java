@@ -81,6 +81,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectTypeMismatch;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementTarget;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkTargetReservation;
@@ -165,6 +166,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -1571,30 +1573,42 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         sourceNode.status().lifecycleGeneration(),
                         operationHigh,
                         operationLow);
+        var sentTarget = new AtomicReference<ZLinkMeshNodeDescriptor>();
         var caller =
                 ZLinkServiceOperationRegistry.<ZLinkSpotCreateResult>prepareOperation(
                         systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
                                 .next());
-        return operations.submit(
-                caller,
-                effectiveTimeout,
-                () ->
-                        ZLinkObjectCreationDeadline.classify(
-                                placeUserSpot(
-                                        locations,
-                                        selectedMesh,
-                                        spotId,
-                                        stableType,
-                                        payload,
-                                        operation,
-                                        deadline,
-                                        effectiveTimeout,
-                                        getOrCreate,
-                                        Set.of(),
-                                        false,
-                                        caller),
-                                deadline),
-                ignored -> {});
+        var submitted =
+                operations.submit(
+                        caller,
+                        effectiveTimeout,
+                        () ->
+                                ZLinkObjectCreationDeadline.classify(
+                                        placeUserSpot(
+                                                locations,
+                                                selectedMesh,
+                                                spotId,
+                                                stableType,
+                                                payload,
+                                                operation,
+                                                deadline,
+                                                effectiveTimeout,
+                                                getOrCreate,
+                                                Set.of(),
+                                                false,
+                                                sentTarget,
+                                                caller),
+                                        deadline),
+                        ignored -> {});
+        return ZLinkObjectCreationDeadline.endWithStoredResult(
+                operations,
+                submitted,
+                () -> sentTarget.get() != null,
+                () -> locations.readCreationTerminal(operation, () -> false),
+                envelope ->
+                        CompletableFuture.completedFuture(
+                                decodeUserSpotTerminalResult(
+                                        selectedMesh, sentTarget.get().rid(), spotId, envelope)));
     }
 
     private CompletionStage<ZLinkSpotCreateResult> placeUserSpot(
@@ -1609,8 +1623,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             long deadline,
             Duration timeout,
             boolean getOrCreate,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
             boolean refreshCapacity,
+            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return observeUserSpotAuthority(
                         locations,
@@ -1649,6 +1664,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             timeout,
                                                             getOrCreate,
                                                             excludedTargets,
+                                                            sentTarget,
                                                             terminal);
                                                 }
                                                 Throwable cause = unwrapCompletion(failure);
@@ -1688,6 +1704,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 getOrCreate,
                                                                                 excludedTargets,
                                                                                 false,
+                                                                                sentTarget,
                                                                                 terminal);
                                                                     }
                                                                     return CompletableFuture
@@ -1706,7 +1723,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkCreationOperationIdentity operation,
             long deadline,
             boolean getOrCreate,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
             boolean refreshCapacity,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         String key = systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId);
@@ -1949,7 +1966,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             long deadline,
             Duration timeout,
             boolean getOrCreate,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
+            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         ZLinkInternalMeshNode source = routeMeshNodesByName.get(meshName);
         if (source == null) {
@@ -1966,14 +1984,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         deadline);
         return ensureManualObjectPeer(meshName, source, target)
                 .thenCompose(
-                        ignored ->
-                                source.requestUserSpotCreate(
-                                        target.rid(),
-                                        intent,
-                                        remainingTimeout(deadline),
-                                        operation.operationIdHigh(),
-                                        operation.operationIdLow(),
-                                        terminal))
+                        ignored -> {
+                            sentTarget.set(target);
+                            return source.requestUserSpotCreate(
+                                    target.rid(),
+                                    intent,
+                                    remainingTimeout(deadline),
+                                    operation.operationIdHigh(),
+                                    operation.operationIdLow(),
+                                    terminal);
+                        })
                 .thenApply(response -> toSpotCreateResult(meshName, target, response))
                 .exceptionallyCompose(
                         error -> {
@@ -1995,6 +2015,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         getOrCreate,
                                         excluding(excludedTargets, target),
                                         false,
+                                        sentTarget,
                                         terminal);
                             }
                             if (isSpotMoving(cause)) {
@@ -2013,6 +2034,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 getOrCreate,
                                                                 excludedTargets,
                                                                 false,
+                                                                sentTarget,
                                                                 terminal));
                             }
                             if (cause instanceof ZLinkFrameworkException framework
@@ -2079,17 +2101,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
         response.applicationReply().forEach(Message::close);
         SpotRef spotRef =
-                response.result()
-                                        == systems.zlink.framework.runtime.internal.service
-                                                .ZLinkServiceM6BWireCodec.UserSpotCreateResult
-                                                .REJECTED
-                                && response.objectGeneration() == 0
-                        ? null
-                        : new SpotRef(
-                                response.spotId(),
-                                response.objectGeneration(),
-                                meshName,
-                                target.rid());
+                new SpotRef(response.spotId(), response.objectGeneration(), meshName, target.rid());
         return new ZLinkSpotCreateResult(
                 spotRef,
                 switch (response.result()) {
@@ -2220,7 +2232,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private CompletionStage<ZLinkMeshNodeDescriptor> selectUserSpotTarget(
             String meshName,
             String stableType,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            Set<ZLinkPlacementTarget> excludedTargets,
             boolean refreshCapacity,
             CompletableFuture<?> terminal) {
         return userSpotLocationResolvers.selectPlacement(
@@ -2237,10 +2249,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return new ZLinkMeshNodeDescriptorKey(node.meshName(), node.rid());
     }
 
-    private static Set<ZLinkMeshNodeDescriptorKey> excluding(
-            Set<ZLinkMeshNodeDescriptorKey> current, ZLinkMeshNodeDescriptor node) {
+    private static Set<ZLinkPlacementTarget> excluding(
+            Set<ZLinkPlacementTarget> current, ZLinkMeshNodeDescriptor node) {
         var result = new HashSet<>(current);
-        result.add(descriptorKey(node));
+        result.add(ZLinkPlacementTarget.of(node));
         return Set.copyOf(result);
     }
 

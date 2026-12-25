@@ -458,13 +458,6 @@ final class ZLinkUserSpotOperationHandler
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> replayTerminal(
             ZLinkInternalMeshNode.UserSpotCreateRequest request, byte[] envelope) {
-        return replayTerminal(request, envelope, 0L);
-    }
-
-    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> replayTerminal(
-            ZLinkInternalMeshNode.UserSpotCreateRequest request,
-            byte[] envelope,
-            long fallbackGeneration) {
         try {
             var decoded =
                     wire.decodeCreationOperationTerminal(
@@ -490,10 +483,7 @@ final class ZLinkUserSpotOperationHandler
                                     ZLinkCodecRegistration.serializerForReceivedContentType(
                                             serializer, frame.contentType()),
                                     frame.contentType());
-            long generation =
-                    decoded.creation().actor() == null
-                            ? fallbackGeneration
-                            : decoded.creation().actor().objectGeneration();
+            long generation = decoded.creation().actor().objectGeneration();
             return switch (decoded.creation().result()) {
                 case CREATED ->
                         CompletableFuture.completedFuture(
@@ -1140,6 +1130,12 @@ final class ZLinkUserSpotOperationHandler
             }
         }
         if (!prepared.created().response().accepted()) {
+            ActorRef rejectedRef =
+                    new ActorRef(
+                            request.intent().spotId(),
+                            reservation.objectGeneration(),
+                            meshName,
+                            node.status().routingId());
             byte[] envelope =
                     wire.encodeCreationOperationTerminal(
                             new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
@@ -1147,7 +1143,7 @@ final class ZLinkUserSpotOperationHandler
                                     0,
                                     new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                             ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
-                                            null),
+                                            rejectedRef),
                                     frame));
             var terminal =
                     new ZLinkCreationOperationTerminal(
@@ -1194,17 +1190,12 @@ final class ZLinkUserSpotOperationHandler
                                     switch (settled.outcome()) {
                                         case APPLIED -> {
                                             finishReservation(reservation);
-                                            yield replayTerminal(
-                                                    request,
-                                                    envelope,
-                                                    reservation.objectGeneration());
+                                            yield replayTerminal(request, envelope);
                                         }
                                         case TERMINAL_FOUND -> {
                                             finishReservation(reservation);
                                             yield replayTerminal(
-                                                    request,
-                                                    settled.terminalEnvelope(),
-                                                    reservation.objectGeneration());
+                                                    request, settled.terminalEnvelope());
                                         }
                                         case RESERVATION_ENDED ->
                                                 CompletableFuture.failedFuture(

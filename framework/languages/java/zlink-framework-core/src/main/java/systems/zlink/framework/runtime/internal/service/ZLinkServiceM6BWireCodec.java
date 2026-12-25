@@ -618,16 +618,28 @@ public final class ZLinkServiceM6BWireCodec {
                                             .setActorObjectGeneration(actor.objectGeneration()))
                             .build();
             case REJECTED ->
-                    value.setCase3(ServiceWireV1.ActorCreateTerminal.Case3.getDefaultInstance())
+                    value.setCase3(
+                                    ServiceWireV1.ActorCreateTerminal.Case3.newBuilder()
+                                            .setActorId(actor.actorId())
+                                            .setActorObjectGeneration(actor.objectGeneration()))
                             .build();
         };
     }
 
     private static ActorCreateTerminal projectCreation(
             ServiceWireV1.ActorCreateTerminal terminal, String meshName, RoutingId nodeRid) {
-        if (terminal.hasCase3()) return new ActorCreateTerminal(ActorCreateResult.REJECTED, null);
         if (meshName == null || nodeRid == null) {
             throw protocol("Actor create terminal target route is required");
+        }
+        if (terminal.hasCase3()) {
+            var rejected = terminal.getCase3();
+            return new ActorCreateTerminal(
+                    ActorCreateResult.REJECTED,
+                    new ActorRef(
+                            rejected.getActorId(),
+                            rejected.getActorObjectGeneration(),
+                            meshName,
+                            nodeRid));
         }
         if (terminal.hasCase1()) {
             var existing = terminal.getCase1();
@@ -1471,8 +1483,8 @@ public final class ZLinkServiceM6BWireCodec {
     public record ActorCreateTerminal(ActorCreateResult result, ActorRef actor) {
         public ActorCreateTerminal {
             Objects.requireNonNull(result, "result");
-            if ((result == ActorCreateResult.REJECTED) != (actor == null)) {
-                throw protocol("Rejected has no ActorRef and other results require it");
+            if (actor == null) {
+                throw protocol("ActorCreateTerminal requires an ActorRef");
             }
         }
     }

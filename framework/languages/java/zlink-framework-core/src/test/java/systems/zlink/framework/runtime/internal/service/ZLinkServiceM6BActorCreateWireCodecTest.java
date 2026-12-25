@@ -213,4 +213,39 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                 FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, failed.terminal().failureCode());
         assertEquals(null, failed.terminal().creation());
     }
+
+    @Test
+    void rejectedCreationTerminalRequiresAndRoundTripsObjectIdentity() {
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () ->
+                        new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED, null));
+        var target = RoutingId.from("target");
+        var application =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "rejected", "application/json", new byte[] {'{', '}'});
+        var rejected =
+                new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
+                        0,
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
+                        new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
+                                new ActorRef("actor-1", 17L, "game", target)),
+                        application);
+        byte[] durable = codec.encodeCreationOperationTerminal(rejected);
+        var restored = codec.decodeCreationOperationTerminal(durable, "game", target);
+        assertEquals(rejected.creation(), restored.creation());
+        var replayed =
+                codec.decodeActorCreateReply(
+                        codec.encodeActorCreateReply(303, restored), "game", target);
+        assertEquals(rejected.creation(), replayed.terminal().creation());
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () -> codec.decodeCreationOperationTerminal(durable, null, target));
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () -> codec.decodeCreationOperationTerminal(durable, "game", null));
+        assertArrayEquals(durable, codec.encodeCreationOperationTerminal(restored));
+    }
 }
