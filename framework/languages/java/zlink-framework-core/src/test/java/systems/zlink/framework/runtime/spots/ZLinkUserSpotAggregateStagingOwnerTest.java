@@ -248,6 +248,291 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
     }
 
     @Test
+    void spotPublishFailureUnregistersRealActorAndAllowsSameIdRegistration() {
+        var destroys = new AtomicInteger();
+        var registrations = new AtomicInteger();
+        var node =
+                (systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                systems.zlink.framework.runtime.internal.backend
+                                        .ZLinkInternalSpotNode.class
+                                        .getClassLoader(),
+                                new Class<?>[] {
+                                    systems.zlink.framework.runtime.internal.backend
+                                            .ZLinkInternalSpotNode.class
+                                },
+                                (proxy, method, arguments) ->
+                                        switch (method.getName()) {
+                                            case "routingId" ->
+                                                    systems.zlink.contracts.core.RoutingId.from(
+                                                            "target-node");
+                                            case "createActor" -> {
+                                                ((systems.zlink.contracts.messaging.Message)
+                                                                arguments[1])
+                                                        .close();
+                                                yield new systems.zlink.framework.runtime.internal
+                                                        .backend.ZLinkBackendActorRef(
+                                                        systems.zlink.contracts.core.RoutingId.from(
+                                                                "target-node"),
+                                                        (String) arguments[0],
+                                                        7);
+                                            }
+                                            case "registerTransferredActor" -> {
+                                                registrations.incrementAndGet();
+                                                yield null;
+                                            }
+                                            case "localAuthorityLeaseGeneration" -> 1L;
+                                            case "destroyActor" -> {
+                                                destroys.incrementAndGet();
+                                                yield CompletableFuture.completedFuture(null);
+                                            }
+                                            case "retireDepartedActor" ->
+                                                    CompletableFuture.completedFuture(null);
+                                            case "boundSessionRoute" -> Optional.empty();
+                                            case "close" -> null;
+                                            default -> {
+                                                Class<?> returnType = method.getReturnType();
+                                                yield !returnType.isPrimitive()
+                                                        ? null
+                                                        : returnType == boolean.class
+                                                                ? false
+                                                                : returnType == long.class ? 0L : 0;
+                                            }
+                                        });
+        var actors =
+                new systems.zlink.framework.runtime.actors.ZLinkActorRuntime(
+                        node,
+                        Map.of("player", TestActorFactory.class),
+                        java.time.Duration.ofSeconds(5),
+                        new systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer());
+        actors.setMeshName("mesh");
+        var spotPublishFailure = new IllegalStateException("spot publication failed");
+        var failSpotPublish = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var backend =
+                new ZLinkUserSpotAggregateStagingOwner.StagingBackend() {
+                    @Override
+                    public CompletionStage<PreparedSpot> prepareSpot(
+                            ZLinkUserSpotAggregateStagingOwner.Request request) {
+                        return CompletableFuture.completedFuture(new TestPreparedSpot("spot"));
+                    }
+
+                    @Override
+                    public CompletionStage<Void> restoreSpot(
+                            PreparedSpot spot,
+                            ZLinkUserSpotAggregateStagingOwner.Request request,
+                            ZLinkRelocationCancellation cancellation) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Object> prepareActor(
+                            ZLinkUserSpotAggregateStagingOwner.ActorParticipant participant,
+                            ZLinkRelocationCancellation cancellation) {
+                        return actors.prepareRelocatedActor(
+                                        participant.actorId(),
+                                        participant.actorType(),
+                                        participant.state(),
+                                        participant.restoreSnapshot(),
+                                        null,
+                                        cancellation,
+                                        participant.preparedActorRef())
+                                .thenApply(value -> value);
+                    }
+
+                    @Override
+                    public CompletionStage<QueuedTurn> prepareIngress(Object actor) {
+                        return actors.prepareTransferredActorDispatch(
+                                (systems.zlink.framework.runtime.actors.ZLinkActorRuntime
+                                                .PreparedTransferredActor)
+                                        actor);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> enqueueIngress(
+                            PreparedSpot spot,
+                            List<QueuedTurn> dispatches,
+                            String laneId,
+                            Supplier<WireRecord> record,
+                            long recordSizeHint,
+                            Supplier<CompletionStage<Void>> turn,
+                            CompletableFuture<Void> admission) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public void publishActor(
+                            PreparedSpot spot,
+                            Object value,
+                            String targetSpotId,
+                            Long targetOwnerGeneration) {
+                        var prepared =
+                                (systems.zlink.framework.runtime.actors.ZLinkActorRuntime
+                                                .PreparedTransferredActor)
+                                        value;
+                        var nodeRid = systems.zlink.contracts.core.RoutingId.from("target-node");
+                        var codec =
+                                new systems.zlink.framework.runtime.locations
+                                        .ZLinkActorAuthorityPayloadCodec();
+                        var snapshot =
+                                systems.zlink.framework.runtime.internal.locations
+                                        .ZLinkAuthoritySnapshotFixture.authoritySnapshot(
+                                        "v1",
+                                        codec.encode(
+                                                systems.zlink.framework.runtime.locations
+                                                        .ZLinkActorAuthorityPayloadCodec.State
+                                                        .READY,
+                                                "player",
+                                                prepared.actorId(),
+                                                targetSpotId,
+                                                1,
+                                                1,
+                                                "owner",
+                                                1,
+                                                "mesh",
+                                                nodeRid,
+                                                1),
+                                        1,
+                                        targetOwnerGeneration,
+                                        "owner",
+                                        1,
+                                        new systems.zlink.framework.runtime.internal.locations
+                                                .ZLinkPlacementAllocation(
+                                                systems.zlink.framework.runtime.internal.locations
+                                                        .ZLinkPlacementAllocationState.ACTIVE,
+                                                systems.zlink.framework.locations
+                                                        .ZLinkPlacementObjectKind.ACTOR,
+                                                "player",
+                                                new systems.zlink.framework.runtime.internal
+                                                        .locations.ZLinkMeshNodeDescriptorKey(
+                                                        "mesh", nodeRid),
+                                                1,
+                                                systems.zlink.framework.runtime.internal.locations
+                                                        .ZLinkPlacementCapacityBundle.actor(1)),
+                                        java.time.Instant.now());
+                        prepared.setCommittedAuthority(snapshot);
+                        actors.publishPreparedTransferredActor(
+                                prepared, targetSpotId, targetOwnerGeneration, null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> publishSpot(PreparedSpot spot) {
+                        return failSpotPublish.get()
+                                ? CompletableFuture.failedFuture(spotPublishFailure)
+                                : CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public void completeActor(Object value) {
+                        actors.completePreparedTransferredActor(
+                                (systems.zlink.framework.runtime.actors.ZLinkActorRuntime
+                                                .PreparedTransferredActor)
+                                        value);
+                    }
+
+                    @Override
+                    public void publishTimers(PreparedSpot spot) {}
+
+                    @Override
+                    public CompletionStage<Void> discardActor(Object value) {
+                        return actors.discardPreparedTransferredActor(
+                                (systems.zlink.framework.runtime.actors.ZLinkActorRuntime
+                                                .PreparedTransferredActor)
+                                        value);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> discardSpot(PreparedSpot spot) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var owner = new ZLinkUserSpotAggregateStagingOwner(backend);
+        var base = request();
+        var request =
+                new ZLinkUserSpotAggregateStagingOwner.Request(
+                        base.spotType(),
+                        base.spotStableType(),
+                        base.spotId(),
+                        base.objectGeneration(),
+                        base.spotState(),
+                        false,
+                        base.timerEnvelope(),
+                        List.of(
+                                new ZLinkUserSpotAggregateStagingOwner.ActorParticipant(
+                                        "actor-a", "player", new byte[] {4}, false, null),
+                                new ZLinkUserSpotAggregateStagingOwner.ActorParticipant(
+                                        "actor-b", "player", new byte[] {4}, false, null)),
+                        base.acceptedJournal());
+        try (var locationFixture =
+                new systems.zlink.framework.runtime.locations.ZLinkLocationStoreOutageTest.Fixture(
+                        false)) {
+            var lifecycle =
+                    new systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle(
+                            locationFixture.runtime);
+            actors.setLocationLifecycle(lifecycle);
+
+            var staged = owner.stage(request, () -> false).toCompletableFuture().join();
+            var backlog =
+                    owner.closeDurableBacklog(
+                                    staged,
+                                    request,
+                                    (lane, record) -> CompletableFuture.completedFuture(null))
+                            .toCompletableFuture()
+                            .join();
+            var publishFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    owner.publishHidden(
+                                                    backlog, Map.of("actor-a", 11L, "actor-b", 12L))
+                                            .toCompletableFuture()
+                                            .join());
+            assertSame(spotPublishFailure, publishFailure.getCause());
+            assertTrue(actors.localActor("actor-a").isPresent());
+            assertTrue(actors.localActor("actor-b").isPresent());
+
+            owner.discard(staged).toCompletableFuture().join();
+
+            assertTrue(actors.localActor("actor-a").isEmpty());
+            assertTrue(actors.localActor("actor-b").isEmpty());
+            assertEquals(2, destroys.get());
+            var locationFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    lifecycle
+                                            .notifyActorJoinedSpot(
+                                                    "player", "actor-a", "mesh", "room-a")
+                                            .toCompletableFuture()
+                                            .join());
+            assertTrue(
+                    locationFailure.getCause() instanceof IllegalStateException
+                            && locationFailure
+                                    .getCause()
+                                    .getMessage()
+                                    .contains("Actor reference is unavailable"),
+                    () -> "expected abandoned actor location, got " + locationFailure.getCause());
+
+            failSpotPublish.set(false);
+            var retryStaged = owner.stage(request, () -> false).toCompletableFuture().join();
+            var retryBacklog =
+                    owner.closeDurableBacklog(
+                                    retryStaged,
+                                    request,
+                                    (lane, record) -> CompletableFuture.completedFuture(null))
+                            .toCompletableFuture()
+                            .join();
+            owner.publishHidden(retryBacklog, Map.of("actor-a", 13L, "actor-b", 14L))
+                    .toCompletableFuture()
+                    .join();
+            assertTrue(actors.localActor("actor-a").isPresent());
+            assertTrue(actors.localActor("actor-b").isPresent());
+            assertEquals(4, registrations.get());
+        } finally {
+            actors.closeAsync().toCompletableFuture().join();
+        }
+    }
+
+    @Test
     void failedBacklogReplayDoesNotWithholdLaterAcceptedRecord() {
         FakeBackend backend = new FakeBackend();
         var owner = new ZLinkUserSpotAggregateStagingOwner(backend);
@@ -476,6 +761,42 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                 CompletionException.class,
                 () -> owner.stage(request(), () -> false).toCompletableFuture().join());
         assertEquals(0, admission.snapshot().active());
+    }
+
+    @Test
+    void discardReturnsActivationAdmissionAndCleansAllParticipantsWhenDiscardFails() {
+        var admission = new ZLinkActivationAdmission(1);
+        var backend = new FakeBackend();
+        backend.discardActorResult =
+                CompletableFuture.failedFuture(
+                        new IllegalStateException("injected actor discard failure"));
+        var owner = new ZLinkUserSpotAggregateStagingOwner(backend, admission);
+        var staged = owner.stage(request(), () -> false).toCompletableFuture().join();
+        assertEquals(1, admission.snapshot().active());
+
+        var failures = new ArrayList<Throwable>();
+        assertTrue(
+                owner.acceptSpotIngress(
+                        staged,
+                        ZLinkAcceptedJournalTestRecords.spot(
+                                "room-a", "room-a", 1, "spot.send", Map.of(), new byte[] {1}),
+                        ignored -> {},
+                        failures::add));
+
+        assertThrows(
+                CompletionException.class,
+                () -> owner.discard(staged).toCompletableFuture().join());
+        assertEquals(0, admission.snapshot().active());
+        assertEquals(1, failures.size());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                assertInstanceOf(
+                                systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                failures.getFirst())
+                        .kind());
+        assertTrue(backend.operations.contains("discard:actor-a"));
+        assertTrue(backend.operations.contains("discard:actor-b"));
+        assertTrue(backend.operations.contains("discard:spot"));
     }
 
     /** Host relocation §7: a relocating host takes no inbound Spot and waits for a staged one. */
@@ -998,6 +1319,18 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
             return CompletableFuture.completedFuture(null);
         }
     }
+
+    public static final class TestActorFactory
+            implements systems.zlink.framework.actors.ZLinkActorFactory {
+        @Override
+        public CompletionStage<ZLinkActor> create(
+                systems.zlink.framework.actors.ZLinkActorContext context) {
+            return CompletableFuture.completedFuture(new TestActor(context));
+        }
+    }
+
+    private record TestActor(systems.zlink.framework.actors.ZLinkActorContext context)
+            implements ZLinkActor {}
 
     private static final class TestSpot implements ZLinkSpot<ZLinkActor> {
         @Override

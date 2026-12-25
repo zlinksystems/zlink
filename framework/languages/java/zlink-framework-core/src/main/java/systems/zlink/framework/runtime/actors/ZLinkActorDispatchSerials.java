@@ -1763,7 +1763,7 @@ final class ZLinkActorDispatchSerials {
                                     || cause instanceof ExecutionException)
                             && cause.getCause() != null) cause = cause.getCause();
                     if (header != null && header.relocationRedirect() != null) {
-                        if (cause instanceof ZLinkSerialExecutionQueue.RelocatedOwnerException) {
+                        if (ZLinkSerialExecutionQueue.RelocatedOwnerException.matches(cause)) {
                             // The local candidate never ran. Preserve its operation and reply route
                             // through Message Follow (routing spec §2.5), and complete admission
                             // only after the relay accepts the frames.

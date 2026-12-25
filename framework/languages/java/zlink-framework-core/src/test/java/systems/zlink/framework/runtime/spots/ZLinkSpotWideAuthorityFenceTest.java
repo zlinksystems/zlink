@@ -86,7 +86,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
     @Test
     void sourceWritesPreparingAndCapturedOnTheRepresentativeAlone() {
         var store = new AuthorityFixture();
-        var coordinator = new ZLinkAggregateRelocationCoordinator(store);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(store, ignored -> true);
         var participants =
                 List.of(
                         new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
@@ -176,7 +176,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                         "mesh",
                         "target-entry",
                         store,
-                        new ZLinkAggregateRelocationCoordinator(store),
+                        new ZLinkAggregateRelocationCoordinator(store, ignored -> true),
                         new ZLinkSpotRetireControl.TargetEndpoint() {
                             @Override
                             public CompletionStage<Void> stage(

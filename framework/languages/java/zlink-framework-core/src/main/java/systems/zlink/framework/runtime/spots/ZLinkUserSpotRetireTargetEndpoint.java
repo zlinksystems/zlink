@@ -16,6 +16,7 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
@@ -58,7 +59,10 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -101,6 +105,18 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private final ConcurrentHashMap<ZLinkSpotRetireControl.Fence, ActorTargetStage> actorStages =
             new ConcurrentHashMap<>();
     private final ZLinkRelocationOrigins origins = new ZLinkRelocationOrigins();
+    private volatile BooleanSupplier stopDeadlineReached = () -> false;
+
+    @Override
+    public boolean isTargetClosing() {
+        return sourceReplies != null && sourceReplies.isClosing();
+    }
+
+    @Override
+    public void bindStopDeadline(BooleanSupplier stopDeadlineReached) {
+        this.stopDeadlineReached =
+                Objects.requireNonNull(stopDeadlineReached, "stopDeadlineReached");
+    }
 
     ZLinkUserSpotRetireTargetEndpoint(
             RoutingId localNodeRid,
@@ -225,6 +241,58 @@ final class ZLinkUserSpotRetireTargetEndpoint
         return actorJoin == null
                 ? CompletableFuture.completedFuture(null)
                 : actorJoin.endTarget(relocationId, terminal);
+    }
+
+    @Override
+    public CompletionStage<Void> releaseUnpublishedTarget(ZLinkSpotRetireControl.Fence fence) {
+        ActorTargetStage actorStage = actorStages.remove(fence);
+        CompletionStage<Void> actorCleanup = CompletableFuture.completedFuture(null);
+        if (actorStage != null) {
+            actorStage
+                    .publishRequested()
+                    .completeExceptionally(
+                            new IllegalStateException(
+                                    "committed relocation target publication failed"));
+            if (!actorStage.staged().isPublished()) {
+                actorCleanup =
+                        discardUnpublished(
+                                () -> actorStaging.discard(actorStage.staged()), "actor", fence);
+            }
+        }
+        TargetStage spotStage = stages.remove(fence);
+        CompletionStage<Void> spotCleanup = CompletableFuture.completedFuture(null);
+        if (spotStage != null && !spotStage.staged().isPublished()) {
+            spotCleanup =
+                    discardUnpublished(
+                            () -> staging.discard(spotStage.staged()), "aggregate", fence);
+        }
+        return CompletableFuture.allOf(
+                actorCleanup.toCompletableFuture(), spotCleanup.toCompletableFuture());
+    }
+
+    private CompletionStage<Void> discardUnpublished(
+            Supplier<CompletionStage<Void>> discard,
+            String kind,
+            ZLinkSpotRetireControl.Fence fence) {
+        return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                        discard)
+                .exceptionally(
+                        failure -> {
+                            ZLinkTelemetryOwner.log(
+                                    telemetryHost,
+                                    LOGGER,
+                                    java.util.logging.Level.WARNING,
+                                    () ->
+                                            "Unpublished committed relocation target cleanup"
+                                                    + " failed ("
+                                                    + kind
+                                                    + ", "
+                                                    + fence
+                                                    + "): "
+                                                    + failure,
+                                    null);
+                            return null;
+                        });
     }
 
     @Override
@@ -386,8 +454,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
         }
         TargetStage target = requireStage(request);
         var prepared = target.authority().prepared().get();
-        return coordinator
-                .readTargetAuthorities(prepared, OPEN)
+        return readTargetAuthoritiesAfterCommit(prepared)
                 .thenCompose(
                         snapshots -> {
                             Map<String, Long> generations = ownerGenerations(snapshots);
@@ -1508,8 +1575,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
         }
         var participant = request.participants().getFirst();
         var prepared = target.authority().prepared().get();
-        return coordinator
-                .readTargetAuthorities(prepared, OPEN)
+        return readTargetAuthoritiesAfterCommit(prepared)
                 .thenCompose(
                         snapshots -> {
                             Map<String, Long> generations = ownerGenerations(snapshots);
@@ -1549,28 +1615,43 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkTargetRelocationReplies completions) {
         var participant = request.participants().getFirst();
         var preparedAuthority = target.authority().prepared().get();
+        var targetOwner = preparedAuthority.request().targetOwner();
+        var generations = new AtomicReference<Map<String, Long>>(Map.of());
+        var targetOwnerGeneration = new AtomicLong();
+        boolean normalizeBeforeOpen = completions != null && completions.acceptedRows().isEmpty();
+        Supplier<CompletionStage<Void>> normalize =
+                () ->
+                        ZLinkSerialExecutionQueue.yieldCurrent(
+                                retryAfterCommit(
+                                        "normalization",
+                                        targetOwner,
+                                        cancellation ->
+                                                normalizer.normalize(
+                                                        preparedAuthority, cancellation)));
         return ZLinkSerialExecutionQueue.yieldCurrent(
-                        coordinator.readTargetAuthorities(preparedAuthority, OPEN))
+                        ZLinkHandlerStages.fromStageSupplier(
+                                () -> readTargetAuthoritiesAfterCommit(preparedAuthority)))
                 .thenCompose(
                         snapshots -> {
-                            Map<String, Long> generations = ownerGenerations(snapshots);
-                            origins.remember(request, generations);
+                            Map<String, Long> ownerGenerations = ownerGenerations(snapshots);
+                            generations.set(ownerGenerations);
+                            origins.remember(request, ownerGenerations);
                             actorStaging.setCommittedAuthority(
                                     target.staged(), snapshots.get(participant.authorityKey()));
                             actorStaging.setMovingSessions(
                                     target.staged(), movingSessions.apply(target.request()));
-                            long targetOwnerGeneration =
-                                    requireGeneration(generations, participant.authorityKey());
+                            long ownerGeneration =
+                                    requireGeneration(ownerGenerations, participant.authorityKey());
+                            targetOwnerGeneration.set(ownerGeneration);
                             var replay =
                                     actorStaging.closeDirectJoinIngress(
                                             target.staged(), request.payload().envelope());
-                            //  Spec 08-routing §3 step 5: closing the temporary queue
-                            //  is the switch to existing Actor dispatch, so the
-                            //  admission-time registration that routed arrivals into
-                            //  that queue ends here — before command 44 (spec 05 §4.2
-                            //  step 8) lets the Session owner relay again. Otherwise the
-                            //  first relay after the route switch is handed to the
-                            //  closed queue and lost.
+                            //  Spec 08-routing §3 step 5: closing the temporary queue is the switch
+                            //  to existing Actor dispatch, so the admission-time registration that
+                            //  routed arrivals into that queue ends here — before command 44 (spec
+                            //  05 §4.2 step 8) lets the Session owner relay again. Otherwise the
+                            //  first relay after the route switch is handed to the closed queue and
+                            //  lost.
                             // Prefix admission may post to this gate after Actor preparation.
                             return ZLinkSerialExecutionQueue.yieldCurrent(
                                             actorStaging.replayDirectJoin(
@@ -1585,7 +1666,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                                 actorStaging
                                                                         .publishDirectJoinHidden(
                                                                                 replay,
-                                                                                targetOwnerGeneration))
+                                                                                ownerGeneration))
                                                         .thenCompose(
                                                                 ignored ->
                                                                         ZLinkSerialExecutionQueue
@@ -1595,7 +1676,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                                                                         replay,
                                                                                                         target
                                                                                                                 .request(),
-                                                                                                        targetOwnerGeneration)))
+                                                                                                        ownerGeneration)))
                                                         .thenCompose(
                                                                 prepared ->
                                                                         ZLinkSerialExecutionQueue
@@ -1605,33 +1686,46 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                                                                         target
                                                                                                                 .directAdmission(),
                                                                                                         target
-                                                                                                                .staged())))
-                                                        .handle((ignored, failure) -> failure)
-                                                        .thenCompose(
-                                                                failure -> {
-                                                                    Supplier<CompletionStage<Void>>
-                                                                            finishPublication =
-                                                                                    () ->
-                                                                                            finishDirectJoinPublication(
-                                                                                                    request,
-                                                                                                    target,
-                                                                                                    generations,
-                                                                                                    failure);
-                                                                    if (failure != null) {
-                                                                        return finishPublication
-                                                                                .get();
-                                                                    }
-                                                                    actorJoin.submitSourceLeave(
-                                                                            request,
-                                                                            target
-                                                                                    .previousMembership(),
-                                                                            targetOwnerGeneration);
-                                                                    return openAndNormalize(
-                                                                            preparedAuthority,
-                                                                            completions,
-                                                                            finishPublication);
-                                                                });
-                                            });
+                                                                                                                .staged())));
+                                            })
+                                    .thenCompose(
+                                            ignored ->
+                                                    normalizeBeforeOpen
+                                                            ? normalize.get()
+                                                            : CompletableFuture.completedFuture(
+                                                                    null));
+                        })
+                .handle((ignored, failure) -> failure)
+                .thenCompose(
+                        failure -> {
+                            if (failure != null) {
+                                actorJoin.releasePrewarm(request.fence().aggregateId());
+                                // Spec 05 §4 / §4.2: when stopping or lease is lost, an
+                                // unpublished Actor cannot run its completion callback.
+                                if (ZLinkCanonicalRelocationStateMachine.isPostCommitRetryStopped(
+                                        stopDeadlineReached,
+                                        this::isTargetClosing,
+                                        coordinator,
+                                        targetOwner)) {
+                                    return CompletableFuture.failedFuture(failure);
+                                }
+                            }
+                            Supplier<CompletionStage<Void>> finishPublication =
+                                    () ->
+                                            finishDirectJoinPublication(
+                                                    request, target, generations.get(), failure);
+                            if (failure != null) {
+                                return finishPublication.get();
+                            }
+                            actorJoin.submitSourceLeave(
+                                    request,
+                                    target.previousMembership(),
+                                    targetOwnerGeneration.get());
+                            return normalizeBeforeOpen
+                                    ? finishPublication.get()
+                                    : finishPublication
+                                            .get()
+                                            .thenCompose(ignored -> normalize.get());
                         });
     }
 
@@ -1726,16 +1820,48 @@ final class ZLinkUserSpotRetireTargetEndpoint
         return openAndNormalize(prepared, null, openDispatch);
     }
 
-    private CompletionStage<Void> openAndNormalize(
+    CompletionStage<Void> openAndNormalize(
             ZLinkAggregateRelocationCoordinator.Prepared prepared,
             ZLinkTargetRelocationReplies directJoinReplies,
             Supplier<CompletionStage<Void>> openDispatch) {
         Supplier<CompletionStage<Void>> normalize =
-                () -> ZLinkSerialExecutionQueue.yieldCurrent(normalizer.normalize(prepared));
+                () ->
+                        ZLinkSerialExecutionQueue.yieldCurrent(
+                                retryAfterCommit(
+                                        "normalization",
+                                        prepared.request().targetOwner(),
+                                        cancellation ->
+                                                normalizer.normalize(prepared, cancellation)));
         if (directJoinReplies != null && directJoinReplies.acceptedRows().isEmpty()) {
             return normalize.get().thenCompose(ignored -> openDispatch.get());
         }
         return openDispatch.get().thenCompose(ignored -> normalize.get());
+    }
+
+    private CompletionStage<Map<String, ZLinkAuthoritySnapshot>> readTargetAuthoritiesAfterCommit(
+            ZLinkAggregateRelocationCoordinator.Prepared prepared) {
+        return retryAfterCommit(
+                "authority read",
+                prepared.request().targetOwner(),
+                cancellation -> coordinator.readTargetAuthorities(prepared, cancellation));
+    }
+
+    private <T> CompletionStage<T> retryAfterCommit(
+            String step,
+            ZLinkLocationOwnerToken targetOwner,
+            java.util.function.Function<ZLinkStoreCancellation, CompletionStage<T>> operation) {
+        return ZLinkCanonicalRelocationStateMachine.retryAfterCommit(
+                step,
+                operation,
+                () ->
+                        ZLinkCanonicalRelocationStateMachine.isPostCommitRetryStopped(
+                                stopDeadlineReached,
+                                this::isTargetClosing,
+                                coordinator,
+                                targetOwner),
+                ZLinkCanonicalRelocationStateMachine::scheduleAfter,
+                telemetryHost,
+                LOGGER);
     }
 
     private void releasePublishedTarget(
@@ -1844,8 +1970,12 @@ final class ZLinkUserSpotRetireTargetEndpoint
             TargetIngressAuthority authority,
             ZLinkActorJoinRelocationPort.Admission directAdmission,
             ZLinkActorJoinCanonicalAdapter.PreviousMembership previousMembership) {
+        boolean admittedJoin =
+                directAdmission != null
+                        && actorJoin != null
+                        && actorJoin.hasAdmissionPermit(request.fence().aggregateId());
         return actorStaging
-                .stage(targetRequest, payload)
+                .stage(targetRequest, payload, admittedJoin)
                 .thenCompose(
                         staged -> {
                             ActorTargetStage target =
@@ -1984,7 +2114,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     @FunctionalInterface
     interface SteadyNormalizer {
-        CompletionStage<Void> normalize(ZLinkAggregateRelocationCoordinator.Prepared prepared);
+        CompletionStage<Void> normalize(
+                ZLinkAggregateRelocationCoordinator.Prepared prepared,
+                ZLinkStoreCancellation cancellation);
     }
 
     private record TargetStage(

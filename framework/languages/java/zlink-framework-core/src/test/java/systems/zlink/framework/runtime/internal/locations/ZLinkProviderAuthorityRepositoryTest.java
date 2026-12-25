@@ -1043,7 +1043,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                     writes.incrementAndGet();
                                     throw new AssertionError("unexpected " + method.getName());
                                 });
-        var coordinator = new ZLinkAggregateRelocationCoordinator(repository);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
         var expected =
                 List.of(
                         new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
@@ -1135,7 +1135,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 "json-source", ignored -> CompletableFuture.completedFuture(null))
                         .toCompletableFuture()
                         .join());
-        var coordinator = new ZLinkAggregateRelocationCoordinator(repository);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
         var id = java.util.UUID.fromString("0f1e2d3c-4b5a-4968-8778-a1b2c3d4e5f6");
         var participants =
                 List.of(
@@ -3372,7 +3372,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             owner,
                             current.storeVersion());
             var prepared =
-                    new ZLinkAggregateRelocationCoordinator(repository)
+                    new ZLinkAggregateRelocationCoordinator(repository, ignored -> true)
                             .prepare(request, () -> false)
                             .toCompletableFuture()
                             .join();
@@ -6298,7 +6298,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 ZLinkPlacementObjectKind.USER_SPOT, "room", 1),
                         owner,
                         current.storeVersion());
-        var coordinator = new ZLinkAggregateRelocationCoordinator(repository);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
         var prepared = coordinator.prepare(request, () -> false).toCompletableFuture().join();
         store.remainingConflicts = conflictCount;
         store.providerLatency = providerLatency;

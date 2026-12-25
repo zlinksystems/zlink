@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
@@ -32,7 +33,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -54,7 +55,8 @@ record ZLinkFrameworkRuntimeConstruction(
         ZLinkStoreLocationResolvers spotLocationResolvers,
         List<?> relocationStateMachines,
         UnaryOperator<ZLinkLocationRepository> aggregateRelocationAuthorityStoreDecorator,
-        UnaryOperator<Function<Object, CompletionStage<Void>>> targetNormalizerDecorator,
+        UnaryOperator<BiFunction<Object, ZLinkStoreCancellation, CompletionStage<Void>>>
+                targetNormalizerDecorator,
         ChannelRuntimeFactory channelRuntimeFactory,
         SpotRuntimeFactory spotRuntimeFactory,
         SpotRetireRuntimeFactory spotRetireRuntimeFactory,
@@ -203,6 +205,7 @@ record ZLinkFrameworkRuntimeConstruction(
                 Predicate<String> targetAdmissionSealed,
                 List<?> stateMachines,
                 UnaryOperator<ZLinkLocationRepository> aggregateRelocationAuthorityStoreDecorator,
-                UnaryOperator<Function<Object, CompletionStage<Void>>> targetNormalizerDecorator);
+                UnaryOperator<BiFunction<Object, ZLinkStoreCancellation, CompletionStage<Void>>>
+                        targetNormalizerDecorator);
     }
 }

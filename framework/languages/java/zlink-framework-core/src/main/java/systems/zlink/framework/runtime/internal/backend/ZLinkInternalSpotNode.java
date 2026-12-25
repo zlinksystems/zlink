@@ -103,12 +103,28 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         throw new UnsupportedOperationException("raw Spot relocation forwarding is unavailable");
     }
 
-    /** Installs a provisional route for the existing Spot relay into target staging. */
+    /**
+     * Installs a pre-commit staging relay route (§4.4). It has no {@code MessageFollowDuration}; it
+     * ends on commit ({@link #installRelocationSpotForward}) or clear ({@link
+     * #clearStagedRelocationSpotForward}).
+     */
     default void stageRelocationSpotForward(
             ZLinkServiceM6BWireCodec.SpotRouteFence source,
-            ZLinkServiceM6BWireCodec.SpotRouteFence target,
-            Duration retention) {
+            ZLinkServiceM6BWireCodec.SpotRouteFence target) {
         throw new UnsupportedOperationException("raw Spot relocation staging is unavailable");
+    }
+
+    /** Removes a pre-commit staging relay route without affecting a committed Message Follow. */
+    default void clearStagedRelocationSpotForward(ZLinkServiceM6BWireCodec.SpotRouteFence source) {}
+
+    /**
+     * Removes a pre-commit staging relay route only when both source and target match this attempt,
+     * without affecting a committed Message Follow or another attempt's staging route.
+     */
+    default void clearStagedRelocationSpotForward(
+            ZLinkServiceM6BWireCodec.SpotRouteFence source,
+            ZLinkServiceM6BWireCodec.SpotRouteFence target) {
+        clearStagedRelocationSpotForward(source);
     }
 
     /**

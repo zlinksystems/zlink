@@ -45,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 final class ZLinkCommittedActorLocalIngressTest {
@@ -354,8 +355,15 @@ final class ZLinkCommittedActorLocalIngressTest {
         assertPreparationDiscarded(true);
     }
 
+    private static final AtomicReference<List<String>> sourceOrder = new AtomicReference<>();
+    private static volatile CompletableFuture<Void> holdSourceCompletion;
+    private static volatile CompletableFuture<Void> sourceCompletionEntered;
+
     private static void assertPreparationDiscarded(boolean conflict) throws Exception {
         sourceCompletions.set(0);
+        sourceOrder.set(new java.util.concurrent.CopyOnWriteArrayList<>());
+        holdSourceCompletion = conflict ? new CompletableFuture<>() : null;
+        sourceCompletionEntered = conflict ? new CompletableFuture<>() : null;
         pairClient = null;
         targetFactory = null;
         PAIR_COMPLETIONS.clear();
@@ -454,6 +462,19 @@ final class ZLinkCommittedActorLocalIngressTest {
                 var sourceActors =
                         systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.actors(
                                 source);
+                var probe = new AtomicReference<CompletableFuture<String>>();
+                if (conflict) {
+                    sourceCompletionEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    probe.set(
+                            source.actorClient()
+                                    .requestToActor(ACTOR, new SourceProbe())
+                                    .submit(String.class)
+                                    .toCompletableFuture());
+                    assertFalse(
+                            probe.get().isDone(),
+                            "buffered work must wait until onJoinCompleted finishes");
+                    holdSourceCompletion.complete(null);
+                }
                 sourceActors
                         .awaitMoveCompletion(sourceActors.localActor(ACTOR).orElseThrow())
                         .toCompletableFuture()
@@ -462,24 +483,33 @@ final class ZLinkCommittedActorLocalIngressTest {
                         .awaitDrainBarrier()
                         .toCompletableFuture()
                         .get(WAIT_SECONDS, TimeUnit.SECONDS);
-                // The next source handler verifies the deferred Join terminal. A CAS
-                // conflict after relay-ready must restore work without a source completion
-                // (membership §4); a factory failure before readiness still reports Failed.
-                assertEquals(
-                        "source",
-                        source.actorClient()
-                                .requestToActor(ACTOR, new SourceProbe())
-                                .submit(String.class)
-                                .toCompletableFuture()
-                                .get(WAIT_SECONDS, TimeUnit.SECONDS));
+                // The next source handler verifies the deferred Join terminal. A relay-ready
+                // conflict that preserves the source reports Failed(DeadlineExceeded) once on
+                // the source Actor and executes buffered work only after onJoinCompleted finishes
+                // (membership §4 & §11); a factory failure before readiness also reports Failed
+                // once.
+                var probeFuture =
+                        probe.get() != null
+                                ? probe.get()
+                                : source.actorClient()
+                                        .requestToActor(ACTOR, new SourceProbe())
+                                        .submit(String.class)
+                                        .toCompletableFuture();
+                assertEquals("source", probeFuture.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                var failed =
+                        assertInstanceOf(
+                                ZLinkActorJoinCompletion.Failed.class,
+                                joined.get(WAIT_SECONDS, TimeUnit.SECONDS));
                 if (conflict) {
-                    assertEquals(0, sourceCompletions.get());
-                } else {
-                    assertInstanceOf(
-                            ZLinkActorJoinCompletion.Failed.class,
-                            joined.get(WAIT_SECONDS, TimeUnit.SECONDS));
-                    assertEquals(1, sourceCompletions.get());
+                    assertEquals(
+                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                    .DEADLINE_EXCEEDED,
+                            failed.kind());
+                    assertEquals(
+                            List.of("completion-start", "completion-end", "source-probe"),
+                            sourceOrder.get());
                 }
+                assertEquals(1, sourceCompletions.get());
                 // Relocation §4.4 lets source Preserve resume independently of target cleanup.
                 targetCleanup
                         .get(WAIT_SECONDS, TimeUnit.SECONDS)
@@ -659,7 +689,24 @@ final class ZLinkCommittedActorLocalIngressTest {
 
         @Override
         public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion result) {
-            if (!target) sourceCompletions.incrementAndGet();
+            if (!target) {
+                sourceCompletions.incrementAndGet();
+                var order = sourceOrder.get();
+                if (order != null) order.add("completion-start");
+                var entered = sourceCompletionEntered;
+                var hold = holdSourceCompletion;
+                if (entered != null && hold != null) {
+                    entered.complete(null);
+                    return hold.thenRun(
+                            () -> {
+                                if (order != null) order.add("completion-end");
+                                joined.complete(result);
+                                var pair = PAIR_COMPLETIONS.get(context.actorId());
+                                if (pair != null) pair.complete(result);
+                            });
+                }
+                if (order != null) order.add("completion-end");
+            }
             joined.complete(result);
             var pair = PAIR_COMPLETIONS.get(context.actorId());
             if (pair != null) pair.complete(result);
@@ -801,6 +848,8 @@ final class ZLinkCommittedActorLocalIngressTest {
         @Override
         public CompletionStage<String> handle(
                 Lobby spot, Player actor, ZLinkMessageContext context, SourceProbe request) {
+            var order = sourceOrder.get();
+            if (order != null) order.add("source-probe");
             return CompletableFuture.completedFuture("source");
         }
     }

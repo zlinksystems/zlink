@@ -45,10 +45,6 @@ public final class ZLinkAggregateRelocationCoordinator {
     private final BiFunction<String, Supplier<ZLinkAuthoritySnapshot>, CompletionStage<Void>>
             recordWrite;
 
-    public ZLinkAggregateRelocationCoordinator(ZLinkLocationRepository authorityStore) {
-        this(authorityStore, ignored -> false);
-    }
-
     public ZLinkAggregateRelocationCoordinator(
             ZLinkLocationRepository authorityStore,
             Predicate<ZLinkLocationOwnerToken> ownerLeaseValid) {
@@ -74,7 +70,7 @@ public final class ZLinkAggregateRelocationCoordinator {
         return recordWrite.apply(key, written);
     }
 
-    public boolean isTargetLeaseValid(ZLinkLocationOwnerToken owner) {
+    public boolean holdsOwnerLease(ZLinkLocationOwnerToken owner) {
         return ownerLeaseValid.test(owner);
     }
 
@@ -263,13 +259,20 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                     participant.authorityKey(),
                                                                     () -> snapshot)
                                                             : failed(
-                                                                    new RelocationDataLostException(
-                                                                            "steady authority"
-                                                                                    + " normalization"
-                                                                                    + " CAS conflicted:"
-                                                                                    + " "
-                                                                                    + participant
-                                                                                            .authorityKey())));
+                                                                    result
+                                                                                    instanceof
+                                                                                    ZLinkAuthorityConflict
+                                                                            ? new AuthorityConflictException(
+                                                                                    result)
+                                                                            : new RelocationDataLostException(
+                                                                                    "steady"
+                                                                                            + " authority"
+                                                                                            + " normalization"
+                                                                                            + " CAS"
+                                                                                            + " conflicted:"
+                                                                                            + " "
+                                                                                            + participant
+                                                                                                    .authorityKey())));
                         });
     }
 
@@ -2167,7 +2170,7 @@ public final class ZLinkAggregateRelocationCoordinator {
             this.result = result;
         }
 
-        Object result() {
+        public Object result() {
             return result;
         }
     }

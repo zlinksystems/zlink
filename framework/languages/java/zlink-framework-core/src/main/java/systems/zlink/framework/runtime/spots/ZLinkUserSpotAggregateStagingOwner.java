@@ -11,6 +11,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
@@ -24,6 +25,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkSpot;
 
@@ -195,7 +197,12 @@ final class ZLinkUserSpotAggregateStagingOwner {
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (int index = actorsToDiscard.size() - 1; index >= 0; index--) {
             var actor = actorsToDiscard.get(index);
-            chain = chain.thenCompose(ignored -> backend.discardActor(actor));
+            chain =
+                    chain.handle(
+                                    (ignored, failure) ->
+                                            SpotActivationBase.finishCleanup(
+                                                    failure, backend.discardActor(actor)))
+                            .thenCompose(stage -> stage);
         }
         return chain.handle(
                         (ignored, failure) ->
@@ -305,10 +312,14 @@ final class ZLinkUserSpotAggregateStagingOwner {
         }
         return chain.thenCompose(ignored -> backend.publishSpot(staged.spot))
                 .thenRun(
-                        () -> {
-                            staged.published = true;
-                            staged.restorePermit.close();
-                        });
+                        () ->
+                                inStateLane(
+                                        staged,
+                                        () -> {
+                                            staged.published = true;
+                                            staged.restorePermit.close();
+                                            return null;
+                                        }));
     }
 
     CompletionStage<Void> openAdmission(Staged staged) {
@@ -851,7 +862,6 @@ final class ZLinkUserSpotAggregateStagingOwner {
                             assert captureDiscardedIngress(staged, debugDiscardNames);
                             staged.ingressClosed = true;
                             staged.terminal = true;
-                            staged.restorePermit.close();
                             List<PendingIngress> captured =
                                     new ArrayList<>(
                                             staged.relayedIngress.size()
@@ -867,12 +877,16 @@ final class ZLinkUserSpotAggregateStagingOwner {
                             staged.pendingIngress.clear();
                             return captured;
                         });
-        IllegalStateException aborted =
-                new IllegalStateException("aggregate relocation target staging was aborted");
+        ZLinkFrameworkException aborted =
+                ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "aggregate relocation target staging was aborted");
         pending.forEach(ingress -> notifyIngressFailure(ingress, aborted));
-        return discardPartial(staged.spot, staged.actors)
+        return ZLinkHandlerStages.fromStageSupplier(
+                        () -> discardPartial(staged.spot, staged.actors))
                 .whenComplete(
                         (ignored, failure) -> {
+                            staged.restorePermit.close();
                             if (failure == null) {
                                 for (String name : debugDiscardNames) {
                                     assert staged.debugProbe.complete(name);
@@ -1227,7 +1241,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         DurableBacklog durableBacklog;
         private Map<String, ZLinkAuthoritySnapshot> committed = Map.of();
         private ZLinkMovingSessions sessions = ZLinkMovingSessions.NONE;
-        private boolean published;
+        private volatile boolean published;
         private boolean ingressClosed;
         private boolean backlogSealed;
         private boolean terminal;
@@ -1256,6 +1270,10 @@ final class ZLinkUserSpotAggregateStagingOwner {
             return request.spotId().equals(spotId)
                     && pendingDrainWork().stream()
                             .anyMatch(item -> item.name().startsWith("temporary:spot:"));
+        }
+
+        boolean isPublished() {
+            return published;
         }
 
         int actorCount() {
