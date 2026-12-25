@@ -2,6 +2,9 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Xunit;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
@@ -1371,20 +1374,124 @@ public sealed class RelocationLifecycleConformanceTests
     }
 
     [Fact]
-    public async Task Blocked_relocation_reopens_admission_for_subsequent_join()
+    public async Task Target_wait_keeps_admission_open_for_create_join_leave_and_stream_then_relocates()
     {
-        var actorId = $"lc-reopen-actor-{Guid.NewGuid():N}";
-        var spotId = $"lc-reopen-spot-{Guid.NewGuid():N}";
+        var initialActorId = $"lc-tw-init-{Guid.NewGuid():N}";
+        var newActorId = $"lc-tw-new-{Guid.NewGuid():N}";
+        var spotId = $"lc-tw-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseJoinHandler.TrySetResult();
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
         var roots = new SynchronizedRelocationStore();
+        var streamHandler = new SealStageHandler();
+        var targetWaitEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            streamHandler: streamHandler,
+            meshResolverWrapper: inner => new SignalingMeshNodeResolver(
+                inner,
+                () => targetWaitEntered.TrySetResult()
+            ),
+            configureServices: s =>
+            {
+                s.AddSingleton(new LifecycleMessageSink(new(), done));
+                s.AddTransient<LifecycleLeaveHandler>();
+                s.AddSingleton(new LeaveHook(() => { }, _ => { }));
+            },
+            configureObjects: (_, objects) =>
+                objects.AddSpotFactory<LifecycleSpot>(
+                    LifecycleSpot.StableType,
+                    f => f.PreserveStateWith<LifecycleSpotAdapter>()
+                )
+        );
+        await CreateActorAsync(source, initialActorId);
+        await source
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(spotId, LifecycleSpot.StableType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Timeout(DefaultTimeout)
+            .Async();
+
+        var relocateTask = source
+            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = TimeSpan.FromSeconds(10),
+                }
+            )
+            .AsTask();
+
+        await targetWaitEntered.Task.WaitAsync(DefaultTimeout);
+        await Task.Delay(50);
+        Assert.False(relocateTask.IsCompleted);
+        Assert.Equal(
+            ZLinkFrameworkRuntimeState.Serving,
+            source.Services.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+        );
+
+        // Create succeeds while waiting for an eligible target.
+        await CreateActorAsync(source, newActorId);
+
+        // Join succeeds while waiting for an eligible target.
+        Assert.True(source.Runtime.TryGetActorState(newActorId, out var newState));
+        var join = await source.Runtime.JoinActorAsync(
+            spotId,
+            newState.Actor!,
+            ZLinkMessage.Empty,
+            operationId: null
+        );
+        Assert.IsType<ZLinkActorJoinResult.Accepted>(join);
+
+        // LeaveActor succeeds while waiting for an eligible target.
+        var spotActivation = Assert.IsType<ZLinkUserSpotActivation>(newState.LiveActivation);
+        await ((IZLinkSpotContext)spotActivation).LeaveActorAsync(newState.Actor!);
+
+        // New STREAM session succeeds (not rejected with ServerDrain) while waiting for a target.
+        var streamEndpoint = source
+            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .GetListenerStatus(ZLinkListenerKind.Stream, "bound-member-stream")
+            .Endpoint!;
+        await using var connector = ZlinkStreamConnectorFactory.Create(
+            new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new Uri(streamEndpoint),
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+            }
+        );
+        ZlinkStreamCloseReason? closeReason = null;
+        using var onDisconnect = connector.OnDisconnected(
+            (closed, _) =>
+            {
+                closeReason = closed.CloseReason;
+                return ValueTask.CompletedTask;
+            }
+        );
+        await connector.Connect.Async();
+        await connector.Send(new SealStageBind(initialActorId)).Async();
+        await streamHandler.Bound.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var info = await connector
+            .Request(new SealStageSessionInfoRequest())
+            .Async<SealStageSessionInfo>();
+        Assert.Equal(initialActorId, info.ActorId);
+        Assert.Null(closeReason);
+
+        // Now start target and verify relocation finishes cleanly.
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
             trace,
             store,
             roots,
@@ -1401,31 +1508,210 @@ public sealed class RelocationLifecycleConformanceTests
                     f => f.PreserveStateWith<LifecycleSpotAdapter>()
                 )
         );
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
+
+        var relocated = await relocateTask.WaitAsync(DefaultTimeout);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+    }
+
+    [Fact]
+    public async Task Target_wait_keeps_admission_open_when_only_inflight_creation_exists()
+    {
+        var actorId = $"lc-tw-inflight-{Guid.NewGuid():N}";
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseJoinHandler.TrySetResult();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var inner = new ZLinkInMemoryProviderLocationStore();
+        var faultStore = new FaultInjectingLocationStore(inner);
+        var roots = new SynchronizedRelocationStore();
+        var actorMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var createWriteEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseCreateWrite = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var targetLookupSeen = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            faultStore,
+            roots,
+            registerTargetSpot: false,
+            meshResolverWrapper: innerResolver => new SignalingMeshNodeResolver(
+                innerResolver,
+                () => targetLookupSeen.TrySetResult()
+            )
+        );
+        var sourceOwnerId = source.Runtime.LocationLifecycle!.OwnerToken.OwnerId;
+        faultStore.OnBeforeWriteAsync = async (req, ct) =>
+        {
+            if (IsActorOwnedBy(req, actorMetaKey, sourceOwnerId))
+            {
+                createWriteEntered.TrySetResult();
+                await releaseCreateWrite.Task.WaitAsync(ct);
+            }
+        };
+
+        var createTask = CreateActorAsync(source, actorId);
+        try
+        {
+            await createWriteEntered.Task.WaitAsync(DefaultTimeout);
+            Assert.Equal(1, source.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
+
+            var relocateTask = source
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .RelocateAsync(
+                    new ZLinkFrameworkRelocationOptions
+                    {
+                        Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                        Deadline = TimeSpan.FromSeconds(10),
+                    }
+                )
+                .AsTask();
+
+            // Must inspect target availability instead of treating the host as empty
+            // and closing admission into Relocated while creation is in-flight.
+            await targetLookupSeen.Task.WaitAsync(DefaultTimeout);
+            await Task.Delay(50);
+            Assert.False(relocateTask.IsCompleted);
+            Assert.Equal(
+                ZLinkFrameworkRuntimeState.Serving,
+                source.Services.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+            );
+            Assert.False(source.Runtime.DrainAdmission.IsDraining);
+            Assert.True(source.Runtime.DrainAdmission.TryEnterActorAdmission(out var probeLease));
+            probeLease.Dispose();
+
+            await using var target = await RelocationBehaviorHost.StartAsync(
+                "target",
+                trace,
+                faultStore,
+                roots,
+                registerTargetSpot: false
+            );
+            await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
+
+            releaseCreateWrite.TrySetResult();
+            await createTask.WaitAsync(DefaultTimeout);
+            var relocated = await relocateTask.WaitAsync(DefaultTimeout);
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+            await WaitForSteadyActorAuthorityAsync(faultStore, actorId).WaitAsync(DefaultTimeout);
+            var repo = new ZLinkProviderLocationRepository(faultStore);
+            var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await repo.ReadAuthorityAsync(ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId))
+            );
+            Assert.True(
+                ZLinkActorAuthorityPayloadCodec.TryDecode(read.Snapshot.Payload.Span, out var final)
+            );
+            Assert.Equal(target.LocalNodeRid, final.NodeRid);
+        }
+        finally
+        {
+            releaseCreateWrite.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Blocked_relocation_reopens_admission_for_subsequent_join()
+    {
+        var actorId = $"lc-reopen-actor-{Guid.NewGuid():N}";
+        var subsequentActorId = $"lc-reopen-next-{Guid.NewGuid():N}";
+        var spotId = $"lc-reopen-spot-{Guid.NewGuid():N}";
+        var trace = new RelocationBehaviorTrace
+        {
+            ActorId = actorId,
+            ExpectedJoinAccepted = null,
+            CaptureNodes = ["source"],
+            RestoreNodes = ["target"],
+        };
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var joinAdmissionEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseJoinAdmission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        trace.BeforeTargetAdmissionReply = async () =>
+        {
+            joinAdmissionEntered.TrySetResult();
+            await releaseJoinAdmission.Task;
+        };
+
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: true,
+            relocateSpots: true
+        );
         await CreateActorAsync(source, actorId);
+        await CreateActorAsync(source, subsequentActorId);
         await source
             .Services.GetRequiredService<IZLinkSpotManager>()
-            .GetOrCreate(spotId, LifecycleSpot.StableType)
+            .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
             .InMesh(RelocationBehaviorHost.MeshName)
             .Timeout(DefaultTimeout)
             .Async();
 
-        var blocked = await source
-            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-            .RelocateAsync(
-                new ZLinkFrameworkRelocationOptions
-                {
-                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                    Deadline = TimeSpan.FromMilliseconds(500),
-                }
-            );
-        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, blocked.Outcome);
-        Assert.Equal(ZLinkFrameworkRelocationReason.TargetUnavailable, blocked.Reason);
-        Assert.Equal(
-            ZLinkFrameworkRuntimeState.Serving,
-            source.Services.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: true,
+            relocateSpots: true
         );
+        trace.TargetNodeRid = target.LocalNodeRid;
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
-        Assert.True(source.Runtime.TryGetActorState(actorId, out var state));
+        trace.ReleaseJoinHandler.TrySetResult();
+        var joinCompletion = trace.ObserveAsync("publicJoinCompleted");
+        try
+        {
+            await source
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, DefaultTimeout))
+                .Timeout(DefaultTimeout)
+                .Async<BehaviorAck>();
+            await joinAdmissionEntered.Task.WaitAsync(DefaultTimeout);
+
+            var blocked = await source
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .RelocateAsync(
+                    new ZLinkFrameworkRelocationOptions
+                    {
+                        Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                        Deadline = TimeSpan.FromMilliseconds(500),
+                    }
+                );
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, blocked.Outcome);
+            Assert.Equal(ZLinkFrameworkRelocationReason.DeadlineExceeded, blocked.Reason);
+            Assert.Equal(
+                ZLinkFrameworkRuntimeState.Serving,
+                source.Services.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+            );
+            Assert.False(source.Runtime.DrainAdmission.IsDraining);
+        }
+        finally
+        {
+            releaseJoinAdmission.TrySetResult();
+        }
+
+        await joinCompletion.WaitAsync(DefaultTimeout);
+        await WaitForSteadySpotAndActorAsync(store, spotId, actorId).WaitAsync(DefaultTimeout);
+
+        Assert.True(source.Runtime.TryGetActorState(subsequentActorId, out var state));
         var join = await source.Runtime.JoinActorAsync(
             spotId,
             state.Actor!,
@@ -1871,6 +2157,22 @@ public sealed class RelocationLifecycleConformanceTests
         {
             sink.Record(request.Marker, node.Name);
             return ValueTask.FromResult(new BehaviorAck(request.Marker));
+        }
+    }
+
+    private sealed class SignalingMeshNodeResolver(
+        IZLinkMeshNodeLocationResolver inner,
+        Action onList
+    ) : IZLinkMeshNodeLocationResolver
+    {
+        public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
+            string meshName,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var result = await inner.ListLiveMeshNodesAsync(meshName, cancellationToken);
+            onList();
+            return result;
         }
     }
 

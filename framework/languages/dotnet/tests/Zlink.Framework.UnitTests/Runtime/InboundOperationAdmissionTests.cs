@@ -121,8 +121,8 @@ public sealed class InboundOperationAdmissionTests(ITestOutputHelper output)
                     refused++;
                 }
             };
-            var fence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                baseline,
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
+            var fence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                 actorBaseline,
                 new ZLinkActorHandoffDrainSnapshot(0, true),
                 CancellationToken.None

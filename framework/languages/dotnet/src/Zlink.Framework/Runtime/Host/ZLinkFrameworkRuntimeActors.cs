@@ -348,112 +348,138 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkFrameworkRelocationReason? lastBlocker = null;
         try
         {
-            // Close admission for new creates, Joins, and LeaveActor before waiting
-            // for already-accepted work and snapshotting the inventory (spec §7).
-            preflightStage = "close_relocation_admission";
-            if (!_drainAdmission.TryBeginRelocationAdmission(out var existingOwner))
-                return existingOwner == ZLinkDrainOwner.Shutdown
-                    ? ZLinkFrameworkRelocationReason.ShutdownRequested
-                    : ZLinkFrameworkRelocationReason.OperationInProgress;
-            admissionOpened = true;
-
-            preflightStage = "relocation_target_preflight";
-            if (
-                (
-                    Services.GetService<ZLinkSpotRetireTargetRuntime>() is { } spotTarget
-                    && await spotTarget
-                        .HasFinishingSpotTargetAsync(cancellationToken)
-                        .ConfigureAwait(false)
-                )
-                || await _standaloneActorRelocationRuntime
-                    .HasFinishingActorTargetAsync(cancellationToken)
-                    .ConfigureAwait(false)
-            )
-                return ZLinkFrameworkRelocationReason.OperationInProgress;
-
             while (true)
             {
                 var workChanged = RelocationWorkChanged;
                 cancellationToken.ThrowIfCancellationRequested();
 
-                preflightStage = "initial_actor_handoff_wait";
+                // Step 1 (admission OPEN): check for finishing targets and verify
+                // an eligible target exists before closing admission.
+                preflightStage = "open_target_preflight";
+                if (
+                    await HasFinishingRelocationTargetAsync(cancellationToken).ConfigureAwait(false)
+                )
+                    return ZLinkFrameworkRelocationReason.OperationInProgress;
+
+                var openBlocker = await EvaluateRelocationTargetBlockerAsync(
+                        selection,
+                        requireTargetForInFlightWork: true,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (openBlocker is not null)
+                {
+                    ZLinkFrameworkDebugLog.SpotDiscovery(
+                        $"relocation_preflight_blocker mode={mode} target_version={targetApplicationVersion} reason={openBlocker}"
+                    );
+                    if (openBlocker != ZLinkFrameworkRelocationReason.TargetUnavailable)
+                        return openBlocker;
+                    lastBlocker = openBlocker;
+                    preflightStage = "target_wait";
+                    if (workChanged.IsCompleted)
+                        continue;
+                    if (
+                        await WaitForTargetAvailabilityAsync(
+                                Registration.Locations.Options.PollingInterval,
+                                cancellationToken,
+                                workChanged
+                            )
+                            .ConfigureAwait(false) is
+                        { } unavailable
+                    )
+                        return unavailable;
+                    continue;
+                }
+
+                // Clear any earlier TargetUnavailable before closing admission so
+                // a deadline expiration while waiting for accepted work surfaces
+                // as DeadlineExceeded rather than a stale TargetUnavailable.
+                lastBlocker = null;
+
+                // Step 2: close admission for new creates, Joins, and LeaveActor,
+                // wait for already-accepted work, then recheck finishing targets.
+                preflightStage = "close_relocation_admission";
+                if (!_drainAdmission.TryBeginRelocationAdmission(out var existingOwner))
+                    return existingOwner == ZLinkDrainOwner.Shutdown
+                        ? ZLinkFrameworkRelocationReason.ShutdownRequested
+                        : ZLinkFrameworkRelocationReason.OperationInProgress;
+                admissionOpened = true;
+
+                preflightStage = "accepted_actor_handoff_wait";
                 await WaitForAcceptedActorHandoffsAsync(cancellationToken).ConfigureAwait(false);
 
+                preflightStage = "relocation_target_preflight";
+                if (
+                    await HasFinishingRelocationTargetAsync(cancellationToken).ConfigureAwait(false)
+                )
+                    return ZLinkFrameworkRelocationReason.OperationInProgress;
+
+                // Step 3: re-check inventory and target availability while closed,
+                // then commit the fence or reopen admission and retry Step 1.
                 var actorBaseline = DrainAdmission.SnapshotActorAdmissions();
                 var handoffBaseline = await _actorHandoffAdmissions
                     .SnapshotDrainAsync()
                     .ConfigureAwait(false);
                 if (actorBaseline.ActiveCount != 0 || !handoffBaseline.IsSafe)
-                    continue;
-
-                var plan = new ZLinkRetirePreflightPlan();
-                ZLinkFrameworkRelocationReason? targetBlocker = null;
-                preflightStage = "spot_preflight";
-                var state = GetOrStartState();
-                var spotNodes = AwaitStateLane(
-                    state.RunStateAsync(() => state.SpotNodes.Values.ToArray())
-                );
-                foreach (var node in spotNodes)
                 {
-                    var blocker = await node
-                        .Catalog.PreflightRetireAsync(plan, selection, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (blocker is not null)
-                    {
-                        targetBlocker = blocker;
-                        break;
-                    }
-                }
-
-                if (targetBlocker is null)
-                {
-                    preflightStage = "actor_handoff_wait";
-                    await WaitForAcceptedActorHandoffsAsync(cancellationToken)
-                        .ConfigureAwait(false);
-                    preflightStage = "actor_preflight";
-                    targetBlocker = await _actorDrainCoordinator
-                        .PreflightAsync(plan, selection, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-
-                if (targetBlocker is null)
-                {
-                    lastBlocker = null;
-                    preflightStage = "relocation_fence";
-                    var fence = await TryCommitRelocationAdmissionFenceAsync(
-                            actorBaseline,
-                            handoffBaseline,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                    if (fence is not null)
-                    {
-                        fenceCommitted = true;
-                        return null;
-                    }
-                    if (_drainAdmission.DrainOwner == ZLinkDrainOwner.Shutdown)
-                        return ZLinkFrameworkRelocationReason.ShutdownRequested;
+                    if (!TryReopenPreCommitAdmission(out var reopenBlocker))
+                        return reopenBlocker;
+                    admissionOpened = false;
                     continue;
                 }
-                ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"relocation_preflight_blocker mode={mode} target_version={targetApplicationVersion} reason={targetBlocker}"
-                );
-                if (targetBlocker != ZLinkFrameworkRelocationReason.TargetUnavailable)
-                    return targetBlocker;
-                lastBlocker = targetBlocker;
-                preflightStage = "target_wait";
-                if (workChanged.IsCompleted)
+
+                preflightStage = "closed_target_preflight";
+                var closedBlocker = await EvaluateRelocationTargetBlockerAsync(
+                        selection,
+                        requireTargetForInFlightWork: false,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (closedBlocker is not null)
+                {
+                    ZLinkFrameworkDebugLog.SpotDiscovery(
+                        $"relocation_preflight_blocker mode={mode} target_version={targetApplicationVersion} reason={closedBlocker}"
+                    );
+                    if (closedBlocker != ZLinkFrameworkRelocationReason.TargetUnavailable)
+                        return closedBlocker;
+                    lastBlocker = closedBlocker;
+                    if (!TryReopenPreCommitAdmission(out var reopenBlocker))
+                        return reopenBlocker;
+                    admissionOpened = false;
+                    preflightStage = "target_wait";
+                    if (workChanged.IsCompleted)
+                        continue;
+                    if (
+                        await WaitForTargetAvailabilityAsync(
+                                Registration.Locations.Options.PollingInterval,
+                                cancellationToken,
+                                workChanged
+                            )
+                            .ConfigureAwait(false) is
+                        { } unavailable
+                    )
+                        return unavailable;
                     continue;
-                if (
-                    await WaitForTargetAvailabilityAsync(
-                            Registration.Locations.Options.PollingInterval,
-                            cancellationToken,
-                            workChanged
-                        )
-                        .ConfigureAwait(false) is
-                    { } unavailable
-                )
-                    return unavailable;
+                }
+
+                lastBlocker = null;
+                preflightStage = "relocation_fence";
+                var fence = await TryCommitRelocationAdmissionFenceAsync(
+                        actorBaseline,
+                        handoffBaseline,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (fence is not null)
+                {
+                    fenceCommitted = true;
+                    return null;
+                }
+                if (_drainAdmission.DrainOwner == ZLinkDrainOwner.Shutdown)
+                    return ZLinkFrameworkRelocationReason.ShutdownRequested;
+                if (!TryReopenPreCommitAdmission(out var commitReopenBlocker))
+                    return commitReopenBlocker;
+                admissionOpened = false;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -470,6 +496,120 @@ internal sealed partial class ZLinkFrameworkRuntime
             if (admissionOpened && !fenceCommitted)
                 _drainAdmission.TryReopenRelocationAdmission();
         }
+    }
+
+    private bool TryReopenPreCommitAdmission(out ZLinkFrameworkRelocationReason blocker)
+    {
+        if (_drainAdmission.TryReopenRelocationAdmission())
+        {
+            blocker = ZLinkFrameworkRelocationReason.None;
+            return true;
+        }
+        blocker =
+            _drainAdmission.DrainOwner == ZLinkDrainOwner.Shutdown
+                ? ZLinkFrameworkRelocationReason.ShutdownRequested
+                : ZLinkFrameworkRelocationReason.OperationInProgress;
+        return false;
+    }
+
+    private async ValueTask<bool> HasFinishingRelocationTargetAsync(
+        CancellationToken cancellationToken
+    ) =>
+        (
+            Services.GetService<ZLinkSpotRetireTargetRuntime>() is { } spotTarget
+            && await spotTarget.HasFinishingSpotTargetAsync(cancellationToken).ConfigureAwait(false)
+        )
+        || await _standaloneActorRelocationRuntime
+            .HasFinishingActorTargetAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+    private async ValueTask<ZLinkFrameworkRelocationReason?> EvaluateRelocationTargetBlockerAsync(
+        ZLinkRelocationTargetSelection selection,
+        bool requireTargetForInFlightWork,
+        CancellationToken cancellationToken
+    )
+    {
+        var plan = new ZLinkRetirePreflightPlan();
+        var state = GetOrStartState();
+        var spotNodes = AwaitStateLane(state.RunStateAsync(() => state.SpotNodes.Values.ToArray()));
+        foreach (var node in spotNodes)
+        {
+            var blocker = await node
+                .Catalog.PreflightRetireAsync(plan, selection, cancellationToken)
+                .ConfigureAwait(false);
+            if (blocker is not null)
+                return blocker;
+        }
+
+        var actorBlocker = await _actorDrainCoordinator
+            .PreflightAsync(plan, selection, cancellationToken)
+            .ConfigureAwait(false);
+        if (actorBlocker is not null)
+            return actorBlocker;
+
+        if (requireTargetForInFlightWork && !plan.HasReservations)
+        {
+            var actorSnapshot = DrainAdmission.SnapshotActorAdmissions();
+            var handoffSnapshot = await _actorHandoffAdmissions
+                .SnapshotDrainAsync()
+                .ConfigureAwait(false);
+            if (actorSnapshot.ActiveCount != 0 || !handoffSnapshot.IsSafe)
+            {
+                if (
+                    !await HasEligibleRelocationTargetAsync(selection, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                    return ZLinkFrameworkRelocationReason.TargetUnavailable;
+            }
+        }
+
+        return null;
+    }
+
+    private async ValueTask<bool> HasEligibleRelocationTargetAsync(
+        ZLinkRelocationTargetSelection selection,
+        CancellationToken cancellationToken
+    )
+    {
+        if (Registration.SpotNodes.Count == 0)
+            return true;
+        if (Services.GetService<IZLinkMeshNodeLocationResolver>() is not { } resolver)
+            return false;
+
+        var localNodeRids = Registration
+            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
+            .ToHashSet();
+        foreach (var nodeReg in Registration.SpotNodes.Values)
+        {
+            var meshName = nodeReg.SpotMeshChannelName ?? nodeReg.SpotNodeName;
+            var descriptors = await resolver
+                .ListLiveMeshNodesAsync(meshName, cancellationToken)
+                .ConfigureAwait(false);
+            if (
+                descriptors.Any(candidate =>
+                    !localNodeRids.Contains(candidate.Rid)
+                    && candidate.State == ZLinkFrameworkRuntimeState.Serving
+                    && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
+                    && candidate.PlacementWeight > 0
+                    && candidate.LeaseGeneration > 0
+                    && candidate.Rid is { Size: > 0 }
+                    && selection.Matches(candidate)
+                    && (
+                        Registration.MaintenanceWave is null
+                        || !StringComparer.Ordinal.Equals(
+                            Registration.MaintenanceWave,
+                            candidate.MaintenanceWave
+                        )
+                    )
+                    && candidate.ActivationConcurrency.Limit
+                        - candidate.ActivationConcurrency.Active
+                        >= 1
+                )
+            )
+                return true;
+        }
+
+        return false;
     }
 
     // A target lookup already established TargetUnavailable before this wait.
@@ -553,29 +693,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         return registration.Channels.Values.Any(channel =>
             channel.Publisher is not null && !registration.Locations.Enabled
         );
-    }
-
-    internal bool HasExactAutomaticRouteMeshPeerReadiness()
-    {
-        var localNodeRids = Registration
-            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
-            .ToHashSet();
-        foreach (var registration in Registration.SpotNodes.Values)
-        {
-            if (registration.Router?.AcquisitionMode != ZLinkPeerAcquisitionMode.AutoConnect)
-                continue;
-
-            var meshName = registration.SpotMeshChannelName ?? registration.SpotNodeName;
-            var descriptors = _topologyQuery?.GetCompleteRouteMeshPeers(meshName);
-            if (descriptors is null)
-                return false;
-
-            var corePeers = GetMeshNodeRuntime(meshName).Node.MeshPeers();
-            if (!HasExactPeerReadiness(descriptors, corePeers, localNodeRids))
-                return false;
-        }
-
-        return true;
     }
 
     internal static bool HasExactPeerReadiness(

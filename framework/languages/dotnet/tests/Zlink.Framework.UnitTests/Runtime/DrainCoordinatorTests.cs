@@ -2767,7 +2767,10 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     public void Shutdown_owner_prevents_a_relocation_fence_from_reopening_admission()
     {
         var gate = new ZLinkDrainAdmissionGate();
-        Assert.True(gate.TryBeginRelocationFence(static snapshot => snapshot.ActiveCount == 0));
+        Assert.True(gate.TryBeginRelocationAdmission(out _));
+        Assert.True(
+            gate.TryCommitRelocationAdmission(static snapshot => snapshot.ActiveCount == 0)
+        );
         gate.Seal();
         Assert.True(gate.BeginDrain(ZLinkDrainOwner.Shutdown));
 

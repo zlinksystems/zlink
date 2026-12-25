@@ -144,6 +144,16 @@ internal sealed class ZLinkDrainAdmissionGate
 
     public bool IsSealed => (Volatile.Read(ref _admissionState) & SealedBit) != 0;
 
+    internal bool IsSealedOrShuttingDown
+    {
+        get
+        {
+            var state = Volatile.Read(ref _admissionState);
+            return (state & SealedBit) != 0
+                || (ZLinkDrainOwner)(state & ~SealedBit) == ZLinkDrainOwner.Shutdown;
+        }
+    }
+
     //  Spec 30 §14 step 1: the mesh node follows the host's *shutdown* seal
     //  (no new peer admission). A relocation fence also seals application
     //  admission but is not a shutdown, so the owner decides.
@@ -229,45 +239,6 @@ internal sealed class ZLinkDrainAdmissionGate
             _draining = 0;
             return true;
         });
-
-    internal bool TryBeginRelocationFence(Func<ZLinkActorAdmissionSnapshot, bool> commit)
-    {
-        ArgumentNullException.ThrowIfNull(commit);
-        var prepared = RunState(() =>
-        {
-            if (_draining != 0)
-                return (Started: false, Snapshot: default(ZLinkActorAdmissionSnapshot));
-            _draining = 1;
-            Owner = ZLinkDrainOwner.Relocation;
-            return (
-                Started: true,
-                Snapshot: new ZLinkActorAdmissionSnapshot(
-                    _actorAdmissionEpoch,
-                    _acceptedActorAdmissions
-                )
-            );
-        });
-        if (!prepared.Started)
-            return false;
-        var committed = false;
-        try
-        {
-            committed = commit(prepared.Snapshot);
-            return committed;
-        }
-        finally
-        {
-            //  The callback runs outside the state lane so a callback can inspect this gate
-            //  without re-entering it. The failed fence restores the same state as the old
-            //  lock-protected finally block.
-            if (!committed)
-                RunState(() =>
-                {
-                    _draining = 0;
-                    Owner = ZLinkDrainOwner.None;
-                });
-        }
-    }
 
     internal bool TryReopenRelocationFence(Func<bool> reopen)
     {

@@ -6655,8 +6655,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var operation = runtime.EnterOperation();
             try
             {
-                var fence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                    runtime.SnapshotOperationAdmissions(),
+                Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
+                var fence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                     runtime.DrainAdmission.SnapshotActorAdmissions(),
                     new ZLinkActorHandoffDrainSnapshot(0, true),
                     CancellationToken.None
@@ -6739,19 +6739,18 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Relocation_fence_rejects_stale_operation_baseline_and_reopens_by_owner()
+    public async Task Relocation_fence_rejects_stale_actor_baseline_and_reopens_by_owner()
     {
         var (runtime, _) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
         try
         {
-            var operationBaseline = runtime.SnapshotOperationAdmissions();
             var actorBaseline = runtime.DrainAdmission.SnapshotActorAdmissions();
             var handoffBaseline = new ZLinkActorHandoffDrainSnapshot(0, true);
-            using var operation = runtime.EnterOperation();
+            Assert.True(runtime.DrainAdmission.TryEnterActorAdmission(out var activeAdmission));
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
 
             var stale = await runtime
-                .TryBeginRelocationAdmissionFenceAsync(
-                    operationBaseline,
+                .TryCommitRelocationAdmissionFenceAsync(
                     actorBaseline,
                     handoffBaseline,
                     CancellationToken.None
@@ -6759,10 +6758,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 .AsTask();
 
             Assert.Null(stale);
-            operation.Dispose();
+            activeAdmission.Dispose();
 
-            var fence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                runtime.SnapshotOperationAdmissions(),
+            var fence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                 runtime.DrainAdmission.SnapshotActorAdmissions(),
                 handoffBaseline,
                 CancellationToken.None
@@ -6774,8 +6772,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var firstFence = fence.Value;
             Assert.True(runtime.TryReopenRetireAdmissionsAfterRollback(firstFence));
 
-            var nextFence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                runtime.SnapshotOperationAdmissions(),
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
+            var nextFence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                 runtime.DrainAdmission.SnapshotActorAdmissions(),
                 handoffBaseline,
                 CancellationToken.None
@@ -6801,9 +6799,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var operation = runtime.EnterOperation();
             try
             {
+                Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
                 var fence = await runtime
-                    .TryBeginRelocationAdmissionFenceAsync(
-                        runtime.SnapshotOperationAdmissions(),
+                    .TryCommitRelocationAdmissionFenceAsync(
                         runtime.DrainAdmission.SnapshotActorAdmissions(),
                         new ZLinkActorHandoffDrainSnapshot(0, true),
                         CancellationToken.None

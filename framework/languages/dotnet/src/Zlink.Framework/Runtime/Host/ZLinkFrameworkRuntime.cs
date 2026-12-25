@@ -736,57 +736,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         );
     }
 
-    internal ValueTask<ZLinkRelocationAdmissionFence?> TryBeginRelocationAdmissionFenceAsync(
-        ZLinkRuntimeOperationAdmissionSnapshot operationBaseline,
-        ZLinkActorAdmissionSnapshot actorBaseline,
-        ZLinkActorHandoffDrainSnapshot handoffBaseline,
-        CancellationToken cancellationToken
-    )
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        ZLinkRelocationAdmissionFence? fence = null;
-        var committed = _drainAdmission.TryBeginRelocationFence(actorSnapshot =>
-        {
-            return AwaitStateLane(
-                _stateLane.RunAsync(() =>
-                {
-                    var currentOperation = new ZLinkRuntimeOperationAdmissionSnapshot(
-                        Volatile.Read(ref _operationEpoch),
-                        Volatile.Read(ref _activeOperations)
-                    );
-                    var currentHandoff = AwaitStateLane(
-                        _actorHandoffAdmissions.SnapshotDrainAsync()
-                    );
-                    if (
-                        currentOperation != operationBaseline
-                        || actorSnapshot != actorBaseline
-                        || currentHandoff != handoffBaseline
-                        || !currentHandoff.IsSafe
-                    )
-                        return false;
-
-                    _drainAdmission.Seal();
-                    var generation = checked(++_nextRelocationFenceGeneration);
-                    _relocationFenceGeneration = generation;
-                    fence = new ZLinkRelocationAdmissionFence(generation);
-                    return true;
-                })
-            );
-        });
-        if (!committed)
-            return ValueTask.FromResult<ZLinkRelocationAdmissionFence?>(null);
-
-        //  Relocation admission is now sealed, so no new host operation can
-        //  enter. Existing application turns must be drained by their owning
-        //  Spot, where the accepted-turn boundary and any relocation-ready
-        //  callback are known. Waiting for the host-wide count here would
-        //  block the marker publication that those turns may be waiting for.
-        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"relocation_admission_fence_committed active_operations={operationBaseline.ActiveCount} active_actor_admissions={actorBaseline.ActiveCount}"
-        );
-        return ValueTask.FromResult(fence);
-    }
-
     internal ValueTask<ZLinkRelocationAdmissionFence?> TryCommitRelocationAdmissionFenceAsync(
         ZLinkActorAdmissionSnapshot actorBaseline,
         ZLinkActorHandoffDrainSnapshot handoffBaseline,
