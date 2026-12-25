@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.channels.ZLinkChannelSubmissionAssertions.assertSubmitFailure;
 
+import com.google.protobuf.StringValue;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -41,6 +43,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkLegacyTopology;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetricProbe;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
@@ -343,6 +346,64 @@ final class ZLinkChannelRuntimeTest {
             } finally {
                 ZLinkFrameworkMultipartView.closeAll(copied);
             }
+        }
+    }
+
+    @Test
+    void forwardedProtobufUsesReceivedContentTypeOnChannelAndSpot() throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("typed").client().connect("inproc://typed");
+        ZLinkLegacyTopology.addRouteMeshChannel(options, "play.route")
+                .enableServer("inproc://play-route");
+        var codecs = options.registration().codecs();
+        var serializer = codecs.serializerWithFallback(new ZLinkJsonMessageSerializer());
+        var ticket = StringValue.of("ticket-7");
+        String contentType = "application/x-protobuf";
+        var received =
+                ZLinkReceivedPayload.fromEncoded(
+                        ZLinkEncodedPayload.from(ticket.toByteArray()), serializer, contentType);
+        var backend = new FakeChannelBackendAdapter();
+        backend.dealer.requestFailuresRemaining = 1;
+        try (var runtime =
+                new ZLinkChannelRuntime(
+                        backend,
+                        options.registration(),
+                        serializer,
+                        handlers(),
+                        ZLinkTestAdmissionFactory.create())) {
+            runtime.registerSpotRouteBridgeOwner(() -> backend.spotNode);
+            runtime.sendToChannel("typed", received).submit().toCompletableFuture().join();
+            var sent = ZLinkChannelEnvelope.decodeRecord(backend.dealer.lastSendParts, false);
+            assertEquals(ticket, StringValue.parseFrom(sent.payload()));
+            assertThrows(
+                    CompletionException.class,
+                    () ->
+                            runtime.requestToChannel("typed", received)
+                                    .submit(TestReply.class)
+                                    .toCompletableFuture()
+                                    .join());
+            runtime.sendToSpot("room-spot", received).submit().toCompletableFuture().join();
+            var spot =
+                    ZLinkChannelEnvelope.decodeHeader(backend.bridge.lastParts.getFirst(), false);
+            backend.bridge.requestReplyParts =
+                    List.of(
+                            Message.from(
+                                    "{\"ok\":true,\"response\":{\"value\":\"reply\"}}".getBytes()));
+            runtime.requestToSpot("room-spot", received)
+                    .submit(TestReply.class)
+                    .toCompletableFuture()
+                    .join();
+            var spotRequest =
+                    ZLinkChannelEnvelope.decodeHeader(backend.bridge.lastParts.getFirst(), false);
+            org.junit.jupiter.api.Assertions.assertAll(
+                    () -> assertEquals(contentType, sent.header().contentType(), "channel send"),
+                    () ->
+                            assertEquals(
+                                    contentType,
+                                    backend.dealer.lastRequestContentType,
+                                    "channel request"),
+                    () -> assertEquals(contentType, spot.contentType(), "spot send"),
+                    () -> assertEquals(contentType, spotRequest.contentType(), "spot request"));
         }
     }
 
@@ -2422,6 +2483,7 @@ final class ZLinkChannelRuntimeTest {
         final List<String> connected = new ArrayList<>();
         final List<String> disconnected = new ArrayList<>();
         List<Message> lastSendParts = List.of();
+        String lastRequestContentType;
         ZLinkBackendRequestResult requestResult = ZLinkBackendRequestResult.OK;
         int requestAttempts;
         int requestFailuresRemaining;
@@ -2474,6 +2536,10 @@ final class ZLinkChannelRuntimeTest {
             requestAttempts++;
             requestThreads.add(Thread.currentThread().getName());
             if (requestFailuresRemaining > 0) {
+                lastRequestContentType =
+                        ZLinkChannelEnvelope.decodeRecord(List.of(record), false)
+                                .header()
+                                .contentType();
                 requestFailuresRemaining--;
                 return new systems.zlink.contracts.messaging.RequestSubmission() {
                     @Override
@@ -2538,6 +2604,8 @@ final class ZLinkChannelRuntimeTest {
             requestAttempts++;
             requestThreads.add(Thread.currentThread().getName());
             if (requestFailuresRemaining > 0) {
+                lastRequestContentType =
+                        ZLinkChannelEnvelope.decodeRecord(parts, false).header().contentType();
                 requestFailuresRemaining--;
                 return ZLinkTestAdmissionFactory.acceptedRequest(
                         CompletableFuture.<ZLinkBackendReceived>failedFuture(

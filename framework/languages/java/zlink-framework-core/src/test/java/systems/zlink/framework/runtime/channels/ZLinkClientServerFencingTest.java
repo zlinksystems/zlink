@@ -443,6 +443,8 @@ class ZLinkClientServerFencingTest {
                 channelRuntime.serverSocket("orders").peerWeight());
     }
 
+    private static final AtomicLong IN_TRANSIT_CLIENT_SEQ = new AtomicLong();
+
     private static ZLinkChannelEnvelope.Header dispatchInTransitRequest(
             ZLinkChannelRuntime runtime, String channelName) throws Exception {
         ZLinkChannelEnvelope.Header header =
@@ -465,9 +467,12 @@ class ZLinkClientServerFencingTest {
                 ZLinkRecordCodec.channelRecordMessage(ZLinkChannelEnvelope.encode(header, body));
         CompletableFuture<ZLinkChannelEnvelope.Header> replyFuture = new CompletableFuture<>();
         Received rec = new Received();
+        // The reply token belongs to rec, not to the router, so only this thread can submit it. A
+        // client id of its own keeps the reply from waiting behind the reply of another request.
         ContractAccess.receivedPopulateRoutedSinglePart(
                 rec,
-                RoutingId.from("in-transit-client").toBytes(),
+                RoutingId.from("in-transit-client-" + IN_TRANSIT_CLIENT_SEQ.incrementAndGet())
+                        .toBytes(),
                 record,
                 1L,
                 true,

@@ -348,6 +348,9 @@ int zlink::router_t::xsend_routed (const zlink_routing_id_t *target_rid_,
         const pipe_message_admission_t write_admission =
           _current_out->check_write_admission ();
         if (write_admission != pipe_message_admission_ready) {
+            if (write_admission == pipe_message_admission_hwm_full)
+                _current_out->record_blocked_credit_wait (
+                  pipe_t::frame_accounted_bytes (msg_), true);
             if (admission_out_)
                 *admission_out_ = write_admission;
             clear_current_out_pipe ();
@@ -417,6 +420,9 @@ int zlink::router_t::xsend_routed (const zlink_routing_id_t *target_rid_,
             // entry and is reported as unreachable on the next lookup.
             const bool pipe_full =
               write_admission == pipe_message_admission_hwm_full;
+            if (pipe_full)
+                _current_out->record_blocked_credit_wait (
+                  pipe_t::frame_accounted_bytes (msg_), true);
             const bool transport_wait = write_admission
                                         == pipe_message_admission_transport_wait;
             if (admission_out_)
