@@ -29,6 +29,38 @@ import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkApplicationJobQueueTest {
     @Test
+    void aWaitingReplyAddsJobMemoryButNoJobAndItsReleaseGrantsTheWaiter() {
+        long reply = ZLinkApplicationJobQueue.jobMemoryBytesForPayload(1024);
+        try (var queue =
+                ZLinkApplicationJobQueueTesting.withMemoryLimit(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.empty(),
+                        candidates(8),
+                        80,
+                        60,
+                        2 * reply)) {
+            queue.chargeWaitingReply(1024);
+            assertEquals(reply, queue.jobMemoryBytes());
+            assertQueue(queue, 0, 0, 0, 0, 0);
+
+            // The limit does not refuse a reply.
+            queue.chargeWaitingReply(1024);
+            queue.chargeWaitingReply(1024);
+            assertEquals(3 * reply, queue.jobMemoryBytes());
+            assertEquals(3 * reply, queue.peakJobMemoryBytes());
+            var next = queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+            assertFalse(next.isDone());
+
+            queue.releaseWaitingReply(1024);
+            assertFalse(next.isDone());
+            queue.releaseWaitingReply(1024);
+            next.join().close();
+            queue.releaseWaitingReply(1024);
+            assertEquals(0L, queue.jobMemoryBytes());
+        }
+    }
+
+    @Test
     void publishedAcquisitionKeepsCancellationShapeAfterReleasingAdmission() {
         try (var queue = queue(1);
                 var held =
