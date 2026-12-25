@@ -507,7 +507,6 @@ final class ZLinkProviderAuthorityRepository {
                                                     List<ZLinkStoreMutation> mutations =
                                                             new ArrayList<>();
                                                     mutations.add(new ZLinkStoreDelete(rowKey));
-                                                    addCreationRequestDelete(mutations, current);
                                                     deltas.appendTo(mutations);
                                                     return writeAuthority(
                                                             rowKey,
@@ -1017,10 +1016,13 @@ final class ZLinkProviderAuthorityRepository {
         return reserve(request, cancellation, UUID.randomUUID().toString());
     }
 
-    private CompletionStage<ZLinkObjectReserveResult> reserve(
+    CompletionStage<ZLinkObjectReserveResult> reserve(
             ZLinkObjectReservationRequest request,
             ZLinkStoreCancellation cancellation,
             String reservationVersion) {
+        if (reservationVersion == null || reservationVersion.isBlank()) {
+            throw new IllegalArgumentException("reservationId must not be blank");
+        }
         return reserve(request, cancellation, reservationVersion, null);
     }
 
@@ -1032,101 +1034,110 @@ final class ZLinkProviderAuthorityRepository {
         Objects.requireNonNull(request, "request");
         var opaqueCancellation = adapt(cancellation);
         ZLinkStoreKey key = authorityKey(request.authorityKey());
-        return readAuthority(key, opaqueCancellation)
+        CompletionStage<ZLinkCreationTerminalReadResult> terminalCheck =
+                request.creationOperation() == null
+                        ? completed(new ZLinkCreationTerminalMissing())
+                        : readCreationTerminal(request.creationOperation(), cancellation);
+        return terminalCheck.thenCompose(
+                terminal -> {
+                    if (terminal instanceof ZLinkCreationTerminalFound found) {
+                        return completed(
+                                new ZLinkObjectOperationCompleted(found.terminalEnvelope()));
+                    }
+                    return readAuthority(key, opaqueCancellation)
+                            .thenCompose(
+                                    exact ->
+                                            reserveAfterAuthorityRead(
+                                                    request,
+                                                    cancellation,
+                                                    reservationVersion,
+                                                    reclaimVersion,
+                                                    opaqueCancellation,
+                                                    key,
+                                                    exact));
+                });
+    }
+
+    private CompletionStage<ZLinkObjectReserveResult> reserveAfterAuthorityRead(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            String reservationVersion,
+            String reclaimVersion,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation opaqueCancellation,
+            ZLinkStoreKey key,
+            ExactAuthority exact) {
+        var read = exact.raw();
+        if (read instanceof ZLinkStoreReadFound found) {
+            AuthorityRecord record = exact.record();
+            ZLinkAuthoritySnapshot current =
+                    snapshot(record, found.value().version().value(), found.value().storeNow());
+            if (current.allocation().objectKind() != request.objectKind()
+                    || !current.allocation().stableType().equals(request.stableType()))
+                return completed(new ZLinkObjectTypeMismatch(current));
+            if (reclaimVersion != null && !current.storeVersion().equals(reclaimVersion))
+                return completed(new ZLinkObjectConflict(current));
+            return tryReclaimStaleAuthority(
+                            key, found, record, opaqueCancellation, request, null, null, null)
+                    .thenCompose(
+                            reclaim ->
+                                    switch (reclaim) {
+                                        case RECLAIMED ->
+                                                reserve(request, cancellation, reservationVersion);
+                                        case CONFLICT ->
+                                                reserve(
+                                                        request,
+                                                        cancellation,
+                                                        reservationVersion,
+                                                        current.storeVersion());
+                                        case RECOVERY_REQUIRED ->
+                                                completed(new ZLinkObjectConflict(current));
+                                        case OWNER_LIVE, NOT_RECLAIMABLE ->
+                                                record.aggregate() != null
+                                                        ? projectRead(
+                                                                        key,
+                                                                        exact,
+                                                                        opaqueCancellation)
+                                                                .thenApply(ZLinkObjectConflict::new)
+                                                        : completed(
+                                                                current.allocation().state()
+                                                                                == ZLinkPlacementAllocationState
+                                                                                        .ACTIVE
+                                                                        ? new ZLinkObjectAlreadyExists(
+                                                                                current)
+                                                                        : new ZLinkObjectConflict(
+                                                                                current));
+                                    });
+        }
+        if (reclaimVersion != null)
+            return completed(new ZLinkObjectConflict(missingAuthority(read)));
+        List<ZLinkStoreCondition> conditions = new ArrayList<>();
+        conditions.add(new ZLinkStoreMissingCondition(key));
+        if (request.creationOperation() != null) {
+            conditions.add(
+                    new ZLinkStoreMissingCondition(
+                            creationTerminalKey(request.creationOperation())));
+        }
+        return requireLiveOwner(request.targetOwner(), conditions, opaqueCancellation)
                 .thenCompose(
-                        exact -> {
-                            var read = exact.raw();
-                            if (read instanceof ZLinkStoreReadFound found) {
-                                AuthorityRecord record = exact.record();
-                                ZLinkAuthoritySnapshot current =
-                                        snapshot(
-                                                record,
-                                                found.value().version().value(),
-                                                found.value().storeNow());
-                                if (current.allocation().objectKind() != request.objectKind()
-                                        || !current.allocation()
-                                                .stableType()
-                                                .equals(request.stableType()))
-                                    return completed(new ZLinkObjectTypeMismatch(current));
-                                if (reclaimVersion != null
-                                        && !current.storeVersion().equals(reclaimVersion))
-                                    return completed(new ZLinkObjectConflict(current));
-                                return tryReclaimStaleAuthority(
-                                                key,
-                                                found,
-                                                record,
-                                                opaqueCancellation,
+                        live ->
+                                live
+                                        ? requireWriter(
+                                                request.targetOwner(),
+                                                conditions,
+                                                opaqueCancellation)
+                                        : completed(false))
+                .thenCompose(
+                        live ->
+                                live
+                                        ? reserveMissing(
                                                 request,
-                                                null,
-                                                null,
-                                                null)
-                                        .thenCompose(
-                                                reclaim ->
-                                                        switch (reclaim) {
-                                                            case RECLAIMED ->
-                                                                    reserve(
-                                                                            request,
-                                                                            cancellation,
-                                                                            reservationVersion);
-                                                            case CONFLICT ->
-                                                                    reserve(
-                                                                            request,
-                                                                            cancellation,
-                                                                            reservationVersion,
-                                                                            current.storeVersion());
-                                                            case RECOVERY_REQUIRED ->
-                                                                    completed(
-                                                                            new ZLinkObjectConflict(
-                                                                                    current));
-                                                            case OWNER_LIVE, NOT_RECLAIMABLE ->
-                                                                    record.aggregate() != null
-                                                                            ? projectRead(
-                                                                                            key,
-                                                                                            exact,
-                                                                                            opaqueCancellation)
-                                                                                    .thenApply(
-                                                                                            ZLinkObjectConflict
-                                                                                                    ::new)
-                                                                            : completed(
-                                                                                    current.allocation()
-                                                                                                            .state()
-                                                                                                    == ZLinkPlacementAllocationState
-                                                                                                            .ACTIVE
-                                                                                            ? new ZLinkObjectAlreadyExists(
-                                                                                                    current)
-                                                                                            : new ZLinkObjectConflict(
-                                                                                                    current));
-                                                        });
-                            }
-                            if (reclaimVersion != null)
-                                return completed(new ZLinkObjectConflict(missingAuthority(read)));
-                            List<ZLinkStoreCondition> conditions = new ArrayList<>();
-                            conditions.add(new ZLinkStoreMissingCondition(key));
-                            return requireLiveOwner(
-                                            request.targetOwner(), conditions, opaqueCancellation)
-                                    .thenCompose(
-                                            live ->
-                                                    live
-                                                            ? requireWriter(
-                                                                    request.targetOwner(),
-                                                                    conditions,
-                                                                    opaqueCancellation)
-                                                            : completed(false))
-                                    .thenCompose(
-                                            live ->
-                                                    live
-                                                            ? reserveMissing(
-                                                                    request,
-                                                                    cancellation,
-                                                                    key,
-                                                                    reservationVersion,
-                                                                    conditions,
-                                                                    opaqueCancellation)
-                                                            : completed(
-                                                                    new ZLinkObjectConflict(
-                                                                            missingAuthority(
-                                                                                    read))));
-                        });
+                                                cancellation,
+                                                key,
+                                                reservationVersion,
+                                                conditions,
+                                                opaqueCancellation)
+                                        : completed(
+                                                new ZLinkObjectConflict(missingAuthority(read))));
     }
 
     private CompletionStage<ZLinkObjectReserveResult> reserveMissing(
@@ -1190,19 +1201,6 @@ final class ZLinkProviderAuthorityRepository {
                                                 mutations.add(
                                                         new ZLinkStorePut(
                                                                 key, encode(record), null));
-                                                if (request.objectKind()
-                                                        != ZLinkPlacementObjectKind.INSTANCE_SPOT) {
-                                                    var requestKey =
-                                                            creationRequestKey(reservationVersion);
-                                                    conditions.add(
-                                                            new ZLinkStoreMissingCondition(
-                                                                    requestKey));
-                                                    mutations.add(
-                                                            new ZLinkStorePut(
-                                                                    requestKey,
-                                                                    request.creationRequest(),
-                                                                    null));
-                                                }
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
                                                                         conditions, mutations),
@@ -1253,51 +1251,70 @@ final class ZLinkProviderAuthorityRepository {
             String reservationVersion,
             List<ZLinkStoreCondition> conditions,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation opaqueCancellation) {
+        // §7: read authority first, then the creation terminal record.
         return readAuthority(key, opaqueCancellation)
                 .thenComposeAsync(
                         exact -> {
-                            var current = exact.raw();
-                            // The competing claim may be gone by the time the caller sees it.
-                            // Classify this conflict using the authority observed here.
-                            if (current instanceof ZLinkStoreReadFound) {
-                                return projectRead(key, exact, opaqueCancellation)
-                                        .thenCompose(
-                                                visible ->
-                                                        visible instanceof ZLinkAuthorityMissing
-                                                                ? resolveReserveConflict(
-                                                                        request,
-                                                                        cancellation,
-                                                                        key,
-                                                                        reservationVersion,
-                                                                        conditions,
-                                                                        opaqueCancellation)
-                                                                : completed(
+                            CompletionStage<ZLinkCreationTerminalReadResult> terminalCheck =
+                                    request.creationOperation() == null
+                                            ? completed(new ZLinkCreationTerminalMissing())
+                                            : readCreationTerminal(
+                                                    request.creationOperation(), cancellation);
+                            return terminalCheck.thenCompose(
+                                    terminal -> {
+                                        if (terminal instanceof ZLinkCreationTerminalFound found) {
+                                            return completed(
+                                                    new ZLinkObjectOperationCompleted(
+                                                            found.terminalEnvelope()));
+                                        }
+                                        var current = exact.raw();
+                                        // The competing claim may be gone by the time the caller
+                                        // sees it.
+                                        // Classify this conflict using the authority observed here.
+                                        if (current instanceof ZLinkStoreReadFound) {
+                                            return projectRead(key, exact, opaqueCancellation)
+                                                    .thenCompose(
+                                                            visible ->
+                                                                    visible
+                                                                                    instanceof
+                                                                                    ZLinkAuthorityMissing
+                                                                            ? resolveReserveConflict(
+                                                                                    request,
+                                                                                    cancellation,
+                                                                                    key,
+                                                                                    reservationVersion,
+                                                                                    conditions,
+                                                                                    opaqueCancellation)
+                                                                            : completed(
+                                                                                    new ZLinkObjectConflict(
+                                                                                            visible)));
+                                        }
+                                        return requireLiveOwner(
+                                                        request.targetOwner(),
+                                                        new ArrayList<>(),
+                                                        opaqueCancellation)
+                                                .thenCompose(
+                                                        live -> {
+                                                            if (!live) {
+                                                                return completed(
                                                                         new ZLinkObjectConflict(
-                                                                                visible)));
-                            }
-                            return requireLiveOwner(
-                                            request.targetOwner(),
-                                            new ArrayList<>(),
-                                            opaqueCancellation)
-                                    .thenCompose(
-                                            live -> {
-                                                if (!live) {
-                                                    return completed(
-                                                            new ZLinkObjectConflict(
-                                                                    missingAuthority(current)));
-                                                }
-                                                return capacityAvailable(
-                                                                conditions, opaqueCancellation)
-                                                        .thenCompose(
-                                                                available ->
-                                                                        available
-                                                                                ? reserve(
-                                                                                        request,
-                                                                                        cancellation,
-                                                                                        reservationVersion)
-                                                                                : completed(
-                                                                                        new ZLinkPlacementCapacityExhausted()));
-                                            });
+                                                                                missingAuthority(
+                                                                                        current)));
+                                                            }
+                                                            return capacityAvailable(
+                                                                            conditions,
+                                                                            opaqueCancellation)
+                                                                    .thenCompose(
+                                                                            available ->
+                                                                                    available
+                                                                                            ? reserve(
+                                                                                                    request,
+                                                                                                    cancellation,
+                                                                                                    reservationVersion)
+                                                                                            : completed(
+                                                                                                    new ZLinkPlacementCapacityExhausted()));
+                                                        });
+                                    });
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor());
     }
@@ -1827,7 +1844,6 @@ final class ZLinkProviderAuthorityRepository {
                     conditions.add(descriptorCondition);
                     if (targetCondition != null) conditions.add(targetCondition);
                     mutations.add(new ZLinkStoreDelete(authorityKey));
-                    addCreationRequestDelete(mutations, current);
                     for (var member : members) {
                         if (ZLinkProviderOwnerLeaseRepository.isLive(
                                 owners.get(member.record().ownerId()),
@@ -1932,12 +1948,18 @@ final class ZLinkProviderAuthorityRepository {
                                             current,
                                             readyPayload,
                                             terminal,
-                                            opaqueCancellation)
+                                            opaqueCancellation,
+                                            ZLinkTargetReservation.RETRY_DELAY_MILLIS)
                                     .thenApply(
-                                            applied ->
-                                                    applied
-                                                            ? ZLinkObjectCommitResult.COMMITTED
-                                                            : ZLinkObjectCommitResult.STALE);
+                                            outcome ->
+                                                    switch (outcome) {
+                                                        case APPLIED ->
+                                                                ZLinkObjectCommitResult.COMMITTED;
+                                                        case TERMINAL_FOUND ->
+                                                                ZLinkObjectCommitResult
+                                                                        .ALREADY_COMMITTED;
+                                                        case STALE -> ZLinkObjectCommitResult.STALE;
+                                                    });
                         });
     }
 
@@ -1980,12 +2002,18 @@ final class ZLinkProviderAuthorityRepository {
                                             current,
                                             null,
                                             terminal,
-                                            opaqueCancellation)
+                                            opaqueCancellation,
+                                            ZLinkTargetReservation.RETRY_DELAY_MILLIS)
                                     .thenApply(
-                                            applied ->
-                                                    applied
-                                                            ? ZLinkObjectAbortResult.ABORTED
-                                                            : ZLinkObjectAbortResult.STALE);
+                                            outcome ->
+                                                    switch (outcome) {
+                                                        case APPLIED ->
+                                                                ZLinkObjectAbortResult.ABORTED;
+                                                        case TERMINAL_FOUND ->
+                                                                ZLinkObjectAbortResult
+                                                                        .ALREADY_ABORTED;
+                                                        case STALE -> ZLinkObjectAbortResult.STALE;
+                                                    });
                         });
     }
 
@@ -2005,15 +2033,22 @@ final class ZLinkProviderAuthorityRepository {
                                 });
     }
 
-    private CompletionStage<Boolean> writeCreationTransition(
+    private enum CreationTransitionOutcome {
+        APPLIED,
+        TERMINAL_FOUND,
+        STALE
+    }
+
+    private CompletionStage<CreationTransitionOutcome> writeCreationTransition(
             ZLinkStoreKey key,
             ZLinkStoreValue authority,
             AuthorityRecord current,
             byte[] readyPayload,
             ZLinkCreationOperationTerminal terminal,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
+            long delayMillis) {
         if (cancellation.isCancellationRequested()) {
-            return completed(false);
+            return completed(CreationTransitionOutcome.STALE);
         }
         List<ZLinkStoreCondition> conditions =
                 new ArrayList<>(List.of(new ZLinkStoreVersionCondition(key, authority.version())));
@@ -2029,10 +2064,9 @@ final class ZLinkProviderAuthorityRepository {
                                             current.allocation().descriptor(),
                                             current.allocation().descriptorLifecycleGeneration(),
                                             owner)) {
-                                return completed(false);
+                                return completed(CreationTransitionOutcome.STALE);
                             }
                             List<ZLinkStoreMutation> mutations = new ArrayList<>();
-                            addCreationRequestDelete(mutations, current);
                             if (readyPayload == null) {
                                 mutations.add(new ZLinkStoreDelete(key));
                             } else {
@@ -2061,20 +2095,19 @@ final class ZLinkProviderAuthorityRepository {
                                 Duration retention =
                                         Duration.between(
                                                 authority.storeNow(), terminal.expiresAt());
-                                if (retention.isZero() || retention.isNegative()) {
-                                    throw new IllegalArgumentException(
-                                            "terminal expiresAt must be later than provider store"
-                                                    + " time");
+                                // §7: when retention has already expired, submit the rest without
+                                // the terminal record.
+                                if (!retention.isZero() && !retention.isNegative()) {
+                                    ZLinkStoreKey terminalKey =
+                                            creationTerminalKey(terminal.operation());
+                                    conditions.add(new ZLinkStoreMissingCondition(terminalKey));
+                                    // A full 1 MiB envelope needs its own provider value.
+                                    mutations.add(
+                                            new ZLinkStorePut(
+                                                    terminalKey,
+                                                    terminal.terminalEnvelope(),
+                                                    retention));
                                 }
-                                ZLinkStoreKey terminalKey =
-                                        creationTerminalKey(terminal.operation());
-                                conditions.add(new ZLinkStoreMissingCondition(terminalKey));
-                                // A full 1 MiB envelope needs its own provider value.
-                                mutations.add(
-                                        new ZLinkStorePut(
-                                                terminalKey,
-                                                terminal.terminalEnvelope(),
-                                                retention));
                             }
                             return requireLiveOwner(owner, conditions, cancellation)
                                     .thenCompose(
@@ -2093,67 +2126,157 @@ final class ZLinkProviderAuthorityRepository {
                                     .thenCompose(
                                             live -> {
                                                 if (!live) {
-                                                    return completed(false);
+                                                    return completed(
+                                                            CreationTransitionOutcome.STALE);
                                                 }
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
                                                                         conditions, mutations),
                                                                 cancellation)
-                                                        .thenCompose(
-                                                                result -> {
-                                                                    if (result
-                                                                            instanceof
-                                                                            ZLinkStoreWriteApplied) {
-                                                                        return completed(true);
-                                                                    }
-                                                                    return canRebuild(
-                                                                                    key,
-                                                                                    authority
-                                                                                            .version()
-                                                                                            .value(),
-                                                                                    current.pendingCreation()
-                                                                                            .map(
-                                                                                                    ZLinkPendingObjectCreation
-                                                                                                            ::reservationId)
-                                                                                            .orElse(
-                                                                                                    null),
-                                                                                    owner,
-                                                                                    cancellation)
-                                                                            .thenCompose(
-                                                                                    eligible -> {
-                                                                                        if (!eligible
-                                                                                                || terminal
-                                                                                                        == null) {
-                                                                                            return completed(
-                                                                                                    eligible);
-                                                                                        }
-                                                                                        return provider.read(
-                                                                                                        creationTerminalKey(
-                                                                                                                terminal
-                                                                                                                        .operation()),
-                                                                                                        cancellation)
-                                                                                                .thenApply(
-                                                                                                        read ->
-                                                                                                                read
-                                                                                                                        instanceof
-                                                                                                                        ZLinkStoreReadMissing);
-                                                                                    })
-                                                                            .thenComposeAsync(
-                                                                                    eligible ->
-                                                                                            eligible
-                                                                                                    ? writeCreationTransition(
-                                                                                                            key,
-                                                                                                            authority,
-                                                                                                            current,
-                                                                                                            readyPayload,
-                                                                                                            terminal,
-                                                                                                            cancellation)
-                                                                                                    : completed(
-                                                                                                            false),
-                                                                                    ZLinkExecutionSubmission
-                                                                                            .infrastructureExecutor());
-                                                                });
+                                                        .handle(
+                                                                (result, writeFailure) ->
+                                                                        writeFailure == null
+                                                                                        && result
+                                                                                                instanceof
+                                                                                                ZLinkStoreWriteApplied
+                                                                                ? completed(
+                                                                                        CreationTransitionOutcome
+                                                                                                .APPLIED)
+                                                                                : writeFailure
+                                                                                                        != null
+                                                                                                && !ZLinkTargetReservation
+                                                                                                        .isUnanswered(
+                                                                                                                writeFailure)
+                                                                                        ? CompletableFuture
+                                                                                                .<CreationTransitionOutcome>
+                                                                                                        failedFuture(
+                                                                                                                writeFailure)
+                                                                                        : recoverCreationTransition(
+                                                                                                key,
+                                                                                                authority,
+                                                                                                current,
+                                                                                                readyPayload,
+                                                                                                terminal,
+                                                                                                owner,
+                                                                                                cancellation,
+                                                                                                delayMillis))
+                                                        .thenCompose(stage -> stage);
                                             });
+                        });
+    }
+
+    private CompletionStage<CreationTransitionOutcome> recoverCreationTransition(
+            ZLinkStoreKey key,
+            ZLinkStoreValue authority,
+            AuthorityRecord current,
+            byte[] readyPayload,
+            ZLinkCreationOperationTerminal terminal,
+            ZLinkLocationOwnerToken owner,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
+            long delayMillis) {
+        if (cancellation.isCancellationRequested()) {
+            return completed(CreationTransitionOutcome.STALE);
+        }
+        String reservationId =
+                current.pendingCreation()
+                        .map(ZLinkPendingObjectCreation::reservationId)
+                        .orElse(null);
+        // §7: read authority first, then the creation terminal record.
+        // Do not pass expectedVersion here: a lost response may have already transitioned the
+        // authority to ACTIVE, and we still need the decoded record to confirm our own Ready.
+        return readAuthority(key, cancellation)
+                .thenCompose(
+                        exact -> {
+                            CompletionStage<ZLinkStoreReadResult> terminalRead =
+                                    terminal == null
+                                            ? completed(new ZLinkStoreReadMissing(Instant.now()))
+                                            : provider.read(
+                                                    creationTerminalKey(terminal.operation()),
+                                                    cancellation);
+                            return terminalRead.thenCompose(
+                                    read -> {
+                                        if (read instanceof ZLinkStoreReadFound found) {
+                                            return completed(
+                                                    terminal != null
+                                                                    && Arrays.equals(
+                                                                            found.value().bytes(),
+                                                                            terminal
+                                                                                    .terminalEnvelope())
+                                                            ? CreationTransitionOutcome
+                                                                    .TERMINAL_FOUND
+                                                            : CreationTransitionOutcome.STALE);
+                                        }
+                                        if (terminal == null
+                                                && readyPayload != null
+                                                && exact.raw() instanceof ZLinkStoreReadFound found
+                                                && exact.record().pendingCreation().isEmpty()
+                                                && exact.record().objectGeneration()
+                                                        == current.objectGeneration()
+                                                && exact.record().authorityOwnerGeneration()
+                                                        == current.authorityOwnerGeneration()
+                                                && exact.record()
+                                                        .ownerId()
+                                                        .equals(current.ownerId())
+                                                && exact.record().ownerLeaseGeneration()
+                                                        == current.ownerLeaseGeneration()) {
+                                            return completed(
+                                                    CreationTransitionOutcome.TERMINAL_FOUND);
+                                        }
+                                        if (!canRebuild(
+                                                exact,
+                                                authority.version().value(),
+                                                reservationId)) {
+                                            return completed(CreationTransitionOutcome.STALE);
+                                        }
+                                        return requireLiveOwner(
+                                                        owner, new ArrayList<>(), cancellation)
+                                                .thenCompose(
+                                                        live -> {
+                                                            if (!live
+                                                                    || cancellation
+                                                                            .isCancellationRequested()) {
+                                                                return completed(
+                                                                        CreationTransitionOutcome
+                                                                                .STALE);
+                                                            }
+                                                            return CompletableFuture.supplyAsync(
+                                                                            () ->
+                                                                                    !cancellation
+                                                                                            .isCancellationRequested(),
+                                                                            ZLinkExecutionSubmission
+                                                                                    .delayedExecutor(
+                                                                                            delayMillis,
+                                                                                            java
+                                                                                                    .util
+                                                                                                    .concurrent
+                                                                                                    .TimeUnit
+                                                                                                    .MILLISECONDS))
+                                                                    .thenCompose(
+                                                                            keepGoing ->
+                                                                                    keepGoing
+                                                                                            ? writeCreationTransition(
+                                                                                                    key,
+                                                                                                    exact
+                                                                                                                            .raw()
+                                                                                                                    instanceof
+                                                                                                                    ZLinkStoreReadFound
+                                                                                                                            found
+                                                                                                            ? found
+                                                                                                                    .value()
+                                                                                                            : authority,
+                                                                                                    exact
+                                                                                                            .record(),
+                                                                                                    readyPayload,
+                                                                                                    terminal,
+                                                                                                    cancellation,
+                                                                                                    ZLinkTargetReservation
+                                                                                                            .nextRetryDelayMillis(
+                                                                                                                    delayMillis))
+                                                                                            : completed(
+                                                                                                    CreationTransitionOutcome
+                                                                                                            .STALE));
+                                                        });
+                                    });
                         });
     }
 
@@ -2182,34 +2305,6 @@ final class ZLinkProviderAuthorityRepository {
         if (terminal.state() != expectedState) {
             throw new IllegalArgumentException("terminal state must be " + expectedState);
         }
-    }
-
-    // Opaque record key (location runtime §3.4, preimage `creation-request\0{reservationId}`);
-    // the provider hashes the preimage and applies the same namespace as the authority key.
-    private static ZLinkStoreKey creationRequestKey(String reservationId) {
-        return ZLinkOpaqueRecordKey.of("creation-request", reservationId);
-    }
-
-    CompletionStage<Optional<byte[]>> readCreationRequest(
-            String reservationId, ZLinkStoreCancellation cancellation) {
-        return provider.read(creationRequestKey(reservationId), adapt(cancellation))
-                .thenApply(
-                        read ->
-                                read instanceof ZLinkStoreReadFound found
-                                        ? Optional.of(found.value().bytes())
-                                        : Optional.empty());
-    }
-
-    private static Optional<ZLinkStoreKey> creationRequestRecord(AuthorityRecord current) {
-        if (current.allocation().objectKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT)
-            return Optional.empty();
-        return current.pendingCreation()
-                .map(pending -> creationRequestKey(pending.reservationId()));
-    }
-
-    private static void addCreationRequestDelete(
-            List<ZLinkStoreMutation> mutations, AuthorityRecord current) {
-        creationRequestRecord(current).ifPresent(key -> mutations.add(new ZLinkStoreDelete(key)));
     }
 
     private static ZLinkStoreKey creationTerminalKey(ZLinkCreationOperationIdentity operation) {
@@ -3979,7 +4074,6 @@ final class ZLinkProviderAuthorityRepository {
                                             Optional.empty());
                             List<ZLinkStoreMutation> mutations = new ArrayList<>();
                             mutations.add(new ZLinkStorePut(rowKey, encode(next), null));
-                            addCreationRequestDelete(mutations, current);
                             return write(
                                             new ZLinkStoreWriteRequest(
                                                     List.of(
@@ -4959,23 +5053,6 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         ignored -> {
                             var cleanup = new ZLinkAuthorityIsolation.Cleanup(conditions, changes);
-                            var request = creationRequestRecord(current);
-                            if (request.isPresent()) {
-                                var index = request.orElseThrow();
-                                changes.add(new ZLinkStoreDelete(index));
-                                return readConditioned(index, conditions, cancellation)
-                                        .thenApply(
-                                                read ->
-                                                        read instanceof ZLinkStoreReadFound content
-                                                                        && !ZLinkCreationRequest
-                                                                                .matches(
-                                                                                        current.pendingCreation()
-                                                                                                .orElseThrow(),
-                                                                                        content.value()
-                                                                                                .bytes())
-                                                                ? null
-                                                                : cleanup);
-                            }
                             if (pending || kind != ZLinkPlacementObjectKind.USER_SPOT)
                                 return completed(cleanup);
                             // User Spot membership is stored on the Actor.
@@ -5005,13 +5082,7 @@ final class ZLinkProviderAuthorityRepository {
     private static AuthorityRecord cleanupMetadata(byte[] bytes) {
         try {
             var fields = CANONICAL_JSON.readTree(bytes);
-            // §7 ties the request row to reservationId, even when its reference is unreadable.
-            if (fields.path("pendingCreation") instanceof ObjectNode pending
-                    && authorityObjectKindFromWire(
-                                    fields.path("allocation").path("objectKind").asText())
-                            != ZLinkPlacementObjectKind.INSTANCE_SPOT)
-                pending.put("requestContentReference", ZLinkCreationRequest.RECORD_REFERENCE);
-            var record = decode(CANONICAL_JSON.writeValueAsBytes(fields));
+            var record = decode(bytes);
             if (record.ownerLeaseGeneration() <= 0
                     || !fields.equals(CANONICAL_JSON.readTree(encodeUnchecked(record))))
                 return null;
@@ -5447,10 +5518,6 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkPendingObjectCreation pending, ZLinkPlacementObjectKind kind) {
         ObjectNode node = CANONICAL_JSON.createObjectNode();
         node.put("reservationId", pending.reservationId());
-        if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT) return node;
-        node.put("requestContentReference", pending.requestContentReference());
-        node.put("requestSha256", HexFormat.of().formatHex(pending.requestSha256()));
-        node.put("requestEncodedSize", pending.requestEncodedSize());
         return node;
     }
 
@@ -5710,17 +5777,10 @@ final class ZLinkProviderAuthorityRepository {
 
     private static ZLinkPendingObjectCreation decodePendingCreation(
             JsonNode node, ZLinkPlacementObjectKind kind) {
-        if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
-            if (node.size() != 1 || !node.path("reservationId").isTextual()) {
-                throw new IllegalStateException("Invalid Instance Spot pending creation");
-            }
-            return ZLinkPendingObjectCreation.instance(node.path("reservationId").textValue());
+        if (node.size() != 1 || !node.path("reservationId").isTextual()) {
+            throw new IllegalStateException("Invalid pending creation");
         }
-        return new ZLinkPendingObjectCreation(
-                node.path("reservationId").asText(),
-                node.path("requestContentReference").asText(),
-                HexFormat.of().parseHex(node.path("requestSha256").asText()),
-                node.path("requestEncodedSize").asInt());
+        return new ZLinkPendingObjectCreation(node.path("reservationId").textValue());
     }
 
     private static AggregateParticipantMarker decodeAggregateMarker(JsonNode node) {

@@ -1070,6 +1070,7 @@ for (let iteration = 1; iteration <= 40; iteration++) {
     const runtime = {
       currentOwnerToken: lease.token, ownerLeaseUsable: true, ownerAdmissionOpen: true,
       ownerLeaseRecoveryRequired: true, confirmOwnerPublication() {},
+      addOwnerLeaseRenewedHandler() {},
       setOwnerLeaseRecoveryPublication(callback) { handler = callback; },
       closeOwnerLeaseAdmission(error) { throw error; }
     };

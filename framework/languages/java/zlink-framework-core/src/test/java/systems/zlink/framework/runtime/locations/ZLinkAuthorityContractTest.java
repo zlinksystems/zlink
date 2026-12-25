@@ -198,12 +198,6 @@ final class ZLinkAuthorityContractTest {
         }
 
         @Override
-        public CompletionStage<Optional<byte[]>> readCreationRequest(
-                String reservationId, ZLinkStoreCancellation cancellation) {
-            throw new AssertionError();
-        }
-
-        @Override
         public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
                 ZLinkCreationOperationIdentity operation, ZLinkStoreCancellation cancellation) {
             throw new AssertionError();

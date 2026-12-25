@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStat
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
@@ -78,6 +79,23 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
     /** Ties one object creation to the owner lease that admits it now. */
     public ZLinkLocationRuntime.Creation startCreation() {
         return runtime.startCreation();
+    }
+
+    public ZLinkLocationOwnerToken currentOwnerToken() {
+        return runtime.currentOwnerToken();
+    }
+
+    public Duration ownerLeaseRenewTimeout() {
+        return runtime.ownerLeaseRenewTimeout();
+    }
+
+    public boolean holdsOwnerLease(ZLinkLocationOwnerToken token) {
+        return runtime.holdsOwnerLease(token);
+    }
+
+    public systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker
+            unconfirmedReservationTracker() {
+        return runtime.unconfirmedReservationTracker();
     }
 
     /** See {@link ZLinkLocationRuntime#settleEndedCreation}. */

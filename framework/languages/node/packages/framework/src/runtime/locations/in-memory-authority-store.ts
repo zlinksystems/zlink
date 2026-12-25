@@ -26,7 +26,7 @@ import {
   ZLINK_PROVIDER_MAX_WRITE_KEYS
 } from '../../contracts/Locations/Stores';
 import { randomUUID } from 'node:crypto';
-import { clonePendingCreation, describeCreationRequest } from './creation-request-record';
+import { clonePendingCreation } from './creation-request-record';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import type {
@@ -648,7 +648,6 @@ export class ZLinkInMemoryAuthorityStore {
   ): Promise<ZLinkObjectReserveResult> {
     throwIfOperationExpired(signal, deadlineUnixMs);
     validateReserve(request);
-    const { content, bytes } = describeCreationRequest(request);
     const key = creationKey(request.key);
     const current = this.rows.get(key);
     const target = creationTarget(request);
@@ -668,7 +667,7 @@ export class ZLinkInMemoryAuthorityStore {
       ownerId: target.owner.ownerId,
       ownerLeaseGeneration: target.owner.leaseGeneration,
       allocation,
-      pendingCreation: { reservationId, ...content }
+      pendingCreation: { reservationId }
     };
     checkAuthorityRecord(candidate);
     if (current !== undefined) {
@@ -688,6 +687,18 @@ export class ZLinkInMemoryAuthorityStore {
         return current.snapshot.allocation.state === 'active'
           ? { kind: 'alreadyExists', current: this.observed(key, current.snapshot) }
           : { kind: 'conflict', current: this.read(key) };
+    }
+    if (request.operation !== undefined) {
+      const existingTerminal = this.operationTerminals.get(creationOperationKey(request.operation));
+      if (
+        existingTerminal !== undefined &&
+        existingTerminal.expiresAt.getTime() > this.now().getTime()
+      ) {
+        return {
+          kind: 'alreadyCompleted',
+          terminalEnvelope: Buffer.from(existingTerminal.terminalEnvelope)
+        };
+      }
     }
     if (
       !this.validation.isTargetLive(target.descriptor, target.lifecycleGeneration, target.owner)
@@ -715,7 +726,6 @@ export class ZLinkInMemoryAuthorityStore {
         target
       }
     });
-    if (bytes !== undefined) this.creationRequests.set(reservationId, bytes);
     this.adjustCapacity('pending', allocation, 1);
     this.scanRevision++;
     return { kind: 'reserved', reservationId, creating: this.snapshot(snapshot) };
@@ -772,15 +782,12 @@ export class ZLinkInMemoryAuthorityStore {
     signal?: AbortSignal
   ): Promise<ZLinkObjectCreationCompleteResult> {
     signal?.throwIfAborted();
-    if (
-      request.key.kind !== 'actor' &&
-      !(request.key.kind === 'user_spot' && request.completion.kind !== 'created')
-    ) {
-      throw new TypeError(
-        'Creation terminal requires an Actor creation or an unsuccessful User Spot request.'
-      );
+    if (request.key.kind !== 'actor' && request.key.kind !== 'user_spot') {
+      throw new TypeError('Creation terminal requires an Actor or User Spot creation.');
     }
     const terminalRecord = validateTerminalForMutation(request.completion.terminal, this.now())!;
+    const key = creationKey(request.key);
+    const row = this.rows.get(key);
     const existingTerminal = this.operationTerminals.get(
       creationOperationKey(terminalRecord.operation)
     );
@@ -804,8 +811,6 @@ export class ZLinkInMemoryAuthorityStore {
         ? { kind: 'stale' }
         : { kind: 'alreadyCompleted', terminal: copyTerminalRecord(retained) };
     }
-    const key = creationKey(request.key);
-    const row = this.rows.get(key);
     if (
       row === undefined ||
       row.snapshot.allocation.objectKind !== request.key.kind ||
@@ -821,11 +826,9 @@ export class ZLinkInMemoryAuthorityStore {
     ) {
       return { kind: 'stale' };
     }
-    if (!this.creationTerminalAvailable(terminalRecord)) {
-      return { kind: 'stale' };
-    }
+    const writeTerminal = terminalRecord.expiresAt.getTime() > this.now().getTime();
     const actor =
-      request.completion.kind === 'created'
+      request.key.kind === 'actor' && request.completion.kind === 'created'
         ? decodeActorAuthorityPayload(
             serviceRelocationAuthorityApplicationPayload(request.completion.readyPayload)
           )
@@ -847,7 +850,6 @@ export class ZLinkInMemoryAuthorityStore {
     this.storeVersion++;
     this.adjustCapacity('pending', row.snapshot.allocation, -1);
     let ready: ZLinkAuthoritySnapshot | undefined;
-    this.removeCreationRequest(row.snapshot);
     if (snapshot !== undefined) {
       this.adjustCapacity('active', snapshot.allocation, 1);
       row.snapshot = snapshot;
@@ -859,7 +861,9 @@ export class ZLinkInMemoryAuthorityStore {
       row.creation.terminal = request.completion.kind;
       this.creationTerminals.set(request.reservationId, request.completion.kind);
     }
-    this.operationTerminals.set(creationOperationKey(terminalRecord.operation), terminalRecord);
+    if (writeTerminal) {
+      this.operationTerminals.set(creationOperationKey(terminalRecord.operation), terminalRecord);
+    }
     this.scanRevision++;
     const terminal = copyTerminalRecord(terminalRecord);
     return request.completion.kind === 'created'
@@ -899,17 +903,6 @@ export class ZLinkInMemoryAuthorityStore {
       return { kind: 'missing', storeNow: this.now() };
     }
     return { kind: 'found', terminalEnvelope: Buffer.from(record.terminalEnvelope) };
-  }
-
-  private creationTerminalAvailable(record: ZLinkCreationTerminalRecord): boolean {
-    const key = creationOperationKey(record.operation);
-    const existing = this.operationTerminals.get(key);
-    if (existing === undefined) return true;
-    if (existing.expiresAt.getTime() <= this.now().getTime()) {
-      this.operationTerminals.delete(key);
-      return true;
-    }
-    return false;
   }
 
   async abort(
@@ -1417,11 +1410,7 @@ function validateTerminalForMutation(
   }
   const deadlineMs = publication.operationDeadline.getTime();
   const expiresAtMs = deadlineMs + CREATION_TERMINAL_RETENTION_MS;
-  if (
-    !Number.isSafeInteger(deadlineMs) ||
-    !Number.isSafeInteger(expiresAtMs) ||
-    expiresAtMs <= storeNow.getTime()
-  ) {
+  if (!Number.isSafeInteger(deadlineMs) || !Number.isSafeInteger(expiresAtMs)) {
     throw new RangeError(
       'Creation terminal expiry must be the live operation deadline plus five minutes.'
     );

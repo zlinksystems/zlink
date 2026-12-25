@@ -168,7 +168,8 @@ final class ZLinkProviderCleanup3462Test {
                                                     ZLinkPlacementObjectKind.ACTOR,
                                                     key,
                                                     "player",
-                                                    new byte[32],
+                                                    systems.zlink.framework.testing
+                                                            .ZLinkTestCreationOperations.next(),
                                                     new ZLinkMeshNodeDescriptorKey("mesh", rid),
                                                     7,
                                                     token,

@@ -3044,22 +3044,27 @@ for (const shared of [false, true]) {
               sourceNodeGeneration: 7n,
               deadlineUnixMs: BigInt(Date.now() + 50)
             };
-            const reservation = {
-              reservationId: 'reservation',
-              expectedStoreVersion: 'version',
-              objectGeneration: 3n,
-              authorityOwnerGeneration: 5n,
-              targetNodeRid: 'target',
-              targetNodeGeneration: 7n,
-              targetOwnerId: 'target-owner',
-              targetOwnerLeaseGeneration: 7n,
-              pendingCapacityDelta: 1
+            const payloadDescriptor = {
+              packetName: 'ZLinkFrameworkCreationRequest',
+              contentType: 'application/octet-stream'
+            };
+            const appPayload = {
+              ...payloadDescriptor,
+              payload: Buffer.alloc(0)
             };
             const caller = observe(
               kind === 'userSpotCreate'
                 ? runtime.requestUserSpotCreate(
                     'target',
-                    { ...common, spotId: 'spot', stableType: 'Room', reservation },
+                    {
+                      ...common,
+                      spotId: 'spot',
+                      stableType: 'Room',
+                      targetNodeRid: 'target',
+                      targetNodeGeneration: 7n,
+                      payloadDescriptor
+                    },
+                    appPayload,
                     50
                   )
                 : kind === 'actorCreate'
@@ -3071,8 +3076,11 @@ for (const shared of [false, true]) {
                           require('../../packages/framework/dist/runtime/locations/creation-operation-id').randomOperationId(),
                         actorId: 'actor',
                         stableType: 'Player',
-                        reservation
+                        targetNodeRid: 'target',
+                        targetNodeGeneration: 7n,
+                        payloadDescriptor
                       },
+                      appPayload,
                       50
                     )
                   : runtime.requestUserSpotClose(
@@ -3578,29 +3586,28 @@ for (const shared of [false, true]) {
                 ? runtime.closeBoundSession(actor, 1n, 50).promise
                 : runtime.requestUserSpotOperation(
                     'source',
-                    wire.encodeUserSpotCreateHeader({
-                      correlation: 77n,
-                      operation: { high: 7n, low: 77n },
-                      sourceNodeRid: 'source',
-                      sourceNodeGeneration: 7n,
-                      spotId: 'room',
-                      stableType: 'Room',
-                      reservation: {
-                        reservationId: 'reservation',
-                        expectedStoreVersion: 'version',
-                        objectGeneration: 1n,
-                        authorityOwnerGeneration: 1n,
+                    [
+                      wire.encodeUserSpotCreateHeader({
+                        correlation: 77n,
+                        operation: { high: 7n, low: 77n },
+                        sourceNodeRid: 'source',
+                        sourceNodeGeneration: 7n,
+                        spotId: 'room',
+                        stableType: 'Room',
                         targetNodeRid: 'source',
                         targetNodeGeneration: 7n,
-                        targetOwnerId: 'owner',
-                        targetOwnerLeaseGeneration: 1n,
-                        pendingCapacityDelta: 1
-                      },
-                      deadlineUnixMs: BigInt(Date.now() + 50)
-                    }),
+                        payloadDescriptor: {
+                          packetName: 'ZLinkFrameworkCreationRequest',
+                          contentType: 'application/octet-stream'
+                        },
+                        deadlineUnixMs: BigInt(Date.now() + 50)
+                      }),
+                      Buffer.alloc(0)
+                    ],
                     77n,
                     'userSpotCreate',
-                    50
+                    50,
+                    7n
                   );
             const caller = observe(operation);
             await barrier();

@@ -137,7 +137,7 @@ test('a corrupt ZLAU stays in the Store while authority scans return other IDs',
   assert.deepEqual(after.value.bytes, before.value.bytes);
 });
 
-test('repository preserves the creation request record reference', async () => {
+test('repository rejects legacy creation request reference fields in pendingCreation', async () => {
   const { provider, store, key, authorityKey, envelope } = await fixture();
   const pendingCreation = {
     reservationId: 'reservation',
@@ -148,8 +148,7 @@ test('repository preserves the creation request record reference', async () => {
   const bytes = Buffer.from(JSON.stringify({ ...envelope, pendingCreation }));
   const written = await provider.write({ conditions: [], mutations: [{ kind: 'put', key, bytes }] });
   assert.equal(written.kind, 'applied');
-  const snapshot = await store.readAuthority(authorityKey);
-  assert.equal(snapshot.pendingCreation.requestContentReference, 'record-v1');
+  await assert.rejects(store.readAuthority(authorityKey), { kind: ZLinkFrameworkErrorKind.DataLost });
 });
 
 for (const [field, patch] of [

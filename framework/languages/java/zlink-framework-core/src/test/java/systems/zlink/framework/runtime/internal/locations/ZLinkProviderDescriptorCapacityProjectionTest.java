@@ -275,9 +275,8 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
                                                 kind,
                                                 key,
                                                 type,
-                                                kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                                        ? new byte[0]
-                                                        : new byte[4],
+                                                systems.zlink.framework.testing
+                                                        .ZLinkTestCreationOperations.forKind(kind),
                                                 new ZLinkMeshNodeDescriptorKey(
                                                         descriptor.meshName(), descriptor.rid()),
                                                 descriptor.lifecycleGeneration(),

@@ -169,6 +169,9 @@ function creation(kind, sources, reserve, authorities = []) {
     async readAuthority() {
       return authorities.shift() ?? { kind: 'missing' };
     },
+    async readCreationTerminal() {
+      return { kind: 'missing', storeNow: new Date() };
+    },
     async releaseEndedReservation() {
       return true;
     },
@@ -177,6 +180,7 @@ function creation(kind, sources, reserve, authorities = []) {
       return reserve(reserved.length);
     }
   };
+  let selectedTarget;
   const target = async (signal, excluded) => {
     const selected = await sources.selectPlacement(
       'play',
@@ -187,7 +191,7 @@ function creation(kind, sources, reserve, authorities = []) {
       excluded
     );
     if (selected === undefined) return undefined;
-    return {
+    selectedTarget = {
       meshName: 'play',
       nodeRid: selected.rid,
       nodeGeneration: selected.lifecycleGeneration,
@@ -198,6 +202,7 @@ function creation(kind, sources, reserve, authorities = []) {
       owner: { ownerId: selected.ownerId, leaseGeneration: selected.leaseGeneration },
       isLocal: true
     };
+    return selectedTarget;
   };
   const leaseTracker = {
     async isOwnerTokenLive() {
@@ -208,6 +213,31 @@ function creation(kind, sources, reserve, authorities = []) {
     const coordinator = new ZLinkActorPlacementCoordinator({
       store,
       leaseTracker,
+      targetHost: () =>
+        selectedTarget === undefined
+          ? undefined
+          : {
+              meshName: 'play',
+              nodeRid: selectedTarget.nodeRid,
+              nodeGeneration: selectedTarget.nodeGeneration,
+              entrySpotId: selectedTarget.entrySpotId,
+              owner: () => selectedTarget.owner,
+              state: () => 1,
+              canHostActor: () => true
+            },
+      remoteCreate: async (_mesh, _rid, request, payload) => {
+        try {
+          return await coordinator.handleRemoteCreate(
+            { kind: 'actorCreate', correlation: 1n, ...request },
+            payload.payload,
+            () => assert.fail('nothing is created'),
+            new AbortController().signal,
+            'play'
+          );
+        } catch (error) {
+          return internal.internalFrameworkWireReply(error);
+        }
+      },
       target: (_mesh, _type, signal, excluded) => target(signal, excluded)
     });
     const create = () =>
@@ -217,6 +247,17 @@ function creation(kind, sources, reserve, authorities = []) {
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
     leaseTracker,
+    targetHost: () =>
+      selectedTarget === undefined
+        ? undefined
+        : {
+            meshName: 'play',
+            nodeRid: selectedTarget.nodeRid,
+            nodeGeneration: selectedTarget.nodeGeneration,
+            owner: () => selectedTarget.owner,
+            state: () => 1,
+            canHostSpot: () => true
+          },
     target: (_request, signal, excluded) => target(signal, excluded)
   });
   const request = {
@@ -235,7 +276,7 @@ const newRecords = {
   'a new owner lease': { leaseGeneration: 2n }
 };
 for (const [name, change] of Object.entries(newRecords)) {
-  test(`User Spot creation judges an ineligible target again from ${name}`, async () => {
+  test(`User Spot creation excludes the refused lifecycle across ${name}`, async () => {
     let reads = 0;
     const sources = discovery(async () => {
       reads++;
@@ -245,13 +286,13 @@ for (const [name, change] of Object.entries(newRecords)) {
     const { create, reserved } = creation('user_spot', sources, (count) =>
       count === 1 ? conflictWithoutAuthority : { kind: 'typeMismatch' }
     );
-    await assert.rejects(create(), { kind: TypeMismatch });
-    assert.equal(reserved.length, 2);
+    await assert.rejects(create(), { kind: Unavailable });
+    assert.equal(reserved.length, 1);
     assert.equal(reads, 1);
   });
 }
 
-test('User Spot creation waits for the new record of an ineligible target to become Serving', async () => {
+test('User Spot creation excludes the refused lifecycle even when a new revision becomes Serving', async () => {
   let reads = 0;
   const sources = discovery(async () => {
     reads++;
@@ -261,12 +302,8 @@ test('User Spot creation waits for the new record of an ineligible target to bec
   const { create, reserved } = creation('user_spot', sources, (count) =>
     count === 1 ? conflictWithoutAuthority : { kind: 'typeMismatch' }
   );
-  const created = create();
-  assert.equal(await isPending(created), true);
+  await assert.rejects(create(), { kind: Unavailable });
   assert.equal(reserved.length, 1);
-  await sources.observeLiveDescriptors('play', [descriptor({ descriptorRevision: 3n })]);
-  await assert.rejects(created, { kind: TypeMismatch });
-  assert.equal(reserved.length, 2);
   assert.equal(reads, 1);
 });
 
@@ -386,13 +423,8 @@ for (const record of ['the same record', 'a new record']) {
         .getOrCreate('room-1', 'room')
         .inMesh('refused-record')
         .submit();
-      if (record === 'the same record') {
-        await assert.rejects(created, { kind: Unavailable });
-        assert.equal(reserves, 1);
-      } else {
-        assert.equal((await created).state, internal.ZLinkSpotCreateState.Created);
-        assert.equal(reserves, 2);
-      }
+      await assert.rejects(created, { kind: Unavailable });
+      assert.equal(reserves, 1);
     } finally {
       t.mock.restoreAll();
       await app.close();

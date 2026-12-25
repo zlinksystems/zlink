@@ -62,9 +62,15 @@ function handCommandRoundTrip(decoded: ServiceStatefulWireRecord): Buffer {
 }
 
 const rejectedCreationFields: Readonly<Record<string, string>> = {
-  zeroCorrelation: 'userSpotCreate.correlation',
-  zeroTargetNodeGeneration: 'userSpotClose.target.targetNodeGeneration',
-  zeroOperationId: 'actorCreate.operation'
+  'user-spot-create:zeroCorrelation': 'userSpotCreate.correlation',
+  'user-spot-create:missingTargetNodeRid': 'userSpotCreate.targetNodeRid',
+  'user-spot-create:zeroTargetNodeGeneration': 'userSpotCreate.targetNodeGeneration',
+  'user-spot-create:missingPayloadDescriptor': 'userSpotCreate.payloadDescriptor',
+  'user-spot-close:zeroTargetNodeGeneration': 'userSpotClose.target.targetNodeGeneration',
+  'actor-create:zeroOperationId': 'actorCreate.operation',
+  'actor-create:missingTargetNodeRid': 'actorCreate.targetNodeRid',
+  'actor-create:zeroTargetNodeGeneration': 'actorCreate.targetNodeGeneration',
+  'actor-create:missingPayloadDescriptor': 'actorCreate.payloadDescriptor'
 };
 
 for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
@@ -76,7 +82,7 @@ for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
       const projection = decodeStatefulHeader(value);
       assert.deepEqual(handCommandRoundTrip(projection), parts[0]);
       if (projection.kind === 'userSpotCreate' || projection.kind === 'actorCreate') {
-        assert.equal(projection.reservation.pendingCapacityDelta, 9);
+        assert.equal(projection.targetNodeGeneration > 0n, true);
       } else {
         assert.equal(projection.kind, 'userSpotClose');
       }
@@ -91,7 +97,7 @@ for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
           ),
         (error: unknown) => {
           if (entry.layer === 'parse') return error instanceof ServiceWireParseError;
-          const field = rejectedCreationFields[entry.name];
+          const field = rejectedCreationFields[`${name}:${entry.name}`];
           assert.ok(field);
           return (
             error instanceof ServiceWireValidationError &&

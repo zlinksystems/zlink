@@ -681,7 +681,7 @@ final class ZLinkStoreRejoinTest {
                                 ZLinkPlacementObjectKind.ACTOR,
                                 ZLinkAuthorityKeyCodec.actor(actorId),
                                 "player",
-                                new byte[1],
+                                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                                 new ZLinkMeshNodeDescriptorKey(node.meshName(), node.rid()),
                                 node.lifecycleGeneration(),
                                 owner,

@@ -100,11 +100,16 @@ function owner(options = {}) {
     isTargetLive: () => true
   });
   const store = Object.create(base);
-  store.commit = async (...args) => {
+  store.completeCreation = async (...args) => {
     ready.resolve();
     if (options.hold) await release.promise;
-    if (options.failure === 'commit') throw new Error('Ready commit failed');
-    return base.commit(...args);
+    if (options.failure === 'commit') {
+      throw new framework.ZLinkFrameworkException(
+        framework.ZLinkFrameworkErrorKind.DataLost,
+        'Ready commit failed'
+      );
+    }
+    return base.completeCreation(...args);
   };
   const manager = new framework.DefaultZLinkSpotManager(
     {
@@ -125,6 +130,14 @@ function owner(options = {}) {
   coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
     leaseTracker: { isOwnerTokenLive: async () => true },
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: 'node',
+      nodeGeneration: 1n,
+      owner: () => ({ ownerId: 'owner', leaseGeneration: 1n }),
+      state: () => 1,
+      canHostSpot: () => true
+    }),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node',

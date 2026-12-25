@@ -854,7 +854,7 @@ final class ZLinkProviderAuthorityIsolationTest {
                                         .join())
                         .value()
                         .bytes());
-        assertEquals(1, fixture.creationRequestCount());
+        assertEquals(0, fixture.creationRequestCount());
     }
 
     @ParameterizedTest
@@ -870,18 +870,17 @@ final class ZLinkProviderAuthorityIsolationTest {
         assertEquals(false, cleanup(fixture, key));
         put(fixture.provider.delegate, counter, new byte[] {'x'});
         assertEquals(false, cleanup(fixture, key));
-        assertEquals(1, fixture.creationRequestCount());
+        assertEquals(0, fixture.creationRequestCount());
         assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"object-counter", "authority-owner-counter", "request", "descriptor"})
+    @ValueSource(strings = {"object-counter", "authority-owner-counter", "descriptor"})
     void allocationEvidenceChangesBeforeDeleteKeepTheIsolation(String name) throws Exception {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
         isolateEnvelope(fixture, fields -> {});
         var evidence =
                 switch (name) {
-                    case "request" -> fixture.requestKey();
                     case "descriptor" ->
                             ZLinkProviderDescriptorRepository.meshKey(
                                     fixture.descriptor.meshName(), fixture.descriptor.rid());
@@ -903,49 +902,8 @@ final class ZLinkProviderAuthorityIsolationTest {
                                 new systems.zlink.framework.locationprovider
                                         .ZLinkStoreVersionCondition(
                                         evidence, original.value().version())));
-        assertEquals(1, fixture.creationRequestCount());
-        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
-    }
-
-    @ParameterizedTest
-    @EnumSource(
-            value = ZLinkPlacementObjectKind.class,
-            names = {"ACTOR", "USER_SPOT"})
-    void inconsistentRequestContentRetainsIsolationUntilMissingIsConfirmed(
-            ZLinkPlacementObjectKind kind) throws Exception {
-        var fixture = new ZLinkProviderCreationTerminalTest.Fixture(kind);
-        var key = fixture.reservation.authorityKey();
-        var request = fixture.requestKey();
-        isolateEnvelope(fixture, fields -> {});
-        for (var invalid : List.of(new byte[1], new byte[] {1, 0, 0, 0})) {
-            put(fixture.provider.delegate, request, invalid);
-            assertEquals(false, cleanup(fixture, key));
-            assertEquals(1, fixture.creationRequestCount());
-        }
-        remove(fixture.provider.delegate, request.value());
-        assertTrue(cleanup(fixture, key));
-        assertTrue(
-                fixture.provider
-                        .writes
-                        .getLast()
-                        .conditions()
-                        .contains(
-                                new systems.zlink.framework.locationprovider
-                                        .ZLinkStoreMissingCondition(request)));
-    }
-
-    @ParameterizedTest
-    @EnumSource(
-            value = ZLinkPlacementObjectKind.class,
-            names = {"ACTOR", "USER_SPOT"})
-    void requestCleanupDoesNotDependOnTheReferenceString(ZLinkPlacementObjectKind kind)
-            throws Exception {
-        var fixture = new ZLinkProviderCreationTerminalTest.Fixture(kind);
-        isolateEnvelope(
-                fixture,
-                fields -> fields.withObject("/pendingCreation").put("requestContentReference", ""));
-        assertTrue(cleanup(fixture, fixture.reservation.authorityKey()));
         assertEquals(0, fixture.creationRequestCount());
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
     }
 
     @Test
@@ -964,7 +922,7 @@ final class ZLinkProviderAuthorityIsolationTest {
         acknowledge(fixture);
         fixture.clock.advance(ELIGIBLE);
         assertEquals(false, cleanup(fixture, key));
-        assertEquals(1, fixture.creationRequestCount());
+        assertEquals(0, fixture.creationRequestCount());
     }
 
     @ParameterizedTest

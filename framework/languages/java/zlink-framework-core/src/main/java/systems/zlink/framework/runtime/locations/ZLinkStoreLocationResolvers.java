@@ -23,8 +23,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeerRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
-import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementTarget;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.spots.ZLinkSpotKind;
@@ -353,7 +353,7 @@ public final class ZLinkStoreLocationResolvers
             ZLinkPlacementObjectKind kind,
             String stableType,
             ZLinkInternalMeshNode source,
-            Set<ZLinkMeshNodeDescriptorKey> excluded,
+            Set<ZLinkPlacementTarget> excluded,
             CompletableFuture<?> terminal) {
         return selectPlacement(meshName, kind, stableType, source, excluded, terminal, false);
     }
@@ -363,7 +363,7 @@ public final class ZLinkStoreLocationResolvers
             ZLinkPlacementObjectKind kind,
             String stableType,
             ZLinkInternalMeshNode source,
-            Set<ZLinkMeshNodeDescriptorKey> excluded,
+            Set<ZLinkPlacementTarget> excluded,
             CompletableFuture<?> terminal,
             boolean refreshCapacity) {
         return selectPlacement(
@@ -387,7 +387,7 @@ public final class ZLinkStoreLocationResolvers
             ZLinkPlacementObjectKind kind,
             String stableType,
             ZLinkInternalMeshNode source,
-            Set<ZLinkMeshNodeDescriptorKey> excluded,
+            Set<ZLinkPlacementTarget> excluded,
             CompletableFuture<?> terminal,
             PlacementRefresh refresh) {
         if (placementEnded(terminal)) return stoppedPlacement();
@@ -594,7 +594,7 @@ public final class ZLinkStoreLocationResolvers
             ZLinkPlacementObjectKind kind,
             String stableType,
             ZLinkInternalMeshNode source,
-            Set<ZLinkMeshNodeDescriptorKey> excluded) {
+            Set<ZLinkPlacementTarget> excluded) {
         List<ZLinkMeshNodeDescriptor> candidates = new ArrayList<>();
         boolean waiting = false;
         for (var node : nodes) {
@@ -610,12 +610,12 @@ public final class ZLinkStoreLocationResolvers
             ZLinkMeshNodeDescriptor node,
             ZLinkPlacementObjectKind kind,
             String stableType,
-            Set<ZLinkMeshNodeDescriptorKey> excluded) {
+            Set<ZLinkPlacementTarget> excluded) {
         return node.objectRole() == ZLinkMeshNodeObjectRole.SERVER
                 && (node.state() == ZLinkFrameworkRuntimeState.SERVING
                         || node.state() == ZLinkFrameworkRuntimeState.PREPARING)
                 && node.placementWeight() > 0
-                && !excluded.contains(new ZLinkMeshNodeDescriptorKey(node.meshName(), node.rid()))
+                && !excluded.contains(ZLinkPlacementTarget.of(node))
                 && node.objectCapabilities().stream()
                         .anyMatch(
                                 capability ->

@@ -128,7 +128,7 @@ final class ZLinkOwnerTokenReleaseWaitTest {
                                 ZLinkPlacementObjectKind.ACTOR,
                                 ZLinkAuthorityKeyCodec.actor(id),
                                 "player",
-                                new byte[1],
+                                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                                 new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                                 target.lifecycleGeneration(),
                                 token(target),

@@ -1,13 +1,9 @@
+import { awaitWithAbort } from '../abort';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { scheduleDeadline } from '../execution/deadline-timer';
-import {
-  DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
-  createObjectOperationDeadline,
-  readCreationAuthority
-} from './object-operation-deadline';
+import { createObjectOperationDeadline } from './object-operation-deadline';
 import { routingIdsEqual } from '../routing-id';
-import { readCreationRequest } from '../locations/creation-request-record';
 import { randomOperationId } from '../locations/creation-operation-id';
 import {
   decodeCreationOperationTerminal,
@@ -15,29 +11,34 @@ import {
 } from '../foundation/creation-operation-terminal-codec';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { RequestResult } from '../backend/runtime-values';
+import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
 import {
   type RoutingId,
   type SpotRef,
   type ZLinkSpotCreateResult,
   ZLinkFrameworkException,
   ZLinkFrameworkErrorKind,
+  ZLinkFrameworkRuntimeState,
   ZLinkSpotCreateState
 } from '../../contracts';
-
 import {
   decodeServiceClosingSpotAuthority,
   decodeServiceReadySpotAuthority,
   encodeServiceUserSpotAuthorityPayload
 } from '../foundation/service-authority-payload-codec';
 import type { ServiceUserSpotOperationResult } from '../foundation/service-stateful-runtime';
-import type {
-  ServiceDirectSpotRouteFence,
-  ServiceUserSpotCloseRecord,
-  ServiceUserSpotCreateRecord
+import {
+  CREATION_REQUEST_PACKET_NAME,
+  type ServiceDirectSpotRouteFence,
+  type ServiceUserSpotCloseRecord,
+  type ServiceUserSpotCreateRecord
 } from '../foundation/service-stateful-wire-codec';
+import type { ServiceApplicationPayload } from '../foundation/service-wire-m6a-codec';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
+  internalFrameworkErrorKind,
+  internalFrameworkErrorKindFromWireReply,
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
@@ -48,22 +49,43 @@ import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import type {
   ZLinkAuthoritySnapshot,
   ZLinkCreationOperationIdentity,
-  ZLinkLocationOwnerToken,
-  ZLinkObjectReserveResult
+  ZLinkLocationOwnerToken
 } from '../locations/internal-location-contracts';
 import type {
   ZLinkAuthorityStore,
   ZLinkObjectCreationStore
 } from '../locations/internal-store-contracts';
+import { wasRequestNotSubmitted } from '../foundation/durable-service-request';
 import { isCreationPreparationError } from '../creation-preparation-error';
 import type { ZLinkLocalSpotCreateResult } from '../spots/spot-manager-internal-contracts';
+import {
+  TargetOutcomeUnconfirmedError,
+  ZLinkUnconfirmedReservationTracker,
+  createTargetLeaseLostSignal,
+  decodeTerminalOrDataLost,
+  isTargetOutcomeUnconfirmedError,
+  readStoredCreationTerminalOnce,
+  reserveTargetCreation,
+  runTargetCreationAdmission,
+  settleTargetCreationWithKey
+} from '../locations/target-creation-settlement';
+import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
+
 const DEFAULT_USER_SPOT_POLL_INTERVAL_MS = 10;
-// The one typed Failed terminal every User Spot creation failure records
-// (spec 01-location-runtime §7 Exception row; error model SpotCreateFailed).
 const SPOT_CREATE_FAILED_TERMINAL = encodeCreationOperationTerminal({
   terminalResult: RequestResult.InternalError,
   failureCode: ServiceWireFrameworkErrorCode.spotCreateFailed
 });
+
+export interface ZLinkUserSpotTargetHost {
+  readonly meshName: string;
+  readonly nodeRid: RoutingId;
+  readonly nodeGeneration: bigint;
+  readonly owner: () => ZLinkLocationOwnerToken | undefined;
+  readonly state: () => ZLinkFrameworkRuntimeState | undefined;
+  readonly canHostSpot: (stableType: string) => boolean;
+  readonly subscribeLeaseEnded?: (onEnded: () => void) => () => void;
+}
 
 export interface ZLinkUserSpotCreationCoordinatorOptions {
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
@@ -89,7 +111,10 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   readonly remoteCreate?: (
     meshName: string,
     targetNodeRid: string,
-    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'>,
+    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'> & {
+      readonly operation?: { readonly high: bigint; readonly low: bigint };
+    },
+    payload: ServiceApplicationPayload,
     timeoutMs: number
   ) => Promise<ServiceUserSpotOperationResult>;
   readonly encodeRemoteReply?: (reply: unknown) => Uint8Array;
@@ -107,6 +132,12 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
     record: ServiceUserSpotCloseRecord,
     signal?: AbortSignal
   ) => Promise<boolean> | undefined;
+  readonly targetHost?: (meshName: string) => ZLinkUserSpotTargetHost | undefined;
+  readonly reservationTracker?: ZLinkUnconfirmedReservationTracker;
+  readonly sourceNode?: (
+    meshName: string
+  ) => { readonly nodeRid: RoutingId; readonly nodeGeneration: bigint } | undefined;
+  readonly ownerLeaseRenewTimeoutMs?: number;
 }
 
 export interface ZLinkUserSpotCreationRequest {
@@ -131,11 +162,10 @@ export interface ZLinkUserSpotCloseTarget {
 }
 
 /**
- * Makes generic Location Store reservation the only visibility barrier for a
- * User Spot. Only the reservation winner invokes application lifecycle code.
+ * Target-owned User Spot creation coordinator (§7): source never reserves authority or capacity;
+ * only the target reserves, runs application callbacks, and settles the creation terminal.
  */
 export class ZLinkUserSpotCreationCoordinator {
-  private readonly localCreations = new Map<string, Promise<ZLinkUserSpotCreationResult>>();
   private readonly remoteCreations = new Map<
     string,
     {
@@ -159,6 +189,9 @@ export class ZLinkUserSpotCreationCoordinator {
     ) => Promise<ZLinkLocalSpotCreateResult>,
     discard?: (signal?: AbortSignal) => Promise<void>
   ): Promise<ZLinkUserSpotCreationResult> {
+    if (request.requestPayload.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+      throw new RangeError('Creation request exceeds the Location Store value limit.');
+    }
     const deadlineUnixMs = Date.now() + request.timeoutMs;
     const remainingMs = Math.max(0, request.timeoutMs);
     request.signal?.throwIfAborted();
@@ -170,16 +203,23 @@ export class ZLinkUserSpotCreationCoordinator {
     const deadlineMs = performance.now() + remainingMs;
     const signal = deadline.signal;
     const excluded = new ZLinkPlacementExclusions();
-    let target: Awaited<ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>>;
-    let reserved: ZLinkObjectReserveResult;
-    for (;;) {
-      try {
+    const operationId = randomOperationId();
+    const payloadDescriptor = {
+      packetName: CREATION_REQUEST_PACKET_NAME,
+      contentType: 'application/octet-stream'
+    };
+    const appPayload: ServiceApplicationPayload = {
+      ...payloadDescriptor,
+      payload: Buffer.from(request.requestPayload)
+    };
+    let lastUnavailable: unknown;
+    try {
+      for (;;) {
         const spot = await this.awaitReady(request, signal, excluded);
         if (spot !== undefined) {
-          deadline.close();
           return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
         }
-        target = await this.options.target(request, signal, excluded).catch((error) => {
+        const target = await this.options.target(request, signal, excluded).catch((error) => {
           if (error instanceof ZLinkFrameworkException) throw error;
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RequestFailed,
@@ -188,124 +228,125 @@ export class ZLinkUserSpotCreationCoordinator {
             error
           );
         });
-      } catch (error) {
-        deadline.close();
-        throw error;
-      }
-      if (target === undefined) {
-        try {
+        if (target === undefined) {
           const current = await this.options.store.readAuthority(
             encodeAuthorityKey('user_spot', String(request.spotId)),
             signal
           );
           if (current.kind !== 'missing') continue;
-        } catch (error) {
-          deadline.close();
-          throw error;
+          if (lastUnavailable !== undefined) throw lastUnavailable;
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
+            'No eligible User Spot placement target is ready.',
+            true
+          );
         }
-        deadline.close();
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
-          'No eligible User Spot placement target is ready.',
-          true
-        );
-      }
-      const owner = target.owner;
-      const authorityTarget = {
-        meshName: target.meshName,
-        nodeRid: target.nodeRid,
-        nodeLifecycleGeneration: target.nodeGeneration,
-        owner
-      };
-      try {
-        reserved = await this.options.store.reserve(
-          {
-            key: { kind: 'user_spot', globalId: String(request.spotId) },
-            intent: { stableType: request.stableType, requestBytes: request.requestPayload },
-            target: authorityTarget,
-            creatingPayload: encodeServiceUserSpotAuthorityPayload({
-              state: 'creating',
-              stableType: request.stableType,
-              spotId: String(request.spotId),
-              ownerId: owner.ownerId,
-              ownerLeaseGeneration: owner.leaseGeneration,
-              ownerMeshName: target.meshName,
-              ownerNodeRid: String(target.nodeRid),
-              ownerNodeGeneration: target.nodeGeneration
-            }),
-            capacity: {
-              actors: 0,
-              spots: 1,
-              spotType: {
-                objectKind: 'user_spot',
-                stableType: request.stableType,
-                count: 1
-              }
-            }
-          },
-          signal,
-          BigInt(deadlineUnixMs)
-        );
-      } catch (error) {
-        deadline.close();
-        if (error instanceof ZLinkFrameworkException) throw error;
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestFailed,
-          'User Spot reservation Store operation failed.',
-          false,
-          error
-        );
-      }
-      if (
-        reserved.kind === 'alreadyExists' ||
-        (reserved.kind === 'conflict' && reserved.current.kind === 'snapshot')
-      )
-        continue;
-      if (reserved.kind === 'placementCapacityExhausted') excluded.excludeNode(target);
-      else if (reserved.kind === 'conflict') excluded.excludeRecord(target);
-      else break;
-    }
-
-    if (reserved.kind === 'typeMismatch') {
-      deadline.close();
-      if (request.generatedIdentity === true) {
-        throw spotIdConflict(request.spotId);
-      }
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
-        `User Spot '${String(request.spotId)}' has another stable type.`
-      );
-    }
-    if (reserved.kind !== 'reserved') {
-      deadline.close();
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestFailed,
-        `User Spot reservation failed: ${reserved.kind}.`
-      );
-    }
-
-    try {
-      return target.isLocal
-        ? await this.handleLocalCreate(
-            localCreationRecord(
-              request,
-              reserved.creating,
-              target.nodeRid,
-              target.nodeGeneration,
-              deadlineUnixMs
-            ),
+        if (target.isLocal) {
+          const source = this.options.sourceNode?.(target.meshName) ?? {
+            nodeRid: target.nodeRid,
+            nodeGeneration: target.nodeGeneration
+          };
+          const localOperation: ZLinkCreationOperationIdentity = {
+            sourceNodeRid: source.nodeRid,
+            sourceNodeGeneration: source.nodeGeneration,
+            operationId
+          };
+          const record: ServiceUserSpotCreateRecord & { readonly meshName: string } = {
+            kind: 'userSpotCreate',
+            meshName: target.meshName,
+            correlation: 1n,
+            operation: operationId,
+            sourceNodeRid: String(source.nodeRid),
+            sourceNodeGeneration: source.nodeGeneration,
+            spotId: String(request.spotId),
+            stableType: request.stableType,
+            deadlineUnixMs: BigInt(deadlineUnixMs),
+            targetNodeRid: String(target.nodeRid),
+            targetNodeGeneration: target.nodeGeneration,
+            payloadDescriptor
+          };
+          const localPending = this.handleRemoteCreate(
+            record,
+            request.requestPayload,
             (_payload, authority, localSignal) => materialize(target, authority, localSignal),
             discard,
             signal
-          )
-        : await this.remoteCreate(
+          );
+          localPending.catch(() => undefined);
+          try {
+            return await awaitWithAbort(localPending, signal);
+          } catch (error) {
+            if (isRouteNotConnected(error)) {
+              lastUnavailable = error;
+              excluded.excludeNode(target);
+              continue;
+            }
+            if (isSpotMoving(error)) {
+              await wait(this.options.pollIntervalMs ?? DEFAULT_USER_SPOT_POLL_INTERVAL_MS, signal);
+              continue;
+            }
+            if (isSignalAborted(request.signal)) throw request.signal!.reason ?? error;
+            if (isSignalAborted(signal)) throw signal.reason ?? error;
+            if (isTargetOutcomeUnconfirmedError(error)) {
+              const retained = await readStoredCreationTerminalOnce(
+                this.options.store,
+                localOperation,
+                signal,
+                deadlineMs - performance.now(),
+                this.options.ownerLeaseRenewTimeoutMs ??
+                  zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs,
+                request.signal
+              );
+              if (retained?.kind === 'found') {
+                return decodeTerminalOrDataLost(() =>
+                  this.replayCreation(record, retained.terminalEnvelope)
+                );
+              }
+              if (isSignalAborted(request.signal)) throw request.signal!.reason ?? error;
+              if (isSignalAborted(signal)) throw signal.reason ?? error;
+              throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, error.message);
+            }
+            throw error;
+          }
+        }
+        const source = this.options.sourceNode?.(target.meshName);
+        const operation: ZLinkCreationOperationIdentity | undefined =
+          source === undefined
+            ? undefined
+            : {
+                sourceNodeRid: source.nodeRid,
+                sourceNodeGeneration: source.nodeGeneration,
+                operationId
+              };
+        let remoteResult: ZLinkUserSpotCreationResult;
+        try {
+          remoteResult = await this.remoteCreate(
             request,
-            reserved.creating,
+            target.meshName,
             target.nodeRid,
             target.nodeGeneration,
+            payloadDescriptor,
+            appPayload,
             deadlineUnixMs,
-            deadlineMs
+            deadlineMs,
+            signal,
+            request.signal,
+            operation
           );
+        } catch (error) {
+          if (isRouteNotConnected(error) || wasRequestNotSubmitted(error)) {
+            lastUnavailable = error;
+            excluded.excludeNode(target);
+            continue;
+          }
+          if (isSpotMoving(error)) {
+            await wait(this.options.pollIntervalMs ?? DEFAULT_USER_SPOT_POLL_INTERVAL_MS, signal);
+            continue;
+          }
+          throw error;
+        }
+        return remoteResult;
+      }
     } finally {
       deadline.close();
     }
@@ -363,6 +404,7 @@ export class ZLinkUserSpotCreationCoordinator {
 
   async handleRemoteCreate(
     record: ServiceUserSpotCreateRecord & { readonly meshName: string },
+    requestPayload: Uint8Array,
     materialize: (
       requestPayload: Uint8Array,
       authority: ZLinkAuthoritySnapshot,
@@ -371,23 +413,30 @@ export class ZLinkUserSpotCreationCoordinator {
     discard?: (signal?: AbortSignal) => Promise<void>,
     signal?: AbortSignal
   ): Promise<ZLinkUserSpotCreationResult> {
-    const key = `${record.spotId}\0${record.reservation.reservationId}`;
+    const dedupKey = [
+      record.sourceNodeRid,
+      record.sourceNodeGeneration,
+      record.operation.high,
+      record.operation.low
+    ].join('\0');
     const fingerprint = remoteCreationFingerprint(record);
-    let admitted = this.remoteCreations.get(key);
+    let admitted = this.remoteCreations.get(dedupKey);
     if (admitted !== undefined && admitted.fingerprint !== fingerprint) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RequestFailed,
-        'Remote User Spot reservation was reused with different immutable content.'
+        'Remote User Spot operation was reused with different immutable content.'
       );
     }
     if (admitted === undefined) {
-      const result = this.materializeRemoteCreate(record, materialize, discard, signal);
+      const result = runTargetCreationAdmission(this.options.admission, 'User Spot create', () =>
+        this.materializeRemoteCreate(record, requestPayload, materialize, discard, signal)
+      );
       admitted = { fingerprint, result };
-      this.remoteCreations.set(key, admitted);
+      this.remoteCreations.set(dedupKey, admitted);
       void result
         .finally(() => {
-          if (this.remoteCreations.get(key)?.result === result) {
-            this.remoteCreations.delete(key);
+          if (this.remoteCreations.get(dedupKey)?.result === result) {
+            this.remoteCreations.delete(dedupKey);
           }
         })
         .catch(() => undefined);
@@ -395,39 +444,9 @@ export class ZLinkUserSpotCreationCoordinator {
     return await admitted.result;
   }
 
-  private async handleLocalCreate(
-    record: ServiceUserSpotCreateRecord & { readonly meshName: string },
-    materialize: (
-      requestPayload: Uint8Array,
-      authority: ZLinkAuthoritySnapshot,
-      signal: AbortSignal
-    ) => Promise<ZLinkLocalSpotCreateResult>,
-    discard?: (signal?: AbortSignal) => Promise<void>,
-    signal?: AbortSignal
-  ): Promise<ZLinkUserSpotCreationResult> {
-    const key = record.reservation.reservationId;
-    let admitted = this.localCreations.get(key);
-    if (admitted === undefined) {
-      admitted =
-        this.options.admission !== undefined
-          ? this.options.admission.runMembershipOperation('User Spot create', () =>
-              this.materializeRemoteCreate(record, materialize, discard, signal)
-            )
-          : this.materializeRemoteCreate(record, materialize, discard, signal);
-      this.localCreations.set(key, admitted);
-      void admitted
-        .finally(() => {
-          if (this.localCreations.get(key) === admitted) {
-            this.localCreations.delete(key);
-          }
-        })
-        .catch(() => undefined);
-    }
-    return await admitted;
-  }
-
   private async materializeRemoteCreate(
     record: ServiceUserSpotCreateRecord & { readonly meshName: string },
+    requestPayload: Uint8Array,
     materialize: (
       requestPayload: Uint8Array,
       authority: ZLinkAuthoritySnapshot,
@@ -436,231 +455,213 @@ export class ZLinkUserSpotCreationCoordinator {
     discard?: (signal?: AbortSignal) => Promise<void>,
     signal?: AbortSignal
   ): Promise<ZLinkUserSpotCreationResult> {
-    const operation = {
+    const operation: ZLinkCreationOperationIdentity = {
       sourceNodeRid: record.sourceNodeRid as RoutingId,
       sourceNodeGeneration: record.sourceNodeGeneration,
       operationId: record.operation
     };
-    const key = encodeAuthorityKey('user_spot', record.spotId);
-    const current = await readCreationAuthority(
-      this.options.store,
-      key,
-      'User Spot creation',
-      signal
-    );
-    const exactIdentity =
-      current.kind !== 'snapshot'
-        ? false
-        : current.allocation.state === 'reserved' &&
-          current.pendingCreation?.reservationId === record.reservation.reservationId &&
-          current.storeVersion.value === record.reservation.expectedStoreVersion &&
-          current.allocation.objectKind === 'user_spot' &&
-          current.allocation.stableType === record.stableType &&
-          current.objectGeneration === record.reservation.objectGeneration &&
-          current.authorityOwnerGeneration === record.reservation.authorityOwnerGeneration &&
-          routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) &&
-          current.allocation.descriptorLifecycleGeneration ===
-            record.reservation.targetNodeGeneration &&
-          current.ownerId === record.reservation.targetOwnerId &&
-          current.ownerLeaseGeneration === record.reservation.targetOwnerLeaseGeneration &&
-          current.allocation.capacity.actors === 0 &&
-          current.allocation.capacity.spots === record.reservation.pendingCapacityDelta &&
-          current.allocation.capacity.spotType?.objectKind === 'user_spot' &&
-          current.allocation.capacity.spotType.stableType === record.stableType &&
-          current.allocation.capacity.spotType.count === record.reservation.pendingCapacityDelta;
-    if (!exactIdentity || current.kind !== 'snapshot') {
-      const retained = await this.options.store.readCreationTerminal(operation, signal);
-      if (retained.kind === 'found') {
-        return this.replayCreation(record, retained.terminalEnvelope);
-      }
-      // Ready is the durable success record, including after a target restart.
-      if (
-        current.kind === 'snapshot' &&
-        current.allocation.state === 'active' &&
-        current.objectGeneration === record.reservation.objectGeneration
-      ) {
-        const spot: SpotRef = {
-          spotId: record.spotId as RoutingId,
-          objectGeneration: record.reservation.objectGeneration,
-          meshName: record.meshName,
-          nodeRid: record.reservation.targetNodeRid as RoutingId
-        };
-        return { result: { spot, state: ZLinkSpotCreateState.Created }, spot };
-      }
+    const key = { kind: 'user_spot' as const, globalId: record.spotId };
+    const authorityKey = encodeAuthorityKey('user_spot', record.spotId);
+    const expired = () => signal?.aborted === true || BigInt(Date.now()) >= record.deadlineUnixMs;
+    const host = this.options.targetHost?.(record.meshName);
+    if (host === undefined) {
       throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotMoving,
-        'Remote User Spot reservation fence is stale.'
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `User Spot placement host '${record.meshName}' is not configured.`
       );
     }
+    const owner = host.owner();
+    if (
+      owner === undefined ||
+      host.state() !== ZLinkFrameworkRuntimeState.Serving ||
+      !routingIdsEqual(host.nodeRid, record.targetNodeRid) ||
+      host.nodeGeneration !== record.targetNodeGeneration ||
+      !host.canHostSpot(record.stableType)
+    ) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Target node cannot host User Spot '${record.spotId}' of type '${record.stableType}'.`,
+        true
+      );
+    }
+    if (expired()) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+        `User Spot '${record.spotId}' creation exceeded its deadline.`
+      );
+    }
+    const ownsLive = () => {
+      const currentOwner = host.owner();
+      return (
+        currentOwner !== undefined &&
+        currentOwner.ownerId === owner.ownerId &&
+        currentOwner.leaseGeneration === owner.leaseGeneration &&
+        routingIdsEqual(host.nodeRid, record.targetNodeRid) &&
+        host.nodeGeneration === record.targetNodeGeneration &&
+        host.state() !== undefined &&
+        host.state() !== ZLinkFrameworkRuntimeState.Stopped &&
+        host.state() !== ZLinkFrameworkRuntimeState.Error
+      );
+    };
+    const target = {
+      meshName: host.meshName,
+      nodeRid: host.nodeRid,
+      nodeLifecycleGeneration: host.nodeGeneration,
+      owner
+    };
+    const tracker = this.options.reservationTracker;
+    const reserved = await reserveTargetCreation({
+      store: this.options.store,
+      tracker,
+      request: {
+        key,
+        intent: { stableType: record.stableType },
+        target,
+        creatingPayload: encodeServiceUserSpotAuthorityPayload({
+          state: 'creating',
+          stableType: record.stableType,
+          spotId: record.spotId,
+          ownerId: owner.ownerId,
+          ownerLeaseGeneration: owner.leaseGeneration,
+          ownerMeshName: host.meshName,
+          ownerNodeRid: String(host.nodeRid),
+          ownerNodeGeneration: host.nodeGeneration
+        }),
+        capacity: {
+          actors: 0,
+          spots: 1,
+          spotType: {
+            objectKind: 'user_spot',
+            stableType: record.stableType,
+            count: 1
+          }
+        },
+        operation
+      },
+      deadlineUnixMs: record.deadlineUnixMs,
+      expired,
+      ownsLive,
+      signal
+    }).catch((error) => {
+      if (error instanceof ZLinkFrameworkException) throw error;
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RequestFailed,
+        'User Spot Store reservation failed.',
+        false,
+        error
+      );
+    });
+
+    if (reserved.kind === 'alreadyCompleted') {
+      return this.replayCreation(record, reserved.terminalEnvelope);
+    }
+    if (reserved.kind === 'placementCapacityExhausted') {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Target node has no capacity for User Spot '${record.spotId}'.`,
+        true
+      );
+    }
+    if (reserved.kind === 'conflict' && reserved.current.kind === 'missing') {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Target node cannot reserve User Spot '${record.spotId}'.`,
+        true
+      );
+    }
+    if (reserved.kind === 'typeMismatch') {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
+        `User Spot '${record.spotId}' has another stable type.`
+      );
+    }
+    if (reserved.kind !== 'reserved') {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotMoving,
+        `User Spot '${record.spotId}' authority cannot be reserved (${reserved.kind}).`,
+        true
+      );
+    }
+
+    const creating = reserved.creating;
+    const reservationId = reserved.reservationId;
     const spot: SpotRef = {
       spotId: record.spotId as RoutingId,
-      objectGeneration: current.objectGeneration,
-      meshName: current.allocation.descriptor.meshName,
-      nodeRid: current.allocation.descriptor.rid
+      objectGeneration: creating.objectGeneration,
+      meshName: creating.allocation.descriptor.meshName,
+      nodeRid: creating.allocation.descriptor.rid
     };
-    const pending = current.pendingCreation!;
-    const reservation = {
-      key: { kind: 'user_spot' as const, globalId: record.spotId },
-      reservationId: pending.reservationId,
-      expectedStoreVersion: current.storeVersion.value,
-      target: {
-        meshName: current.allocation.descriptor.meshName,
-        nodeRid: current.allocation.descriptor.rid,
-        nodeLifecycleGeneration: current.allocation.descriptorLifecycleGeneration,
-        owner: {
-          ownerId: current.ownerId,
-          leaseGeneration: current.ownerLeaseGeneration
-        }
-      }
-    };
+    const leaseSignal = createTargetLeaseLostSignal(ownsLive, host.subscribeLeaseEnded);
     let local: ZLinkLocalSpotCreateResult | undefined;
     let invokingApplication = false;
-    let recordedIntegrityFailure = false;
+    const encodeReply = this.options.encodeRemoteReply;
+    let encodedReply: Buffer | undefined;
     try {
       signal?.throwIfAborted();
-      const requestPayload = await readCreationRequest(this.options.store, pending, signal);
-      if (requestPayload === undefined) {
-        await this.recordFailedCreation(reservation, operation, record.deadlineUnixMs, signal);
-        recordedIntegrityFailure = true;
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
-          'User Spot creation request failed integrity validation.'
-        );
-      }
       invokingApplication = true;
-      local = await materialize(requestPayload, current, signal ?? new AbortController().signal);
+      local = await materialize(requestPayload, creating, signal ?? new AbortController().signal);
       invokingApplication = false;
       signal?.throwIfAborted();
-      if (local.state === ZLinkSpotCreateState.Rejected) {
-        const encodeReply = this.options.encodeRemoteReply;
-        if (local.reply !== undefined && encodeReply === undefined) {
-          throw new ZLinkConfigurationException('User Spot creation reply encoder is missing.');
-        }
-        const encodedReply =
-          local.reply === undefined ? undefined : Buffer.from(encodeReply!(local.reply));
-        const completion = await this.options.store.completeCreation(
-          {
-            ...reservation,
-            completion: {
-              kind: 'rejected',
-              terminal: {
-                operation,
-                terminalEnvelope: encodeCreationOperationTerminal({
-                  terminalResult: RequestResult.Ok,
-                  failureCode: ServiceWireFrameworkErrorCode.none,
-                  creation: { createResult: 'rejected' },
-                  ...(encodedReply === undefined
-                    ? {}
-                    : {
-                        applicationPayload: {
-                          packetName: 'ZLinkFrameworkUserSpotReply',
-                          contentType: 'application/octet-stream',
-                          payload: Buffer.from(encodedReply)
-                        }
-                      })
-                }),
-                operationDeadline: new Date(Number(record.deadlineUnixMs))
-              }
-            }
-          },
-          signal
-        );
-        if (completion.kind !== 'rejected' && completion.kind !== 'alreadyCompleted') {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.SpotMoving,
-            'User Spot rejection lost its reservation.'
-          );
-        }
-        await local.publication?.abort();
-        await discard?.(signal);
-        return completion.kind === 'alreadyCompleted'
-          ? this.replayCreation(record, completion.terminal.terminalEnvelope)
-          : { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
+      if (local.reply !== undefined && encodeReply === undefined) {
+        throw new ZLinkConfigurationException('User Spot creation reply encoder is missing.');
       }
-      let committed;
-      try {
-        committed = await this.options.store.commit(
-          {
-            ...reservation,
-            readyPayload: encodeServiceUserSpotAuthorityPayload({
-              state: 'ready',
-              stableType: record.stableType,
-              spotId: record.spotId,
-              ownerId: current.ownerId,
-              ownerLeaseGeneration: current.ownerLeaseGeneration,
-              ownerMeshName: current.allocation.descriptor.meshName,
-              ownerNodeRid: String(current.allocation.descriptor.rid),
-              ownerNodeGeneration: current.allocation.descriptorLifecycleGeneration
-            })
-          },
-          signal,
-          record.deadlineUnixMs
-        );
-      } catch (error) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestFailed,
-          'User Spot Ready commit Store operation failed.',
-          false,
-          error
-        );
-      }
-      if (committed.kind !== 'committed' && committed.kind !== 'alreadyCommitted') {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestFailed,
-          `Remote User Spot Ready commit failed: ${committed.kind}.`
-        );
-      }
-      const readySpot: SpotRef = {
-        ...spot,
-        objectGeneration: committed.ready.objectGeneration
-      };
-      this.options.publishReadyRoute?.(
-        committed.ready.allocation.descriptor.meshName,
-        readySpotRoute(record.spotId, committed.ready),
-        committed.ready
-      );
-      await local.publication?.publish();
-      return {
-        result: { spot: readySpot, state: local.state, reply: local.reply },
-        spot: readySpot
-      };
+      encodedReply = local.reply === undefined ? undefined : Buffer.from(encodeReply!(local.reply));
     } catch (error) {
-      if (recordedIntegrityFailure) throw error;
       const recordFailure =
         invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
-      const publicationCleanup = await Promise.allSettled([
-        Promise.resolve().then(() => local?.publication?.abort())
-      ]);
-      const cleanupDeadline = createObjectOperationDeadline(
-        this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
-        'User Spot creation'
-      );
-      const cleanupSignal = cleanupDeadline.signal;
-      const cleanup = await Promise.allSettled([
-        waitForAbort(
+      await local?.publication?.abort();
+      await discard?.().catch(() => undefined);
+      // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
+      // NEVER write terminal Failed.
+      const settled = await settleTargetCreationWithKey({
+        store: this.options.store,
+        authorityKey,
+        initialAuthority: creating,
+        reservationId,
+        operation,
+        ownsLive,
+        leaseLost: leaseSignal.signal,
+        submit: async (
+          authority
+        ): Promise<
+          | Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>
+          | Awaited<ReturnType<ZLinkObjectCreationStore['abort']>>
+        > =>
           recordFailure
-            ? this.recordFailedCreation(
-                reservation,
-                operation,
-                record.deadlineUnixMs,
-                cleanupSignal
-              )
-            : this.options.store.abort(reservation, cleanupSignal).then(() => undefined),
-          cleanupSignal
-        ),
-        waitForAbort(discard?.(cleanupSignal) ?? Promise.resolve(), cleanupSignal)
-      ]);
-      cleanupDeadline.close();
-      const cleanupErrors = [...publicationCleanup, ...cleanup]
-        .filter((item): item is PromiseRejectedResult => item.status === 'rejected')
-        .map((item) => item.reason);
-      if (cleanupErrors.length > 0) {
-        throw new AggregateError(
-          [error, ...cleanupErrors],
-          'Remote User Spot creation rollback failed.'
-        );
+            ? this.options.store.completeCreation({
+                key,
+                reservationId,
+                expectedStoreVersion: authority.storeVersion.value,
+                target,
+                completion: {
+                  kind: 'failed',
+                  terminal: {
+                    operation,
+                    terminalEnvelope: SPOT_CREATE_FAILED_TERMINAL,
+                    operationDeadline: new Date(Number(record.deadlineUnixMs))
+                  }
+                }
+              })
+            : this.options.store.abort({
+                key,
+                reservationId,
+                expectedStoreVersion: authority.storeVersion.value,
+                target
+              }),
+        isApplied: (res) => (recordFailure ? res.kind === 'failed' : res.kind !== 'stale')
+      }).finally(() => leaseSignal.dispose());
+
+      if (settled.kind === 'leaseEnded') {
+        throw new TargetOutcomeUnconfirmedError();
       }
-      if (signal?.aborted === true) throw signal.reason;
+      if (settled.kind === 'terminalFound') {
+        tracker?.finishReservation(reservationId);
+        return this.replayCreation(record, settled.terminalEnvelope);
+      }
+      if (settled.kind === 'applied') {
+        tracker?.finishReservation(reservationId);
+      }
+      if (signal?.aborted === true) throw signal.reason ?? error;
       if (recordFailure) {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
@@ -671,6 +672,137 @@ export class ZLinkUserSpotCreationCoordinator {
       }
       throw error;
     }
+
+    const isRejected = local.state === ZLinkSpotCreateState.Rejected;
+    const terminalEnvelope = encodeCreationOperationTerminal({
+      terminalResult: RequestResult.Ok,
+      failureCode: ServiceWireFrameworkErrorCode.none,
+      creation: {
+        createResult: isRejected ? 'rejected' : 'created',
+        actor: { actorId: record.spotId, objectGeneration: creating.objectGeneration }
+      },
+      ...(encodedReply === undefined
+        ? {}
+        : {
+            applicationPayload: {
+              packetName: 'ZLinkFrameworkUserSpotReply',
+              contentType: 'application/octet-stream',
+              payload: Buffer.from(encodedReply)
+            }
+          })
+    });
+    const completionPayload = isRejected
+      ? {
+          kind: 'rejected' as const,
+          terminal: {
+            operation,
+            terminalEnvelope,
+            operationDeadline: new Date(Number(record.deadlineUnixMs))
+          }
+        }
+      : {
+          kind: 'created' as const,
+          readyPayload: encodeServiceUserSpotAuthorityPayload({
+            state: 'ready',
+            stableType: record.stableType,
+            spotId: record.spotId,
+            ownerId: creating.ownerId,
+            ownerLeaseGeneration: creating.ownerLeaseGeneration,
+            ownerMeshName: creating.allocation.descriptor.meshName,
+            ownerNodeRid: String(creating.allocation.descriptor.rid),
+            ownerNodeGeneration: creating.allocation.descriptorLifecycleGeneration
+          }),
+          terminal: {
+            operation,
+            terminalEnvelope,
+            operationDeadline: new Date(Number(record.deadlineUnixMs))
+          }
+        };
+
+    let settled;
+    try {
+      settled = await settleTargetCreationWithKey({
+        store: this.options.store,
+        authorityKey,
+        initialAuthority: creating,
+        reservationId,
+        operation,
+        ownsLive,
+        leaseLost: leaseSignal.signal,
+        submit: (authority) =>
+          this.options.store.completeCreation({
+            key,
+            reservationId,
+            expectedStoreVersion: authority.storeVersion.value,
+            target,
+            completion: completionPayload
+          }),
+        isApplied: (res) => res.kind === (isRejected ? 'rejected' : 'created')
+      });
+    } catch (error) {
+      await local.publication?.abort();
+      await discard?.().catch(() => undefined);
+      throw error;
+    } finally {
+      leaseSignal.dispose();
+    }
+
+    if (settled.kind === 'leaseEnded') {
+      await local.publication?.abort();
+      await discard?.().catch(() => undefined);
+      throw new TargetOutcomeUnconfirmedError();
+    }
+    if (settled.kind === 'reservationEnded') {
+      await local.publication?.abort();
+      await discard?.().catch(() => undefined);
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotMoving,
+        'User Spot creation reservation ended before settlement.'
+      );
+    }
+    tracker?.finishReservation(reservationId);
+    if (settled.kind === 'terminalFound') {
+      const matchesOwnCreated =
+        !isRejected && Buffer.compare(settled.terminalEnvelope, terminalEnvelope) === 0;
+      if (matchesOwnCreated) {
+        const ready = settled.authority;
+        if (ready.kind === 'snapshot' && ready.objectGeneration === creating.objectGeneration) {
+          this.options.publishReadyRoute?.(
+            ready.allocation.descriptor.meshName,
+            readySpotRoute(record.spotId, ready),
+            ready
+          );
+          await local.publication?.publish();
+          return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
+        }
+      }
+      await local.publication?.abort();
+      await discard?.().catch(() => undefined);
+      return this.replayCreation(record, settled.terminalEnvelope);
+    }
+
+    // settled.kind === 'applied'
+    if (isRejected) {
+      await local.publication?.abort();
+      await discard?.().catch(() => undefined);
+      return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
+    }
+    const ready = settled.value.kind === 'created' ? settled.value.ready : creating;
+    const readySpot: SpotRef = {
+      ...spot,
+      objectGeneration: ready.objectGeneration
+    };
+    this.options.publishReadyRoute?.(
+      ready.allocation.descriptor.meshName,
+      readySpotRoute(record.spotId, ready),
+      ready
+    );
+    await local.publication?.publish();
+    return {
+      result: { spot: readySpot, state: local.state, reply: local.reply },
+      spot: readySpot,
+      encodedReply
+    };
   }
 
   private replayCreation(
@@ -678,23 +810,29 @@ export class ZLinkUserSpotCreationCoordinator {
     bytes: Uint8Array
   ): ZLinkUserSpotCreationResult {
     const terminal = decodeCreationOperationTerminal(bytes);
-    if (terminal.creation?.createResult !== 'rejected') {
+    if (terminal.creation === undefined) {
       throw failedCreationException(terminal);
     }
     const spot: SpotRef = {
       spotId: record.spotId as RoutingId,
-      objectGeneration: record.reservation.objectGeneration,
+      objectGeneration: terminal.creation.actor.objectGeneration,
       meshName: record.meshName,
-      nodeRid: record.reservation.targetNodeRid as RoutingId
+      nodeRid: record.targetNodeRid as RoutingId
     };
     const encodedReply =
       terminal.applicationPayload === undefined
         ? undefined
         : Buffer.from(terminal.applicationPayload.payload);
+    const state =
+      terminal.creation.createResult === 'existing'
+        ? ZLinkSpotCreateState.Existing
+        : terminal.creation.createResult === 'created'
+          ? ZLinkSpotCreateState.Created
+          : ZLinkSpotCreateState.Rejected;
     return {
       result: {
         spot,
-        state: ZLinkSpotCreateState.Rejected,
+        state,
         reply:
           encodedReply === undefined
             ? undefined
@@ -703,39 +841,6 @@ export class ZLinkUserSpotCreationCoordinator {
       spot,
       encodedReply
     };
-  }
-
-  /**
-   * Records the one typed Failed terminal and deletes `Creating` in the same
-   * Store write (spec 01-location-runtime §7 Exception row). A reservation that
-   * is already gone is not a second failure.
-   */
-  private async recordFailedCreation(
-    reservation: Parameters<ZLinkObjectCreationStore['abort']>[0],
-    operation: ZLinkCreationOperationIdentity,
-    deadlineUnixMs: bigint,
-    signal?: AbortSignal
-  ): Promise<void> {
-    const completion = await this.options.store.completeCreation(
-      {
-        ...reservation,
-        completion: {
-          kind: 'failed',
-          terminal: {
-            operation,
-            terminalEnvelope: SPOT_CREATE_FAILED_TERMINAL,
-            operationDeadline: new Date(Number(deadlineUnixMs))
-          }
-        }
-      },
-      signal
-    );
-    if (completion.kind !== 'failed' && completion.kind !== 'alreadyCompleted') {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotMoving,
-        'User Spot creation failure lost its reservation.'
-      );
-    }
   }
 
   async handleRemoteClose(
@@ -759,8 +864,6 @@ export class ZLinkUserSpotCreationCoordinator {
       meshName: current.allocation.descriptor.meshName,
       nodeRid: current.allocation.descriptor.rid
     };
-    // A Closing committed by this owner is resumed, so its store version has
-    // advanced past the one the source observed.
     const resuming =
       canResume?.(candidate) === true &&
       decodeServiceClosingSpotAuthority(current.payload)?.kind === 'user_spot';
@@ -866,7 +969,6 @@ export class ZLinkUserSpotCreationCoordinator {
       signal.throwIfAborted();
       const current = await this.options.store.readAuthority(key, signal);
       if (current.kind === 'missing') return undefined;
-      // This authority may release its reservation before the next placement attempt.
       excluded.clear();
       if (request.generatedIdentity === true) throw spotIdConflict(request.spotId);
       if (
@@ -925,15 +1027,19 @@ export class ZLinkUserSpotCreationCoordinator {
 
   private async remoteCreate(
     request: ZLinkUserSpotCreationRequest,
-    snapshot: ZLinkAuthoritySnapshot,
+    meshName: string,
     targetNodeRid: RoutingId,
     targetNodeGeneration: bigint,
+    payloadDescriptor: { readonly packetName: string; readonly contentType: string },
+    appPayload: ServiceApplicationPayload,
     deadlineUnixMs: number,
-    deadlineMs: number
+    deadlineMs: number,
+    deadlineSignal: AbortSignal,
+    callerSignal?: AbortSignal,
+    operation?: ZLinkCreationOperationIdentity
   ): Promise<ZLinkUserSpotCreationResult> {
     const remote = this.options.remoteCreate;
-    const pending = snapshot.pendingCreation;
-    if (remote === undefined || pending === undefined) {
+    if (remote === undefined) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RequestFailed,
         'Remote User Spot creation transport is not configured.'
@@ -947,29 +1053,122 @@ export class ZLinkUserSpotCreationCoordinator {
         true
       );
     }
-    const result = await remote(
-      snapshot.allocation.descriptor.meshName,
-      String(targetNodeRid),
-      {
-        sourceNodeRid: '',
-        sourceNodeGeneration: 1n,
-        spotId: String(request.spotId),
-        stableType: request.stableType,
-        reservation: {
-          reservationId: pending.reservationId,
-          expectedStoreVersion: snapshot.storeVersion.value,
-          objectGeneration: snapshot.objectGeneration,
-          authorityOwnerGeneration: snapshot.authorityOwnerGeneration,
-          targetNodeRid: String(targetNodeRid),
-          targetNodeGeneration,
-          targetOwnerId: snapshot.ownerId,
-          targetOwnerLeaseGeneration: snapshot.ownerLeaseGeneration,
-          pendingCapacityDelta: snapshot.allocation.capacity.spots
-        },
-        deadlineUnixMs: BigInt(deadlineUnixMs)
-      },
-      timeoutMs
+    const combinedSignal =
+      callerSignal === undefined ? deadlineSignal : AbortSignal.any([deadlineSignal, callerSignal]);
+    let result: ServiceUserSpotOperationResult;
+    try {
+      result = await awaitWithAbort(
+        remote(
+          meshName,
+          String(targetNodeRid),
+          {
+            ...(operation === undefined ? {} : { operation: operation.operationId }),
+            sourceNodeRid: operation === undefined ? '' : String(operation.sourceNodeRid),
+            sourceNodeGeneration: operation === undefined ? 1n : operation.sourceNodeGeneration,
+            spotId: String(request.spotId),
+            stableType: request.stableType,
+            deadlineUnixMs: BigInt(deadlineUnixMs),
+            targetNodeRid: String(targetNodeRid),
+            targetNodeGeneration,
+            payloadDescriptor
+          },
+          appPayload,
+          timeoutMs
+        ),
+        combinedSignal
+      );
+    } catch (error) {
+      if (isRouteNotConnected(error) || wasRequestNotSubmitted(error)) throw error;
+      if (isSignalAborted(callerSignal)) throw callerSignal!.reason ?? error;
+      if (isSignalAborted(deadlineSignal)) throw deadlineSignal.reason ?? error;
+      if (operation !== undefined) {
+        const retained = await readStoredCreationTerminalOnce(
+          this.options.store,
+          operation,
+          deadlineSignal,
+          deadlineMs - performance.now(),
+          this.options.ownerLeaseRenewTimeoutMs ??
+            zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs,
+          callerSignal
+        );
+        if (retained?.kind === 'found') {
+          return decodeTerminalOrDataLost(() =>
+            this.replayCreation(
+              {
+                kind: 'userSpotCreate',
+                meshName,
+                correlation: 1n,
+                operation: operation.operationId,
+                sourceNodeRid: String(operation.sourceNodeRid),
+                sourceNodeGeneration: operation.sourceNodeGeneration,
+                spotId: String(request.spotId),
+                stableType: request.stableType,
+                deadlineUnixMs: BigInt(deadlineUnixMs),
+                targetNodeRid: String(targetNodeRid),
+                targetNodeGeneration,
+                payloadDescriptor
+              },
+              retained.terminalEnvelope
+            )
+          );
+        }
+      }
+      if (isSignalAborted(callerSignal)) throw callerSignal!.reason ?? error;
+      if (isSignalAborted(deadlineSignal)) throw deadlineSignal.reason ?? error;
+      throw error;
+    }
+    if (isUncertainRemoteTerminal(result) && operation !== undefined) {
+      if (!isSignalAborted(callerSignal) && !isSignalAborted(deadlineSignal)) {
+        const retained = await readStoredCreationTerminalOnce(
+          this.options.store,
+          operation,
+          deadlineSignal,
+          deadlineMs - performance.now(),
+          this.options.ownerLeaseRenewTimeoutMs ??
+            zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs,
+          callerSignal
+        );
+        if (retained?.kind === 'found') {
+          return decodeTerminalOrDataLost(() =>
+            this.replayCreation(
+              {
+                kind: 'userSpotCreate',
+                meshName,
+                correlation: 1n,
+                operation: operation.operationId,
+                sourceNodeRid: String(operation.sourceNodeRid),
+                sourceNodeGeneration: operation.sourceNodeGeneration,
+                spotId: String(request.spotId),
+                stableType: request.stableType,
+                deadlineUnixMs: BigInt(deadlineUnixMs),
+                targetNodeRid: String(targetNodeRid),
+                targetNodeGeneration,
+                payloadDescriptor
+              },
+              retained.terminalEnvelope
+            )
+          );
+        }
+      }
+    }
+    const failureKind = internalFrameworkErrorKindFromWireReply(
+      result.terminalResult,
+      result.failureCode
     );
+    if (failureKind === ZLinkFrameworkInternalErrorKind.RouteNotConnected) {
+      throw remoteUserSpotFailure(
+        result.terminalResult,
+        result.failureCode,
+        'Remote User Spot target cannot host this Spot.'
+      );
+    }
+    if (failureKind === ZLinkFrameworkInternalErrorKind.SpotMoving) {
+      throw remoteUserSpotFailure(
+        result.terminalResult,
+        result.failureCode,
+        'Remote User Spot reservation changed.'
+      );
+    }
     if (result.terminalResult !== 0 || result.tail?.kind !== 'userSpotCreate') {
       throw remoteUserSpotFailure(
         result.terminalResult,
@@ -980,7 +1179,7 @@ export class ZLinkUserSpotCreationCoordinator {
     const spot: SpotRef = {
       spotId: request.spotId,
       objectGeneration: result.tail.objectGeneration,
-      meshName: snapshot.allocation.descriptor.meshName,
+      meshName,
       nodeRid: targetNodeRid
     };
     const state =
@@ -1004,6 +1203,32 @@ export class ZLinkUserSpotCreationCoordinator {
       spot
     };
   }
+}
+
+function isUncertainRemoteTerminal(result: ServiceUserSpotOperationResult): boolean {
+  return (
+    result.terminalResult !== 0 &&
+    result.failureCode === ServiceWireFrameworkErrorCode.none &&
+    result.tail === undefined
+  );
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function isRouteNotConnected(error: unknown): boolean {
+  return (
+    error instanceof ZLinkFrameworkException &&
+    internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RouteNotConnected
+  );
+}
+
+function isSpotMoving(error: unknown): boolean {
+  return (
+    error instanceof ZLinkFrameworkException &&
+    internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotMoving
+  );
 }
 
 function failedCreationException(
@@ -1040,7 +1265,6 @@ function readySpotRoute(
   };
 }
 
-/** The Close fence a caller observed; omitted parts are not part of that caller's fence. */
 interface ZLinkUserSpotCloseFence {
   readonly objectGeneration: bigint;
   readonly nodeRid: string;
@@ -1050,11 +1274,6 @@ interface ZLinkUserSpotCloseFence {
   readonly storeVersion?: string;
 }
 
-/**
- * The single classifier of a Close target (§7, §9): another ObjectGeneration is
- * SpotGenerationStale; any owner fence difference or an authority that is not
- * in a Framework-owned Ready or Closing state is SpotMoving.
- */
 function requireCloseTarget(
   current: ZLinkAuthoritySnapshot,
   spotId: string,
@@ -1066,7 +1285,6 @@ function requireCloseTarget(
       `User Spot '${spotId}' generation is stale.`
     );
   }
-  // A committed Closing stays the close target: its owner resumes that Close.
   const decoded =
     decodeServiceReadySpotAuthority(current.payload) ??
     decodeServiceClosingSpotAuthority(current.payload);
@@ -1124,52 +1342,10 @@ function spotRef(
   };
 }
 
-function localCreationRecord(
-  request: ZLinkUserSpotCreationRequest,
-  snapshot: ZLinkAuthoritySnapshot,
-  targetNodeRid: RoutingId,
-  targetNodeGeneration: bigint,
-  deadlineUnixMs: number
-): ServiceUserSpotCreateRecord & { readonly meshName: string } {
-  const pending = snapshot.pendingCreation;
-  if (pending === undefined) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.RequestFailed,
-      'Local User Spot Pending creation projection is missing.'
-    );
-  }
-  return {
-    kind: 'userSpotCreate',
-    meshName: snapshot.allocation.descriptor.meshName,
-    correlation: 1n,
-    operation: randomOperationId(),
-    sourceNodeRid: String(targetNodeRid),
-    sourceNodeGeneration: targetNodeGeneration,
-    spotId: String(request.spotId),
-    stableType: request.stableType,
-    reservation: {
-      reservationId: pending.reservationId,
-      expectedStoreVersion: snapshot.storeVersion.value,
-      objectGeneration: snapshot.objectGeneration,
-      authorityOwnerGeneration: snapshot.authorityOwnerGeneration,
-      targetNodeRid: String(targetNodeRid),
-      targetNodeGeneration,
-      targetOwnerId: snapshot.ownerId,
-      targetOwnerLeaseGeneration: snapshot.ownerLeaseGeneration,
-      pendingCapacityDelta: snapshot.allocation.capacity.spots
-    },
-    deadlineUnixMs: BigInt(deadlineUnixMs)
-  };
-}
-
 function remoteCreationFingerprint(record: ServiceUserSpotCreateRecord): string {
-  return JSON.stringify(
-    {
-      spotId: record.spotId,
-      stableType: record.stableType,
-      reservation: record.reservation
-    },
-    (_key, value: unknown) => (typeof value === 'bigint' ? `${value}n` : value)
+  const { correlation: _correlation, ...semantic } = record;
+  return JSON.stringify(semantic, (_key, value: unknown) =>
+    typeof value === 'bigint' ? `${value}n` : value
   );
 }
 
@@ -1195,13 +1371,6 @@ function remoteUserSpotFailure(
   failureCode: number,
   message: string
 ): ZLinkFrameworkException {
-  //  Route every User Spot create terminal through the shared ownership-aware
-  //  translator (spec 32-framework-error-model:81-118, 99-108) rather than an
-  //  ad-hoc switch that defaulted unrecognised terminals to InternalFailure.
-  //  Remote operation-table saturation Busy(108)+None is Unavailable,
-  //  InvalidState(111)+None is InvalidOperation, every fine code follows the
-  //  shared table, and only placement admission Backpressured(113) stays
-  //  Unavailable.
   return wireReplyFailureException(
     terminalResult,
     failureCode,
@@ -1221,23 +1390,5 @@ function wait(delayMs: number, signal?: AbortSignal): Promise<void> {
       reject(signal?.reason);
     };
     signal?.addEventListener('abort', abort, { once: true });
-  });
-}
-
-function waitForAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    operation.then(
-      (value) => {
-        signal.removeEventListener('abort', abort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener('abort', abort);
-        reject(error);
-      }
-    );
   });
 }

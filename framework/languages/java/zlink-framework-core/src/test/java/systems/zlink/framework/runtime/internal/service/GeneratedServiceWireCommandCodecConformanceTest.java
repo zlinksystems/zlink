@@ -86,8 +86,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             }
         }
         assertEquals(21, filesChecked);
-        assertEquals(71, canonicalCount);
-        assertEquals(95, rejectCount);
+        assertEquals(75, canonicalCount);
+        assertEquals(103, rejectCount);
         addMetadataAndUtf8Tests(tests);
         return tests.stream();
     }

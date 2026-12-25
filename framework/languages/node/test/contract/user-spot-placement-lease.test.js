@@ -27,7 +27,7 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
     });
     const descriptor = {
       meshName: 'play',
-      rid: 'node-a',
+      rid: 'node-b',
       lifecycleGeneration: 1n,
       state: framework.ZLinkFrameworkRuntimeState.Serving,
       objectRole: 'server',
@@ -49,11 +49,12 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
     };
     const store = ZLinkLocationStoreRepository.prototype;
     const reservations = [];
+    const transportCalls = [];
     const leaseReads = [];
     const lists = t.mock.method(store, 'listMeshNodes', async () => ({ items: [descriptor] }));
     t.mock.method(store, 'readAuthority', async () => ({ kind: 'missing' }));
-    // Stop at the public Store reservation boundary: this test checks placement,
-    // before factory execution and authority publication begin.
+    t.mock.method(store, 'readCreationTerminal', async () => ({ kind: 'missing' }));
+    // Under target-owned creation (§7), source never reserves; it stops at transport submission.
     t.mock.method(store, 'reserve', async (request) => {
       reservations.push(request.target);
       return { kind: 'typeMismatch' };
@@ -71,7 +72,11 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
     });
     meshRuntime.meshNode = () => ({
       registerUserSpotOperationHandler() {},
-      status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n })
+      async requestUserSpotCreate(...args) {
+        transportCalls.push(args);
+        throw new Error('Unexpected User Spot transport call.');
+      },
+      status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n, state: 2 })
     });
     const runtime = host.locationOwner.ensureRuntime('play');
     const discovery = createSpotNodeLocationAutoConnectContext(
@@ -86,15 +91,9 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
     const create = () => spots.getOrCreate('lease-room', 'room').inMesh('play').submit();
 
     if (leaseState === 'live') {
-      await assert.rejects(create(), /User Spot 'lease-room' has another stable type\./u);
-      assert.deepEqual(reservations, [
-        {
-          meshName: 'play',
-          nodeRid: descriptor.rid,
-          nodeLifecycleGeneration: 1n,
-          owner: { ownerId: 'owner', leaseGeneration: 1n }
-        }
-      ]);
+      await assert.rejects(create(), /Unexpected User Spot transport call\./u);
+      assert.deepEqual(reservations, []);
+      assert.equal(transportCalls.length, 1);
     } else {
       await assert.rejects(
         create(),
@@ -204,14 +203,7 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
 
     if (leaseState === 'live') {
       await assert.rejects(create(), /Unexpected Actor transport call\./u);
-      assert.deepEqual(reservations, [
-        {
-          meshName: 'play',
-          nodeRid: descriptor.rid,
-          nodeLifecycleGeneration: 1n,
-          owner: { ownerId: 'owner', leaseGeneration: 1n }
-        }
-      ]);
+      assert.deepEqual(reservations, []);
     } else {
       await assert.rejects(
         create(),

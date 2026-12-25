@@ -385,20 +385,18 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                     });
 
             long deadline = targetClock.get() + 2_000;
-            var reservation =
-                    new ZLinkServiceM6BWireCodec.ReservationFence(
-                            "reservation",
-                            "store-1",
-                            17,
-                            19,
-                            targetRid,
-                            target.lifecycleGeneration(),
-                            "owner-target",
-                            23,
-                            1);
             var intent =
                     new ZLinkInternalMeshNode.UserSpotCreateIntent(
-                            spotId, "room-v1", reservation, deadline);
+                            spotId,
+                            "room-v1",
+                            targetRid,
+                            target.lifecycleGeneration(),
+                            new systems.zlink.framework.runtime.internal.service
+                                    .ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                    "ZLinkFrameworkCreationRequest",
+                                    "application/json",
+                                    new byte[] {'{', '}'}),
+                            deadline);
             var application = ZLinkJavaRawMeshNodeTestAccess.applicationOperation();
             var firstCreate =
                     source.requestUserSpotCreate(
