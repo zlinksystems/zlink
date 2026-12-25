@@ -1204,8 +1204,8 @@ export class ZLinkFrameworkRuntimeHost
           )
         );
       }
-      if (stopStartingSignal.aborted || this.shutdownRequested.signal.aborted) {
-        this.routeMeshCoordinator.clearHostRetiringPrepared?.();
+      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+        this.clearRetiringPrepared();
         return this.resetBlockedRelocation(
           blockedRelocation(
             mode,
@@ -1222,7 +1222,7 @@ export class ZLinkFrameworkRuntimeHost
       const drainController = new AbortController();
       const onStopRequested = () =>
         drainController.abort(stopStartingSignal.reason ?? new Error('Shutdown requested.'));
-      if (stopStartingSignal.aborted || this.shutdownRequested.signal.aborted) {
+      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
         onStopRequested();
       } else {
         stopStartingSignal.addEventListener('abort', onStopRequested, { once: true });
@@ -1245,8 +1245,8 @@ export class ZLinkFrameworkRuntimeHost
         drainTimer.cancel();
         stopStartingSignal.removeEventListener('abort', onStopRequested);
       }
-      if (stopStartingSignal.aborted || this.shutdownRequested.signal.aborted) {
-        this.routeMeshCoordinator.clearHostRetiringPrepared?.();
+      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+        this.clearRetiringPrepared();
         return this.resetBlockedRelocation(
           blockedRelocation(
             mode,
@@ -1276,7 +1276,7 @@ export class ZLinkFrameworkRuntimeHost
           blockedRelocation(
             mode,
             effectiveTargetApplicationVersion,
-            stopStartingSignal.aborted
+            this.isRelocationShutdownRequested(stopStartingSignal)
               ? ZLinkFrameworkRelocationReason.ShutdownRequested
               : drained.error instanceof ZLinkRelocationStateIncompatibleError
                 ? ZLinkFrameworkRelocationReason.StateIncompatible
@@ -1293,8 +1293,7 @@ export class ZLinkFrameworkRuntimeHost
       });
     } catch (error) {
       const shuttingDown =
-        stopStartingSignal.aborted ||
-        this.shutdownRequested.signal.aborted ||
+        this.isRelocationShutdownRequested(stopStartingSignal) ||
         this.shutdownOperation !== undefined;
       const result = blockedRelocation(
         mode,
@@ -1311,11 +1310,11 @@ export class ZLinkFrameworkRuntimeHost
         return this.completeRelocation(result);
       }
       if (shuttingDown) {
-        this.routeMeshCoordinator.clearHostRetiringPrepared?.();
+        this.clearRetiringPrepared();
         return this.resetBlockedRelocation(result);
       }
       try {
-        await this.routeMeshCoordinator.rollbackHostRetire?.(deadlineMs);
+        await this.rollbackRetiring(deadlineMs);
       } catch (rollbackError) {
         if (rollbackError instanceof ZLinkRetiringRollbackError) {
           return this.completeRelocation(result);
@@ -1324,6 +1323,20 @@ export class ZLinkFrameworkRuntimeHost
       }
       return this.resetBlockedRelocation(result);
     }
+  }
+
+  private isRelocationShutdownRequested(stopStartingSignal: AbortSignal): boolean {
+    return stopStartingSignal.aborted || this.shutdownRequested.signal.aborted;
+  }
+
+  private clearRetiringPrepared(): void {
+    const coordinator = this.routeMeshCoordinator as Partial<ZLinkRouteMeshRuntimeCoordinator>;
+    coordinator.clearHostRetiringPrepared?.();
+  }
+
+  private async rollbackRetiring(deadlineMs: number): Promise<void> {
+    const coordinator = this.routeMeshCoordinator as Partial<ZLinkRouteMeshRuntimeCoordinator>;
+    await coordinator.rollbackHostRetire?.(deadlineMs);
   }
 
   private async runShutdown(
