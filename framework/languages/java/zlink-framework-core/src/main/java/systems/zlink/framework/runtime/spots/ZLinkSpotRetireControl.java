@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -56,6 +57,12 @@ final class ZLinkSpotRetireControl {
         default ZLinkActorJoinCanonicalAdapter actorJoin() {
             return null;
         }
+
+        default boolean isTargetClosing() {
+            return false;
+        }
+
+        default void bindStopDeadline(BooleanSupplier stopDeadlineReached) {}
 
         /** Reports whether PREPARE took ownership of an Actor Join preparation. */
         default CompletionStage<Boolean> beginPrepare(

@@ -566,7 +566,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             AtomicLong firstCommitNanos = new AtomicLong();
             ZLinkLocationRepository observed =
                     observed(repository, targetCommits, firstCommitNanos);
-            var coordinator = new ZLinkAggregateRelocationCoordinator(observed);
+            var coordinator = new ZLinkAggregateRelocationCoordinator(observed, ignored -> true);
             ZLinkMeshNodeDescriptor sourceDescriptor = descriptor(repository, SOURCE_RID);
             ZLinkMeshNodeDescriptor targetDescriptor = descriptor(repository, TARGET_RID);
             ZLinkAuthoritySnapshot targetSpotAuthority =
@@ -721,9 +721,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             },
                             targetSessionClient,
                             TIMEOUT,
-                            prepared -> {
+                            (prepared, cancellation) -> {
                                 EVENTS.add("target.normalize");
-                                return coordinator.normalizePublished(prepared, OPEN);
+                                return coordinator.normalizePublished(prepared, cancellation);
                             },
                             null,
                             null,

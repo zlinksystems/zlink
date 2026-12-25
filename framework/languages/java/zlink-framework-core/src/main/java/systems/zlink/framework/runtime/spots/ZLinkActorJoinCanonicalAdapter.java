@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToke
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkSourcePreservedException;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
@@ -339,10 +340,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                     restoreSource(
                             attempt,
                             prepared::resumePreserved,
-                            new ZLinkFrameworkException(
-                                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                                    "Actor Join target commit was not confirmed before its"
-                                            + " deadline; the source Preserve fence won"),
+                            new ZLinkSourcePreservedException(),
                             settlement);
             case SOURCE_LEASE_EXPIRED -> {
                 var expired =

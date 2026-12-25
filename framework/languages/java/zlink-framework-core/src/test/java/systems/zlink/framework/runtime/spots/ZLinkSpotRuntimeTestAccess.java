@@ -41,7 +41,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -153,7 +152,13 @@ public final class ZLinkSpotRuntimeTestAccess {
             Predicate<String> targetAdmissionSealed,
             List<?> stateMachines,
             UnaryOperator<ZLinkLocationRepository> authorityStoreDecorator,
-            UnaryOperator<Function<Object, CompletionStage<Void>>> targetNormalizerDecorator) {
+            UnaryOperator<
+                            java.util.function.BiFunction<
+                                    Object,
+                                    systems.zlink.framework.runtime.internal.locations
+                                            .ZLinkStoreCancellation,
+                                    CompletionStage<Void>>>
+                    targetNormalizerDecorator) {
         return new ZLinkUserSpotRetireRuntime(
                 spots,
                 actors,
@@ -211,7 +216,7 @@ public final class ZLinkSpotRuntimeTestAccess {
         var locations = new ZLinkInMemoryLocationStore();
         return new ZLinkTargetRelocationReplies(
                 request,
-                new ZLinkAggregateRelocationCoordinator(locations),
+                new ZLinkAggregateRelocationCoordinator(locations, ignored -> true),
                 locations,
                 resubmit,
                 List.of());

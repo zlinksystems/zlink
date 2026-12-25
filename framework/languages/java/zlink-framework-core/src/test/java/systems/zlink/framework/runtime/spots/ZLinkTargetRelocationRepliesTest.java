@@ -83,7 +83,7 @@ final class ZLinkTargetRelocationRepliesTest {
 
             var authority = new AuthorityState();
             var store = authority.proxy();
-            var coordinator = new ZLinkAggregateRelocationCoordinator(store);
+            var coordinator = new ZLinkAggregateRelocationCoordinator(store, ignored -> true);
             var aggregateId = new UUID(4, 5);
             var objectKey = ZLinkAuthorityKeyCodec.spot("room-a");
             var participant =
@@ -317,7 +317,8 @@ final class ZLinkTargetRelocationRepliesTest {
                                                 "canonical recovery must use the production replayer")),
                         new ZLinkSessionRelocationPeerClient(peer),
                         Duration.ofSeconds(1),
-                        prepared -> coordinator.normalizePublished(prepared, OPEN),
+                        (prepared, cancellation) ->
+                                coordinator.normalizePublished(prepared, cancellation),
                         null,
                         ZLinkSpotRetireControl.client(peer),
                         authorityStore,

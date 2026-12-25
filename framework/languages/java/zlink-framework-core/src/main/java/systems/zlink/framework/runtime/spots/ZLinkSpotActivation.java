@@ -198,7 +198,9 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                 admission == null ? new CompletableFuture<>() : admission;
         accepted.whenComplete(
                 (ignored, failure) -> {
-                    if (failure != null) received.close();
+                    if (failure != null
+                            && !systems.zlink.framework.execution.ZLinkSerialExecutionQueue
+                                    .RelocatedOwnerException.matches(failure)) received.close();
                 });
         long routeBytes =
                 ZLinkReceiveBatchBudget.bytesOf(

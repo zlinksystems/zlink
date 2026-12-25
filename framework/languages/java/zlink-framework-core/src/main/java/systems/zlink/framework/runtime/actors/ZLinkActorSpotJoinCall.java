@@ -30,7 +30,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEven
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
-import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkSourcePreservedException;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
@@ -179,6 +179,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         }
         // Set when the barrier turn starts, before the Join that it owns.
         var barrierTurn = new AtomicReference<ZLinkActorCallbackTurn>();
+        var barrierSeal = new AtomicReference<ZLinkSerialExecutionQueue.ActiveTurnSealHandle>();
         try {
             // The claim comes first. Host relocation refuses Joins before it waits for the claimed
             // ones, so it waits for every Join that passes this check.
@@ -191,13 +192,19 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                     services.actors().deferredJoinIncarnation(context),
                     context.actorRef().actorId(),
                     deadline,
-                    () -> executeDeferred(operationId, deadline, barrierTurn.get()),
+                    () ->
+                            executeDeferred(
+                                    operationId, deadline, barrierTurn.get(), barrierSeal.get()),
                     operation ->
                             services.actors()
                                     .submitDeferredJoinBarrier(
                                             context.actorRef().actorId(),
                                             () -> {
                                                 barrierTurn.set(new ZLinkActorCallbackTurn());
+                                                barrierSeal.set(
+                                                        ZLinkSerialExecutionQueue
+                                                                .captureCurrentActiveTurnSealHandle()
+                                                                .orElse(null));
                                                 return operation.get();
                                             }),
                     () -> context.releaseDeferredJoin(deferred));
@@ -297,7 +304,8 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     private CompletionStage<Void> executeDeferred(
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos,
-            ZLinkActorCallbackTurn barrierTurn) {
+            ZLinkActorCallbackTurn barrierTurn,
+            ZLinkSerialExecutionQueue.ActiveTurnSealHandle barrierSeal) {
         Duration remaining = remainingTimeout(deadlineNanos);
         if (remaining == null) {
             return notifyCompletion(
@@ -307,11 +315,11 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         }
         ZLinkActorSpotJoinCall bounded = (ZLinkActorSpotJoinCall) timeout(remaining);
         //  This runs as the deferred-Join mailbox barrier's own turn. Bind
-        //  that active turn now so canonical source preparation can seal it
-        //  directly; reserving another lifecycle boundary from inside this
-        //  operation would queue behind this very turn and deadlock.
-        bounded.deferredActiveTurnSeal =
-                ZLinkSerialExecutionQueue.captureCurrentActiveTurnSealHandle().orElse(null);
+        //  the active turn captured when that barrier started so canonical
+        //  source preparation can seal it directly even if activation resumed
+        //  on another thread; reserving another lifecycle boundary from inside
+        //  this operation would queue behind this very turn and deadlock.
+        bounded.deferredActiveTurnSeal = barrierSeal;
         // A deferred Join is an infrastructure/lifecycle operation. It must
         // not inherit the application execution context of the handler that
         // registered it; otherwise a synchronous barrier activation can make
@@ -350,18 +358,19 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         }
     }
 
-    private CompletionStage<Void> finishRelayedCompletion(
+    CompletionStage<Void> finishRelayedCompletion(
             ZLinkActorJoinOperationId operationId,
             ZLinkActorJoinOutcome.Relayed relayed,
             ZLinkActorCallbackTurn barrierTurn) {
         return ZLinkSerialExecutionQueue.yieldCurrent(relayed.sourceCleanup())
                 .exceptionallyCompose(
                         failure -> {
-                            if (unwrap(failure)
-                                    instanceof ZLinkAuthorityUnsettledAtStopException unsettled) {
+                            Throwable cause = unwrap(failure);
+                            if (cause instanceof ZLinkSourcePreservedException) {
                                 return notifyCompletion(
                                         new ZLinkActorJoinCompletion.Failed(
-                                                operationId, unsettled.kind()),
+                                                operationId,
+                                                ((ZLinkFrameworkException) cause).kind()),
                                         barrierTurn);
                             }
                             return CompletableFuture.failedFuture(failure);

@@ -947,7 +947,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.REJECTED,
                             "Actor creation is rejected while relocation or shutdown admission is"
-                                    + " sealedResult"));
+                                    + " sealed"));
         }
         if (selectedMesh != null && !selectedMesh.equals(meshName)) {
             return CompletableFuture.failedFuture(
@@ -2144,6 +2144,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public void abortRelocationMessageFollow(ZLinkServiceM6BWireCodec.ActorRouteFence source) {
         handoff.abortRelocationRoute(messageFollowRoute(source));
+    }
+
+    public void abortRelocationMessageFollow(
+            ZLinkServiceM6BWireCodec.ActorRouteFence source,
+            ZLinkServiceM6BWireCodec.ActorRouteFence target) {
+        handoff.abortRelocationRoute(
+                messageFollowRoute(source), target == null ? null : messageFollowRoute(target));
     }
 
     public CompletionStage<Void> abortRelocationMessageFollowAsync(
