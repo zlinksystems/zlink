@@ -534,3 +534,30 @@ test(
     assert.ok(joinCompletions.some((c) => c.host === 'target' && c.actorId === actorId && c.status === 'accepted'));
   }
 );
+
+test('membership operation scheduled from completed async context is rejected after gate closes', async () => {
+  const {
+    ZLinkRuntimeAdmissionGate
+  } = require('../../packages/framework/dist/runtime/admission');
+  const gate = new ZLinkRuntimeAdmissionGate();
+  let timerFired;
+  const timerDone = new Promise((resolve) => {
+    timerFired = resolve;
+  });
+
+  await gate.runMembershipOperation('Outer operation', async () => {
+    setTimeout(() => {
+      try {
+        const release = gate.claimMembershipOperation('Later Join');
+        release();
+        timerFired('ACCEPTED');
+      } catch (error) {
+        timerFired(error instanceof ZLinkFrameworkException ? error.kind : String(error));
+      }
+    }, 30);
+  });
+
+  gate.closeMembershipAdmission();
+  await gate.awaitMembershipDrain();
+  assert.equal(await timerDone, ZLinkFrameworkErrorKind.Unavailable);
+});

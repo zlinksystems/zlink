@@ -3118,6 +3118,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): boolean {
     if (this.disposed || signal?.aborted === true) return false;
     if (!this.isTargetOwnerStillActive(target)) return false;
+    if (error instanceof MissingRelocationAuthorityError) return false;
     if (!isIndeterminateLocationStoreFailure(error, signal)) return false;
     if (error instanceof ZLinkFrameworkException) {
       return (
@@ -3148,6 +3149,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         } catch (error) {
           if (!this.canRetryNormalization(error, target, signal)) throw error;
           await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
+          if (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target)) {
+            throw error;
+          }
           continue;
         }
         if (current.relocation === undefined) break;
@@ -3175,6 +3179,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         } catch (error) {
           if (!this.canRetryNormalization(error, target, signal)) throw error;
           await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
+          if (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target)) {
+            throw error;
+          }
           continue;
         }
         if (result.kind === 'stored') {
@@ -3189,6 +3196,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         // Re-read after conflict to observe whether phase already progressed or moved away.
         await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
+        if (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target)) {
+          throw new Error('Relocation target progress CAS failed.');
+        }
       }
       if (participant.key === stage.staging.primaryAuthorityKey.value) primary = current;
     }
@@ -5043,6 +5053,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         } catch (error) {
           if (!canRetry(error)) throw error;
           await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal });
+          if (
+            target !== undefined &&
+            (this.disposed || signal?.aborted === true || !this.isTargetOwnerStillActive(target))
+          ) {
+            throw error;
+          }
         }
       }
     };
@@ -7649,13 +7665,20 @@ function frozenRecordTargetsSpot(
   );
 }
 
+class MissingRelocationAuthorityError extends Error {
+  constructor(key: string) {
+    super(`Authority '${key}' is missing.`);
+    this.name = 'MissingRelocationAuthorityError';
+  }
+}
+
 async function requireAuthority(
   store: Pick<ZLinkLocationStore, 'readAuthority'>,
   key: ZLinkAuthorityKey,
   signal?: AbortSignal
 ): Promise<ZLinkAuthoritySnapshot> {
   const current = await store.readAuthority(key, signal);
-  if (current.kind !== 'snapshot') throw new Error(`Authority '${key.value}' is missing.`);
+  if (current.kind !== 'snapshot') throw new MissingRelocationAuthorityError(key.value);
   return current;
 }
 

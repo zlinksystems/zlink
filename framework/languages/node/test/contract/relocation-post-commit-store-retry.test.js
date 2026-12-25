@@ -443,3 +443,62 @@ test(
     assert.equal(secondMove.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
   }
 );
+
+test('normalization stops immediately on missing authority and on lease loss during backoff', async () => {
+  const {
+    ZLinkHostServiceRelocationRuntime
+  } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
+
+  let readsOnMissing = 0;
+  let ownerLive = true;
+  const owner = { ownerId: 'owner-1', leaseGeneration: 1n };
+  const stage = {
+    offer: { prepare: { target: { ownerId: owner.ownerId, ownerLeaseGeneration: owner.leaseGeneration } } },
+    staging: {
+      primaryAuthorityKey: { value: 'authority\0actor\0missing-actor' },
+      envelope: {
+        aggregateId: 'agg-1',
+        participants: [{ key: 'authority\0actor\0missing-actor', objectKind: 'actor' }]
+      }
+    }
+  };
+  const authority = {
+    relocation: { relocationId: 'agg-1', phase: 'activated' }
+  };
+
+  const missingRuntime = new ZLinkHostServiceRelocationRuntime({
+    locationStore: () => ({
+      readAuthority: async () => {
+        readsOnMissing += 1;
+        return { kind: 'missing', storeNow: new Date() };
+      }
+    }),
+    currentOwner: () => (ownerLive ? owner : undefined)
+  });
+
+  await assert.rejects(
+    () => missingRuntime.targetProgress(stage, authority, 'cleaning'),
+    (error) => error?.name === 'MissingRelocationAuthorityError'
+  );
+  assert.equal(readsOnMissing, 1);
+
+  let readsOnTransient = 0;
+  const transientRuntime = new ZLinkHostServiceRelocationRuntime({
+    locationStore: () => ({
+      readAuthority: async () => {
+        readsOnTransient += 1;
+        setTimeout(() => {
+          ownerLive = false;
+        }, 1);
+        throw new Error('transient store read interruption');
+      }
+    }),
+    currentOwner: () => (ownerLive ? owner : undefined)
+  });
+
+  await assert.rejects(
+    () => transientRuntime.targetProgress(stage, authority, 'cleaning'),
+    /transient store read interruption/
+  );
+  assert.equal(readsOnTransient, 1);
+});

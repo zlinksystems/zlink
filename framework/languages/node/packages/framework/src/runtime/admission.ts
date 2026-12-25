@@ -7,7 +7,7 @@ import { isPromiseLike } from './abort';
 import { ReceiveKind, type ReceiveRecord } from './foundation/service-runtime-contracts';
 export type ZLinkExecutionDecision = 'allowed' | 'paused' | 'lost';
 
-const membershipTrackingContext = new AsyncLocalStorage<WeakSet<ZLinkRuntimeAdmissionGate>>();
+const membershipTrackingContext = new AsyncLocalStorage<Set<ZLinkRuntimeAdmissionGate>>();
 
 export interface ZLinkExecutionPolicy {
   executionDecision(
@@ -110,11 +110,12 @@ export class ZLinkRuntimeAdmissionGate {
     const active = membershipTrackingContext.getStore();
     if (active?.has(this) === true) return await work();
     const release = this.claimMembershipOperation(operation);
-    const next = new WeakSet<ZLinkRuntimeAdmissionGate>();
+    const next = new Set<ZLinkRuntimeAdmissionGate>(active);
     next.add(this);
     try {
       return await membershipTrackingContext.run(next, work);
     } finally {
+      next.delete(this);
       release();
     }
   }
