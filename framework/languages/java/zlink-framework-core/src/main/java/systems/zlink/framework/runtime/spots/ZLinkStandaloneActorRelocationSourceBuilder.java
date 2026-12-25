@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
@@ -654,6 +655,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             ZLinkSerialExecutionQueue queue,
             ZLinkSerialExecutionQueue.ActiveTurnSealHandle activeTurnSeal,
             ZLinkStoreCancellation cancellation) {
+        ZLinkJoinDiag.record(
+                "reserve.sealAtTurnBoundary",
+                "activeTurnSeal="
+                        + (activeTurnSeal != null)
+                        + " cancelled="
+                        + cancellation.isCancellationRequested());
         if (activeTurnSeal != null) {
             //  A deferred Join holds this queue's active turn (its mailbox
             //  barrier). Reserving a lifecycle boundary here would queue it

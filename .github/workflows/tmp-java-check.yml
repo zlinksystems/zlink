@@ -1,0 +1,40 @@
+name: Temporary Java check on Windows
+on:
+  push:
+    branches: ['tmp/56-jvghw-jdiag3']
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/wire/fetch-wire.sh
+        shell: bash
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+      - name: Binding
+        shell: pwsh
+        run: |
+          $version = (Select-String -LiteralPath "VERSION" -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
+          $cacheDir = Join-Path $env:RUNNER_TEMP "zlink-core-release"
+          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 -Version $version -Platform "windows-x64" -CacheDir $cacheDir | Select-Object -Last 1).Trim()
+          .\scripts\local-package\java\build-windows.ps1 -CorePrefix $corePrefix
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ZLINK_LIBRARY_PATH=$(Join-Path $corePrefix 'bin\zlink.dll')"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $corePrefix "bin")
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Run
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/windows
+        shell: bash
+        run: |
+          cp .github/tmp-check.sh "$RUNNER_TEMP/check.sh"; cd framework/languages/java
+          echo @@BEGIN; bash "$RUNNER_TEMP/check.sh"; echo "rc=$?"; echo @@END

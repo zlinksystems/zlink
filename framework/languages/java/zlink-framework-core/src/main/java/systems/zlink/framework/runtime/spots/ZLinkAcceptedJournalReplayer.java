@@ -5,6 +5,7 @@ import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.TIME
 
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -131,7 +132,11 @@ final class ZLinkAcceptedJournalReplayer
         }
         if (laneId.startsWith(ACTOR_LANE_PREFIX)) {
             var record = ZLinkActorAcceptedJournal.decode(queued.payload());
+            String opId =
+                    new java.util.UUID(record.operationHigh(), record.operationLow()).toString();
+            String route = Long.toUnsignedString(record.replyRouteId().orElse(0L));
             return prepareDispatch(
+                    "actor:" + record.actorId() + " op=" + opId + " route=" + route,
                     () -> actorDispatch.dispatch(record),
                     (reply, failure) ->
                             replyRelay.completeActor(record, queued.sequence(), reply, failure),
@@ -147,10 +152,28 @@ final class ZLinkAcceptedJournalReplayer
             BiFunction<T, Throwable, CompletionStage<Void>> relay,
             CompletionStage<Void> terminal,
             Consumer<CompletionStage<Void>> observe) {
+        return prepareDispatch(null, dispatch, relay, terminal, observe);
+    }
+
+    private static <T> Supplier<CompletionStage<Void>> prepareDispatch(
+            String diagLabel,
+            Supplier<CompletionStage<T>> dispatch,
+            BiFunction<T, Throwable, CompletionStage<Void>> relay,
+            CompletionStage<Void> terminal,
+            Consumer<CompletionStage<Void>> observe) {
         var dispatched = new CompletableFuture<T>();
         observe.accept(
                 terminal.handle(
                                 (ignored, failure) -> {
+                                    if (diagLabel != null) {
+                                        ZLinkJoinDiag.record(
+                                                "reply.actorTerminal",
+                                                diagLabel
+                                                        + " dispatchedDone="
+                                                        + dispatched.isDone()
+                                                        + " err="
+                                                        + ZLinkJoinDiag.describeError(failure));
+                                    }
                                     if (failure != null) {
                                         return complete(
                                                 () ->
@@ -161,19 +184,36 @@ final class ZLinkAcceptedJournalReplayer
                                     // A transferred, unstarted entry completes without running its
                                     // supplier.
                                     // Its next FIFO owner owns the reply.
+                                    if (!dispatched.isDone() && diagLabel != null) {
+                                        ZLinkJoinDiag.record(
+                                                "reply.actorTerminalSkippedTransferred", diagLabel);
+                                    }
                                     return dispatched.isDone()
                                             ? complete(() -> dispatched, relay)
                                             : CompletableFuture.<Void>completedFuture(null);
                                 })
                         .thenCompose(stage -> stage));
-        return () ->
-                ZLinkHandlerStages.fromStageSupplier(dispatch)
-                        .whenComplete(
-                                (reply, failure) -> {
-                                    if (failure == null) dispatched.complete(reply);
-                                    else dispatched.completeExceptionally(unwrap(failure));
-                                })
-                        .thenApply(reply -> null);
+        return () -> {
+            if (diagLabel != null) {
+                ZLinkJoinDiag.record("reply.actorDispatchStart", diagLabel);
+            }
+            return ZLinkHandlerStages.fromStageSupplier(dispatch)
+                    .whenComplete(
+                            (reply, failure) -> {
+                                if (diagLabel != null) {
+                                    ZLinkJoinDiag.record(
+                                            "reply.actorDispatchDone",
+                                            diagLabel
+                                                    + " hasReply="
+                                                    + (reply != null)
+                                                    + " err="
+                                                    + ZLinkJoinDiag.describeError(failure));
+                                }
+                                if (failure == null) dispatched.complete(reply);
+                                else dispatched.completeExceptionally(unwrap(failure));
+                            })
+                    .thenApply(reply -> null);
+        };
     }
 
     private static boolean isSpotLane(String laneId) {

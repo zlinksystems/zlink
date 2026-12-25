@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
@@ -979,6 +980,7 @@ final class ZLinkActorDispatchSerials {
     CompletionStage<Void> enqueueBarrier(
             String actorId, Supplier<CompletionStage<Void>> operation) {
         CompletableFuture<Void> released = new CompletableFuture<>();
+        ZLinkJoinDiag.record("register.enqueueBarrierStart", "actor=" + actorId);
         return trackedTurnAsync(actorId)
                 .thenCompose(
                         resolved ->
@@ -991,11 +993,20 @@ final class ZLinkActorDispatchSerials {
                                             return tracked;
                                         }))
                 .thenCompose(
-                        turn ->
-                                turn.activation()
-                                        .executeLifecycleNext(() -> runTurn(turn, operation), null))
+                        turn -> {
+                            ZLinkJoinDiag.record(
+                                    "register.enqueueBarrierQueued", "actor=" + actorId);
+                            return turn.activation()
+                                    .executeLifecycleNext(() -> runTurn(turn, operation), null);
+                        })
                 .whenComplete(
                         (ignored, error) -> {
+                            ZLinkJoinDiag.record(
+                                    "deliver.enqueueBarrierEnd",
+                                    "actor="
+                                            + actorId
+                                            + " err="
+                                            + ZLinkJoinDiag.describeError(error));
                             released.complete(null);
                         });
     }

@@ -26,6 +26,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAc
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
@@ -233,6 +234,18 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             validateTimeout(timeout);
             long deadline = saturatedDeadline(System.nanoTime(), timeout.toNanos());
             ZLinkActorJoinOperationId operationId = newOperationId();
+            ZLinkJoinDiag.record(
+                    "register.defer",
+                    "actor="
+                            + context.actorRef().actorId()
+                            + " spot="
+                            + spotId
+                            + " op="
+                            + operationId
+                            + " node="
+                            + context.actorRef().nodeRid()
+                            + " timeoutMs="
+                            + timeout.toMillis());
             ZLinkDeferredActorJoinScope.registerWithActorBarrier(
                     services.actors().deferredJoinRuntimeScope(),
                     services.actors().deferredJoinIncarnation(context),
@@ -275,6 +288,16 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         }
         return services.actors()
                 .awaitActorTargetPublication(context.actorRef(), deadlineNanos)
+                .whenComplete(
+                        (ignored, failure) ->
+                                ZLinkJoinDiag.record(
+                                        "start.targetPub",
+                                        "actor="
+                                                + context.actorRef().actorId()
+                                                + " op="
+                                                + operationId
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(failure)))
                 .thenCompose(ignored -> executeAfterPredecessor(operationId, deadlineNanos));
     }
 
@@ -291,6 +314,22 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         Message requestPart = Message.from(request);
         CompletionStage<ZLinkActorJoinOutcome> joined =
                 resolveJoinTarget(remaining)
+                        .whenComplete(
+                                (target, failure) ->
+                                        ZLinkJoinDiag.record(
+                                                "reserve.resolved",
+                                                "actor="
+                                                        + context.actorRef().actorId()
+                                                        + " op="
+                                                        + operationId
+                                                        + " target="
+                                                        + (target == null
+                                                                ? "null"
+                                                                : target.targetNodeRid()
+                                                                        + "/"
+                                                                        + target.spotId())
+                                                        + " err="
+                                                        + ZLinkJoinDiag.describeError(failure)))
                         .thenCompose(
                                 target -> {
                                     if (target.authorityState()
@@ -358,6 +397,20 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         //  operation would queue behind this very turn and deadlock.
         bounded.deferredActiveTurnSeal =
                 ZLinkSerialExecutionQueue.captureCurrentActiveTurnSealHandle().orElse(null);
+        ZLinkJoinDiag.record(
+                "start.executeDeferred",
+                "actor="
+                        + context.actorRef().actorId()
+                        + " spot="
+                        + spotId
+                        + " op="
+                        + operationId
+                        + " node="
+                        + context.actorRef().nodeRid()
+                        + " seal="
+                        + (bounded.deferredActiveTurnSeal != null)
+                        + " remainingMs="
+                        + remaining.toMillis());
         // A deferred Join is an infrastructure/lifecycle operation. It must
         // not inherit the application execution context of the handler that
         // registered it; otherwise a synchronous barrier activation can make
@@ -401,6 +454,16 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             ZLinkActorJoinOutcome.Relayed relayed,
             ZLinkActorCallbackTurn barrierTurn) {
         return ZLinkSerialExecutionQueue.yieldCurrent(relayed.sourceCleanup())
+                .whenComplete(
+                        (ignored, failure) ->
+                                ZLinkJoinDiag.record(
+                                        "deliver.relayedCleanup",
+                                        "actor="
+                                                + context.actorRef().actorId()
+                                                + " op="
+                                                + operationId
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(failure)))
                 .exceptionallyCompose(
                         failure -> {
                             if (unwrap(failure)
@@ -410,6 +473,14 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                                 operationId, unsettled.kind()),
                                         barrierTurn);
                             }
+                            ZLinkJoinDiag.record(
+                                    "discard.relayedFailure",
+                                    "actor="
+                                            + context.actorRef().actorId()
+                                            + " op="
+                                            + operationId
+                                            + " err="
+                                            + ZLinkJoinDiag.describeError(unwrap(failure)));
                             return CompletableFuture.failedFuture(failure);
                         });
     }
@@ -433,6 +504,12 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
 
     private CompletionStage<Void> notifyCompletion(
             ZLinkActorJoinCompletion completion, ZLinkActorCallbackTurn barrierTurn) {
+        ZLinkJoinDiag.record(
+                "deliver.notifyCompletion",
+                "actor="
+                        + context.actorRef().actorId()
+                        + " outcome="
+                        + completion.getClass().getSimpleName());
         return barrierTurn.run(
                 () -> services.actors().deliverActorJoinCompletion(context, completion));
     }
@@ -763,7 +840,31 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         byte[] payload = requestPart.toByteArray();
         ZLinkInternalMeshNode.CanonicalActorJoinRequest canonical =
                 canonicalActorJoinRequest(sourceActor, authority, target, entryTarget, payload);
+        ZLinkJoinDiag.record(
+                "reply.canonicalJoinSent",
+                "actor="
+                        + sourceActor.actorId()
+                        + " op="
+                        + operationId
+                        + " target="
+                        + target.targetNodeRid()
+                        + "/"
+                        + target.spotId());
         return meshNode.requestCanonicalActorJoin(canonical, remaining)
+                .whenComplete(
+                        (reply, failure) ->
+                                ZLinkJoinDiag.record(
+                                        "reply.canonicalJoinReply",
+                                        "actor="
+                                                + sourceActor.actorId()
+                                                + " op="
+                                                + operationId
+                                                + " accepted="
+                                                + (reply != null && reply.accepted())
+                                                + " handoffId="
+                                                + (reply == null ? "null" : reply.handoffId())
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(failure)))
                 .thenCompose(
                         reply -> {
                             if (!reply.accepted()) {

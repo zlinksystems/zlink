@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.spots;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -173,6 +174,7 @@ final class ZLinkActorJoinPrewarmRegistry {
             Consumer<ParkedMessage> deliver,
             Runnable installed,
             Runnable liveAbort) {
+        ZLinkJoinDiag.record("reserve.prewarmCompleteMigration", "reloc=" + relocationId);
         MigrationState migration =
                 inStateLane(() -> completeMigrationOnLane(relocationId, deliver, liveAbort));
         migration.parked().forEach(deliver);
@@ -324,6 +326,7 @@ final class ZLinkActorJoinPrewarmRegistry {
     }
 
     void detachIngress(UUID relocationId) {
+        ZLinkJoinDiag.record("discard.prewarmDetach", "reloc=" + relocationId);
         List<ParkedMessage> parked =
                 inStateLane(
                         () -> {
@@ -368,6 +371,7 @@ final class ZLinkActorJoinPrewarmRegistry {
     private List<ParkedMessage> releaseOnLane(UUID relocationId) {
         Attempt attempt = byRelocation.remove(relocationId);
         if (attempt == null) return null;
+        ZLinkJoinDiag.record("discard.prewarmRelease", "reloc=" + relocationId);
         byObject.remove(attempt.objectKey(), relocationId);
         return drainParkedOnLane(attempt);
     }

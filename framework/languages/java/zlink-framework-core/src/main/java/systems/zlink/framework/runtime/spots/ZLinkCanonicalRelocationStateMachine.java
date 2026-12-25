@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchFailure;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -1904,6 +1905,7 @@ final class ZLinkCanonicalRelocationStateMachine
         //  S2 — target owner CAS confirmed.
         attempt.committed(published);
         attempt.committedNanos(System.nanoTime());
+        ZLinkJoinDiag.record("commit.publishCommittedTarget", "reloc=" + fence.id());
         return attempt.request()
                 .thenCompose(
                         request ->
@@ -2090,6 +2092,12 @@ final class ZLinkCanonicalRelocationStateMachine
                         (cause, completionFailure) -> {
                             Throwable terminalFailure =
                                     completionFailure == null ? cause : completionFailure;
+                            ZLinkJoinDiag.record(
+                                    "commit.targetTerminal",
+                                    "reloc="
+                                            + fence.id()
+                                            + " err="
+                                            + ZLinkJoinDiag.describeError(terminalFailure));
                             if (terminalFailure == null) attempt.terminal().complete(null);
                             else attempt.terminal().completeExceptionally(unwrap(terminalFailure));
                         });

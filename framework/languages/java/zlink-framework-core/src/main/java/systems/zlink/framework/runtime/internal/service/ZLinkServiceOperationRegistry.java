@@ -6,6 +6,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
@@ -575,17 +576,35 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         UUID id = new UUID(relay.operation().high(), relay.operation().low());
         var operationOwner = this;
         var entry = pending.get(id);
+        boolean external = false;
         if (entry == null) {
             var externalOwner = externalRelocationOwners.get(id);
             if (externalOwner != null) {
                 operationOwner = externalOwner;
                 entry = externalOwner.pending.get(id);
+                external = true;
             }
         }
+        String routeStr = Long.toUnsignedString(relay.replyRouteId());
+        ZLinkJoinDiag.record(
+                "reply.opRegistryLookup",
+                "op="
+                        + id
+                        + " route="
+                        + routeStr
+                        + " entryFound="
+                        + (entry != null)
+                        + " external="
+                        + external
+                        + " decoder="
+                        + (entry != null && entry.relocationReplyDecoder != null)
+                        + " routeMatch="
+                        + (entry != null && entry.relocationReplyRoute == relay.replyRouteId()));
         if (entry != null) {
             if (entry.relocationReplyDecoder == null
                     || entry.relocationReplyRoute != relay.replyRouteId()) {
                 if (operationOwner.pending.get(id) == entry) {
+                    ZLinkJoinDiag.record("reply.opRegistryNull", "op=" + id + " route=" + routeStr);
                     return CompletableFuture.completedFuture(null);
                 }
             } else if (operationOwner.take(entry) != null) {
@@ -597,12 +616,28 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                                 relay.replyRouteId(),
                                 localSource,
                                 ReplyRelayAck.TERMINAL_RECEIVED);
-                var received = entry.completion.handle((value, failure) -> ack);
+                var received =
+                        entry.completion.handle(
+                                (value, failure) -> {
+                                    ZLinkJoinDiag.record(
+                                            "reply.opRegistryCompleted",
+                                            "op="
+                                                    + id
+                                                    + " route="
+                                                    + routeStr
+                                                    + " err="
+                                                    + ZLinkJoinDiag.describeError(failure));
+                                    return ack;
+                                });
+                ZLinkJoinDiag.record("reply.opRegistryTakeOk", "op=" + id + " route=" + routeStr);
                 entry.completeWithRelocationReply(reply);
                 completions.post(entry);
                 return received;
             }
         }
+        ZLinkJoinDiag.record(
+                "reply.opRegistryAlreadyTerminal",
+                "op=" + id + " route=" + routeStr + " entryFound=" + (entry != null));
         return CompletableFuture.completedFuture(
                 new ReplyRelayAck(
                         relay.relocation(),

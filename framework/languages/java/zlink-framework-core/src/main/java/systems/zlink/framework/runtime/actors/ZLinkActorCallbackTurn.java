@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
@@ -28,7 +29,9 @@ final class ZLinkActorCallbackTurn {
     }
 
     CompletionStage<Void> run(Supplier<CompletionStage<Void>> callback) {
-        if (ZLinkSpotCloseCallAccess.currentHandlerTurn() == turn) return callback.get();
+        boolean sameTurn = ZLinkSpotCloseCallAccess.currentHandlerTurn() == turn;
+        ZLinkJoinDiag.record("deliver.callbackTurn", "sameTurn=" + sameTurn);
+        if (sameTurn) return callback.get();
         // A turn that can no longer resume still delivers its callback.
         CompletionStage<Void> result =
                 resumed.handle((ignored, failure) -> null).thenCompose(ignored -> callback.get());
