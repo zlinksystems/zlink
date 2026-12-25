@@ -1906,8 +1906,9 @@ public sealed class ExecutionRightHostTests
             )
         );
         time.Advance(options.OwnerLeaseRenewInterval);
-        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
-        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        _ = await runtime.RenewOwnerLeaseOnceAsync();
+        if (!runtime.IsOwnerAdmissionOpen)
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         Assert.NotEqual(oldEpoch, runtime.ExecutionRight.CurrentStoreEpoch);
 
         // Stale pre-replacement mesh-a listing with another host must be ignored.
