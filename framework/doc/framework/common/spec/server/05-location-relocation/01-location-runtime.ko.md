@@ -1286,7 +1286,8 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 **Application reply를 encode하지 못하거나 reply를 넣은 최종 결과가 이 크기를 넘으면 target은 그 생성을 실패로 끝낸다.**
 Encode와 크기 확인은 결과를 제출하기 전에 한다. 어느 쪽이든 위의 callback exception과 같이 `Creating`을 삭제하고 공간을
 반환하며 typed `Failed`를 기록하고, 만든 object를 버린다. 호출은 `InternalFailure`로 끝난다. Callback이 승인했을 때와
-거절했을 때, Actor와 User Spot, local 생성과 remote 생성이 모두 같다. Reply만 빼고 `Created`를 기록하면 답을 잃은 source가 다른 결과를 읽게 된다.
+거절했을 때, Actor와 User Spot, local 생성과 remote 생성이 모두 같다. Reply만 빼고 `Created`를 기록하면
+답을 잃은 source가 다른 결과를 읽게 된다.
 
 **최종 결과는 target만 쓴다.** Target은 `Ready` 변경이나 `Creating` 삭제와 같은 batch에서, 같은 operation의 최종
 결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은

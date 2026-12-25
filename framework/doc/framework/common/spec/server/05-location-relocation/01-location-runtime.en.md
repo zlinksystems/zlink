@@ -1534,9 +1534,9 @@ request identifier.
 **When the application reply can't be encoded, or the final result with the reply exceeds this size, the target ends the
 creation as a failure.** It encodes the reply and checks the size before it submits the result. In either case it does the
 same as for a callback exception above: it deletes `Creating`, returns the space, records a typed `Failed`, and discards the
-object it made. The call ends with `InternalFailure`. This is the same whether the callback approved or declined, for an Actor and a User Spot, and for a local
-and a remote creation. If `Created` were recorded without the reply, a source that lost the answer would read a different
-result.
+object it made. The call ends with `InternalFailure`. This is the same whether the callback approved or declined, for
+an Actor and a User Spot, and for a local and a remote creation. If `Created` were recorded without the reply, a source that
+lost the answer would read a different result.
 
 **Only the target writes the final result.** The target writes it in the same batch as the `Ready` change or the deletion of
 `Creating`, on the condition that the final result of the same operation is `Missing`. The source only reads it. When this
