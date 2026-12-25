@@ -20,6 +20,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 ### Fixed
 
 - Blocking `zlink_publish()` with `ZLINK_PUB_OPT_NODROP`, and blocking `zlink_send()`, `zlink_send_rid()`, `zlink_request()`, and `zlink_reply()` now wake and release their own credit waits cleanly (#1062).
+- `CONNECTION_READY` now reports changes to the ready connection count in order (#1034).
 - Improved DEALER waiting send and request handling when endpoints change (#1033).
 - Fixed inproc socket lifecycle handling (#1142).
 - One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
