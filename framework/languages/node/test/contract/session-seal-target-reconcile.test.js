@@ -9,16 +9,27 @@ const {
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
-const { admitRawMeshPeer, rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
-const { ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const { encodeServiceRecord } =
-  require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const { ReceiveKind } =
-  require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+const {
+  admitRawMeshPeer,
+  rawMeshFixture,
+  serviceNodeDescriptor
+} = require('./fixtures/raw-mesh-binding');
+const {
+  ServiceWireCommand
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  ReceiveKind
+} = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
-const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
+const {
+  decodeServiceWireFields
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const readSessionSealed = (bytes) =>
+  wire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
 
 async function fixture({
   ready = false,
@@ -121,11 +132,14 @@ async function fixture({
     requested,
     seal,
     receive: async (value) => {
-      const handled = await runtime.tryHandleControl('mesh', relocationControlIngress({
-        kind: ReceiveKind.NodeSend,
-        sourceNodeRid: 'source',
-        parts: [Message.from(wire.encodeSessionRelocationSeal(value ?? seal))]
-      }));
+      const handled = await runtime.tryHandleControl(
+        'mesh',
+        relocationControlIngress({
+          kind: ReceiveKind.NodeSend,
+          sourceNodeRid: 'source',
+          parts: [Message.from(wire.encodeSessionRelocationSeal(value ?? seal))]
+        })
+      );
       assert.equal(handled, true);
       return responses.at(-1);
     },
@@ -210,6 +224,37 @@ test('command 42 may carry the lease that the Session owner held right before it
   }
 });
 
+// Core ROUTER sends one empty message on each new connection (ZLINK_ROUTER_OPT_PROBE).
+test('RouteMesh does not report the empty message of a new connection', async () => {
+  const errors = [];
+  const mesh = rawMeshFixture({
+    descriptor: serviceNodeDescriptor('receiver'),
+    onProtocolError: (error) => errors.push(error)
+  });
+  const receive = async (parts, requestSeq) => {
+    errors.length = 0;
+    mesh.records.push({
+      parts,
+      requestSeq,
+      sourceRid: 'source',
+      sourceRoute: Buffer.from('source'),
+      routeGeneration: 1n,
+      close() {}
+    });
+    assert.equal(await mesh.runtime.pumpOne(performance.now()), 'dropped');
+    return errors.length;
+  };
+  const empty = Buffer.alloc(0);
+  try {
+    assert.equal(await receive([empty]), 0);
+    assert.equal(await receive([empty], 1n), 1, 'an empty request');
+    assert.equal(await receive([empty, empty]), 1, 'two empty parts');
+    assert.equal(await receive([Buffer.from([1])]), 1, 'one byte');
+  } finally {
+    mesh.runtime.close();
+  }
+});
+
 test('RouteMesh reports malformed command 42 and discards it before Session dispatch', async () => {
   const errors = [];
   const mesh = rawMeshFixture({
@@ -229,12 +274,19 @@ test('RouteMesh reports malformed command 42 and discards it before Session disp
     sourceRid: 'source',
     sourceRoute: Buffer.from('source'),
     routeGeneration: 1n,
-    close() { released = true; }
+    close() {
+      released = true;
+    }
   });
   try {
     assert.equal(await mesh.runtime.pumpOne(now), 'protocolError');
     assert.deepEqual(errors, [
-      { sourceRoutingId: 'source', request: false, replied: false, command: ServiceWireCommand.sessionRelocationSeal }
+      {
+        sourceRoutingId: 'source',
+        request: false,
+        replied: false,
+        command: ServiceWireCommand.sessionRelocationSeal
+      }
     ]);
     assert.equal(mesh.runtime.mailbox.pendingMessages('infrastructure'), 0);
     assert.equal(dispatches, 0);
