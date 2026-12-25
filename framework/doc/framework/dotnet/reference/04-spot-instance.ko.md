@@ -301,7 +301,7 @@ Member Actor를 이 Spot에서 내보내거나, Spot 자신을 닫거나, Entry 
 
 ```csharp
 await Context.LeaveActorAsync(actor, ct);       // User Spot: member Actor만 내보낸다
-bool closed = await Context.CloseAsync(ct);     // User·Instance Spot: 종료 결과를 받는다
+_ = Context.CloseAsync(ct);                     // User·Instance Spot: 이 Spot 자신을 닫도록 요청한다
 await entryContext.DestroyActorAsync(actor, ct); // Entry Spot: Actor를 완전히 파기한다
 ```
 
@@ -312,9 +312,12 @@ await entryContext.DestroyActorAsync(actor, ct); // Entry Spot: Actor를 완전�
 Actor 자체는 파기하지 않는다. `CloseAsync`(`IZLinkSpotContext`/`IZLinkInstanceSpotContext`)는
 manager의 `CloseAsync(spotRef)`와 같은 종료 결과를 반환하며, 결과가 확정된 뒤 완료된다
 ([공통 Spot 메시징 §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)).
-Handler turn에서는 이 완료를 기다리지 않고 반환한다.
 `DestroyActorAsync`(`IZLinkEntrySpotContext` 전용)는 Actor를 완전히
 파기한다 — `LeaveActorAsync`와 달리 membership 해제가 아니라 Actor 자체를 없앤다.
+
+**`CloseAsync`는 handler 안에서 기다리지 않는다.** Spot의 종료는 이미 시작한 handler와 timer callback이 끝나야 진행한다. 자기 Spot의
+handler나 timer callback 안에서 결과를 기다리면 서로를 기다려 끝나지 않으므로, 요청만 하고 handler를 끝낸다
+([Spot 주소 메시징 §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.ko.md#self-close-wait)).
 
 **`DestroyActorAsync`의 반환 시점.** Actor가 "없애는 중"이라고 기록된 때에 돌아온다. 어디서 불러도 같다. 남은 정리는
 기다리지 않으며, 그 실패는 이 호출로 알 수 없다. 콜백·핸들러·타이머에서 불렀으면 정리는 그것이 끝난 뒤에 이어진다. 같은 자리에서

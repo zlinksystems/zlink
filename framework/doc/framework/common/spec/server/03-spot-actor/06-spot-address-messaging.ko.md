@@ -546,6 +546,12 @@ Close 완료를 기다리지 않는다 — Close는 그 callback이 끝나 Ready
 없으므로 그 Close는 idempotent `false`로 끝난다. Relocation target 초기화는 authority CAS 뒤에 실행되므로 이 규칙에
 들지 않으며, 그 실패는 [relocation 규칙](../05-location-relocation/04-relocation-flow.ko.md#46-target은-기존-작업부터-점진적으로-queue를-연다)을 따른다.
 
+<a id="self-close-wait"></a>
+**Handler와 timer callback은 자기 Spot의 Close를 요청할 수 있지만 그 완료를 기다리지 않는다.** Close는 이미 시작한
+handler와 timer callback이 끝나야 진행한다. 그래서 그 안에서 기다리면 handler와 Close가 서로를 기다려 둘 다 끝나지 않는다.
+Handler가 시작한 다른 비동기 작업이 Close를 기다리고 handler가 그 작업을 기다리는 것도 같다. Application은 Close를 요청한 뒤
+handler를 끝낸다. Runtime은 Close를 부른 때에 caller가 기다릴지 알 수 없으므로 이 호출을 거부하지 않는다.
+
 Close 작업 뒤에 놓인 message 가운데 Instance intent가 없는 message는 [§9](#9-실패와-관측)의 결과로
 끝난다. 같은 incarnation이 이미 없으면 idempotent `false`, 같은 Spot ID의 다른 generation이 있으면
 `InvalidOperation`, 이동 seal 중이면 `Unavailable`로 끝난다. Framework는 current ref를 다시

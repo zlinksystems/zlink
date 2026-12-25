@@ -37,6 +37,8 @@ typedef void (*accepted_progress_test_hook_fn) (accepted_progress_test_stage_t,
 void test_set_accepted_progress_hook (accepted_progress_test_hook_fn hook_);
 void invoke_accepted_progress_test_hook (accepted_progress_test_stage_t stage_,
                                          socket_base_t *socket_);
+void test_reset_retired_connect_starts ();
+size_t test_retired_connect_starts ();
 #endif
 
 class session_base_t : public own_t, public io_object_t, public i_pipe_events
