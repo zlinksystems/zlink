@@ -497,16 +497,16 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     auto store = std::make_shared<gated_repository_t> ();
     auto lookup_entered = store->entered.get_future ();
     auto reserving = store->reserving.get_future ();
+    options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
+    options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+    options.add_relocation_store (std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
     app.advanced ().services ().add_factory<fw::location_repository_t> (
       [store] (fw::service_provider_t &) {
           return std::static_pointer_cast<fw::location_repository_t> (store);
       },
       fw::service_lifetime_t::singleton);
-    options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin =
-      zlink::framework::test::short_owner_lease_fencing_margin;
-    options.add_location_store (store);
-    options.add_relocation_store (std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
     options.configure_locations ().polling_interval = 10ms;
     std::shared_ptr<traced_instance_spot_t> instance;
     options.add_route_mesh ("activation-budget")
