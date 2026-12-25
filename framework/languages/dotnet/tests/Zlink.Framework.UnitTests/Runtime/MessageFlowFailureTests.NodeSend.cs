@@ -84,28 +84,36 @@ public sealed partial class MessageFlowFailureTests
                 mesh => configureTarget(mesh.SetRoutingId(targetRid)),
                 ZLinkDiagnosticsLevel.Normal
             );
-            await target.StartAsync(cancellationToken);
-            var endpoint = Assert.IsType<string>(
-                target
-                    .Services.GetRequiredService<ZLinkFrameworkRuntime>()
-                    .GetMeshNodeRuntime(meshName)
-                    .Node.MeshStatus()
-                    .LocalEndpoint
-            );
-            var source = Build(meshName, mesh => mesh.PeerConnections.Connect(targetRid, endpoint));
-            var nodes = new NodePair(source, target);
-            await source.StartAsync(cancellationToken);
-            var runtime = source.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
-            await foreach (var observation in runtime.ObserveAsync(meshName, cancellationToken))
+            IHost? source = null;
+            try
             {
-                if (
-                    observation.Status.Peers.Any(peer =>
-                        peer.NodeRid == targetRid && peer.State == ZLinkPeerState.Ready
+                await target.StartAsync(cancellationToken);
+                var endpoint = Assert.IsType<string>(
+                    target
+                        .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                        .GetMeshNodeRuntime(meshName)
+                        .Node.MeshStatus()
+                        .LocalEndpoint
+                );
+                source = Build(meshName, mesh => mesh.PeerConnections.Connect(targetRid, endpoint));
+                await source.StartAsync(cancellationToken);
+                var runtime = source.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
+                await foreach (var observation in runtime.ObserveAsync(meshName, cancellationToken))
+                {
+                    if (
+                        observation.Status.Peers.Any(peer =>
+                            peer.NodeRid == targetRid && peer.State == ZLinkPeerState.Ready
+                        )
                     )
-                )
-                    break;
+                        break;
+                }
+                return new NodePair(source, target);
             }
-            return nodes;
+            catch
+            {
+                await StopAsync(source, target);
+                throw;
+            }
         }
 
         private static IHost Build(
@@ -125,12 +133,15 @@ public sealed partial class MessageFlowFailureTests
             return builder.Build();
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync() => StopAsync(source, target);
+
+        private static async ValueTask StopAsync(IHost? source, IHost target)
         {
             using (target)
             using (source)
             {
-                await source.StopAsync();
+                if (source is not null)
+                    await source.StopAsync();
                 await target.StopAsync();
             }
         }

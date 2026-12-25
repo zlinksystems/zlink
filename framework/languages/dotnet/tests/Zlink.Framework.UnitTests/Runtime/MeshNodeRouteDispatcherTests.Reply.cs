@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -67,6 +68,92 @@ public sealed partial class EntrySpotActorDispatchTests
                 || line.Contains("phase=replied", StringComparison.Ordinal)
         );
     }
+
+#if DEBUG
+    [Fact]
+    public async Task MeshNode_Rid_Native_Reply_That_Cannot_Be_Built_Is_A_Handler_Failure()
+    {
+        var writes = 0;
+        ZLinkApplicationPayloadEnvelopeCodec.EncodingObserver.Value = name =>
+        {
+            if (name == "packed-write" && writes++ == 0)
+                throw new InvalidOperationException("The reply cannot be built.");
+        };
+        try
+        {
+            var (submissions, logs, error) = await DispatchNodeReplyAsync(
+                native: true,
+                () => SubmitResult.Ok
+            );
+
+            Assert.Null(error);
+            Assert.Equal(2, writes);
+            Assert.Equal(1, submissions);
+            var failure = Assert.Single(
+                logs,
+                line => line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+            );
+            Assert.Contains("reason=handler_exception", failure, StringComparison.Ordinal);
+            Assert.Contains("action=reply_error", failure, StringComparison.Ordinal);
+        }
+        finally
+        {
+            ZLinkApplicationPayloadEnvelopeCodec.EncodingObserver.Value = null;
+        }
+    }
+#endif
+
+    [Fact]
+    public async Task MeshNode_Native_Reply_That_Is_Too_Long_Leaves_The_Request_Unanswered()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "mesh");
+        var submissions = 0;
+        var reply = new ZLinkManagedMeshNode.NativeApplicationReply(
+            node,
+            new NodeReply(() =>
+            {
+                submissions++;
+                return SubmitResult.Ok;
+            }),
+            41
+        );
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => EncodeNativeReply(reply, int.MaxValue));
+
+        using var record = EncodeNativeReply(reply, 1);
+        Assert.Equal(SubmitResult.Ok, reply.Submit(record));
+        Assert.Equal(SubmitResult.InvalidState, reply.Submit(record));
+        Assert.Equal(1, submissions);
+    }
+
+    // The length is checked before the body is read, so one byte can stand for any length.
+    private static Message EncodeNativeReply(
+        ZLinkManagedMeshNode.NativeApplicationReply reply,
+        int bodyLength
+    ) =>
+        ZLinkEnvelopeCodec.WriteMultipart(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Response,
+                "mesh",
+                string.Empty,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                MeshCorrelationId,
+                null,
+                null,
+                null,
+                null
+            ),
+            null,
+            null,
+            null,
+            (reply, bodyLength),
+            static (state, header, _) =>
+                state.reply.Encode(
+                    header,
+                    MemoryMarshal.CreateReadOnlySpan(ref (new byte[1])[0], state.bodyLength)
+                )
+        );
 
     private static async Task<(
         int Submissions,

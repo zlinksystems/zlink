@@ -664,37 +664,24 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             return null;
         if (received.NativeApplicationReply is { } nativeReply)
         {
-            (SubmitResult Result, ExceptionDispatchInfo? Failure) submitted;
+            Message record;
             try
             {
-                submitted = ZLinkEnvelopeCodec.WriteMultipart(
+                record = ZLinkEnvelopeCodec.WriteMultipart(
                     header,
                     body,
                     bodyType,
                     _codecs,
                     nativeReply,
-                    static (target, encodedHeader, payload) =>
-                    {
-                        try
-                        {
-                            return (
-                                target.SubmitEncodedPayload(encodedHeader, payload),
-                                (ExceptionDispatchInfo?)null
-                            );
-                        }
-                        catch (Exception ex)
-                        {
-                            return (default(SubmitResult), ExceptionDispatchInfo.Capture(ex));
-                        }
-                    }
+                    static (target, encodedHeader, payload) => target.Encode(encodedHeader, payload)
                 );
             }
             catch (Exception ex)
             {
                 return ex;
             }
-            submitted.Failure?.Throw();
-            ZLinkSpotReplySubmitter.EnsureSubmitted(submitted.Result);
+            using (record)
+                ZLinkSpotReplySubmitter.EnsureSubmitted(nativeReply.Submit(record));
             return null;
         }
 

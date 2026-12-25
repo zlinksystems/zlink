@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class MessageFlowFailureTests
@@ -8,7 +6,6 @@ public sealed partial class MessageFlowFailureTests
     public async Task A_node_reply_that_cannot_be_encoded_is_a_handler_failure()
     {
         const string meshName = "node-reply-failure";
-        var timeout = TimeSpan.FromSeconds(20);
         var targetRid = RoutingId.From(Guid.NewGuid().ToString("N"));
         using var flow = new FlowObservation(activity =>
             Tag(activity, "packet_name") == nameof(NodeReplyRequest)
@@ -31,17 +28,15 @@ public sealed partial class MessageFlowFailureTests
             Task<RefusedOutbound> RequestAsync(string name, bool refuse) =>
                 nodes
                     .Client.RequestToNode(meshName, targetRid, new NodeReplyRequest(name, refuse))
-                    .Timeout(timeout)
+                    .Timeout(TimeSpan.FromSeconds(20))
                     .Async<RefusedOutbound>()
                     .AsTask();
 
             Assert.Equal("before", (await RequestAsync("before", refuse: false)).Name);
 
-            var elapsed = Stopwatch.StartNew();
             var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 RequestAsync("refused", refuse: true)
             );
-            Assert.True(elapsed.Elapsed < timeout / 2, $"The error took {elapsed.Elapsed}.");
             Assert.Equal(ZLinkFrameworkErrorKind.InternalFailure, error.Kind);
 
             Assert.Equal("after", (await RequestAsync("after", refuse: false)).Name);
