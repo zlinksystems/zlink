@@ -538,6 +538,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     default void confirmLocalOwnerFence(PeerAuthorityFence confirmed) {}
 
+    default void clearLocalOwnerFence() {}
+
     default CompletionStage<Void> refreshLocalAuthorityFence() {
         return CompletableFuture.completedFuture(null);
     }

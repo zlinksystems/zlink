@@ -61,7 +61,6 @@ final class ZLinkDeferredActorJoinScopeTest {
         BulkActorFactory.completionStarts.put("actor-b", startedB);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var node = options.addRouteMesh("claim-join");
         node.listen("inproc://claim-deferred-join-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("claim-deferred-join"));
@@ -273,7 +272,6 @@ final class ZLinkDeferredActorJoinScopeTest {
         BulkTargetSpot.reset();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var node = options.addRouteMesh("bulk-join");
         node.listen("inproc://bulk-deferred-join-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("bulk-deferred-join"));

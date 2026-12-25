@@ -8,10 +8,12 @@
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
 
-#include <optional>
-#include <exception>
+#include <atomic>
 #include <coroutine>
+#include <exception>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -38,6 +40,163 @@ struct binding_completion_observer_t
         }
     };
 };
+
+// Ends a request that still waits for admission. Only arm() makes an observer
+// available, so before it, and after the wake, there is nothing to withdraw.
+// Callers invoke withdraw() only after observe_request_completion has returned,
+// so an armed observer is already suspended. The binding wake and the withdrawal
+// compete for one state, so exactly one of them owns the suspended observer.
+// A withdrawal destroys it, which drops both binding results: the binding then
+// releases the retained parts and never submits the request again.
+class request_withdrawal_t final
+{
+  public:
+    request_withdrawal_t () = default;
+    request_withdrawal_t (const request_withdrawal_t &) = delete;
+    request_withdrawal_t &operator= (const request_withdrawal_t &) = delete;
+
+    // The observer reports this failure as its physical terminal. Without a
+    // waiting observer the call does nothing.
+    void withdraw (std::exception_ptr failure) noexcept
+    {
+        auto state = state_t::waiting;
+        if (!_state.compare_exchange_strong (state, state_t::withdrawn))
+            return;
+        _failure = std::move (failure);
+        _observer.destroy ();
+    }
+
+    bool claim_wake () noexcept
+    {
+        auto state = state_t::waiting;
+        return _state.compare_exchange_strong (state, state_t::idle);
+    }
+
+    void arm (std::coroutine_handle<> observer) noexcept
+    {
+        _observer = observer;
+        _state.store (state_t::waiting);
+    }
+
+    // The observer did not suspend after arm().
+    void disarm () noexcept { _state.store (state_t::idle); }
+
+    bool withdrawn () const noexcept { return _state.load () == state_t::withdrawn; }
+    const std::exception_ptr &failure () const noexcept { return _failure; }
+
+  private:
+    enum class state_t
+    {
+        idle,
+        waiting,
+        withdrawn
+    };
+    std::atomic<state_t> _state{state_t::idle};
+    std::coroutine_handle<> _observer{};
+    std::exception_ptr _failure;
+};
+
+struct withdrawable_completion_observer_t
+{
+    struct promise_type : binding_completion_observer_t::promise_type
+    {
+        withdrawable_completion_observer_t get_return_object () noexcept { return {}; }
+
+        // Only the admission wait sets this; the reply wait resumes directly.
+        std::shared_ptr<request_withdrawal_t> withdrawal;
+
+        zlink::detail::async_continuation_scheduler_t zlink_continuation_scheduler ()
+        {
+            if (!withdrawal)
+                return {};
+            return [withdrawal = std::exchange (withdrawal, {})] (std::function<void ()> resume) {
+                if (withdrawal->claim_wake ())
+                    resume ();
+            };
+        }
+    };
+};
+
+// What a request that did not enter Core immediately carries while it waits.
+struct ignore_admission_t
+{
+    void operator() () const noexcept {}
+};
+
+template <typename TOnAdmitted = ignore_admission_t> struct request_waiting_t
+{
+    explicit request_waiting_t (std::shared_ptr<request_withdrawal_t> withdrawal,
+                                TOnAdmitted on_admitted = {}) :
+        withdrawal (std::move (withdrawal)), on_admitted (std::move (on_admitted))
+    {
+    }
+
+    std::shared_ptr<request_withdrawal_t> withdrawal;
+    TOnAdmitted on_admitted;
+};
+
+template <typename TAwaiter, typename TFinish> struct withdrawable_admission_t
+{
+    struct terminal_t
+    {
+        const TFinish &finish;
+        std::shared_ptr<request_withdrawal_t> withdrawal;
+        zlink::async_result_t<std::vector<zlink::message_t>> &reply;
+
+        ~terminal_t ()
+        {
+            if (withdrawal->withdrawn ()) {
+                // Drop the reply handle after admission's awaiter has detached so the
+                // binding abandons the entry and releases retained parts before finish().
+                {
+                    auto dropped = std::move (reply);
+                    (void) dropped;
+                }
+                finish (detail::result_access_t::failure<raw_request_completion_t> (
+                  withdrawal->failure ()));
+            }
+        }
+    };
+
+    // Destroyed after the binding wait, so the request is withdrawn before its
+    // terminal is reported.
+    terminal_t terminal;
+    TAwaiter admission;
+
+    bool await_ready () noexcept { return admission.await_ready (); }
+
+    template <typename TPromise> bool await_suspend (std::coroutine_handle<TPromise> observer)
+    {
+        // The wake can destroy the observer before suspension returns.
+        const auto withdrawal = terminal.withdrawal;
+        withdrawal->arm (observer);
+        observer.promise ().withdrawal = withdrawal;
+        try {
+            if (admission.await_suspend (observer))
+                return true;
+        }
+        catch (...) {
+            observer.promise ().withdrawal.reset ();
+            withdrawal->disarm ();
+            throw;
+        }
+        withdrawal->disarm ();
+        return false;
+    }
+
+    void await_resume () { admission.await_resume (); }
+};
+
+template <typename TFinish>
+auto withdrawable_admission (zlink::async_result_t<void> &&admission,
+                             std::shared_ptr<request_withdrawal_t> withdrawal,
+                             const TFinish &finish,
+                             zlink::async_result_t<std::vector<zlink::message_t>> &reply)
+{
+    using awaiter_t = decltype (std::move (admission).operator co_await());
+    return withdrawable_admission_t<awaiter_t, TFinish>{{finish, std::move (withdrawal), reply},
+                                                        std::move (admission).operator co_await()};
+}
 
 template <typename TSubmission>
 std::optional<zlink::async_result_t<void>> take_submission_admission (TSubmission &submission)
@@ -144,16 +303,20 @@ inline raw_message_t copy_binding_parts (const std::vector<zlink::message_t> &pa
     return result;
 }
 
-template <typename TCompletion, typename TOnAdmitted = std::nullptr_t>
-inline binding_completion_observer_t observe_request_completion (
+template <typename TCompletion, typename TWaiting = std::nullptr_t>
+inline std::conditional_t<std::is_same_v<TWaiting, std::nullptr_t>,
+                          binding_completion_observer_t,
+                          withdrawable_completion_observer_t>
+observe_request_completion (
   request_submission_stages_t stages,
   TCompletion completion,
   runtime::mesh::service_liveness_registry_t::connection_t admission = {},
   std::shared_ptr<task_completion_source_t<void>> admitted = {},
   std::shared_ptr<runtime::foundation::operation_registry_t> requests = {},
   runtime::call_id_t id = {},
-  TOnAdmitted on_admitted = nullptr)
+  TWaiting waiting = nullptr)
 {
+    constexpr bool withdrawable = !std::is_same_v<TWaiting, std::nullptr_t>;
     const auto finish = [&] (result_t<raw_request_completion_t> result) {
         if (requests) {
             if (requests->unregister (id))
@@ -166,14 +329,20 @@ inline binding_completion_observer_t observe_request_completion (
         std::exception_ptr admission_error;
         if (stages.admission) {
             try {
-                co_await std::move (*stages.admission);
+                if constexpr (withdrawable) {
+                    auto wait = withdrawable_admission (std::move (*stages.admission),
+                                                        waiting.withdrawal, finish, stages.reply);
+                    co_await wait;
+                } else {
+                    co_await std::move (*stages.admission);
+                }
             }
             catch (const std::exception &) {
                 admission_error = std::current_exception ();
             }
-            if constexpr (!std::is_same_v<TOnAdmitted, std::nullptr_t>) {
+            if constexpr (withdrawable) {
                 if (!admission_error)
-                    on_admitted ();
+                    waiting.on_admitted ();
             }
         }
         if (admitted) {

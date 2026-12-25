@@ -339,36 +339,57 @@ raw_route_port_t::request (const raw_bytes_t &target_routing_id,
     return result;
 }
 
-void raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
-                                raw_message_t &&parts,
-                                std::chrono::milliseconds timeout,
-                                raw_request_callback_t completion,
-                                runtime::mesh::service_liveness_registry_t::connection_t admission,
-                                std::shared_ptr<task_completion_source_t<void>> admitted)
+raw_route_port_t::waiting_request_t
+raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
+                           raw_message_t &&parts,
+                           std::chrono::milliseconds timeout,
+                           raw_request_callback_t completion,
+                           runtime::mesh::service_liveness_registry_t::connection_t admission,
+                           std::shared_ptr<task_completion_source_t<void>> admitted)
 {
     return request_impl (target_routing_id, std::move (parts), timeout, std::move (completion),
                          std::move (admission), std::move (admitted));
 }
 
-void raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
-                                std::vector<zlink::message_t> &&parts,
-                                std::chrono::milliseconds timeout,
-                                raw_request_callback_t completion,
-                                runtime::mesh::service_liveness_registry_t::connection_t admission,
-                                std::shared_ptr<task_completion_source_t<void>> admitted)
+raw_route_port_t::waiting_request_t
+raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
+                           std::vector<zlink::message_t> &&parts,
+                           std::chrono::milliseconds timeout,
+                           raw_request_callback_t completion,
+                           runtime::mesh::service_liveness_registry_t::connection_t admission,
+                           std::shared_ptr<task_completion_source_t<void>> admitted)
 {
     return request_impl (target_routing_id, std::move (parts), timeout, std::move (completion),
                          std::move (admission), std::move (admitted));
 }
+
+namespace
+{
+class waiting_route_request_t final : public runtime::foundation::waiting_submission_t
+{
+  public:
+    explicit waiting_route_request_t (std::shared_ptr<request_withdrawal_t> withdrawal) noexcept :
+        _withdrawal (std::move (withdrawal))
+    {
+    }
+    void withdraw (std::exception_ptr failure) noexcept override
+    {
+        _withdrawal->withdraw (std::move (failure));
+    }
+
+  private:
+    std::shared_ptr<request_withdrawal_t> _withdrawal;
+};
+} // namespace
 
 template <typename Parts>
-void raw_route_port_t::request_impl (
-  std::span<const std::uint8_t> target_routing_id,
-  Parts &&parts,
-  std::chrono::milliseconds timeout,
-  raw_request_callback_t completion,
-  runtime::mesh::service_liveness_registry_t::connection_t admission,
-  std::shared_ptr<task_completion_source_t<void>> admitted)
+raw_route_port_t::waiting_request_t
+raw_route_port_t::request_impl (std::span<const std::uint8_t> target_routing_id,
+                                Parts &&parts,
+                                std::chrono::milliseconds timeout,
+                                raw_request_callback_t completion,
+                                runtime::mesh::service_liveness_registry_t::connection_t admission,
+                                std::shared_ptr<task_completion_source_t<void>> admitted)
 {
     auto finish = [completion = std::move (completion),
                    admitted] (result_t<raw_request_completion_t> result) mutable {
@@ -390,7 +411,7 @@ void raw_route_port_t::request_impl (
             if (_socket == nullptr) {
                 finish (result_t<raw_request_completion_t>::success (
                   raw_request_completion_t{zlink::request_result_t::terminated, {}}));
-                return;
+                return {};
             }
             if (!admission && _request_receive_source)
                 admission = _request_receive_source (target_routing_id);
@@ -404,12 +425,26 @@ void raw_route_port_t::request_impl (
             stages.emplace (submit_request_once (
               [&] { return std::move (operation).timeout (timeout).async (); }));
         }
-        observe_request_completion (
-          std::move (*stages),
+        // Allocate the withdrawal before finish moves into the observer, so that a failure
+        // here still reaches it.
+        std::shared_ptr<request_withdrawal_t> withdrawal;
+        waiting_request_t waiting;
+        if (stages->admission) {
+            withdrawal = std::make_shared<request_withdrawal_t> ();
+            waiting = std::make_unique<waiting_route_request_t> (withdrawal);
+        }
+        auto observe =
           [finish = std::move (finish)] (result_t<raw_request_completion_t> completion) mutable {
               finish (std::move (completion));
-          },
-          std::move (admission), admitted);
+          };
+        if (waiting)
+            observe_request_completion (std::move (*stages), std::move (observe),
+                                        std::move (admission), admitted, {}, {},
+                                        request_waiting_t{std::move (withdrawal)});
+        else
+            observe_request_completion (std::move (*stages), std::move (observe),
+                                        std::move (admission), admitted);
+        return waiting;
     }
     catch (const std::exception &error) {
         finish (raw_request_failure_result (error, raw_request_failure_phase_t::initial_admission));
@@ -418,6 +453,7 @@ void raw_route_port_t::request_impl (
         finish (result_t<raw_request_completion_t>::failure (
           framework_error_kind_t::internal_failure, "raw route request submission failed"));
     }
+    return {};
 }
 
 void raw_route_port_t::set_pollin_enabled_locked (bool enabled)

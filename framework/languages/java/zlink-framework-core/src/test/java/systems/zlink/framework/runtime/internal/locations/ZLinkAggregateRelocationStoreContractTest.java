@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -145,7 +145,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
         var fixture = new Fixture(store);
         var source = fixture.read(MEMBER);
         fixture.prepare(1, fixture.captured, fixture.target).join();
-        assertTrue(fixture.read(MEMBER).relocationUndecided(() -> false), "open aggregate");
+        assertNotEquals(0, fixture.read(MEMBER).aggregateGeneration(), "open aggregate");
 
         // The root is aborted first; the scan that removes the markers does not run.
         scans.interrupted = true;
@@ -176,12 +176,15 @@ final class ZLinkAggregateRelocationStoreContractTest {
                         + member.aggregateGeneration();
         assertAll(
                 () -> assertTrue(member.relocation().prepared(), state),
-                () -> assertTrue(source.sameContent(member), state),
-                () -> assertFalse(member.relocationUndecided(() -> false), state),
+                () -> assertEquals(0, member.aggregateGeneration(), state),
+                () -> assertTrue(source.sameIncarnation(member), state),
                 () ->
-                        assertTrue(
-                                member.relocationUndecided(() -> true),
-                                "own relocation, " + state));
+                        assertEquals(
+                                source.ownerLeaseGeneration(),
+                                member.ownerLeaseGeneration(),
+                                state),
+                () -> assertArrayEquals(source.payload(), member.payload(), state),
+                () -> assertEquals(source.allocation(), member.allocation(), state));
     }
 
     /** Interrupts only the scan of authority rows; every write first scans isolation markers. */

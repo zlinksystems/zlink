@@ -20,6 +20,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ### Fixed
 
+- Fixed Windows signaler notification draining (#1186).
 - Blocking `zlink_publish()` with `ZLINK_PUB_OPT_NODROP`, and blocking `zlink_send()`, `zlink_send_rid()`, `zlink_request()`, and `zlink_reply()` now wake and release their own credit waits cleanly (#1062).
 - Improved DEALER and PAIR blocking send and request handling when endpoints are disconnected (#1032).
 - `CONNECTION_READY` now reports changes to the ready connection count in order (#1034).

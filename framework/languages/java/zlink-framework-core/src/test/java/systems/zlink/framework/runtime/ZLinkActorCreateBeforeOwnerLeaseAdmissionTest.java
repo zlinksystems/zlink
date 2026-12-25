@@ -28,6 +28,7 @@ import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 final class ZLinkActorCreateBeforeOwnerLeaseAdmissionTest {
@@ -45,6 +46,7 @@ final class ZLinkActorCreateBeforeOwnerLeaseAdmissionTest {
             var startup =
                     ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                             .toCompletableFuture();
+            var create = runtime.actorManager().create("player-1", "player");
             try {
                 store.claimReached.get(2, TimeUnit.SECONDS);
                 assertFalse(startup.isDone());
@@ -52,9 +54,15 @@ final class ZLinkActorCreateBeforeOwnerLeaseAdmissionTest {
                 assertFalse(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(runtime));
 
                 var error =
-                        assertThrows(
+                        assertInstanceOf(
                                 ZLinkFrameworkException.class,
-                                () -> runtime.actorManager().create("player-1", "player").submit());
+                                assertThrows(
+                                                ExecutionException.class,
+                                                () ->
+                                                        create.submit()
+                                                                .toCompletableFuture()
+                                                                .get(10, TimeUnit.SECONDS))
+                                        .getCause());
                 assertTrue(ZLinkLocationRuntime.isExecutionPaused(error));
                 assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
                 assertFalse(startup.isDone());
@@ -65,14 +73,11 @@ final class ZLinkActorCreateBeforeOwnerLeaseAdmissionTest {
             startup.get(10, TimeUnit.SECONDS);
             assertTrue(runtime.isReady());
             assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(runtime));
+            // Framework API §7: a call that host admission refused is not used up.
             var created =
                     assertInstanceOf(
                             ZLinkActorCreateResult.Created.class,
-                            runtime.actorManager()
-                                    .create("player-1", "player")
-                                    .submit()
-                                    .toCompletableFuture()
-                                    .get(10, TimeUnit.SECONDS));
+                            create.submit().toCompletableFuture().get(10, TimeUnit.SECONDS));
             assertEquals("player-1", created.actor().actorId());
         }
     }

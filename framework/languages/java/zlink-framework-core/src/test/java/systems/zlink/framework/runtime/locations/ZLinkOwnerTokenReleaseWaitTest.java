@@ -9,9 +9,11 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 
-import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -21,14 +23,15 @@ final class ZLinkOwnerTokenReleaseWaitTest {
     @ValueSource(booleans = {false, true})
     void sharesAcrossRowsAndSeparatesGenerations(boolean inMemory) {
         var now = new AtomicLong();
-        var provider = new ZLinkInMemoryProviderLocationStore();
-        var margin = Duration.ofNanos(5);
+        var storeClock = new ZLinkMonotonicClock(Instant.parse("2026-11-06T00:00:00Z"), now::get);
+        var provider = new ZLinkInMemoryProviderLocationStore(storeClock);
+        var releaseWait = Duration.ofNanos(15);
         Supplier<ZLinkLocationRepository> repository =
                 () ->
                         inMemory
-                                ? new ZLinkInMemoryLocationStore(
-                                        Clock.systemUTC(), now::get, margin)
-                                : new ZLinkProviderLocationRepository(provider, now::get, margin);
+                                ? new ZLinkInMemoryLocationStore(storeClock, now::get, releaseWait)
+                                : new ZLinkProviderLocationRepository(
+                                        provider, now::get, releaseWait);
 
         var store = repository.get();
         var target = seed(store);
@@ -42,6 +45,15 @@ final class ZLinkOwnerTokenReleaseWaitTest {
 
         var restarted = repository.get();
         if (inMemory) seed(restarted);
+        else
+            assertInstanceOf(
+                    ZLinkOwnerLeaseFound.class,
+                    restarted
+                            .confirmOwnerLease(
+                                    target.ownerId(),
+                                    ignored -> CompletableFuture.completedFuture(null))
+                            .toCompletableFuture()
+                            .join());
         assertWaiting(restarted, target, "untouched");
         now.set(30);
         assertInstanceOf(ZLinkObjectReserved.class, reserve(store, target, "new-generation"));
