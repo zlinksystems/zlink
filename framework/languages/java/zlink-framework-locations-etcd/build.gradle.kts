@@ -2,6 +2,7 @@ import org.gradle.jvm.application.tasks.CreateStartScripts
 
 plugins {
     `java-library`
+    `java-test-fixtures`
     `maven-publish`
     id("com.google.protobuf") version "0.9.4"
 }
@@ -33,6 +34,11 @@ tasks.register<Sync>("installProviderAdapterDist") {
     from(files(providerAdapterJar, tasks.named("jar"), configurations[providerAdapter.runtimeClasspathConfigurationName])) { into("lib") }
 }
 
+// Test fixtures are shared by this repository's test source sets only, not published.
+val javaComponent = components["java"] as AdhocComponentWithVariants
+javaComponent.withVariantsFromConfiguration(configurations["testFixturesApiElements"]) { skip() }
+javaComponent.withVariantsFromConfiguration(configurations["testFixturesRuntimeElements"]) { skip() }
+
 description = "ZLink Java etcd location store extension"
 
 dependencyLocking {
@@ -55,6 +61,9 @@ dependencies {
     implementation("io.grpc:grpc-stub:1.70.0")
     implementation("com.google.protobuf:protobuf-java:4.30.2")
     compileOnly("javax.annotation:javax.annotation-api:1.3.2")
+    testFixturesImplementation("io.grpc:grpc-netty-shaded:1.70.0")
+    testFixturesImplementation("io.grpc:grpc-stub:1.70.0")
+    testFixturesImplementation("com.google.protobuf:protobuf-java:4.30.2")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.17.2")
 }
 

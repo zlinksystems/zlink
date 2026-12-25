@@ -15,13 +15,24 @@ import systems.zlink.framework.locations.etcd.internal.proto.mvccpb.Kv.KeyValue;
 
 import java.nio.ByteBuffer;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 
-/** A deterministic MVCC server with fault injection at the RPC boundary. */
-final class EtcdTestServer implements AutoCloseable {
+/**
+ * An in-process etcd server for tests, with fault injection at the RPC boundary. The Store clock
+ * stands still until a test moves it; {@link #running()} moves it with the system clock, as the
+ * location server does.
+ */
+public final class EtcdTestServer implements AutoCloseable {
+    public static final String NAMESPACE = "test";
+    // Older revisions are compacted, as in a real cluster, while the clock keeps writing.
+    private static final int RUNNING_HISTORY = 2000;
+
     static final Comparator<ByteString> BYTES = ByteString.unsignedLexicographicalComparator();
     final NavigableMap<ByteString, KeyValue> records = new TreeMap<>(BYTES);
     final NavigableMap<Long, NavigableMap<ByteString, KeyValue>> history = new TreeMap<>();
@@ -36,8 +47,10 @@ final class EtcdTestServer implements AutoCloseable {
     volatile long revision = 1;
     volatile long cluster = 42;
     final Server server;
+    private ScheduledExecutorService ticker;
+    private volatile CountDownLatch paused = new CountDownLatch(0);
 
-    EtcdTestServer() throws Exception {
+    public EtcdTestServer() throws Exception {
         this(null);
     }
 
@@ -53,6 +66,7 @@ final class EtcdTestServer implements AutoCloseable {
                                             TxnRequest request, StreamObserver<TxnResponse> out) {
                                         txnCalls.incrementAndGet();
                                         recordDeadline();
+                                        awaitResumed();
                                         var fault = txnFault;
                                         if (fault != null) fault.accept(request, out);
                                         else transact(request, out);
@@ -64,6 +78,7 @@ final class EtcdTestServer implements AutoCloseable {
                                             StreamObserver<RangeResponse> out) {
                                         rangeCalls.incrementAndGet();
                                         recordDeadline();
+                                        awaitResumed();
                                         var fault = rangeFault;
                                         if (fault != null) fault.accept(request, out);
                                         else respondRange(request, out);
@@ -85,20 +100,59 @@ final class EtcdTestServer implements AutoCloseable {
         clock(1000);
     }
 
+    /** Holds every request until the returned handle is closed. */
+    public Paused pause() {
+        var gate = new CountDownLatch(1);
+        paused = gate;
+        return gate::countDown;
+    }
+
+    public interface Paused extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    private void awaitResumed() {
+        try {
+            paused.await();
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Starts a server whose Store clock follows the system clock. */
+    public static EtcdTestServer running() throws Exception {
+        var server = new EtcdTestServer();
+        long wallStart = System.currentTimeMillis();
+        long started = System.nanoTime();
+        server.ticker =
+                Executors.newSingleThreadScheduledExecutor(
+                        Thread.ofPlatform().daemon().name("etcd-test-clock").factory());
+        Runnable tick =
+                () ->
+                        server.clock(
+                                wallStart
+                                        + TimeUnit.NANOSECONDS.toMillis(
+                                                System.nanoTime() - started));
+        tick.run();
+        server.ticker.scheduleAtFixedRate(tick, 10, 10, TimeUnit.MILLISECONDS);
+        return server;
+    }
+
     private AuthenticateResponse authenticated() {
         return AuthenticateResponse.newBuilder()
                 .setToken("token-" + authCalls.incrementAndGet())
                 .build();
     }
 
-    String endpoint() {
+    public String endpoint() {
         return "http://localhost:" + server.getPort();
     }
 
-    ZLinkEtcdLocationOptions options() {
+    public ZLinkEtcdLocationOptions options() {
         return new ZLinkEtcdLocationOptions()
                 .setEndpoints(List.of(endpoint()))
-                .setNamespace("test");
+                .setNamespace(NAMESPACE);
     }
 
     private void recordDeadline() {
@@ -166,6 +220,8 @@ final class EtcdTestServer implements AutoCloseable {
 
     private void save() {
         history.put(revision, new TreeMap<>(records));
+        while (ticker != null && history.size() > RUNNING_HISTORY)
+            compacted = history.pollFirstEntry().getKey();
     }
 
     private ResponseHeader header() {
@@ -275,6 +331,7 @@ final class EtcdTestServer implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
+        if (ticker != null) ticker.shutdownNow();
         server.shutdownNow();
         if (!server.awaitTermination(5, TimeUnit.SECONDS))
             throw new AssertionError("Test gRPC server did not stop");

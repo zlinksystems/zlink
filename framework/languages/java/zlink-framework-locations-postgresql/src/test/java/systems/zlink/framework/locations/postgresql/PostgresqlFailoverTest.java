@@ -36,9 +36,8 @@ class PostgresqlFailoverTest {
     void standbyRejectsEveryOperation() throws Exception {
         try (var pair = new Pair()) {
             var standby = pair.options(pair.standby);
-            try (var location = new ZLinkPostgresqlLocationStore(standby);
-                    var relocation = new ZLinkPostgresqlRelocationStore(standby)) {
-                assertAllOperationsFail(location, relocation);
+            try (var location = new ZLinkPostgresqlLocationStore(standby)) {
+                assertAllOperationsFail(location);
             }
         }
     }

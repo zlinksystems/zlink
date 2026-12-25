@@ -455,7 +455,6 @@ final class RelocationRelayGenerationIntegrationTest {
             ZLinkFrameworkRuntime client,
             ZLinkFrameworkRuntime target,
             ZLinkInMemoryLocationStore store,
-            InMemoryRelocationStore relocations,
             ZLinkAuthoritySnapshot before,
             CommitGate commit) {
         private CompletionStage<ZLinkFrameworkRelocationResult> start() {
@@ -463,7 +462,7 @@ final class RelocationRelayGenerationIntegrationTest {
         }
 
         private ZLinkFrameworkRuntime startLast() {
-            return RelocationRelayGenerationIntegrationTest.start(LAST, store, relocations);
+            return RelocationRelayGenerationIntegrationTest.start(LAST, store);
         }
     }
 
@@ -477,19 +476,18 @@ final class RelocationRelayGenerationIntegrationTest {
         entrySpots.clear();
         joined = new CompletableFuture<>();
         var store = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        try (var source = start(SOURCE, store, relocations);
-                var client = start(CLIENT, store, relocations)) {
+        try (var source = start(SOURCE, store);
+                var client = start(CLIENT, store)) {
             awaitPeer(client, SOURCE);
             createObjects(source, kind);
             var before = authority(store, kind);
             assertEquals(SOURCE, before.allocation().descriptor().rid());
-            try (var target = start(TARGET, store, relocations)) {
+            try (var target = start(TARGET, store)) {
                 for (var runtime : List.of(source, client)) awaitPeer(runtime, TARGET);
                 for (var rid : List.of(SOURCE, CLIENT)) awaitPeer(target, rid);
                 var commit = new CommitGate(target);
                 try {
-                    test.run(new Move(source, client, target, store, relocations, before, commit));
+                    test.run(new Move(source, client, target, store, before, commit));
                 } finally {
                     commit.submit.complete(null);
                     commit.reply.complete(null);
@@ -559,11 +557,9 @@ final class RelocationRelayGenerationIntegrationTest {
                 await(new ZLinkProviderLocationRepository(store).read(key, () -> false)));
     }
 
-    private static ZLinkFrameworkRuntime start(
-            RoutingId rid, ZLinkInMemoryLocationStore store, InMemoryRelocationStore relocations) {
+    private static ZLinkFrameworkRuntime start(RoutingId rid, ZLinkInMemoryLocationStore store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(relocations);
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         options.configureLocations().setMessageFollowDuration(messageFollow);

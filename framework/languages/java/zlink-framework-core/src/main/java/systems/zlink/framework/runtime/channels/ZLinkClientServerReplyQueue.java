@@ -740,14 +740,18 @@ final class ZLinkClientServerReplyQueue {
      */
     void retry(boolean sendReady) {
         if (waiting == 0) {
-            watchSendSpace(true);
+            // Send space matters only while a reply waits.
+            if (sendReady) watchSendSpace(false);
             return;
         }
         if (isStopped()) {
             abandon();
             return;
         }
-        if (!(sendReady && lastPassSent) && nextPass - nanoTime.getAsLong() > 0L) return;
+        if (!(sendReady && lastPassSent) && nextPass - nanoTime.getAsLong() > 0L) {
+            watchSendSpace(lastPassSent);
+            return;
+        }
         List<Connection> pass = listedConnections();
         pass.forEach(Connection::beginPass);
         boolean sent = false;
