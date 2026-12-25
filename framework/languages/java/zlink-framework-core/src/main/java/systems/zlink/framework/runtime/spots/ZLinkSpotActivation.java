@@ -266,46 +266,20 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
             message.parts().forEach(Message::close);
             return false;
         }
-        var ownership =
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
-                        .transferToQueuedJob();
-        TopicJob job = new TopicJob(message, ownership);
+        Runnable release = () -> message.parts().forEach(Message::close);
         boolean accepted;
         try {
-            accepted = context.tryEnqueueSpot(job, job);
+            accepted =
+                    context.tryEnqueueSpotLazyRecord(
+                            () -> backendSpot.acceptedPublishRecord(message),
+                            () -> dispatchSpotSubscription(message),
+                            release);
         } catch (RuntimeException | Error failure) {
-            job.run();
+            release.run();
             throw failure;
         }
-        if (!accepted) job.run();
+        if (!accepted) release.run();
         return accepted;
-    }
-
-    private final class TopicJob implements Supplier<CompletionStage<Void>>, Runnable {
-        private final ZLinkBackendTopicMessage message;
-        private final systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
-                        .QueuedOwnership
-                ownership;
-
-        private TopicJob(
-                ZLinkBackendTopicMessage message,
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
-                                .QueuedOwnership
-                        ownership) {
-            this.message = message;
-            this.ownership = ownership;
-        }
-
-        @Override
-        public CompletionStage<Void> get() {
-            return host.runQueuedApplicationJob(ownership, () -> dispatchSpotSubscription(message));
-        }
-
-        @Override
-        public void run() {
-            ownership.close();
-            message.parts().forEach(Message::close);
-        }
     }
 
     CompletionStage<ZLinkSpotActorJoinResult> admitActorJoin(

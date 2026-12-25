@@ -14,37 +14,6 @@ void zlink::ctx_t::teardown_runtime ()
     _runtime_resources.teardown (*this, _socket_registry);
 }
 
-void zlink::ctx_t::flush_pending_inproc_locked ()
-{
-    std::vector<std::string> pending_addresses;
-    const bool saved_terminating = _terminating;
-
-    // Never nest the context slot mutex with the inproc registry mutex.  The
-    // pending bind path has to take socket-local locks, while socket teardown
-    // reaches this collector from the opposite direction.
-    _slot_sync.unlock ();
-    try {
-        _inproc_registry.collect_pending_addresses (&pending_addresses);
-    } catch (...) {
-        _slot_sync.lock ();
-        throw;
-    }
-
-    _slot_sync.lock ();
-    _terminating = false;
-    _slot_sync.unlock ();
-    for (std::vector<std::string>::const_iterator it = pending_addresses.begin (),
-                                                  end = pending_addresses.end ();
-         it != end; ++it) {
-        socket_base_t *socket = create_socket (ZLINK_CORE_SOCKET_PAIR);
-        zlink_assert (socket);
-        (void) _inproc_registry.materialize_pending (*it, NULL, socket);
-        socket->close ();
-    }
-    _slot_sync.lock ();
-    _terminating = saved_terminating;
-}
-
 bool zlink::ctx_t::begin_shutdown_locked (bool allow_fork_cleanup_)
 {
     if (_starting) {
@@ -68,10 +37,8 @@ bool zlink::ctx_t::begin_shutdown_locked (bool allow_fork_cleanup_)
     const bool restarted = _terminating;
     _terminating = true;
     if (restarted) {
-        //  flush_pending_inproc_locked() temporarily clears _terminating while
-        //  the slot lock is released. The last socket can disappear in that
-        //  window without stopping the reaper, so re-arm it after the state is
-        //  restored.
+        //  A repeated stop is harmless, so termination does not depend on an
+        //  earlier one having reached the reaper.
         if (_socket_registry.empty ())
             _runtime_resources.stop_reaper ();
         return true;

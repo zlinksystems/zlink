@@ -53,6 +53,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   /** Message flow tracer, so a failed deferred Join records its cause on the flow. */
   readonly messageFlow?: () =>
     import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
+  readonly dispatchErrors?: ZLinkActorNativeJoinCoordinatorOptions['dispatchErrors'];
   readonly routeTransport: ZLinkActorRoutedJoinTransport;
   readonly streamBindingRuntime: ZLinkStreamActorLifecyclePort &
     ZLinkNativeFallbackBoundSessionPort;
@@ -187,6 +188,7 @@ export class ZLinkActorRuntimeOptionsFactory {
       },
       joinCoordinator: new ZLinkActorNativeJoinCoordinator({
         messageFlow: () => this.options.messageFlow?.(),
+        dispatchErrors: this.options.dispatchErrors,
         node: this.options.primaryMeshNode,
         completionTableProvider: this.options.primaryMeshCompletions,
         spotRouteResolver,

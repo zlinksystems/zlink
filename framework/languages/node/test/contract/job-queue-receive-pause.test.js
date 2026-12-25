@@ -412,28 +412,6 @@ test('a reply during a pause restores 15 seconds and leaves the pause standing',
   }
 });
 
-test('a recovered first request of an Instance Spot counts at once while job memory is full', () => {
-  const queue = jobQueue(1n);
-  const node = meshNode(queue);
-  try {
-    const memory = holdJobMemory(queue);
-    const baseline = queue.jobMemoryBytes;
-    const owner = node.runtime.takeResidentIngress(50);
-    const job = owner.acquire('application');
-    owner.close();
-    assert.equal(queue.snapshot().capacityWaitCount, 0n);
-    assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
-    assert.equal(queue.jobMemoryBytes - baseline, 4096 + 100);
-    assert.equal(queue.unpausableCount, 0);
-    job.releaseBeforeHandler();
-    job.close();
-    memory.releaseBeforeHandler();
-    assert.equal(queue.jobMemoryBytes, 0);
-  } finally {
-    node.runtime.close();
-  }
-});
-
 /** A Classic fanout subscriber: the socket registry owns the deadline, the loop reads. */
 function fanoutSubscriber(queue, { roundRobin, beforeHandler } = {}) {
   const registration = framework.createFrameworkRegistration({

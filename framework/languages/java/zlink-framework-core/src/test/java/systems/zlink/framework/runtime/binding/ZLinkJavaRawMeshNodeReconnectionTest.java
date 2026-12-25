@@ -1,0 +1,419 @@
+package systems.zlink.framework.runtime.binding;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import systems.zlink.contracts.core.Context;
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.RouterRoute;
+import systems.zlink.contracts.sockets.RouterSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * A request that starts after a connection was removed and made again. No receive pump runs: the
+ * test hands every Core record and readiness to the node, which fixes their order.
+ */
+final class ZLinkJavaRawMeshNodeReconnectionTest {
+    private static final Duration WAIT = Duration.ofSeconds(5);
+
+    /** MeshNode §7.1: the peer drops a request on a route whose HELLO it has not admitted. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void admitForAnEndedRouteDoesNotReadyTheRouteThatReplacedIt(boolean peerHelloFirst)
+            throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.admitRoute();
+            fixture.reconnect();
+            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            var waiting = fixture.request();
+            if (peerHelloFirst) {
+                // Answering the peer's HELLO starts the exchange before this node's own HELLO.
+                fixture.send(ServiceRecord.HELLO_FIELD_NUMBER);
+                fixture.dispatch(ServiceRecord.HELLO_FIELD_NUMBER);
+                fixture.assertPeerReceives(ServiceRecord.ADMIT_FIELD_NUMBER);
+            }
+
+            // The peer answered the ended route's HELLO, but Core sends that ADMIT on the new one.
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.isPeerTransportConnected(fixture.peerRid));
+            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            assertEquals(0, fixture.node.readyPeerCount());
+
+            fixture.admitRoute();
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            fixture.assertAnswered(waiting);
+        }
+    }
+
+    /** A HELLO that Core refused never reached the peer, so an ADMIT cannot be its answer. */
+    @Test
+    void admitAfterARefusedHelloDoesNotReadyTheRoute() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            fixture.refuseHello();
+
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.isPeerTransportConnected(fixture.peerRid));
+            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+
+            fixture.node.tickLiveness(System.nanoTime() + Duration.ofSeconds(5).toNanos());
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+        }
+    }
+
+    /**
+     * An ADMIT that comes before Core accepts the HELLO can answer it or an earlier route's HELLO.
+     * The node asks again when Core accepts, instead of trusting it or waiting for the next period.
+     */
+    @Test
+    void admitBeforeCoreAcceptsTheHelloIsAskedForAgain() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            var exchange = fixture.refuseHello();
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+
+            // Core's answer to a HELLO that had to wait, which here comes after the ADMIT.
+            fixture.node
+                    .helloAccepted(exchange, fixture.hello())
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+        }
+    }
+
+    /** The route that replaced an ended one receives its own HELLO, not the ended route's. */
+    @Test
+    void helloAcceptedAfterItsExchangeEndedIsNotAskedForAgain() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            var ended = fixture.refuseHello();
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.node.helloExchanges.remove(fixture.peerRid);
+
+            fixture.node
+                    .helloAccepted(ended, fixture.hello())
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            // The peer's next record is this ADMIT, so no HELLO came before it.
+            fixture.port
+                    .send(
+                            fixture.router,
+                            fixture.peerRid,
+                            List.of(
+                                    fixture.wire.encodeAdmission(
+                                            ServiceRecord.ADMIT_FIELD_NUMBER,
+                                            fixture.descriptor(fixture.localRid))))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            fixture.assertPeerReceives(ServiceRecord.ADMIT_FIELD_NUMBER);
+        }
+    }
+
+    /** MeshNode §7.1: an ADMIT answers any HELLO of its route, also while the next one is due. */
+    @Test
+    void admitForTheFirstHelloReadiesTheRouteWhileItsRetryIsQueued() throws Exception {
+        try (var fixture = new Fixture()) {
+            ZLinkJavaRawMeshNodeTesting.submitHello(fixture.node, fixture.peerRid);
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            var first = fixture.node.helloExchanges.get(fixture.peerRid);
+            var release = new CompletableFuture<Void>();
+            assertTrue(fixture.node.descriptorStateLaneForTest().tryPost(() -> release));
+            ZLinkJavaRawMeshNode.ClaimedRecord admit;
+            try {
+                fixture.node.tickLiveness(System.nanoTime() + Duration.ofSeconds(5).toNanos());
+                assertNotSame(first, fixture.node.helloExchanges.get(fixture.peerRid));
+                fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+                var inbound = fixture.receive(ServiceRecord.ADMIT_FIELD_NUMBER);
+                admit = fixture.port.inStateLane(() -> fixture.node.claimRecord(inbound));
+                assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            } finally {
+                release.complete(null);
+            }
+            admit.afterCommit.run();
+            admit.inbound.close();
+        }
+    }
+
+    /** Submit §5: a request waits on the connections that exist when it starts to wait. */
+    @Test
+    void requestAfterARemovalDoesNotWaitOnTheRemovedConnection() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.admitRoute();
+            long removed = fixture.connectionIntent();
+            fixture.observe(ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED);
+
+            fixture.reconnect();
+            // Core has not reported the removal to the node when the request starts to wait.
+            var waiting = fixture.request();
+            assertNotEquals(removed, fixture.connectionIntent());
+            fixture.observe(
+                    ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED
+                            | ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+
+            fixture.admitRoute();
+            fixture.assertAnswered(waiting);
+        }
+    }
+
+    private static final class Fixture implements AutoCloseable {
+        private final String id = UUID.randomUUID().toString();
+        private final RoutingId localRid = RoutingId.from("local-" + id);
+        private final RoutingId peerRid = RoutingId.from("peer-" + id);
+        private final ZLinkServiceM6AWireCodec wire = new ZLinkServiceM6AWireCodec();
+        private final Context context = Zlink.createContext();
+        private final ZLinkJavaRawServicePort port = new ZLinkJavaRawServicePort(context);
+        private final ZLinkJavaRawServicePort peerPort = new ZLinkJavaRawServicePort(context);
+        private final RouterSocket router = port.openRouter(localRid, true);
+        private final RouterSocket peer = peerPort.openRouter(peerRid, true);
+        private final ZLinkServiceNodeDescriptor remote = descriptor(peerRid);
+        private final ZLinkJavaRawMeshNode node =
+                ZLinkJavaRawMeshNodeTesting.create(
+                        "reconnection",
+                        port,
+                        router,
+                        descriptor(localRid),
+                        new ZLinkServiceTopologyRegistry(descriptor(localRid), port.stateLane()),
+                        Map.of(),
+                        Runnable::run);
+        private long intent;
+        private long localRoute;
+        private long peerRoute;
+
+        Fixture() {
+            peer.bind(remote.advertisedEndpoint());
+            connect();
+        }
+
+        private void connect() {
+            intent = node.connectPeer(remote.advertisedEndpoint(), peerRid);
+            localRoute = awaitNewRoute(port, router, peerRid, localRoute);
+            peerRoute = awaitNewRoute(peerPort, peer, localRid, peerRoute);
+        }
+
+        /**
+         * Removes the connection and makes it again; the node observes neither yet. Core can lose a
+         * connection made while the removed one still has its route, and such a failure ends a
+         * waiting request (Submit §5).
+         */
+        void reconnect() {
+            node.removePeerConnection(intent);
+            awaitRouteEnd(port, router);
+            awaitRouteEnd(peerPort, peer);
+            connect();
+        }
+
+        void observe(int readiness) {
+            node.observeTransportState(readiness);
+        }
+
+        /** Exchanges the node's HELLO for the peer's ADMIT on the selected route. */
+        void admitRoute() throws Exception {
+            ZLinkJavaRawMeshNodeTesting.submitHello(node, peerRid);
+            assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+        }
+
+        void assertPeerReceives(int command) {
+            try (var record = receive(peerPort, peer)) {
+                assertEquals(command, command(record));
+                assertEquals(peerRoute, record.routeGeneration());
+            }
+        }
+
+        /** The peer sends its HELLO or ADMIT on the route Core selected last. */
+        void send(int command) throws Exception {
+            peerPort.send(peer, localRid, List.of(wire.encodeAdmission(command, remote)))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+        }
+
+        void dispatch(int command) {
+            node.dispatch(receive(command));
+        }
+
+        ZLinkJavaRawServicePort.Inbound receive(int command) {
+            var inbound = receive(port, router);
+            assertEquals(command, command(inbound));
+            assertEquals(localRoute, inbound.routeGeneration());
+            return inbound;
+        }
+
+        /** Submits the due HELLO on a socket without a route to the peer, so Core refuses it. */
+        ZLinkJavaRawMeshNode.HelloExchange refuseHello() {
+            node.router = port.openRouter(RoutingId.from("unconnected"), true);
+            try {
+                node.tickLiveness(System.nanoTime());
+                var exchange = node.helloExchanges.get(peerRid);
+                assertThrows(
+                        ExecutionException.class,
+                        () -> exchange.submission().get(5, TimeUnit.SECONDS));
+                return exchange;
+            } finally {
+                node.router = router;
+            }
+        }
+
+        byte[] hello() {
+            return wire.encodeAdmission(ServiceRecord.HELLO_FIELD_NUMBER, descriptor(localRid));
+        }
+
+        /** Starts a request that waits for the peer. */
+        CompletableFuture<ZLinkBackendReceived> request() {
+            try (var body = Message.from("question")) {
+                var result =
+                        node.requestNode(
+                                        peerRid,
+                                        MetadataFrame.getDefaultInstance(),
+                                        List.of(body),
+                                        WAIT,
+                                        null,
+                                        null,
+                                        null)
+                                .toCompletableFuture();
+                // The request's turn precedes this one on the transport lane.
+                assertEquals(1, port.inStateLane(node.stateListeners::size));
+                assertFalse(result.isDone());
+                return result;
+            }
+        }
+
+        void assertAnswered(CompletableFuture<ZLinkBackendReceived> result) throws Exception {
+            try (var request = receive(peerPort, peer);
+                    var body = Message.from("answer")) {
+                assertEquals(ServiceRecord.NODE_REQUEST_FIELD_NUMBER, command(request));
+                long correlation =
+                        ZLinkJavaRawMeshNodeTesting.record(request.frames().getFirst())
+                                .getNodeRequest()
+                                .getCorrelation();
+                peerPort.replyMessages(
+                        peer,
+                        localRid,
+                        request.requestSequence(),
+                        ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, List.of(body)));
+            }
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (!result.isDone() && System.nanoTime() < deadline)
+                port.waitForReady(router, Duration.ofMillis(10));
+            try (var answer = result.get(1, TimeUnit.SECONDS)) {
+                assertEquals("answer", answer.parts().getFirst().toUtf8String());
+            }
+        }
+
+        long connectionIntent() {
+            var attempts = router.connectionAttemptsSnapshot();
+            assertEquals(1, attempts.size());
+            return attempts.getFirst().intentId();
+        }
+
+        private static long awaitNewRoute(
+                ZLinkJavaRawServicePort port,
+                RouterSocket router,
+                RoutingId target,
+                long previous) {
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (true) {
+                for (RouterRoute route : port.routesSnapshot(router)) {
+                    if (route.routingId().equals(target) && route.routeGeneration() != previous)
+                        return route.routeGeneration();
+                }
+                long remaining = deadline - System.nanoTime();
+                assertTrue(remaining > 0, "Core must select a new route");
+                port.waitForReady(router, Duration.ofMillis(10));
+            }
+        }
+
+        private static void awaitRouteEnd(ZLinkJavaRawServicePort port, RouterSocket router) {
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (!port.routesSnapshot(router).isEmpty()) {
+                assertTrue(System.nanoTime() < deadline, "Core must end the removed route");
+                port.waitForReady(router, Duration.ofMillis(10));
+            }
+        }
+
+        /** Takes the next record other than a liveness probe. */
+        private static ZLinkJavaRawServicePort.Inbound receive(
+                ZLinkJavaRawServicePort port, RouterSocket router) {
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                assertTrue(remaining > 0, "expected a record from Core");
+                if (!port.waitForReadable(router, Duration.ofNanos(remaining))) continue;
+                var inbound = port.receiveNow(router);
+                assertNotNull(inbound);
+                if (command(inbound) != ServiceRecord.LIVENESS_PROBE_FIELD_NUMBER) return inbound;
+                inbound.close();
+            }
+        }
+
+        private static int command(ZLinkJavaRawServicePort.Inbound inbound) {
+            return ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.frames().getFirst());
+        }
+
+        private static ZLinkServiceNodeDescriptor descriptor(RoutingId rid) {
+            return new ZLinkServiceNodeDescriptor(
+                    "reconnection",
+                    rid,
+                    1,
+                    1,
+                    "inproc://" + rid,
+                    List.of(),
+                    ZLinkServiceNodeDescriptor.State.SERVING,
+                    ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
+                    1,
+                    List.of(ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY),
+                    ZLinkServiceNodeDescriptor.ObjectRole.NONE,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+        }
+
+        @Override
+        public void close() {
+            try (context;
+                    port;
+                    peerPort;
+                    node) {
+                // Close the node and both sockets before the context.
+            }
+        }
+    }
+}
