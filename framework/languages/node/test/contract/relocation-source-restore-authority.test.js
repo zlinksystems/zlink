@@ -279,6 +279,21 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
   await afterRelocation?.(late);
   const terminal = await held;
   if (kind.timer) {
+    if (source.host.status.state !== framework.ZLinkFrameworkRuntimeState.Serving) {
+      const requestSources = target.host.spotNodeRuntime.locationAutoConnect.requestSources;
+      await until(
+        async () => {
+          const descriptors = await requestSources.refreshLiveDescriptors(mesh, t.signal);
+          const sourceDescriptor = descriptors.find((item) => String(item.rid) === 'source');
+          return (
+            sourceDescriptor === undefined ||
+            sourceDescriptor.state !== framework.ZLinkFrameworkRuntimeState.Serving
+          );
+        },
+        t.signal,
+        'target did not observe source leave Serving after relocation'
+      );
+    }
     // Every host runs in this process: when a timer that starts now has completed two periods, a
     // source timer of the same period that restarted before it has ticked too.
     await open(target, 'later', laterSpotId);

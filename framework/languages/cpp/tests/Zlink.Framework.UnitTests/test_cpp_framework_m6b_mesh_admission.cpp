@@ -291,7 +291,7 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     }
     assert (received == 0);
     assert (hello.parts ().size () == 1);
-    service::v1::ServiceRecord record;
+    ::zlink::framework::service::v1::ServiceRecord record;
     assert (protocol::parse_service_record_head (
       protocol::record_octets (
         protocol::decode_record (hello.parts (), protocol::record_kind_t::service).head),
