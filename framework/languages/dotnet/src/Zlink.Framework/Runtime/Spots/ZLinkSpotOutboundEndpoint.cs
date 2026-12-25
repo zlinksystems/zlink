@@ -47,8 +47,9 @@ internal sealed class ZLinkSpotOutboundEndpoint(
 
     internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
         ZLinkEnvelopeHeader header,
-        TMessage message
-    ) => runtime.EncodeChannelCall(header, message);
+        TMessage message,
+        IZLinkRequestTerminalTrace? terminal = null
+    ) => runtime.EncodeChannelCall(header, message, terminal);
 
     internal bool IsClientServerClientChannel(string channelName) =>
         runtime.IsClientServerClientChannel(channelName);
