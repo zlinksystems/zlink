@@ -756,7 +756,7 @@ zlink::message_t encode_header_direct (const envelope_header_t &header,
       stamp ? std::optional<flow_origin_t> (flow->origin) : header.flow_origin;
     auto valid = validate_protocol_header (header, true, content_type, flow_id, flow_origin);
     if (!valid)
-        throw framework_exception_t (valid.error_kind (), valid.error ()->what ());
+        throw framework_exception_t (detail::failure_kind (valid), valid.error ()->what ());
 
     const std::string_view channel_name = header.channel_name;
     const std::string_view message_name = header.message_name;
@@ -915,7 +915,7 @@ void populate_outgoing_proto (channel_header_proto_t &proto,
       stamp ? std::optional<flow_origin_t> (flow->origin) : header.flow_origin;
     auto valid = validate_protocol_header (header, true, content_type, flow_id, flow_origin);
     if (!valid)
-        throw framework_exception_t (valid.error_kind (), valid.error ()->what ());
+        throw framework_exception_t (detail::failure_kind (valid), valid.error ()->what ());
 
     if (fixed_fields.front ().empty ()) {
         set_channel_header_fields (proto, header.kind, header.channel_name);
@@ -1027,7 +1027,8 @@ decode_header_bytes (std::span<const std::byte> bytes,
             }
             *rejection_context = std::move (header);
         }
-        return result_t<envelope_header_t>::failure (valid.error_kind (), valid.error ()->what ());
+        return result_t<envelope_header_t>::failure (detail::failure_kind (valid),
+                                                     valid.error ()->what ());
     }
     return result_t<envelope_header_t>::success (std::move (header));
 }

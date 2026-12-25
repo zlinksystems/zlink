@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include <cstdlib>
+#include <cstring>
 
 #include <zlink/framework/contracts/errors/error.hpp>
 
@@ -177,6 +179,21 @@ result_t<T> propagate_failure (const result_t<U> &from, std::string fallback_mes
     }
     return result_access_t::failure<T> (framework_exception_t (
       framework_error_kind_t::internal_failure, std::move (fallback_message)));
+}
+
+// TEMPORARY-REVERT
+inline bool ck_revert (const char *site) noexcept
+{
+    const char *selected = std::getenv ("CK_REVERT");
+    return selected && std::strcmp (selected, site) == 0;
+}
+
+/* The kind of a failure for a reply, a record or a decision of the runtime. Unlike
+ * result_t::error_kind (), this accepts every failed result and never throws. */
+template <typename T> framework_error_kind_t failure_kind (const result_t<T> &failed) noexcept
+{
+    const auto *error = failed.error ();
+    return error ? error->kind () : framework_error_kind_t::internal_failure;
 }
 
 } // namespace detail

@@ -61,6 +61,7 @@ enum class bound_failure_t
     nonstandard
 };
 bound_failure_t bound_failure = bound_failure_t::none;
+bound_failure_t duplicate_failure = bound_failure_t::none;
 std::mutex sessions_gate;
 std::condition_variable sessions_ready;
 std::deque<fw::stream_t> sessions;
@@ -112,6 +113,10 @@ class Player final : public fw::actor_t
                        std::stop_token) override
     {
         ++callbacks;
+        if (duplicate_failure == bound_failure_t::standard)
+            throw std::runtime_error ("duplicate-bind-public-test-failure");
+        if (duplicate_failure == bound_failure_t::nonstandard)
+            throw 42;
         co_return reject_duplicate ? std::optional<std::string> ("already signed in")
                                    : std::nullopt;
     }
@@ -317,8 +322,13 @@ int main (int argc, char **argv)
         bound_failure = argument == "bound-standard-error"      ? bound_failure_t::standard
                         : argument == "bound-nonstandard-error" ? bound_failure_t::nonstandard
                                                                 : bound_failure_t::none;
-        const std::string name =
-          remote || bound_failure != bound_failure_t::none ? "accept" : argument;
+        if (argument == "duplicate-standard-error")
+            duplicate_failure = bound_failure_t::standard;
+        else if (argument == "duplicate-nonstandard-error")
+            duplicate_failure = bound_failure_t::nonstandard;
+        const std::string name = remote || bound_failure != bound_failure_t::none ? "accept"
+                                 : duplicate_failure != bound_failure_t::none     ? "reject"
+                                                                                  : argument;
         std::ifstream input (
           zlink::framework::test::runtime_fixture ("conformance/bound-session-relocation-v1.json"));
         require (static_cast<bool> (input), "shared binding fixture was not found");
@@ -371,7 +381,10 @@ int main (int argc, char **argv)
                  "rejected bind invoked committed callback");
         if (reject_duplicate) {
             require (!*result, "rejected duplicate bind succeeded");
-            require (result->error_kind () == fw::framework_error_kind_t::rejected,
+            require (result->error_kind ()
+                       == (duplicate_failure == bound_failure_t::none
+                             ? fw::framework_error_kind_t::rejected
+                             : fw::framework_error_kind_t::internal_failure),
                      "wrong rejection kind");
             require (current.stream.actors ().find ("duplicate-player").has_value (),
                      "current binding lost after rejection");
@@ -379,6 +392,9 @@ int main (int argc, char **argv)
                      "rejected binding installed");
             require (replacements == scenario->at ("replacementCount").get<int> (),
                      "rejection notified replacement");
+            const auto after = old_actor->request (Probe{"after"}).submit<Pong> ();
+            require (after && after.value ().value == "after",
+                     "current Actor ingress failed after rejection");
         } else {
             require (static_cast<bool> (*result), "accepted duplicate bind failed");
             auto new_bound = incoming.bound.get_future ();

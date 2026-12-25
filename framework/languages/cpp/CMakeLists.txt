@@ -4026,6 +4026,73 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_channel_no_eligible_member PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
+    test_cpp_framework_handler_failure_containment
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_handler_failure_containment.cpp
+    "framework-unit;framework-regression;spot;messaging")
+  target_use_zlink_gtest_main(test_cpp_framework_handler_failure_containment)
+  target_include_directories(test_cpp_framework_handler_failure_containment PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  # The defect these cases look for ends the process, so each case has its own.
+  set_tests_properties(test_cpp_framework_handler_failure_containment PROPERTIES DISABLED TRUE)
+  foreach(failure_case
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_send_sync
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_send_task
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_send_non_standard
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_request_sync
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_request_task
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_request_non_standard
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/subscription_sync
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/subscription_task
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/subscription_non_standard
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_send_sync
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_send_task
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_send_non_standard
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_request_sync
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_request_task
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_request_non_standard
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_request_sync_cancelled
+      Handlers/HandlerFailure.EndsOnlyItsOwnMessage/spot_request_task_cancelled
+      ChannelSendFailure.LeavesOneDispatchErrorRecord
+      LeaveFailure.ExceptionInsideATimerTurnKeepsTheHost
+      LeaveFailure.ExceptionOfTheInlineCompletionKeepsTheProcess
+      Leave/ForcedStop.CancelsARequestOfALeaveInsideATimerTurn/async
+      Leave/ForcedStop.CancelsARequestOfALeaveInsideATimerTurn/yield
+      Leave/ForcedStop.CancelsARequestOfALeaveInsideATimerTurn/after_the_stop)
+    string(MAKE_C_IDENTIFIER "${failure_case}" failure_case_name)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_handler_failure_${failure_case_name}
+      COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=${failure_case}
+      LABELS "framework-unit;framework-regression;spot;messaging"
+      TIMEOUT 60)
+  endforeach()
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_367_actor_request_sync
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_request_sync LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_367_actor_request_sync APPEND PROPERTY ENVIRONMENT "CK_REVERT=367")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_367_subscription_sync
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=Handlers/HandlerFailure.EndsOnlyItsOwnMessage/subscription_sync LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_367_subscription_sync APPEND PROPERTY ENVIRONMENT "CK_REVERT=367")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_650_actor_request_sync
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=Handlers/HandlerFailure.EndsOnlyItsOwnMessage/actor_request_sync LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_650_actor_request_sync APPEND PROPERTY ENVIRONMENT "CK_REVERT=650")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_650_subscription_sync
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=Handlers/HandlerFailure.EndsOnlyItsOwnMessage/subscription_sync LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_650_subscription_sync APPEND PROPERTY ENVIRONMENT "CK_REVERT=650")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_643_ExceptionInsideATimerTurnKeepsTheHost
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=LeaveFailure.ExceptionInsideATimerTurnKeepsTheHost LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_643_ExceptionInsideATimerTurnKeepsTheHost APPEND PROPERTY ENVIRONMENT "CK_REVERT=643")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_643_async
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=Leave/ForcedStop.CancelsARequestOfALeaveInsideATimerTurn/async LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_643_async APPEND PROPERTY ENVIRONMENT "CK_REVERT=643")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_643_after_the_stop
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=Leave/ForcedStop.CancelsARequestOfALeaveInsideATimerTurn/after_the_stop LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_643_after_the_stop APPEND PROPERTY ENVIRONMENT "CK_REVERT=643")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_641_ExceptionOfTheInlineCompletionKeepsTheProcess
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=LeaveFailure.ExceptionOfTheInlineCompletionKeepsTheProcess LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_641_ExceptionOfTheInlineCompletionKeepsTheProcess APPEND PROPERTY ENVIRONMENT "CK_REVERT=641")
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_316_LeavesOneDispatchErrorRecord
+    COMMAND test_cpp_framework_handler_failure_containment --gtest_filter=ChannelSendFailure.LeavesOneDispatchErrorRecord LABELS "framework-unit" TIMEOUT 60)
+  set_property(TEST test_cpp_framework_ckrevert_316_LeavesOneDispatchErrorRecord APPEND PROPERTY ENVIRONMENT "CK_REVERT=316")
+  add_zlink_framework_test(
     test_cpp_framework_fanout_subscription
     tests/Zlink.Framework.UnitTests/test_cpp_framework_fanout_subscription.cpp
     "framework-unit;framework-regression;channel;messaging")
@@ -4243,6 +4310,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-integration;framework-contract;stream;stream-session"
     TIER contract
     TIMEOUT 30)
+  foreach(duplicate_failure_case IN ITEMS standard nonstandard)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_same_node_duplicate_bind_${duplicate_failure_case}_error
+      COMMAND test_cpp_framework_same_node_duplicate_bind duplicate-${duplicate_failure_case}-error
+      LABELS "framework-integration;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
+  endforeach()
+  zlink_framework_cpp_add_test(NAME test_cpp_framework_ckrevert_382_duplicate_bind
+    COMMAND test_cpp_framework_same_node_duplicate_bind duplicate-standard-error LABELS "framework-contract" TIER contract TIMEOUT 30)
+  set_property(TEST test_cpp_framework_ckrevert_382_duplicate_bind APPEND PROPERTY ENVIRONMENT "CK_REVERT=382")
   foreach(bound_failure_case IN ITEMS standard nonstandard)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_same_node_duplicate_bind_bound_${bound_failure_case}_error

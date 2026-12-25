@@ -343,9 +343,9 @@ inline void run_authority_close (spot_close_begin_t begin,
     after_close_step (
       begin (), resume, [done, resume] (result_t<spot_close_commit_t> commit) mutable {
           if (!commit) {
-              done (result_t<bool>::failure (commit.error_kind (), commit.error ()
-                                                                     ? commit.error ()->what ()
-                                                                     : "Spot Close step 1 failed"));
+              done (result_t<bool>::failure (detail::failure_kind (commit),
+                                             commit.error () ? commit.error ()->what ()
+                                                             : "Spot Close step 1 failed"));
               return;
           }
           if (!commit.value ().release) {
