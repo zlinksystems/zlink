@@ -1072,7 +1072,7 @@ this section covers only items observable at the host level. Each item maps to o
 - When `Relocate` is called with an object to move and no target, creates, Joins, and `LeaveActor` calls started on this host
   and new STREAM sessions are accepted as usual during the wait. When a target then becomes ready with enough time
   left to finish the move and nothing else fails, the call ends with `Relocated/None`.
-- Destroying or closing the last object while waiting for a target ends with `Relocated/None` without waiting for the
+- With no create, Join, or `LeaveActor` in progress, destroying or closing the last object while waiting for a target ends with `Relocated/None` without waiting for the
   deadline.
 - While `Capture` runs for an Actor or a Spot that preserves its state, a destroy or `Close` called on the owner node ends
   with `Unavailable`. When the move then succeeds, the object is on the target.

@@ -960,7 +960,7 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
 - 이전할 object가 있고 target이 없을 때 `Relocate`를 호출하면, 기다리는 동안 이 host에서 시작한 create, Join과 `LeaveActor`,
   새 STREAM session이 평소처럼 수락된다. 이어서 이전을 마칠 시간이 남아 있을 때
   target이 준비되고 다른 실패가 없으면 `Relocated/None`으로 끝난다.
-- Target을 기다리는 동안 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
+- Target을 기다리는 동안 진행 중인 create, Join과 `LeaveActor`가 없을 때 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
 - 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
   끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
 - Host가 `Relocating`이고 source가 User Spot과 그 member인 Actor A와 B의 owner일 때 다음 셋을 요청한다. `SpotWide`는 aggregate를
