@@ -2817,10 +2817,11 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
         return {std::move (port), zlink::poll_event_flag_t::none};
     zlink::poll_event_flag_t readiness = zlink::poll_event_flag_t::none;
     try {
-        readiness = waited
-                      ? *waited
-                      : port->poll (std::chrono::milliseconds::zero (), accept_application_receive)
-                          .value_or (zlink::poll_event_flag_t::none);
+        // Both callers of a turn read no record without supply. Withholding POLLIN here
+        // would also rebuild the poller twice in every such turn.
+        readiness = waited ? *waited
+                           : port->poll (std::chrono::milliseconds::zero ())
+                               .value_or (zlink::poll_event_flag_t::none);
     }
     catch (...) {
         return {std::move (port), std::nullopt};
