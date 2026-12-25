@@ -2220,14 +2220,29 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         .<Supplier<CompletionStage<Void>>>runAsync(
                                 () -> {
                                     var lifecycle = lifecycleSource.get();
+                                    ZLinkLocationOwnerToken owner = ownerToken;
                                     if (!started
                                             || !ownsStartupCore(lifecycle)
-                                            || ownerLeaseRecoveryListener == null)
+                                            || ownerLeaseRecoveryListener == null
+                                            || owner == null)
                                         return () -> CompletableFuture.completedFuture(null);
+                                    boolean effectivePublished =
+                                            published && right.isDescriptorPublished(owner);
                                     if (ownerLeaseRecoveryOperation != null
                                             && !ownerLeaseRecoveryOperation.completion().isDone()) {
                                         var running = ownerLeaseRecoveryOperation.completion();
-                                        return () -> running;
+                                        if (owner.equals(ownerLeaseRecoveryOperation.owner())
+                                                && (!ownerLeaseRecoveryOperation.published()
+                                                        || effectivePublished)) {
+                                            return () -> running;
+                                        }
+                                        return () ->
+                                                running.handle(
+                                                                (ignored, failure) ->
+                                                                        republishAfterOwnerLeaseRecovery(
+                                                                                lifecycleSource,
+                                                                                effectivePublished))
+                                                        .thenCompose(Function.identity());
                                     }
                                     var previousDrain =
                                             ownerLeaseRecoveryOperation == null
@@ -2235,6 +2250,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                     : ownerLeaseRecoveryOperation.drained();
                                     var operation =
                                             new RecoveryPublication(
+                                                    owner,
+                                                    effectivePublished,
                                                     new CompletableFuture<>(),
                                                     new CompletableFuture<>());
                                     ownerLeaseRecoveryOperation = operation;
@@ -2244,7 +2261,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                         return runPublication(
                                                 operation.completion(),
                                                 lifecycle,
-                                                () -> listener.apply(published));
+                                                () -> listener.apply(effectivePublished));
                                     };
                                 })
                         .thenCompose(Supplier::get);
@@ -2639,7 +2656,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             CompletableFuture<Void> isolationCleanup) {}
 
     record RecoveryPublication(
-            CompletableFuture<Void> completion, CompletableFuture<Void> drained) {}
+            ZLinkLocationOwnerToken owner,
+            boolean published,
+            CompletableFuture<Void> completion,
+            CompletableFuture<Void> drained) {}
 
     private record StartupLifecycle(
             CompletableFuture<Void> completion,

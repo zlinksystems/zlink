@@ -125,6 +125,62 @@ final class ZLinkStoreRejoinTest {
         }
     }
 
+    /** A rejoin while an earlier owner's publication finishes must publish the new owner. */
+    @Test
+    void aRejoinWhileAnEarlierPublicationRunsPublishesTheNewOwner() {
+        var store = new ZLinkReplaceableStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        var firstEntered = new CompletableFuture<Void>();
+        var releaseFirst = new CompletableFuture<Void>();
+        var publications = new java.util.concurrent.atomic.AtomicInteger();
+        var publishedOwners = new java.util.ArrayList<String>();
+        var now = new AtomicLong(100);
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "initial-owner",
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10),
+                        Duration.ofSeconds(30),
+                        now::get,
+                        new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
+                        new ZLinkStateLane(Runnable::run))) {
+            runtime.awaitDescriptorPublication();
+            runtime.setOwnerLeaseRecoveryListener(
+                    published -> {
+                        var owner = runtime.descriptorPublicationOwnerToken();
+                        int call = publications.incrementAndGet();
+                        if (call == 1) {
+                            firstEntered.complete(null);
+                            return releaseFirst;
+                        }
+                        publishedOwners.add(owner.ownerId());
+                        runtime.descriptorPublished(owner);
+                        return CompletableFuture.completedFuture(null);
+                    });
+            await(runtime.start(RoutingId.from("node")));
+            var firstOwner = runtime.ownerId();
+
+            var first = runtime.publishWithStartupOwnerLease();
+            await(firstEntered);
+
+            regressOwnerCounter(store, repository);
+            var secondOwner = runtime.ownerId();
+            assertNotEquals(firstOwner, secondOwner);
+            assertFalse(runtime.isOwnerAdmissionOpen());
+
+            var rejoined = runtime.renewOwnerLeaseOnce();
+            releaseFirst.complete(null);
+            await(first);
+            assertTrue(await(rejoined));
+            assertEquals(2, publications.get());
+            assertEquals(List.of(secondOwner), publishedOwners);
+            assertTrue(runtime.isOwnerAdmissionOpen());
+        } finally {
+            releaseFirst.complete(null);
+        }
+    }
+
     /** A counter that went back issues its generations again, so that claim takes no lease. */
     @Test
     void aClaimThatSeesTheStoreGoBackWritesNoLease() {
