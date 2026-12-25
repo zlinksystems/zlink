@@ -782,14 +782,32 @@ bool spot_node_builder_state_t::actor_disposed (const std::string &key) const
     return found != actor_cleanups.end () && found->second.disposal.has_value ();
 }
 
+std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>
+spot_node_builder_state_t::actor_destroy (const std::string &key, std::uint64_t generation) const
+{
+    const auto found = destroying_actors.find (key);
+    return found != destroying_actors.end () && found->second->generation == generation
+             ? found->second
+             : nullptr;
+}
+
+bool spot_node_builder_state_t::actor_ended (const std::string &key, std::uint64_t generation) const
+{
+    if (const auto destroy = actor_destroy (key, generation))
+        return destroy->accepted.task ().await_ready ();
+    const auto cleanup = actor_cleanups.find (key);
+    return cleanup != actor_cleanups.end () && cleanup->second.generation == generation
+           && cleanup->second.disposal == framework_error_kind_t::not_found;
+}
+
 std::optional<framework_error_kind_t>
 spot_node_builder_state_t::actor_destroy_rejection (const std::string &key) const
 {
     const auto found = destroying_actors.find (key);
     if (found == destroying_actors.end ())
         return std::nullopt;
-    return found->second->closing_accepted ? framework_error_kind_t::not_found
-                                           : framework_error_kind_t::unavailable;
+    return found->second->accepted.task ().await_ready () ? framework_error_kind_t::not_found
+                                                          : framework_error_kind_t::unavailable;
 }
 
 void spot_serial_executor_t::attach_preparation (const std::shared_ptr<preparation_t> &preparation)
@@ -1056,24 +1074,30 @@ bool spot_serial_executor_t::execute_actor (const actor_executor_ptr_t &executor
       std::move (options));
 }
 
-bool spot_serial_executor_t::execute_actor_lifecycle (const actor_executor_ptr_t &executor,
-                                                      std::string name,
-                                                      queue_t::async_work_t work,
-                                                      std::function<void ()> rejected)
+void spot_serial_executor_t::execute_actor_lifecycle (
+  const actor_executor_ptr_t &executor,
+  std::string name,
+  queue_t::async_work_t work,
+  std::function<void (const result_t<void> &)> rejected)
 {
+    const auto refuse = [rejected] (const queue_ptr_t &queue) {
+        rejected (queue ? queue->refusal ()
+                        : result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                   "serial execution queue is unavailable"));
+    };
     runtime::serial_work_options_t options;
     options.lane = runtime::serial_work_lane_t::lifecycle;
     options.holds_application_while_waiting = true;
     options.completion = [rejected] (result_t<void> result) {
         if (!result)
-            rejected ();
+            rejected (result);
     };
     const auto gate = uses_spot_execution_gate () ? _spot_queue : queue_ptr_t{};
     auto callback_name = name;
-    return execute_actor (
+    const auto posted = execute_actor (
       executor, std::move (name),
-      [gate, name = std::move (callback_name), work = std::move (work),
-       rejected] (auto actor_complete) mutable {
+      [gate, name = std::move (callback_name), work = std::move (work), rejected,
+       refuse] (auto actor_complete) mutable {
           if (!gate) {
               work (std::move (actor_complete));
               return;
@@ -1083,28 +1107,39 @@ bool spot_serial_executor_t::execute_actor_lifecycle (const actor_executor_ptr_t
           callback_options.holds_application_while_waiting = true;
           callback_options.completion = [actor_complete, rejected] (result_t<void> result) {
               if (!result) {
-                  rejected ();
+                  rejected (result);
                   actor_complete ([] {});
               }
           };
-          const auto posted = gate->try_post_async (
-            std::move (name),
-            [work = std::move (work), actor_complete] (auto spot_complete) mutable {
-                work ([spot_complete, actor_complete] (std::function<void ()> finish) {
-                    spot_complete ([finish = std::move (finish), actor_complete] {
-                        if (finish)
-                            finish ();
-                        actor_complete ([] {});
-                    });
-                });
-            },
-            std::move (callback_options));
-          if (!posted) {
-              rejected ();
+          const auto submitted = [&] () -> result_t<void> {
+              try {
+                  if (gate->try_post_async (
+                        std::move (name),
+                        [work = std::move (work), actor_complete] (auto spot_complete) mutable {
+                            work ([spot_complete, actor_complete] (std::function<void ()> finish) {
+                                spot_complete ([finish = std::move (finish), actor_complete] {
+                                    if (finish)
+                                        finish ();
+                                    actor_complete ([] {});
+                                });
+                            });
+                        },
+                        std::move (callback_options)))
+                      return result_t<void>::success ();
+              }
+              catch (...) {
+                  return detail::current_exception_result<void> ();
+              }
+              return gate->refusal ();
+          }();
+          if (!submitted) {
+              rejected (submitted);
               actor_complete ([] {});
           }
       },
-      std::move (options), false, rejected);
+      std::move (options), false, [refuse, gate] { refuse (gate); });
+    if (!posted)
+        refuse (executor ? executor->queue () : nullptr);
 }
 
 result_t<spot_serial_executor_t::actor_queue_submission_t>

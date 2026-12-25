@@ -253,7 +253,9 @@ internal sealed class ZLinkLocationAutoConnectHost
             }
             _runtime.SubmitRecoveryDescriptorsAsync = token =>
                 SubmitRecoveryDescriptorsAsync(state, token);
-            _runtime.NotifyDescriptorPublished(await _runtime.GetOwnerTokenAsync().ConfigureAwait(false));
+            _runtime.NotifyDescriptorPublished(
+                await _runtime.GetOwnerTokenAsync().ConfigureAwait(false)
+            );
             published?.Invoke();
         }
         finally

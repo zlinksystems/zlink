@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/actor_destroy_end.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
@@ -515,6 +516,11 @@ void settlement_after_target_destroy (bool drain)
     }
     ASSERT_TRUE (
       target_services.get_required<fw::actor_manager_t> ().destroy (*current).result ().value ());
+    ASSERT_TRUE (destroy_completed (
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+        .front ()
+        ->spot_state,
+      *current, wait_budget));
     ASSERT_TRUE (std::holds_alternative<fw::authority_missing_t> (
       target_services.get_required<fw::location_repository_t> ()
         .read_authority (key)
