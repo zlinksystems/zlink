@@ -34,8 +34,11 @@ with (folder / "calls.txt").open("a") as calls:
 tests = {name: test for name, test in tests.items()
          if re.search(value("-R") or "", name) and not (value("-E") and re.search(value("-E"), name))}
 failed = [name for name, test in tests.items() if not test["passes"]]
-print(f"{100 if not failed else 50}% tests passed, {len(failed)} tests failed out of {len(tests)}")
+started = [name for name, test in tests.items() if not test.get("disabled")]
+print(f"{100 if not failed else 50}% tests passed, {len(failed)} tests failed out of {len(started)}")
 for name, test in tests.items():
+    if test.get("disabled"):
+        print(f"\\t  1 - {name} (Disabled)")
     if test.get("skipped"):
         print(f"\\t  1 - {name} (Skipped)")
 sys.exit(8 if failed else 0)
@@ -124,10 +127,26 @@ class CoreCtestTests(unittest.TestCase):
         self.assertEqual([["-R", "^test\\.case$"], ["-E", "^(test\\.case)$"]], [call[-2:] for call in calls])
         self.assertIn("1 ran, 0 skipped, 1 left out", output)
 
-    def test_label_filter_applies_to_the_named_tests_too(self):
-        code, output, calls = self.run_script(*ARGUMENTS, "-L", "parallel-safe")
-        self.assertEqual((0, 1), (code, len(calls)), output)
-        self.assertIn("Core tests on windows: 2 ran, 0 skipped, 1 left out", output)
+    def test_changed_label_leaves_no_test_out(self):
+        self.tests["test_a"]["label"] = "contract"
+        code, output, _ = self.run_script(*ARGUMENTS)
+        self.assertEqual(0, code, output)
+        self.assertIn("2 ran, 0 skipped, 2 left out of 4 registered", output)
+
+    def test_label_filter_that_leaves_a_test_out_is_an_error(self):
+        self.tests["test_broken"]["label"] = "parallel-safe"
+        self.assertEqual(0, self.run_script(*ARGUMENTS, "-L", "parallel-safe")[0])
+        self.tests["test_a"]["label"] = "contract"
+        code, output, _ = self.run_script(*ARGUMENTS, "-L", "parallel-safe")
+        self.assertEqual(1, code)
+        self.assertIn("ERROR: 1 of 4 registered tests did not start: test_a. ", output)
+
+    def test_disabled_test_is_an_error(self):
+        self.tests["test_a"]["disabled"] = True
+        code, output, _ = self.run_script(*ARGUMENTS)
+        self.assertEqual(1, code)
+        self.assertIn("skipped: test_a (Disabled)", output)
+        self.assertIn("ERROR: 1 of 4 registered tests did not start: test_a (Disabled). ", output)
 
     def test_name_filters_of_the_caller_are_refused(self):
         self.assertEqual((2, []), self.run_script(*ARGUMENTS, "-E", "test_a")[::2])

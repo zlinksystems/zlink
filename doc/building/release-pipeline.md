@@ -42,7 +42,7 @@ scope. `core-conan-release.yml` is a legacy workflow for a private Conan remote 
 | Version sync | `scripts/local-package/sync-version.py --write` or `build-wsl.sh --sync-versions` / `--verify-versions` | every release job verifies tag, `VERSION`, and manifests agree | — |
 | Integrated gates | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([README](../../scripts/gate/README.md)) | the CI workflows cover only part of this scope, as a platform matrix; the C++ cross-language tests (`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), the tests inside the sample projects, and .NET `SampleRegressionTests` run only in the local gates | `zlink-work/gates/<tag>/` |
 | Performance | `scripts/perf/perf-ticket.sh submit …` (ticket queue, `perf-queue-runner.sh`) | never in CI | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py` (the Core tests on Windows and macOS; the exclusion list is `core/tests/ci-exclusions.txt`) | called by the workflows | — |
+| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py` (the Core tests on Linux, Windows and macOS; the exclusion list is `core/tests/ci-exclusions.txt`) | called by the workflows | — |
 | Workflows | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. Order
@@ -221,7 +221,7 @@ before it publishes ([§4](#4-how-each-channel-works)). For the other languages 
 | `framework-cpp-main-verify.yml` | runs the Linux job of `framework-cpp.yml` when requested; a successful run on the main ref also saves the main vcpkg cache. Compiler outputs stay on the runner's disk | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit, contract, and stream connector tests | 4 RIDs (win-x64, linux-x64, linux-arm64, osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 platforms (win-x64, linux-x64, linux-arm64, darwin-arm64) × Node 20/22 |
-| `pr-verify.yml` | Core ctest, the public surface of the Core static library, C++ and Python binding smoke, Java framework unit and contract tests, Windows x64 static contracts, Framework source format. Only the jobs that use a changed file run (below) | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
+| `pr-verify.yml` | Core ctest, the public surface of the Core static library, C++ and Python binding smoke, Java framework unit and contract tests, Node framework build and type check, .NET framework build, Windows x64 static contracts, Framework source format. Only the jobs that use a changed file run (below) | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. For C++ they call it only on a tag push. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
 | `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
@@ -235,7 +235,8 @@ use a changed file. The tests of the CI and release scripts always run. `scripts
 skipped jobs with the reason. Every job runs when the workflow is started on main, when `full` is on, or when
 the changed files cannot be determined, and also when `pr-verify.yml` itself
 changed. It starts by itself on a push to main; a branch or a PR runs only on request. Only a run on main saves
-the compiled Core outputs to the cache.
+the compiled Core outputs to the cache. The Node and .NET jobs build with the binding sources of the checkout and use no
+Core library; `framework-node.yml` and `framework-dotnet.yml` run the tests.
 
 The four language workflows (`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`,
 `framework-node.yml`) also build and test on Windows. The Java framework tests of `pr-verify.yml`

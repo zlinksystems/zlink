@@ -32,6 +32,10 @@
 
 namespace zlink
 {
+//  Read batch size of a socket that does not choose its own. A decoder with a
+//  larger maximum also falls back to it while it receives large messages.
+const int default_read_batch_size = 8 * 1024;
+
 //  Inclusive upper bound of the peer selection weight. The public DEALER and
 //  ROUTER weight options, the peer-weight command decoder and the outbound
 //  load balancer all share this single range.
