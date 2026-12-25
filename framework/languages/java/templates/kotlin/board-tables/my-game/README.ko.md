@@ -20,8 +20,8 @@ flowchart LR
   pool -->|PrepareRoom / CommitRoom| table
   table -->|RoomPrepared| pool
   table -->|ClientServer Channel| api[API node · Actor DB]
-  api -->|Player balances| location[Redis]
-  table -->|Location / lease| location
+  api -->|Player balances| redis[(Redis)]
+  table -->|Location / lease| location[(Location server)]
 ```
 
 이전에 배정된 좌석으로 재접속할 때는 `JoinTableRequest`에 `reconnect: true`를 보냅니다. Actor가 속한 Table에서 요청을 처리합니다. 소속 Table이 없으면 Entry가 `ActionRejected`(`not-seated`)로 응답합니다. 이전 테이블 ID를 버리고 현재 세션에서 `FindMatch`를 보내 매칭으로 돌아갑니다. 첫 입장에서는 `reconnect`를 생략하거나 `false`를 보냅니다.
@@ -56,7 +56,7 @@ Docker를 시작하고 전용 터미널에서 서버를 실행합니다.
 .\run-server.cmd
 ```
 
-스크립트는 서버를 빌드하고 Redis, API node, 두 Table node, Matchmaker, Session을 시작합니다. 모든 node가 준비되면 `Server ready: ws://127.0.0.1:<port>` 줄에 Session STREAM 주소가 표시됩니다. 같은 터미널에서 Ctrl+C를 누르면 node를 종료하고 해당 실행의 Redis Compose 프로젝트를 삭제합니다.
+스크립트는 서버를 빌드하고 Location 서버, Redis, API node, 두 Table node, Matchmaker, Session을 시작합니다. 모든 node가 준비되면 `Server ready: ws://127.0.0.1:<port>` 줄에 Session STREAM 주소가 표시됩니다. 같은 터미널에서 Ctrl+C를 누르면 node를 종료하고 해당 실행의 Compose 프로젝트를 삭제합니다.
 
 다른 터미널에서 `./run-e2e.sh` 또는 `.\run-e2e.cmd`를 실행합니다. 스크립트는 `.logs/server.json`에서 실행 중인 서버를 찾아 `table`, `reconnect`, `match`, `match-cancel`을 실행합니다. `--scenario match` 또는 `-Scenario match`로 시나리오를 선택할 수 있습니다. `update`와 `persist`는 노드를 재시작하므로 격리 실행에서만 동작합니다. 두 시나리오를 실행하려면 먼저 로컬 서버를 종료합니다.
 
@@ -152,7 +152,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 로컬 서버가 실행 중이지 않으면 `run-e2e`가 격리 환경을 시작합니다. Docker는 모든 역할이 공유하는 node 이미지와 runner 이미지를 빌드합니다. Dockerfile의 ARG가 Eclipse Temurin JDK/JRE 이미지를 고정합니다. runner는 Docker 소켓을 통해 동일한 네트워크 네임스페이스에 node 컨테이너를 띄워 loopback 리스너와 표준 입출력 제어를 유지합니다. 실행이 끝나면 해당 컨테이너, 네트워크, 이미지 태그를 삭제하고 로그는 `.logs/`에 남깁니다. 정리 실패 시 종료 코드는 1입니다.
 
-호스트 프로세스를 디버깅하려면 `./run-e2e.sh --local` 또는 `.\run-e2e.cmd -Local`을 사용합니다. 로컬 모드는 JDK 25와 Compose Redis를 사용합니다. 시나리오 및 구조 검사 옵션은 두 모드 모두에서 사용할 수 있습니다.
+호스트 프로세스를 디버깅하려면 `./run-e2e.sh --local` 또는 `.\run-e2e.cmd -Local`을 사용합니다. 로컬 모드는 JDK 25를 사용하고 Location 서버와 Redis를 Compose로 실행합니다. 시나리오 및 구조 검사 옵션은 두 모드 모두에서 사용할 수 있습니다.
 
 ```sh
 ./run-e2e.sh
@@ -166,7 +166,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 .\run-e2e.cmd -CheckStructure
 ```
 
-콘솔에 시나리오별 제목과 결과, 마지막 통과 합계가 표시됩니다. runner는 구조를 검사한 뒤 고유한 Compose 프로젝트에서 Redis와 API node, 두 Table node, Matchmaker, Session을 시작합니다. Redis, API 채널, mesh, STREAM 포트는 OS가 선택합니다. 실행별 키 접두사, 설정, 표준 출력과 표준 오류, 메시지 흐름 기록은 `.logs/run-<id>/`에 남습니다. 실행이 시작한 프로세스와 Compose 프로젝트만 정리합니다. 시나리오나 정리가 실패하면 종료 코드는 1입니다.
+콘솔에 시나리오별 제목과 결과, 마지막 통과 합계가 표시됩니다. runner는 구조를 검사한 뒤 고유한 Compose 프로젝트에서 Location 서버와 Redis, API node, 두 Table node, Matchmaker, Session을 시작합니다. Location 서버, Redis, API 채널, mesh, STREAM 포트는 OS가 선택합니다. 실행별 Redis 키 접두사, 설정, 표준 출력과 표준 오류, 메시지 흐름 기록은 `.logs/run-<id>/`에 남습니다. 실행이 시작한 프로세스와 Compose 프로젝트만 정리합니다. 시나리오나 정리가 실패하면 종료 코드는 1입니다.
 
 | 시나리오 | 검증하는 동작 |
 | --- | --- |
@@ -200,7 +200,7 @@ Message Follow는 30초로 설정합니다. `SAFE_TO_SHUTDOWN` 관찰 시간은 
 
 ## 배포 순서
 
-Redis를 준비한 뒤 `server/config/*.json`에 대상 환경의 엔드포인트와 공통 키 접두사를 설정합니다. API node와 Table node A와 B, Matchmaker를 먼저 시작하고 각각의 `READY`를 확인한 뒤 Session을 시작합니다. 설정과 구조 파일의 node ID는 일치해야 합니다. 같은 ID로 교체 프로세스를 시작해도 Framework는 새로운 라우팅 식별자를 부여합니다.
+Location 서버와 Redis를 준비한 뒤 `server/config/*.json`에 대상 환경의 엔드포인트를 설정합니다. 모든 node는 같은 `locationEndpoint`와 `locationNamespace`를 사용하고, `redisEndpoint`와 `keyPrefix`는 API node만 사용합니다. `locationNamespace`는 서버의 namespace와 같아야 하며, 서버의 기본값은 `zlink`입니다. API node와 Table node A와 B, Matchmaker를 먼저 시작하고 각각의 `READY`를 확인한 뒤 Session을 시작합니다. 설정과 구조 파일의 node ID는 일치해야 합니다. 같은 ID로 교체 프로세스를 시작해도 Framework는 새로운 라우팅 식별자를 부여합니다.
 
 JDK 25에서 다음과 같이 각 node를 실행합니다.
 

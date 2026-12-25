@@ -16,7 +16,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class ServerHost implements ServerControl, AutoCloseable {
-    record Endpoints(String session, String redis, String api) {}
+    record Endpoints(String session, String api) {}
 
     static final String LOOPBACK = "127.0.0.1";
     private static final DateTimeFormatter CLOCK =
@@ -34,6 +34,7 @@ public final class ServerHost implements ServerControl, AutoCloseable {
     private static final String DOCKER_PROJECT = System.getenv("MY_GAME_DOCKER_PROJECT");
     private static final boolean DOCKER = DOCKER_PROJECT != null;
     private boolean composeStarted;
+    private String locationContainer;
 
     static boolean windows() {
         return System.getProperty("os.name").startsWith("Windows");
@@ -147,10 +148,12 @@ public final class ServerHost implements ServerControl, AutoCloseable {
     }
 
     ServerControl.Connection startPersistenceProbe(Endpoints existing) throws Exception {
-        return startNodes(existing.redis(), existing.api());
+        return startNodes(null, existing.api());
     }
 
     private ServerControl.Connection startNodes(String redis, String existingApi) throws Exception {
+        String location = startLocation();
+        announce("host", "Location server started — listen " + location);
         String endpoint = null;
         String apiEndpoint = existingApi;
         var structure = Json.MAPPER.readTree(root.resolve("zlink.structure.json").toFile());
@@ -179,8 +182,10 @@ public final class ServerHost implements ServerControl, AutoCloseable {
             var config =
                     new NodeConfig(
                             id,
-                            redis,
-                            "my-game:" + runId + ":",
+                            location,
+                            declared.locationNamespace(),
+                            role.equals("api") ? redis : null,
+                            role.equals("api") ? "my-game:" + runId + ":" : null,
                             role.equals("api") ? null : "tcp://" + LOOPBACK + ":0",
                             role.equals("session") ? "ws://" + LOOPBACK + ":0" : null,
                             tableCapacity,
@@ -202,7 +207,48 @@ public final class ServerHost implements ServerControl, AutoCloseable {
         Structure.require(
                 endpoint != null && !endpoint.isBlank(), "Session STREAM endpoint missing");
         return new ServerControl.Connection(
-                root, new Endpoints(endpoint, redis, Objects.requireNonNull(apiEndpoint)), this);
+                root, new Endpoints(endpoint, Objects.requireNonNull(apiEndpoint)), this);
+    }
+
+    // One server holds one namespace, so every run starts its own server.
+    private String startLocation() throws Exception {
+        if (!DOCKER) {
+            composeStarted = true;
+            compose("up", "-d", "--wait", "location");
+            return "http://" + compose("port", "location", "2379");
+        }
+        String host = "location-" + runId;
+        String container = DOCKER_PROJECT + "-" + host;
+        docker(
+                "run",
+                "-d",
+                "--name",
+                container,
+                "--label",
+                "my-game.e2e=" + DOCKER_PROJECT,
+                "--network",
+                DOCKER_PROJECT + "_default",
+                "--network-alias",
+                host,
+                System.getenv("MY_GAME_LOCATION_IMAGE"));
+        locationContainer = container;
+        long expires = System.nanoTime() + Control.HOST_DEADLINE.toNanos();
+        while (!docker("inspect", "-f", "{{.State.Health.Status}}", container).equals("healthy")) {
+            Structure.require(System.nanoTime() < expires, "Location server did not become ready");
+            Thread.sleep(100);
+        }
+        return "http://" + host + ":2379";
+    }
+
+    private void stopLocation() throws Exception {
+        if (locationContainer == null) return;
+        String container = locationContainer;
+        locationContainer = null;
+        try {
+            Files.writeString(logs.resolve("location.log"), docker("logs", container));
+        } finally {
+            docker("rm", "-f", container);
+        }
     }
 
     private JsonNode startNode(String id, String title) throws Exception {
@@ -250,11 +296,17 @@ public final class ServerHost implements ServerControl, AutoCloseable {
                 else failure.addSuppressed(error);
             }
         nodes.clear();
+        try {
+            stopLocation();
+        } catch (Exception error) {
+            if (failure == null) failure = error;
+            else failure.addSuppressed(error);
+        }
         if (composeStarted) {
             composeStarted = false;
             try {
                 compose("down", "--volumes", "--remove-orphans");
-                announce("host", "Redis stopped");
+                announce("host", "Infrastructure stopped");
             } catch (Exception error) {
                 if (failure == null) failure = error;
                 else failure.addSuppressed(error);
@@ -263,13 +315,14 @@ public final class ServerHost implements ServerControl, AutoCloseable {
         if (failure != null) throw failure;
     }
 
-    private static void docker(String... arguments) throws Exception {
+    private static String docker(String... arguments) throws Exception {
         var command = new ArrayList<>(List.of("docker"));
         command.addAll(List.of(arguments));
         var process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output =
                 process.inputReader().lines().collect(java.util.stream.Collectors.joining("\n"));
         Structure.require(process.waitFor() == 0, "Docker failed: " + output);
+        return output.trim();
     }
 
     private final class Node {

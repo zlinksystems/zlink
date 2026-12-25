@@ -123,6 +123,7 @@ class Nodes(
     private val configs = mutableMapOf<String, Path>()
     private val modules = mutableMapOf<String, String>()
     private var composeStarted = false
+    private var location: DockerRuntime.LocationServer? = null
     var endpoint: String = ""
         private set
 
@@ -158,14 +159,27 @@ class Nodes(
         return output.trim()
     }
 
-    fun start() {
-        if (!DockerRuntime.enabled) {
-            if (foreground) println("[Redis] Starting")
-            composeStarted = true
-            compose("up", "-d", "--wait")
-            if (foreground) println("[Redis] Ready")
+    private fun startLocation(): String {
+        if (DockerRuntime.enabled) {
+            return DockerRuntime.startLocation().also { location = it }.endpoint
         }
-        val redis = if (DockerRuntime.enabled) "redis:6379" else compose("port", "redis", "6379")
+        if (foreground) println("[Location server] Starting")
+        composeStarted = true
+        compose("up", "-d", "--wait")
+        if (foreground) println("[Location server] Ready")
+        return "http://" + compose("port", "location", "2379")
+    }
+
+    private fun stopLocation() {
+        location?.stop(logs.resolve("location.log"))
+        if (composeStarted) {
+            compose("down", "--volumes", "--remove-orphans")
+            if (foreground) println("[Location server] Stopped")
+        }
+    }
+
+    fun start() {
+        val locationEndpoint = startLocation()
         val structure = Json.mapper.readTree(root.resolve("zlink.structure.json").toFile())
         val startupOrder = listOf(Roles.MATCH, Roles.SESSION, Roles.LOBBY)
         val applicationNodes =
@@ -183,8 +197,7 @@ class Nodes(
             val config =
                 source.copy(
                     roomCapacity = if (foreground) source.roomCapacity else RUN_ROOM_CAPACITY,
-                    redisEndpoint = redis,
-                    keyPrefix = "my-game:$runId:",
+                    locationEndpoint = locationEndpoint,
                     meshEndpoint = "tcp://127.0.0.1:0",
                     streamEndpoint = if (role == Roles.SESSION) "ws://127.0.0.1:0" else null,
                     httpEndpoint = if (role == Roles.LOBBY) "http://127.0.0.1:0" else null,
@@ -245,13 +258,10 @@ class Nodes(
                 if (failure == null) failure = error else failure.addSuppressed(error)
             }
         }
-        if (composeStarted) {
-            try {
-                compose("down", "--volumes", "--remove-orphans")
-                if (foreground) println("[Redis] Stopped")
-            } catch (error: Exception) {
-                if (failure == null) failure = error else failure.addSuppressed(error)
-            }
+        try {
+            stopLocation()
+        } catch (error: Exception) {
+            if (failure == null) failure = error else failure.addSuppressed(error)
         }
         failure?.let { throw it }
     }
