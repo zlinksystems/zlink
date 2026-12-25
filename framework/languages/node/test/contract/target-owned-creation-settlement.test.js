@@ -1911,10 +1911,11 @@ test('reserveTargetCreation clears prior in-flight write when store retries onRe
   const tracker = new ZLinkUnconfirmedReservationTracker();
   const reservationId = 'res-internal-retry';
   const descriptor = (await repo.listLiveMeshNodes(MESH)).find((n) => n.rid === TARGET_RID);
+  const origReserve = repo.reserve.bind(repo);
   const store = Object.assign(Object.create(repo), repo, {
-    async reserve(request) {
+    async reserve(request, signal, deadlineUnixMs) {
       request.onReserving?.();
-      request.onReserving?.();
+      await origReserve(request, signal, deadlineUnixMs);
       throw new Error('store response lost on second write');
     },
     async readAuthority() {
@@ -1945,7 +1946,13 @@ test('reserveTargetCreation clears prior in-flight write when store retries onRe
       ownsLive: () => true
     })
   );
-  assert.equal(tracker.tryBeginCleanup(reservationId), true);
+  assert.equal(tracker.size, 1);
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal(tracker.size, 0);
+  assert.equal(
+    (await repo.readAuthority(encodeAuthorityKey('actor', 'actor-retry-cleanup'))).kind,
+    'missing'
+  );
 });
 
 test('reserveTargetCreation throws TargetOutcomeUnconfirmedError when abort is unconfirmed after ownership loss', async () => {
