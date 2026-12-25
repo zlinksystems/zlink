@@ -500,6 +500,17 @@ target_link_libraries(
 add_test(NAME test_pub_monitor_close_full_mask COMMAND test_pub_monitor_close_full_mask)
 set_tests_properties(test_pub_monitor_close_full_mask PROPERTIES TIMEOUT 10 SKIP_RETURN_CODE 77)
 
+# The program loads the library itself, after registering an exit handler, so
+# it must not link to it.
+if(UNIX AND TARGET libzlink)
+  add_executable(test_process_exit ${INTEGRATION_TEST_ROOT}/test_process_exit.cpp)
+  target_link_libraries(test_process_exit ${CMAKE_DL_LIBS} ${CMAKE_THREAD_LIBS_INIT})
+  add_dependencies(test_process_exit libzlink)
+  add_test(NAME test_process_exit
+           COMMAND test_process_exit $<TARGET_FILE:libzlink> 200)
+  set_tests_properties(test_process_exit PROPERTIES TIMEOUT 60)
+endif()
+
 if(TARGET test_scenario_stream_client)
   target_sources(
     test_scenario_stream_client

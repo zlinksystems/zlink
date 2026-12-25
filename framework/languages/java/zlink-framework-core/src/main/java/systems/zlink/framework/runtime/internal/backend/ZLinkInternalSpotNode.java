@@ -695,6 +695,12 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             return false;
         }
 
+        /** Holds a publish that a Spot being relocated to this node has accepted. */
+        default boolean handlePublish(
+                String spotId, RoutingId publisher, Supplier<WireRecord> acceptedPublishRecord) {
+            return false;
+        }
+
         boolean handleSpot(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.SpotMessage header,

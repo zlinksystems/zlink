@@ -5,7 +5,9 @@ const test = require('node:test');
 const { setImmediate: boundary } = require('node:timers/promises');
 const framework = require('../../packages/framework/dist/internal');
 const { createMeshHost } = require('./fixtures/mesh-host');
-const { encodeRoutingIdStorageHex } = require('../../packages/framework/dist/runtime/routing-id');
+const {
+  ZLinkPlacementExclusions
+} = require('../../packages/framework/dist/runtime/locations/placement-exclusions');
 const {
   ZLinkRequestSourceResolver
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
@@ -195,7 +197,8 @@ for (let iteration = 1; iteration <= 40; iteration++) {
 test('placement excludes only the host generation that rejected the reservation', async () => {
   const sources = resolver();
   const remote = remoteDescriptor('user_spot');
-  const excluded = new Map([[encodeRoutingIdStorageHex(remote.rid), remote.lifecycleGeneration]]);
+  const excluded = new ZLinkPlacementExclusions();
+  excluded.excludeNode({ nodeRid: remote.rid, nodeGeneration: remote.lifecycleGeneration });
   const select = () =>
     sources.selectPlacement('play', 'user_spot', 'room', undefined, undefined, excluded);
   await sources.observeLiveDescriptors('play', [remote]);

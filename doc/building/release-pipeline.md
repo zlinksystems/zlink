@@ -22,6 +22,7 @@ Every release runs in GitHub Actions; nothing is published from a local machine,
 | Framework Node | `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework-node/v*` tag, or `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing (registered per package) |
 | Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework-java/v*` tag, or `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
 | Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` tag, or `publish_registry=true` dispatch | nuget Trusted Publishing |
+| Location server | image `ghcr.io/zlinksystems/zlink-location:A.B.C` (linux/amd64, linux/arm64) | GitHub Container Registry | `location-server-release.yml` | `publish_registry=true` dispatch | `GITHUB_TOKEN` |
 | Documentation site | mkdocs static site | GitHub Pages | `docs.yml` | dispatch | `GITHUB_TOKEN` |
 | Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | eleven read-only repositories: `zlinksystems/zlink-<lang>-examples` for each of the five languages, and six for game engines; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
@@ -59,12 +60,18 @@ so the order never inverts.
    `<language>/vX.Y.N` (`bindings-release.yml`; .NET uses `release-dotnet.yml`). Each job verifies that
    the selected VERSION and the checkout's Core `VERSION` and sources match their tags exactly, then fetches the Core release archive
    (`scripts/local-package/core/fetch-release.sh`), then builds, tests, and packs. CI never rebuilds Core.
-3. Framework: update the target language VERSION and push `framework-<language>/vA.B.C`.
+3. Location server: update `framework/location-server/VERSION` and run `sync-version.py --write`. The samples'
+   `location-server-image.txt` and the templates' `TEMPLATE_VERSIONS` follow it. Dispatch
+   `location-server-release.yml` with `publish_registry=true`. The samples and the tutorial pull this image, so
+   publish it before the Framework. Skip this step when the server has not changed.
+4. Framework: update the target language VERSION and push `framework-<language>/vA.B.C`.
    To release all four languages, push one tag per language; do not use the common tag `framework/vA.B.C`.
    The workflows release C++ too when they get the common tag, but the C++ examples (`bootstrap.cmake`)
    and the install guide download the archives only from the `framework-cpp/vA.B.C` GitHub Release.
    `framework-release.yml` publishes only the selected C++, Node, or JVM packages; .NET uses
    `release-dotnet.yml`. The workflow waits until the pinned binding package is served by its registry.
+   When it publishes, `framework-release.yml` first checks that the Location server image of the language can be
+   pulled without a login, and stops if it cannot.
    A run that publishes the Framework (a tag push, or a dispatch of `framework-release.yml` or of
    `release-dotnet.yml` with target `framework`, with `publish_registry=true`) first
    checks with `git push --dry-run` that all eleven examples repositories
@@ -80,20 +87,20 @@ so the order never inverts.
    contain `packaging/`, so the recipe commit does not change the archive. `framework-release.yml`
    runs the same command again on the commit to release. When the recipes change, a publishing run fails before it
    publishes, and a run that does not publish only warns.
-4. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
+5. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
    `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and pushes the
    `release-recipes/core-vX` branch**; the release bot opens that branch as a PR to `main`, because
    repository settings do not let Actions open pull requests (Issue #378, PM decision 2026-12-14).
    A person checks the values in that PR and merges it. The values are hashes of the
-   release assets and can be computed only after the tag exists, so this step comes after step 3.
-   The Framework C++ recipes are written before the tag in step 3.
+   release assets and can be computed only after the tag exists, so this step comes after step 4.
+   The Framework C++ recipes are written before the tag in step 4.
    Opening PRs in the upstream repositories (`microsoft/vcpkg`, `conan-io/conan-center-index`) is
    still done by a person. Draft bodies are in `doc/building/pr-drafts/`.
-5. Node lockfiles: after Framework Node is published, run `npm install --package-lock-only` in
+6. Node lockfiles: after Framework Node is published, run `npm install --package-lock-only` in
    `framework/languages/node/perf` and in `tutorial`, `tutorial/StreamClient`, `tutorial/HttpClient`,
    and `quickstart` under `framework/languages/node`, and commit the lockfiles to `main`. The release bump updates only
    `package.json`; a lockfile that points to the new version can be created only after publishing (#1002).
-6. Fixes made only on a release branch, documents included: open a PR to `main` on the day of the publication and merge it
+7. Fixes made only on a release branch, documents included: open a PR to `main` on the day of the publication and merge it
    before the next release starts. A missed one makes the next version, released from `main`, undo the fix. When you start a
    release, run `git fetch origin` and then `git cherry -v origin/main origin/release/<name>` for each earlier release
    branch. A line that starts with `+` is a commit whose patch isn't in `main`. Version commits, and commits ported with a
@@ -103,6 +110,7 @@ so the order never inverts.
 gh workflow run build.yml --ref core/v0.17.5 -f libzlink_version=0.17.5
 gh workflow run bindings-release.yml -f target=node -f version=0.17.7 -f create_release=true -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=binding -f version=0.17.7 -f publish_registry=true
+gh workflow run location-server-release.yml --ref release/0.37.0 -f publish_registry=true
 gh workflow run framework-release.yml -f target=node -f version=0.11.1 -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publish_registry=true
 ```
@@ -148,6 +156,13 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
   `zlink-dotnet-release` is bound to the workflow filename `release-dotnet.yml`, so no other workflow
   can push. Package IDs are `Zlink` and `Zlink.*` (`Systems.` is reserved on nuget.org). The snupkg is
   accepted only after package validation, so it is retried up to 30 times for the binding and 15 times for the Framework, and never fails the release.
+- **ghcr.io (Location server)**: `location-server-release.yml` pushes the two images it tested and, last, makes the
+  version tag point to both. A run that fails half way leaves no version tag, so re-run its failed jobs. It pushes
+  nothing for a version that already exists. The digest is in the run's summary. Without `publish_registry` the
+  workflow only builds and tests.
+  If the registry does not answer that the version is missing, the run stops without writing the version tag.
+  The first push of the package is private. The organization owner makes it public in the package settings, and the
+  failed `check-public` job is run again.
 - **ConanCenter and vcpkg**: recipes only, no binaries. Consumers download the source tarball from the
   GitHub Release, verify the hash, and build locally. Upstream maintainers merge the PRs.
 
