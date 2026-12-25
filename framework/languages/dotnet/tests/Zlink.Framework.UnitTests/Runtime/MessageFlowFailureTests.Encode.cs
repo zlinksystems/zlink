@@ -100,6 +100,7 @@ public sealed partial class MessageFlowFailureTests
             "spot",
             "send",
             host => host.Spots.SendToSpot(EncodeSpotId, Refused()).Async(),
+            ("target_rid", Present),
             ("mesh_name", EncodeMesh),
             ("spot_id", EncodeSpotId),
             ("flow_id", Present)
@@ -108,6 +109,7 @@ public sealed partial class MessageFlowFailureTests
             "spot",
             "request",
             host => Reply(host.Spots.RequestToSpot(EncodeSpotId, Refused())),
+            ("target_rid", Present),
             ("mesh_name", EncodeMesh),
             ("spot_id", EncodeSpotId),
             ("correlation_id", Present)
@@ -120,6 +122,7 @@ public sealed partial class MessageFlowFailureTests
                     .InstanceSpot(EncodeInstanceType)
                     .InMesh(EncodeMesh)
                     .Async(),
+            ("mesh_name", EncodeMesh),
             ("spot_id", "encode-new-instance"),
             ("instance_spot_type", EncodeInstanceType)
         ),
@@ -132,6 +135,7 @@ public sealed partial class MessageFlowFailureTests
                         .InstanceSpot(EncodeInstanceType)
                         .InMesh(EncodeMesh)
                 ),
+            ("mesh_name", EncodeMesh),
             ("spot_id", "encode-new-instance"),
             ("instance_spot_type", EncodeInstanceType),
             ("correlation_id", Present)
@@ -144,6 +148,9 @@ public sealed partial class MessageFlowFailureTests
                     .InstanceSpot(EncodeInstanceType)
                     .InMesh(EncodeMesh)
                     .Async(),
+            ("mesh_name", EncodeMesh),
+            ("target_rid", Present),
+            ("instance_spot_type", EncodeInstanceType),
             ("spot_id", EncodeInstanceId)
         ),
         ["instance spot request"] = new(
@@ -155,6 +162,9 @@ public sealed partial class MessageFlowFailureTests
                         .InstanceSpot(EncodeInstanceType)
                         .InMesh(EncodeMesh)
                 ),
+            ("mesh_name", EncodeMesh),
+            ("target_rid", Present),
+            ("instance_spot_type", EncodeInstanceType),
             ("spot_id", EncodeInstanceId),
             ("correlation_id", Present)
         ),
@@ -186,6 +196,9 @@ public sealed partial class MessageFlowFailureTests
             "actor",
             "send",
             host => host.Actors.SendToActor(EncodeActorId, Refused()).Async(),
+            ("mesh_name", EncodeMesh),
+            ("target_rid", Present),
+            ("flow_id", Present),
             ("actor_id", EncodeActorId),
             ("correlation_id", Present)
         ),
@@ -194,6 +207,9 @@ public sealed partial class MessageFlowFailureTests
             "request",
             async host =>
                 await host.Actors.RequestToActor(EncodeActorId, Refused()).Async<OutboundTrigger>(),
+            ("mesh_name", EncodeMesh),
+            ("target_rid", Present),
+            ("flow_id", Present),
             ("actor_id", EncodeActorId),
             ("correlation_id", Present)
         ),
@@ -206,6 +222,7 @@ public sealed partial class MessageFlowFailureTests
                     actor.JoinSpot(EncodeSpotId, Refused()).Defer();
                     return ValueTask.CompletedTask;
                 }),
+            ("mesh_name", EncodeMesh),
             ("actor_id", EncodeActorId),
             ("spot_id", EncodeSpotId),
             ("flow_id", Present)

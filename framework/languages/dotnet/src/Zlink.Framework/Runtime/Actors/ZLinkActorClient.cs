@@ -76,7 +76,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
             );
         EnsureRouteAvailable(nodeRuntime, actor);
         var parts = CreatePacketParts(
-            actor.ActorId,
+            route,
             ZlinkStreamMessageKind.Send,
             null,
             packetName,
@@ -207,7 +207,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
             pending.Token.ThrowIfCancellationRequested();
             var remainingTimeout = owner.RemainingTimeout(pending);
             var parts = CreatePacketParts(
-                actor.ActorId,
+                route,
                 ZlinkStreamMessageKind.Request,
                 new ZlinkStreamRequestSeq(1),
                 packetName,
@@ -426,7 +426,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
     }
 
     private IReadOnlyList<Message> CreatePacketParts<TMessage>(
-        string actorId,
+        in ResolvedActorRoute route,
         ZlinkStreamMessageKind kind,
         ZlinkStreamRequestSeq? requestSeq,
         string packetName,
@@ -450,7 +450,9 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
                     ? ZLinkDispatchMessageKind.ActorSend
                     : ZLinkDispatchMessageKind.ActorRequest,
                 packetName,
-                ActorId: actorId,
+                MeshName: route.MeshName,
+                ActorId: route.ActorRef.ActorId,
+                TargetRid: route.ActorRef.NodeRid,
                 CorrelationId: correlationId,
                 Terminal: terminal
             ),

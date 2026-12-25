@@ -90,7 +90,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             runtime,
                             handle,
                             new ProbeRouteMessage("probe"),
-                            instanceIntent: true
+                            instanceSpotType: string.Empty
                         )
                             .ExecuteAfterTerminatorAsync<ProbeReply>(
                                 ZLinkNestedRequestTerminator.Async,
