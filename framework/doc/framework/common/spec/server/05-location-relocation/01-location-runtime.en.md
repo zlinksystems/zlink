@@ -680,6 +680,24 @@ advanced, the new value replaces the remembered one. **Because it doesn't read t
 select-one doesn't encounter a corrupted read result** — corruption has already been
 checked when the candidate set is built.
 
+**The same rule applies when receiving from a peer that is already connected.** It covers every case in which the receiver
+uses the sending node's owner values (`OwnerId`, `LeaseGeneration`), such as the source request information of
+[§9.3](#93-handling-a-request-that-finished-after-the-source-changed) and the bind of
+[Session-Actor binding §4](../04-session/02-session-actor-binding.en.md#4-what-binding-connects-and-what-it-stores).
+
+- **When a remembered value exists, a message neither reads the Store nor waits for a read in progress.** The descriptor
+  check that runs every `PollingInterval` reads the connected peer's descriptor and owner lease again and refreshes the
+  value. The `ExpiresAt` of a peer that has sent no message for a while therefore stays recent.
+- A remembered value is dropped in only two cases: when the confirmed Store time of §5.1 reaches its `ExpiresAt`, and when a
+  definite Store answer says the lease is `Missing` or has another token. Elapsed time and communication failure do not drop
+  it. This is how messages between connected nodes are processed as the table in
+  [§5](#5-execution-right-and-new-work-during-a-store-outage) requires while the Store is stopped.
+- When another token is seen, that peer's descriptor is read again and the value is replaced with one that passed the
+  validation in this section.
+- Without a remembered value, the receiver reads and validates at that point. If it can't read, or the validation fails, the
+  result is `Unavailable`. Messages waiting for the same peer's value share one read.
+- A host doesn't read its own node's owner values from the Store. It uses the values of the owner lease it holds now.
+
 An owner lease is live only when all three conditions below hold.
 
 1. The owner ID in the lease record matches the owner ID recorded in the descriptor.
@@ -2550,6 +2568,12 @@ store record golden fixture. Each item maps to one test.
   reached `ExpiresAt`, the entry is removed and nothing is sent along that route. The same applies when that Store news
   came on a connection that has already dropped.
 - A ready ClientServer or RouteMesh target stays a select-one candidate even while the Store is stopped.
+- Even after the Store has been stopped for longer than `PollingInterval`, requests and one-way messages sent by another node
+  that was connected before the stop run on this host's Actors and Spots. The same holds for a peer that sent no message before
+  the stop. While a Store read doesn't answer, messages don't wait for that read.
+- When Store news with the same Store ID confirms a Store time that reached the sending node's `ExpiresAt`, that node's requests
+  end with `Unavailable` until it is validated again. When the sending node rejoins with a new token, its messages are accepted
+  with the new value. A request from a node that first connected after the Store stopped ends with `Unavailable`.
 - A host whose lease expired does not open its previous objects again. It makes a new claim with the same `OwnerId`
   and republishes a descriptor with the new `LeaseGeneration`. Until that publication is reflected in the Store,
   new Actor and Spot creation and message admission are rejected.

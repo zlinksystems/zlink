@@ -614,6 +614,20 @@ select-one은 Store를 다시 읽지 않는다. [§5.1](#51-실행권을-판정�
 후보로 남는다. 다시 읽은 lease의 `ExpiresAt`이 늘었으면 그 값으로 바꾼다. **Store를 읽지 않으므로 select-one은 손상된 read 결과를 만나지 않는다** — 손상
 판정은 후보 집합을 만들 때 이미 끝나 있다.
 
+**이미 이어진 peer가 보낸 것을 받을 때도 같은 규칙으로 기억한 값을 쓴다.** 받는 쪽이 보낸 node의 owner 값(`OwnerId`,
+`LeaseGeneration`)을 쓰는 모든 경우에 적용한다. [§9.3](#93-source가-바뀐-뒤-끝난-request를-처리한다)의 source request 정보와
+[Session·Actor binding §4](../04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)의 bind가 그런 경우다.
+
+- **기억한 값이 있으면 message 때문에 Store를 읽거나 진행 중인 읽기를 기다리지 않는다.** `PollingInterval`마다 하는 descriptor
+  확인이 이어진 peer의 descriptor와 owner lease를 다시 읽어 값을 새로 고친다. 그래서 한동안 message가 없던 peer의 `ExpiresAt`도 오래되지 않는다.
+- 기억한 값은 두 경우에만 버린다. §5.1의 확인한 Store 시각이 `ExpiresAt`에 닿았을 때와, Store의 확정 응답이 그 lease를 `Missing`이나
+  다른 token이라고 했을 때다. 지난 시간이나 통신 실패로는 버리지 않는다. Store가 멈춘 동안에도 이어진 node 사이의 message를
+  [§5](#5-store-장애-중-실행권과-새-작업-수용)의 표대로 처리하기 위해서다.
+- 다른 token을 보면 그 peer의 descriptor를 다시 읽고, 이 절의 검증을 통과한 값으로 바꾼다.
+- 기억한 값이 없으면 그때 읽어 이 절의 검증을 한다. 읽지 못하거나 검증을 통과하지 못하면 `Unavailable`이다. 같은 peer의 값을
+  기다리는 message는 읽기 하나를 함께 기다린다.
+- 자기 node의 owner 값은 Store에서 읽지 않는다. 이 host가 지금 가진 owner lease의 값을 쓴다.
+
 Lease가 살아 있다는 판정은 다음 세 조건을 모두 만족하는 것이다.
 
 1. Lease record의 owner ID가 descriptor가 기록한 owner ID와 같다.
@@ -2179,6 +2193,10 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Lease의 `ExpiresAt`을 읽은 위치 entry는, `RouteCacheMaxAge`가 지나고 재조회가 통신 실패여도 그 route로 보낸다. 같은 Store ID의 소식으로
   `ExpiresAt`에 닿은 Store 시각을 확인하면 entry를 제거하고 그 route로 보내지 않는다. 그 소식이 이미 끊긴 연결에서 왔어도 같다.
 - Store가 멈춘 동안에도 ready인 ClientServer·RouteMesh target은 select-one의 후보로 남는다.
+- Store가 멈춘 지 `PollingInterval`보다 오래 지나도, 멈추기 전에 이어진 다른 node가 보낸 request와 one-way가 이 host의 Actor·Spot에서
+  실행된다. 멈추기 전에 message를 한 번도 보내지 않은 peer도 같다. Store 읽기가 응답하지 않는 동안에도 message는 그 읽기를 기다리지 않는다.
+- 같은 Store ID의 소식으로 보낸 node의 `ExpiresAt`에 닿은 Store 시각을 확인하면, 다시 검증하기 전에는 그 node의 request를 `Unavailable`로 끝낸다.
+  보낸 node가 새 token으로 다시 참여하면 새 값으로 받는다. Store가 멈춘 뒤 처음 이어진 node의 request는 `Unavailable`이다.
 - Lease가 만료된 host는 이전 객체를 다시 열지 않는다. 같은 `OwnerId`로 새 claim을 하고 새 `LeaseGeneration`의 descriptor를 다시
   게시하며, 그 게시가 Store에 반영되기 전에는 새 Actor·Spot 생성과 message 수용이 거절된다.
 - 예기치 않게 Store가 비워지면, 살아 있던 host는 새 host보다 먼저 닿든 나중에 닿든 모든 객체를 폐기하고 새 `OwnerId`로 참여한다. 비워진
