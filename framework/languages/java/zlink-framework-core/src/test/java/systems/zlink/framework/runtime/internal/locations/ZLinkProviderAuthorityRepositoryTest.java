@@ -1511,6 +1511,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
         "liveDescriptorGone,true",
         "recreate,false",
         "recreate,true",
+        "snapshot,false",
+        "snapshot,true",
         "typeMismatch,false",
         "typeMismatch,true",
         "race,false",
@@ -1642,7 +1644,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         2,
                         scenario.equals("recreate") || scenario.equals("relocationRecreate")
                                 ? ZLinkObjectMaintenancePolicyKind.RECREATE
-                                : ZLinkObjectMaintenancePolicyKind.DISABLED);
+                                : scenario.equals("snapshot")
+                                        ? ZLinkObjectMaintenancePolicyKind.SNAPSHOT
+                                        : ZLinkObjectMaintenancePolicyKind.DISABLED);
         repository
                 .updateMeshNode(nextDescriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
@@ -1698,9 +1702,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                     retryRepository.reserve(next, () -> false).toCompletableFuture().get());
             return;
         }
-        if (scenario.equals("recreate")
-                || scenario.equals("relocation")
-                || scenario.equals("relocationRecreate")) {
+        if (scenario.equals("relocation") || scenario.equals("relocationRecreate")) {
             var failure =
                     inMemory
                             ? assertThrows(
@@ -1841,7 +1843,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 d.applicationVersion(),
                 List.of(
                         new ZLinkObjectCapability(
-                                ZLinkPlacementObjectKind.ACTOR, "player", policy, false, 0)),
+                                ZLinkPlacementObjectKind.ACTOR,
+                                "player",
+                                policy,
+                                policy == ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
+                                0)),
                 d.objectRole(),
                 Optional.of("reclaim-entry-" + generation),
                 d.placementWeight(),
@@ -1870,6 +1876,16 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         + "\0"
                         + RoutingId.from(rid).toHex()
                         + "\0actors\0"
+                        + state);
+    }
+
+    private static ZLinkStoreKey spotCapacityKey(String mesh, String rid, String state) {
+        return new ZLinkStoreKey(
+                "zlink:v12:capacity\0"
+                        + mesh
+                        + "\0"
+                        + RoutingId.from(rid).toHex()
+                        + "\0spots\0"
                         + state);
     }
 
@@ -3817,7 +3833,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @Test
-    void endedOwnerUnregisteredSpotTypeRetainsAuthority() throws Exception {
+    void endedSpotIsReleasedWhereItsTypeIsNotRegistered() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var oldOwner =
@@ -3885,24 +3901,24 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
 
-        assertUnavailableActiveAuthority(
-                repository,
-                authorityKey,
-                oldReservation,
-                () ->
-                        repository
-                                .reserve(
-                                        capacityRequest(
-                                                authorityKey,
-                                                replacementDescriptor,
-                                                replacementOwner),
-                                        () -> false)
-                                .toCompletableFuture()
-                                .get());
+        var result =
+                repository
+                        .reserve(
+                                capacityRequest(
+                                        authorityKey, replacementDescriptor, replacementOwner),
+                                () -> false)
+                        .toCompletableFuture()
+                        .get();
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                assertInstanceOf(ZLinkObjectConflict.class, result).current());
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                repository.read(authorityKey, () -> false).toCompletableFuture().get());
     }
 
     @Test
-    void endedOwnerUnregisteredSpotTypeRetainsAuthorityWithoutCapacity() throws Exception {
+    void endedAuthorityWithoutCapacityIsDataLost() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var oldOwner =
@@ -3921,7 +3937,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
-        String authorityKey = ZLinkAuthorityKeyCodec.actor("bot-se-y");
+        String authorityKey = ZLinkAuthorityKeyCodec.spot("bot-se-y");
         var oldReservation =
                 assertInstanceOf(
                                 ZLinkObjectReserved.class,
@@ -3962,7 +3978,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 List.of(),
                                 List.of(
                                         new ZLinkStoreDelete(
-                                                actorCapacityKey(
+                                                spotCapacityKey(
                                                         "mesh", "zone-rid-old", "active")))),
                         () -> false)
                 .toCompletableFuture()
@@ -3989,7 +4005,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
 
-        assertUnavailableActiveAuthority(
+        assertDataLostActiveAuthority(
                 repository,
                 authorityKey,
                 oldReservation,
@@ -4006,12 +4022,12 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @Test
-    void endedOwnerUnregisteredSpotTypeRetainsAuthorityWithEmptyCapacity() throws Exception {
+    void endedAuthorityWithEmptyCapacityIsDataLost() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
-        String authorityKey = ZLinkAuthorityKeyCodec.actor("bot-se-x");
+        String authorityKey = ZLinkAuthorityKeyCodec.spot("bot-se-x");
         var oldOwner =
                 ((ZLinkOwnerLeaseClaimed)
                                 owners.claim("zone-node-old", Duration.ofMinutes(1))
@@ -4025,7 +4041,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         // The dead owner's capacity row was recreated from zero by the
         // replacement, so it no longer accounts for the committed allocation.
         // Decrementing it would underflow, which used to abort the reclaim.
-        zeroCapacityRow(provider, actorCapacityKey("mesh", "zone-rid-old", "active"));
+        zeroCapacityRow(provider, spotCapacityKey("mesh", "zone-rid-old", "active"));
         assertEquals(
                 ZLinkOwnerLeaseReleaseResult.RELEASED,
                 owners.release(oldOwner).toCompletableFuture().get());
@@ -4051,7 +4067,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
 
-        assertUnavailableActiveAuthority(
+        assertDataLostActiveAuthority(
                 repository,
                 authorityKey,
                 oldReservation,
@@ -6451,16 +6467,16 @@ final class ZLinkProviderAuthorityRepositoryTest {
         return reservation;
     }
 
-    private static void assertUnavailableActiveAuthority(
+    private static void assertDataLostActiveAuthority(
             ZLinkProviderAuthorityRepository repository,
             String authorityKey,
             ZLinkObjectReservation original,
             java.util.concurrent.Callable<ZLinkObjectReserveResult> result)
             throws Exception {
-        // Location runtime §6.1: an ended owner with an unregistered policy is Unavailable.
+        // Location runtime §6.1: missing or underflowing capacity is DataLost.
         var failure = assertThrows(java.util.concurrent.ExecutionException.class, result::call);
         assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
                 assertInstanceOf(
                                 systems.zlink.framework.errors.ZLinkFrameworkException.class,
                                 failure.getCause())

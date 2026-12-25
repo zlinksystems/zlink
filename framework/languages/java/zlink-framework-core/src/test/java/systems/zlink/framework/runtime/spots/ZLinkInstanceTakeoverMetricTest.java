@@ -88,8 +88,7 @@ final class ZLinkInstanceTakeoverMetricTest {
                                                         ignored ->
                                                                 failingStore
                                                                         .releaseEndedReservation(
-                                                                                (ZLinkObjectReservationRequest)
-                                                                                        args[0],
+                                                                                (String) args[0],
                                                                                 (String) args[1],
                                                                                 (ZLinkStoreCancellation)
                                                                                         args[2]));

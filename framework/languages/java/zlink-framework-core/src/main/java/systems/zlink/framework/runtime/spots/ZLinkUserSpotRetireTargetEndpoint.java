@@ -1581,25 +1581,31 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                             terminal -> {
                                                 actorJoin.releasePrewarm(
                                                         request.fence().aggregateId());
-                                                actorStaging.publishDirectJoinHidden(
-                                                        replay, targetOwnerGeneration);
                                                 return ZLinkSerialExecutionQueue.yieldCurrent(
                                                                 actorStaging
-                                                                        .prepareDirectJoinBoundSession(
+                                                                        .publishDirectJoinHidden(
                                                                                 replay,
-                                                                                target.request(),
                                                                                 targetOwnerGeneration))
                                                         .thenCompose(
-                                                                prepared -> {
-                                                                    return ZLinkSerialExecutionQueue
-                                                                            .manageCurrent(
-                                                                                    actorJoin
-                                                                                            .notifyTargetJoined(
-                                                                                                    target
-                                                                                                            .directAdmission(),
-                                                                                                    target
-                                                                                                            .staged()));
-                                                                })
+                                                                ignored ->
+                                                                        ZLinkSerialExecutionQueue
+                                                                                .yieldCurrent(
+                                                                                        actorStaging
+                                                                                                .prepareDirectJoinBoundSession(
+                                                                                                        replay,
+                                                                                                        target
+                                                                                                                .request(),
+                                                                                                        targetOwnerGeneration)))
+                                                        .thenCompose(
+                                                                prepared ->
+                                                                        ZLinkSerialExecutionQueue
+                                                                                .manageCurrent(
+                                                                                        actorJoin
+                                                                                                .notifyTargetJoined(
+                                                                                                        target
+                                                                                                                .directAdmission(),
+                                                                                                        target
+                                                                                                                .staged())))
                                                         .handle((ignored, failure) -> failure)
                                                         .thenCompose(
                                                                 failure -> {

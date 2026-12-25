@@ -41,31 +41,43 @@ final class ZLinkEndedInstanceIntentTest {
         for (String backend : List.of("provider", "memory"))
             for (boolean fromClientNode : List.of(false, true))
                 recreateEndedSpot(
-                        backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, fromClientNode, null);
+                        backend,
+                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                        fromClientNode,
+                        ZLinkObjectMaintenancePolicyKind.DISABLED);
     }
 
     @RepeatTest(100)
-    void endedEmptyUserGetOrCreateWaitsBeforeApplyingFactoryTargetPolicy() throws Exception {
+    void endedEmptyUserGetOrCreateWaitsBeforeRecreatingAcrossBackends() throws Exception {
         for (String backend : List.of("provider", "memory"))
             for (boolean fromClientNode : List.of(false, true))
                 recreateEndedSpot(
-                        backend, ZLinkPlacementObjectKind.USER_SPOT, fromClientNode, null);
+                        backend,
+                        ZLinkPlacementObjectKind.USER_SPOT,
+                        fromClientNode,
+                        ZLinkObjectMaintenancePolicyKind.DISABLED);
     }
 
     @RepeatTest(100)
-    void userReclamationPolicyRemainsTargetOwnedAfterReleaseWait() throws Exception {
+    void userSpotRecreatesUnderEveryPolicyAfterReleaseWait() throws Exception {
         for (String backend : List.of("provider", "memory"))
-            for (boolean requestDisabled : List.of(false, true))
-                recreateEndedSpot(
-                        backend, ZLinkPlacementObjectKind.USER_SPOT, true, requestDisabled);
+            for (var policy :
+                    List.of(
+                            ZLinkObjectMaintenancePolicyKind.DISABLED,
+                            ZLinkObjectMaintenancePolicyKind.RECREATE,
+                            ZLinkObjectMaintenancePolicyKind.SNAPSHOT))
+                recreateEndedSpot(backend, ZLinkPlacementObjectKind.USER_SPOT, true, policy);
     }
 
     @RepeatTest(100)
-    void instanceReclamationPolicyRemainsTargetOwnedAfterReleaseWait() throws Exception {
+    void instanceSpotRecreatesUnderEveryPolicyAfterReleaseWait() throws Exception {
         for (String backend : List.of("provider", "memory"))
-            for (boolean requestDisabled : List.of(false, true))
-                recreateEndedSpot(
-                        backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, true, requestDisabled);
+            for (var policy :
+                    List.of(
+                            ZLinkObjectMaintenancePolicyKind.DISABLED,
+                            ZLinkObjectMaintenancePolicyKind.RECREATE,
+                            ZLinkObjectMaintenancePolicyKind.SNAPSHOT))
+                recreateEndedSpot(backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, true, policy);
     }
 
     private static void awaitTargetPeer(ZLinkFrameworkRuntime source) throws Exception {
@@ -119,7 +131,7 @@ final class ZLinkEndedInstanceIntentTest {
             String backend,
             ZLinkPlacementObjectKind kind,
             boolean fromClientNode,
-            Boolean requestingNodeDisabled)
+            ZLinkObjectMaintenancePolicyKind targetPolicy)
             throws Exception {
         boolean expireOldOwner = fromClientNode && kind == ZLinkPlacementObjectKind.USER_SPOT;
         var monotonicNanos = new AtomicLong();
@@ -216,9 +228,6 @@ final class ZLinkEndedInstanceIntentTest {
                 repository.commit(reservation, ready, () -> false).toCompletableFuture().join());
         if (expireOldOwner) monotonicNanos.addAndGet(Duration.ofMinutes(5).toNanos());
         else repository.releaseOwnerLease(owner).toCompletableFuture().join();
-        var endedAuthority =
-                (ZLinkAuthoritySnapshot)
-                        repository.read(key, () -> false).toCompletableFuture().join();
         var observed =
                 new SteadyInstanceProvider(
                         provider, repository, key, reservation.objectGeneration());
@@ -240,22 +249,10 @@ final class ZLinkEndedInstanceIntentTest {
                         .addEntrySpot(Entry.class);
         if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT)
             server.addInstanceSpotFactory(
-                    "room",
-                    Instance.class,
-                    factory -> {
-                        if (Boolean.TRUE.equals(requestingNodeDisabled))
-                            factory.recreateOnRelocation();
-                        else factory.disableRelocation();
-                    });
+                    "room", Instance.class, factory -> applyPolicy(factory, targetPolicy));
         else
             server.addSpotFactory(
-                    "room",
-                    User.class,
-                    factory -> {
-                        if (Boolean.TRUE.equals(requestingNodeDisabled))
-                            factory.recreateOnRelocation();
-                        else factory.disableRelocation();
-                    });
+                    "room", User.class, factory -> applyPolicy(factory, targetPolicy));
         factories.set(0);
         try (var runtime = startWithLocationStores(options, runtimeStores)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
@@ -280,27 +277,7 @@ final class ZLinkEndedInstanceIntentTest {
                             .addRouteMesh(MESH_NAME)
                             .listen("tcp://127.0.0.1:0")
                             .setRoutingId(RoutingId.from("instance-client"));
-            if (requestingNodeDisabled == null) sourceMesh.objects().client();
-            else {
-                sourceMesh.setPlacementWeight(0);
-                var sourceServer = sourceMesh.objects().server().addEntrySpot(Entry.class);
-                if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT)
-                    sourceServer.addInstanceSpotFactory(
-                            "room",
-                            Instance.class,
-                            factory -> {
-                                if (requestingNodeDisabled) factory.disableRelocation();
-                                else factory.recreateOnRelocation();
-                            });
-                else
-                    sourceServer.addSpotFactory(
-                            "room",
-                            User.class,
-                            factory -> {
-                                if (requestingNodeDisabled) factory.disableRelocation();
-                                else factory.recreateOnRelocation();
-                            });
-            }
+            sourceMesh.objects().client();
             try (var client =
                     fromClientNode ? startWithLocationStores(sourceOptions, sourceStores) : null) {
                 if (client != null)
@@ -330,32 +307,11 @@ final class ZLinkEndedInstanceIntentTest {
                                     .getOrCreate("ended-instance-spot", "room")
                                     .submit()
                                     .toCompletableFuture();
-                    if (Boolean.TRUE.equals(requestingNodeDisabled)) {
-                        var failure =
-                                assertThrows(
-                                        java.util.concurrent.ExecutionException.class,
-                                        () -> creation.get(10, TimeUnit.SECONDS));
-                        assertEquals(
-                                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                ((systems.zlink.framework.errors.ZLinkFrameworkException)
-                                                failure.getCause())
-                                        .kind());
-                        assertEquals(0, factories.get());
-                        assertEquals(
-                                reservation.objectGeneration(),
-                                ((ZLinkAuthoritySnapshot)
-                                                repository
-                                                        .read(key, () -> false)
-                                                        .toCompletableFuture()
-                                                        .join())
-                                        .objectGeneration());
-                    } else {
-                        creation.get(10, TimeUnit.SECONDS);
-                        var current = observed.ready.get(10, TimeUnit.SECONDS);
-                        assertTrue(current.objectGeneration() > reservation.objectGeneration());
-                        assertEquals(TARGET_RID, current.allocation().descriptor().rid());
-                        assertEquals(1, factories.get());
-                    }
+                    creation.get(10, TimeUnit.SECONDS);
+                    var current = observed.ready.get(10, TimeUnit.SECONDS);
+                    assertTrue(current.objectGeneration() > reservation.objectGeneration());
+                    assertEquals(TARGET_RID, current.allocation().descriptor().rid());
+                    assertEquals(1, factories.get());
                     return;
                 }
                 observeReleaseWait(
@@ -379,27 +335,6 @@ final class ZLinkEndedInstanceIntentTest {
                                 .timeout(Duration.ofSeconds(10))
                                 .submit(Reply.class)
                                 .toCompletableFuture();
-                if (Boolean.TRUE.equals(requestingNodeDisabled)) {
-                    var failure =
-                            assertThrows(
-                                    java.util.concurrent.ExecutionException.class,
-                                    () -> replyOperation.get(10, TimeUnit.SECONDS));
-                    assertEquals(
-                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            ((systems.zlink.framework.errors.ZLinkFrameworkException)
-                                            failure.getCause())
-                                    .kind());
-                    assertEquals(0, factories.get());
-                    assertEquals(
-                            endedAuthority.storeVersion(),
-                            ((ZLinkAuthoritySnapshot)
-                                            repository
-                                                    .read(key, () -> false)
-                                                    .toCompletableFuture()
-                                                    .join())
-                                    .storeVersion());
-                    return;
-                }
                 var reply = replyOperation.get(10, TimeUnit.SECONDS);
                 assertTrue(reply.generation() > reservation.objectGeneration());
                 assertEquals(1, factories.get());
@@ -537,6 +472,64 @@ final class ZLinkEndedInstanceIntentTest {
                                                         }
                                                         return result;
                                                     }));
+        }
+    }
+
+    private static void applyPolicy(
+            systems.zlink.framework.configuration.ZLinkInstanceSpotFactoryBuilder<Instance> factory,
+            ZLinkObjectMaintenancePolicyKind policy) {
+        switch (policy) {
+            case DISABLED -> factory.disableRelocation();
+            case RECREATE -> factory.recreateOnRelocation();
+            case SNAPSHOT -> factory.preserveStateWith(InstanceState.class);
+            default -> throw new IllegalArgumentException("Unexpected policy: " + policy);
+        }
+    }
+
+    private static void applyPolicy(
+            systems.zlink.framework.configuration.ZLinkUserSpotFactoryBuilder<User> factory,
+            ZLinkObjectMaintenancePolicyKind policy) {
+        switch (policy) {
+            case DISABLED -> factory.disableRelocation();
+            case RECREATE -> factory.recreateOnRelocation();
+            case SNAPSHOT -> factory.preserveStateWith(UserState.class);
+            default -> throw new IllegalArgumentException("Unexpected policy: " + policy);
+        }
+    }
+
+    public static final class InstanceState
+            implements systems.zlink.framework.spots.ZLinkSpotRelocationAdapter<Instance> {
+        @Override
+        public CompletionStage<byte[]> capture(
+                Instance spot,
+                systems.zlink.framework.actors.ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(new byte[0]);
+        }
+
+        @Override
+        public CompletionStage<Void> restore(
+                Instance spot,
+                byte[] saved,
+                systems.zlink.framework.actors.ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class UserState
+            implements systems.zlink.framework.spots.ZLinkSpotRelocationAdapter<User> {
+        @Override
+        public CompletionStage<byte[]> capture(
+                User spot,
+                systems.zlink.framework.actors.ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(new byte[0]);
+        }
+
+        @Override
+        public CompletionStage<Void> restore(
+                User spot,
+                byte[] saved,
+                systems.zlink.framework.actors.ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(null);
         }
     }
 

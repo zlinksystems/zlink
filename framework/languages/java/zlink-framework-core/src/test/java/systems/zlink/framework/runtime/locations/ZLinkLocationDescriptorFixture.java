@@ -51,7 +51,13 @@ final class ZLinkLocationDescriptorFixture {
             long revision) {
         var capabilities = new ArrayList<ZLinkObjectCapability>();
         if (spotPolicy != null) {
-            capabilities.add(new ZLinkObjectCapability(kind, "room", spotPolicy, false, 1));
+            capabilities.add(
+                    new ZLinkObjectCapability(
+                            kind,
+                            "room",
+                            spotPolicy,
+                            spotPolicy == ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
+                            1));
         }
         capabilities.add(
                 new ZLinkObjectCapability(

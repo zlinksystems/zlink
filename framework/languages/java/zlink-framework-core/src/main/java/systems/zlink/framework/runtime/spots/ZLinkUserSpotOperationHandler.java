@@ -1099,6 +1099,59 @@ final class ZLinkUserSpotOperationHandler
                 .thenRun(() -> afterCloseAuthorityDeletedForTest.run());
     }
 
+    /** A result that cannot be stored is a failed creation, as if the callback had thrown (§7). */
+    private ZLinkCreationOperationTerminal preparedTerminal(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
+            ZLinkObjectReservation reservation,
+            ZLinkSpotLifecycle.PreparedUserSpot prepared) {
+        var response = prepared.created().response();
+        try {
+            ZLinkServiceM6AWireCodec.ApplicationPayload frame = null;
+            if (response.reply() != null) {
+                var encoded = ZLinkPayloadEncoding.encode(serializer, response.reply());
+                try (var payload = encoded.payload()) {
+                    ByteBuffer buffer = ZLinkFrameworkMultipartView.buffer(payload, 0);
+                    byte[] bytes = new byte[buffer.remaining()];
+                    buffer.get(bytes);
+                    frame =
+                            new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                    "zlink.spot-create-reply", encoded.contentType(), bytes);
+                }
+            }
+            var spot =
+                    new ActorRef(
+                            request.intent().spotId(),
+                            reservation.objectGeneration(),
+                            meshName,
+                            node.status().routingId());
+            byte[] envelope =
+                    wire.encodeCreationOperationTerminal(
+                            new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
+                                    RequestResult.OK.value(),
+                                    0,
+                                    new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                            response.accepted()
+                                                    ? ZLinkServiceM6BWireCodec.ActorCreateResult
+                                                            .CREATED
+                                                    : ZLinkServiceM6BWireCodec.ActorCreateResult
+                                                            .REJECTED,
+                                            spot),
+                                    frame));
+            return new ZLinkCreationOperationTerminal(
+                    operation,
+                    reservation,
+                    response.accepted()
+                            ? ZLinkCreationTerminalState.CREATED
+                            : ZLinkCreationTerminalState.REJECTED,
+                    envelope,
+                    Instant.ofEpochMilli(request.intent().deadlineUnixMs())
+                            .plus(ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION));
+        } catch (RuntimeException failure) {
+            throw new ZLinkObjectCreationDeadline.ApplicationFailure(failure);
+        }
+    }
+
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> finish(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
@@ -1117,42 +1170,15 @@ final class ZLinkUserSpotOperationHandler
                     .thenApply(ignored -> null);
         }
         ZLinkMessage reply = prepared.created().response().reply();
-        ZLinkServiceM6AWireCodec.ApplicationPayload frame = null;
-        if (reply != null) {
-            var encoded = ZLinkPayloadEncoding.encode(serializer, reply);
-            try (var payload = encoded.payload()) {
-                ByteBuffer buffer = ZLinkFrameworkMultipartView.buffer(payload, 0);
-                byte[] bytes = new byte[buffer.remaining()];
-                buffer.get(bytes);
-                frame =
-                        new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                "zlink.spot-create-reply", encoded.contentType(), bytes);
-            }
+        ZLinkCreationOperationTerminal terminal;
+        try {
+            terminal = preparedTerminal(request, operation, reservation, prepared);
+        } catch (ZLinkObjectCreationDeadline.ApplicationFailure failure) {
+            return SpotActivationBase.finishCleanup(failure, lifecycle.discardReserved(prepared))
+                    .thenApply(ignored -> null);
         }
+        byte[] envelope = terminal.terminalEnvelope();
         if (!prepared.created().response().accepted()) {
-            ActorRef rejectedRef =
-                    new ActorRef(
-                            request.intent().spotId(),
-                            reservation.objectGeneration(),
-                            meshName,
-                            node.status().routingId());
-            byte[] envelope =
-                    wire.encodeCreationOperationTerminal(
-                            new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                    RequestResult.OK.value(),
-                                    0,
-                                    new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
-                                            ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
-                                            rejectedRef),
-                                    frame));
-            var terminal =
-                    new ZLinkCreationOperationTerminal(
-                            operation,
-                            reservation,
-                            ZLinkCreationTerminalState.REJECTED,
-                            envelope,
-                            Instant.ofEpochMilli(request.intent().deadlineUnixMs())
-                                    .plus(ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION));
             if (creation != null && !creation.enterFinalWrite()) {
                 return lifecycle
                         .discardReserved(prepared)
@@ -1214,29 +1240,6 @@ final class ZLinkUserSpotOperationHandler
                         meshName,
                         node.status().routingId(),
                         node.status().lifecycleGeneration());
-        ActorRef spotTerminalRef =
-                new ActorRef(
-                        request.intent().spotId(),
-                        reservation.objectGeneration(),
-                        meshName,
-                        node.status().routingId());
-        byte[] createdEnvelope =
-                wire.encodeCreationOperationTerminal(
-                        new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                RequestResult.OK.value(),
-                                0,
-                                new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
-                                        ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
-                                        spotTerminalRef),
-                                frame));
-        var createdTerminal =
-                new ZLinkCreationOperationTerminal(
-                        operation,
-                        reservation,
-                        ZLinkCreationTerminalState.CREATED,
-                        createdEnvelope,
-                        Instant.ofEpochMilli(request.intent().deadlineUnixMs())
-                                .plus(ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION));
         if (creation != null && !creation.enterFinalWrite()) {
             return lifecycle
                     .discardReserved(prepared)
@@ -1259,7 +1262,7 @@ final class ZLinkUserSpotOperationHandler
                                 authorityStore.commit(
                                         current,
                                         ready,
-                                        terminalFor(createdTerminal, current),
+                                        terminalFor(terminal, current),
                                         () -> !ownsLive(current, creation)),
                         result ->
                                 result == ZLinkObjectCommitResult.COMMITTED
@@ -1275,8 +1278,7 @@ final class ZLinkUserSpotOperationHandler
                                                             == ZLinkTargetReservation.SettleOutcome
                                                                     .TERMINAL_FOUND
                                                     && java.util.Arrays.equals(
-                                                            settled.terminalEnvelope(),
-                                                            createdEnvelope));
+                                                            settled.terminalEnvelope(), envelope));
                             if (!confirmed) {
                                 if (settled.outcome()
                                         == ZLinkTargetReservation.SettleOutcome.TERMINAL_FOUND) {

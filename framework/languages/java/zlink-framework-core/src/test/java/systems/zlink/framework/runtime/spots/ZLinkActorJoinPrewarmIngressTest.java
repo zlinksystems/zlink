@@ -691,7 +691,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     }
 
                     @Override
-                    public void publishActor(
+                    public CompletionStage<Void> publishActor(
                             PreparedSpot preparedSpot,
                             Object actor,
                             String targetSpotId,
@@ -823,11 +823,11 @@ final class ZLinkActorJoinPrewarmIngressTest {
         }
 
         @Override
-        public void publish(
+        public CompletionStage<Void> publish(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 long targetOwnerGeneration) {
-            actors.publishRelocatedActor(
+            return actors.publishRelocatedActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
                     request.targetSpotId(),
                     targetOwnerGeneration,

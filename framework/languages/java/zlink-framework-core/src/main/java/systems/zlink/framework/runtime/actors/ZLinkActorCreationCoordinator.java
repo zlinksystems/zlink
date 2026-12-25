@@ -163,16 +163,20 @@ public final class ZLinkActorCreationCoordinator
             long deadline,
             Set<ZLinkPlacementTarget> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
+        if (ZLinkObjectCreationDeadline.isEnded(terminal, deadline)) {
+            return ZLinkObjectCreationDeadline.ended(terminal, deadline);
+        }
+        ZLinkStoreCancellation cancellation =
+                () -> ZLinkObjectCreationDeadline.isEnded(terminal, deadline);
         return actors.locations
                 .settleEndedCreation(actorId)
                 .thenCompose(
                         ignored -> {
-                            if (System.currentTimeMillis() >= deadline) {
-                                return CompletableFuture.failedFuture(
-                                        ZLinkObjectCreationDeadline.exceeded(null));
+                            if (cancellation.isCancellationRequested()) {
+                                return ZLinkObjectCreationDeadline.ended(terminal, deadline);
                             }
                             return locations
-                                    .read(ZLinkAuthorityKeyCodec.actor(actorId), OPEN)
+                                    .read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation)
                                     .thenCompose(
                                             current -> {
                                                 if (current
@@ -218,6 +222,8 @@ public final class ZLinkActorCreationCoordinator
                     frameworkFailure(
                             ZLinkFrameworkErrorKind.TYPE_MISMATCH, "Actor type does not match"));
         }
+        ZLinkStoreCancellation cancellation =
+                () -> ZLinkObjectCreationDeadline.isEnded(terminal, deadline);
         Supplier<CompletionStage<ZLinkActorCreateResult>> retry =
                 () ->
                         resumeOrCreate(
@@ -232,13 +238,27 @@ public final class ZLinkActorCreationCoordinator
         return snapshot.hasLiveOwner(locations)
                 .thenCompose(
                         live -> {
+                            if (cancellation.isCancellationRequested()) {
+                                return ZLinkObjectCreationDeadline.ended(terminal, deadline);
+                            }
                             if (!live) {
                                 return locations
                                         .releaseEndedReservation(
                                                 ZLinkAuthorityKeyCodec.actor(actorId),
                                                 snapshot.storeVersion(),
-                                                OPEN)
-                                        .thenCompose(ignored -> retry.get());
+                                                cancellation)
+                                        .thenCompose(
+                                                released -> {
+                                                    if (cancellation.isCancellationRequested()) {
+                                                        return ZLinkObjectCreationDeadline.ended(
+                                                                terminal, deadline);
+                                                    }
+                                                    return released
+                                                            ? retry.get()
+                                                            : awaitConflict()
+                                                                    .thenCompose(
+                                                                            ignored -> retry.get());
+                                                });
                             }
                             if (authority.state()
                                     == ZLinkActorAuthorityPayloadCodec.State.CREATING) {
@@ -282,8 +302,8 @@ public final class ZLinkActorCreationCoordinator
             ZLinkMeshNodeDescriptor target,
             Set<ZLinkPlacementTarget> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
-        if (terminal.isDone() || System.currentTimeMillis() >= deadline) {
-            return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
+        if (ZLinkObjectCreationDeadline.isEnded(terminal, deadline)) {
+            return ZLinkObjectCreationDeadline.ended(terminal, deadline);
         }
         var intent =
                 new ZLinkInternalMeshNode.ActorCreateIntent(
@@ -740,21 +760,17 @@ public final class ZLinkActorCreationCoordinator
                             reservation.objectGeneration(),
                             meshName,
                             node.status().routingId());
-            byte[] envelope =
-                    terminalEnvelope(
+            ZLinkCreationOperationTerminal terminal =
+                    resultTerminal(
+                            operation,
+                            reservation,
+                            ZLinkCreationTerminalState.REJECTED,
                             new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                     ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
                                     rejectedRef),
                             rejected.reply(),
-                            0,
-                            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
-            ZLinkCreationOperationTerminal terminal =
-                    terminal(
-                            operation,
-                            reservation,
-                            ZLinkCreationTerminalState.REJECTED,
-                            envelope,
                             request.intent().deadlineUnixMs());
+            byte[] envelope = terminal.terminalEnvelope();
             if (creation != null && !creation.enterFinalWrite()) {
                 return abortReserved(
                         request,
@@ -807,20 +823,16 @@ public final class ZLinkActorCreationCoordinator
                         reservation.objectGeneration(),
                         meshName,
                         node.status().routingId());
-        byte[] envelope =
-                terminalEnvelope(
-                        new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
-                                ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED, published),
-                        reply,
-                        0,
-                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         ZLinkCreationOperationTerminal terminal =
-                terminal(
+                resultTerminal(
                         operation,
                         reservation,
                         ZLinkCreationTerminalState.CREATED,
-                        envelope,
+                        new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED, published),
+                        reply,
                         request.intent().deadlineUnixMs());
+        byte[] envelope = terminal.terminalEnvelope();
         byte[] ready =
                 authorities.encode(
                         ZLinkActorAuthorityPayloadCodec.State.READY,
@@ -893,7 +905,17 @@ public final class ZLinkActorCreationCoordinator
                                         .thenCompose(
                                                 ignored ->
                                                         actors.confirmReady(
-                                                                actor.actorId(), readySnapshot))
+                                                                        actor.actorId(),
+                                                                        readySnapshot)
+                                                                .whenComplete(
+                                                                        (ok, failure) -> {
+                                                                            if (failure != null) {
+                                                                                actors.locations
+                                                                                        .abandonActor(
+                                                                                                actor
+                                                                                                        .actorId());
+                                                                            }
+                                                                        }))
                                         .thenCompose(ignored -> response(envelope));
                             }
                             if (settled.outcome()
@@ -1030,8 +1052,12 @@ public final class ZLinkActorCreationCoordinator
                         ZLinkCreationTerminalState.FAILED,
                         envelope,
                         request.intent().deadlineUnixMs());
-        return actors.discardReservedActor(
-                        request.intent().actorId(), reservation.objectGeneration())
+        return ZLinkHandlerStages.fromStageSupplier(
+                        () ->
+                                actors.discardReservedActor(
+                                        request.intent().actorId(), reservation.objectGeneration()))
+                // The failure is recorded even if the Actor's own cleanup fails (§7).
+                .handle((ignored, cleanupFailure) -> (Void) null)
                 .thenCompose(
                         ignored ->
                                 ZLinkTargetReservation.settle(
@@ -1149,6 +1175,26 @@ public final class ZLinkActorCreationCoordinator
         return wire.encodeCreationOperationTerminal(
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         terminalResult, failureCode, creation, application));
+    }
+
+    /** A result that cannot be stored is a failed creation, as if the callback had thrown (§7). */
+    private ZLinkCreationOperationTerminal resultTerminal(
+            ZLinkCreationOperationIdentity operation,
+            ZLinkObjectReservation reservation,
+            ZLinkCreationTerminalState state,
+            ZLinkServiceM6BWireCodec.ActorCreateTerminal creation,
+            ZLinkMessage reply,
+            long deadlineUnixMs) {
+        try {
+            return terminal(
+                    operation,
+                    reservation,
+                    state,
+                    terminalEnvelope(creation, reply, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
+                    deadlineUnixMs);
+        } catch (RuntimeException failure) {
+            throw new ZLinkObjectCreationDeadline.ApplicationFailure(failure);
+        }
     }
 
     private ZLinkCreationOperationTerminal terminal(

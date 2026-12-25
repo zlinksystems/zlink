@@ -110,7 +110,12 @@ final class ZLinkPlacementDiscoveryTest {
             for (String type : Arrays.asList("type", null)) {
                 var selected =
                         fixture.resolver
-                                .selectInstancePlacement("mesh", type, Set.of(fixture.rid), null)
+                                .selectInstancePlacement(
+                                        "mesh",
+                                        type,
+                                        Set.of(fixture.rid),
+                                        java.util.Optional.empty(),
+                                        null)
                                 .toCompletableFuture()
                                 .join();
                 assertEquals(fixture.rid, selected.descriptor().rid());

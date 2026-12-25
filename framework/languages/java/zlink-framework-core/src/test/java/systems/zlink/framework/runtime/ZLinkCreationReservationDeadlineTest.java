@@ -99,6 +99,58 @@ final class ZLinkCreationReservationDeadlineTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"actor", "spot"})
+    void localCreationEndsAtCallerDeadlineWhenReadyCommitNeverAnswers(String kind) {
+        var store = new ReservationStore(kind, false, false, true);
+        var options = options(store);
+
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            CompletionStage<?> call = submitGetOrCreate(runtime, kind, Duration.ofMillis(400));
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    call.toCompletableFuture()
+                                            .copy()
+                                            .orTimeout(4, TimeUnit.SECONDS)
+                                            .join());
+            assertTrue(
+                    store.writeAttempts.get() >= 2,
+                    "both Reserve and Ready commit must have been submitted");
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"actor", "spot"})
+    void reserveRetryPacesAttemptsWhenStoreRejectsWritesImmediately(String kind) {
+        var store = new ReservationStore(kind, false, true);
+        var options = options(store);
+
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            CompletionStage<?> call = submitGetOrCreate(runtime, kind, Duration.ofMillis(400));
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    call.toCompletableFuture()
+                                            .copy()
+                                            .orTimeout(5, TimeUnit.SECONDS)
+                                            .join());
+            int attempts = store.writeAttempts.get();
+            assertTrue(attempts >= 2, "Reserve must retry before the deadline: " + attempts);
+            assertTrue(
+                    attempts <= 25,
+                    "Reserve retry must pause between attempts instead of spinning: " + attempts);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
     private static DefaultZLinkFrameworkOptions options(ReservationStore store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
@@ -138,11 +190,18 @@ final class ZLinkCreationReservationDeadlineTest {
         private final String authorityKey;
         private final boolean expire;
         private final boolean failEveryWrite;
+        private final boolean stallReadyCommit;
 
         ReservationStore(String kind, boolean expire, boolean failEveryWrite) {
+            this(kind, expire, failEveryWrite, false);
+        }
+
+        ReservationStore(
+                String kind, boolean expire, boolean failEveryWrite, boolean stallReadyCommit) {
             this.authorityKey = "authority\0" + kind + "\0deadline-object";
             this.expire = expire;
             this.failEveryWrite = failEveryWrite;
+            this.stallReadyCommit = stallReadyCommit;
         }
 
         @Override
@@ -161,7 +220,12 @@ final class ZLinkCreationReservationDeadlineTest {
                                             && put.key().value().equals(authorityKey))) {
                 return inner.write(request, cancellation);
             }
-            writeAttempts.incrementAndGet();
+            int attempt = writeAttempts.incrementAndGet();
+            if (stallReadyCommit) {
+                return attempt == 1
+                        ? inner.write(request, cancellation)
+                        : new CompletableFuture<>();
+            }
             if (!expire && !failEveryWrite && !cancelledOnce.compareAndSet(false, true)) {
                 return inner.write(request, cancellation);
             }

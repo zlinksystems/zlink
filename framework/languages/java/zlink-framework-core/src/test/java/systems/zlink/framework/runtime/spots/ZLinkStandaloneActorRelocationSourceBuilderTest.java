@@ -747,7 +747,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     }
 
                     @Override
-                    public void publishActor(
+                    public CompletionStage<Void> publishActor(
                             PreparedSpot preparedSpot,
                             Object actor,
                             String targetSpotId,
@@ -920,9 +920,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         }
 
         @Override
-        public void publish(
+        public CompletionStage<Void> publish(
                 Object actor, ZLinkStandaloneActorRelocationStagingOwner.Request request) {
             assertTrue(published.compareAndSet(false, true));
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override

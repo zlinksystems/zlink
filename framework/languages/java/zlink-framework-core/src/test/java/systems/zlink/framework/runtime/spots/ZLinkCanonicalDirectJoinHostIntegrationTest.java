@@ -2021,12 +2021,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     }
 
                     @Override
-                    public void publishActor(
+                    public CompletionStage<Void> publishActor(
                             PreparedSpot preparedSpot,
                             Object actor,
                             String targetSpotId,
                             Long targetOwnerGeneration) {
                         fail();
+                        return CompletableFuture.completedFuture(null);
                     }
 
                     @Override
@@ -2868,9 +2869,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         }
 
         @Override
-        public void publish(
+        public CompletionStage<Void> publish(
                 Object actor, ZLinkStandaloneActorRelocationStagingOwner.Request request) {
             fail("direct Join requires the committed owner generation");
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
@@ -2879,12 +2881,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         }
 
         @Override
-        public void publish(
+        public CompletionStage<Void> publish(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 long targetOwnerGeneration) {
             EVENTS.add("target.publish");
-            actors.publishRelocatedActor(
+            return actors.publishRelocatedActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
                     request.targetSpotId(),
                     targetOwnerGeneration,

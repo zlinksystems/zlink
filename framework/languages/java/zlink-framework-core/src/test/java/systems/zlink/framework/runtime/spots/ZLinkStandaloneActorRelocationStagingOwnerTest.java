@@ -225,12 +225,12 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         Object retained;
         if (direct) {
             var backlog = owner.closeDirectJoinIngress(staged, root);
-            owner.publishDirectJoinHidden(backlog, 12);
+            owner.publishDirectJoinHidden(backlog, 12).toCompletableFuture().join();
             retained = backlog;
             adopted = owner.replayDirectJoin(backlog, actorReplayer(owner, staged));
         } else {
             var backlog = owner.closeDurableBacklog(staged, root, actorReplayer(owner, staged));
-            owner.publishHidden(backlog, 12);
+            owner.publishHidden(backlog, 12).toCompletableFuture().join();
             retained = backlog;
             adopted = owner.drainDurableBacklog(backlog);
         }
@@ -482,8 +482,8 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         assertEquals(List.of(1, 2, 3, 4, 5), admitted);
         assertFalse(terminal.toCompletableFuture().isDone());
         assertTrue(executed.isEmpty());
-        if (direct) owner.publishDirectJoinHidden(replay, 12);
-        else owner.publishHidden(backlog, 12);
+        if (direct) owner.publishDirectJoinHidden(replay, 12).toCompletableFuture().join();
+        else owner.publishHidden(backlog, 12).toCompletableFuture().join();
         owner.openAdmission(staged);
         terminal.toCompletableFuture().join();
         assertEquals(List.of(1, 2, 3, 4, 5), executed);
@@ -572,7 +572,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                         null,
                         ignored -> fail("later replay must succeed")));
         var replay = owner.closeDirectJoinIngress(staged, root);
-        owner.publishDirectJoinHidden(replay, 12);
+        owner.publishDirectJoinHidden(replay, 12).toCompletableFuture().join();
         owner.openAdmission(staged);
 
         assertThrows(
@@ -1026,7 +1026,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                 List.of("prepare"),
                 backend.operations,
                 "admitted prefix cannot execute before publication/lifecycle");
-        owner.publishDirectJoinHidden(replay, 12);
+        owner.publishDirectJoinHidden(replay, 12).toCompletableFuture().join();
         assertEquals(List.of("prepare", "publish"), backend.operations);
         owner.openAdmission(staged);
         terminal.toCompletableFuture().join();
@@ -1267,7 +1267,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                         .toCompletableFuture()
                         .join();
         assertEquals(List.of(), events);
-        owner.publishDirectJoinHidden(replay, 12);
+        owner.publishDirectJoinHidden(replay, 12).toCompletableFuture().join();
         owner.openAdmission(staged);
         var finished = admitted.toCompletableFuture();
         try {
@@ -1416,10 +1416,11 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         }
 
         @Override
-        public void publish(
+        public CompletionStage<Void> publish(
                 Object actor, ZLinkStandaloneActorRelocationStagingOwner.Request request) {
             operations.add("publish");
             visible = true;
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override

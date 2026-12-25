@@ -88,4 +88,17 @@ public final class ZLinkLocationRuntimeTestAccess {
                             : operation.completion();
                 });
     }
+
+    /** Occupies {@code runtime}'s state lane until {@code release} completes. */
+    public static CompletionStage<Void> holdStateLane(
+            ZLinkLocationRuntime runtime,
+            CompletableFuture<Void> entered,
+            CompletableFuture<Void> release) {
+        return runtime.stateLane.runAsync(
+                () -> {
+                    entered.complete(null);
+                    release.join();
+                    return null;
+                });
+    }
 }

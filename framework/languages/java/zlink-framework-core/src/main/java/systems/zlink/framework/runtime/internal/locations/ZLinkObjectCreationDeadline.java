@@ -114,21 +114,25 @@ public final class ZLinkObjectCreationDeadline {
         if (isKind(failure, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
             return CompletableFuture.failedFuture(failure);
         }
+        ZLinkStoreCancellation cancellation = () -> isEnded(caller, deadlineUnixMs);
         return operations
                 .submit(
                         ZLinkServiceOperationIds.next(),
                         readWait,
                         // The call can end while this read waits for its turn.
                         () ->
-                                caller.isDone() || System.currentTimeMillis() >= deadlineUnixMs
+                                cancellation.isCancellationRequested()
                                         ? CompletableFuture.failedFuture(failure)
-                                        : read.apply(caller::isDone),
+                                        : read.apply(cancellation),
                         ignored -> {})
                 .handle(
                         (stored, readFailure) -> {
                             // The Store can answer before the timer of the call runs.
                             if (System.currentTimeMillis() >= deadlineUnixMs) {
                                 return CompletableFuture.<T>failedFuture(exceeded(failure));
+                            }
+                            if (isEnded(caller, deadlineUnixMs)) {
+                                return CompletableFuture.<T>failedFuture(failure);
                             }
                             if (stored instanceof ZLinkCreationTerminalFound found) {
                                 return decodeStored(found.terminalEnvelope(), decode);
@@ -171,6 +175,33 @@ public final class ZLinkObjectCreationDeadline {
         public ApplicationFailure(Throwable cause) {
             super(cause);
         }
+    }
+
+    public static boolean isEnded(
+            ZLinkServiceOperationRegistry.Operation<?> caller, long deadlineUnixMs) {
+        return isEnded(caller, deadlineUnixMs, System::currentTimeMillis);
+    }
+
+    public static boolean isEnded(
+            ZLinkServiceOperationRegistry.Operation<?> caller,
+            long deadlineUnixMs,
+            LongSupplier currentTimeMillis) {
+        return caller.isEnded() || currentTimeMillis.getAsLong() >= deadlineUnixMs;
+    }
+
+    public static <T> CompletionStage<T> ended(
+            ZLinkServiceOperationRegistry.Operation<?> caller, long deadlineUnixMs) {
+        return ended(caller, deadlineUnixMs, System::currentTimeMillis);
+    }
+
+    public static <T> CompletionStage<T> ended(
+            ZLinkServiceOperationRegistry.Operation<?> caller,
+            long deadlineUnixMs,
+            LongSupplier currentTimeMillis) {
+        return CompletableFuture.failedFuture(
+                currentTimeMillis.getAsLong() >= deadlineUnixMs
+                        ? exceeded(null)
+                        : new CancellationException("Object creation request cancelled"));
     }
 
     public static boolean isCancellation(Throwable cause) {

@@ -865,7 +865,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         }
 
         @Override
-        public void publishActor(
+        public CompletionStage<Void> publishActor(
                 PreparedSpot preparedSpot,
                 Object value,
                 String targetSpotId,
@@ -880,6 +880,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                     + targetSpotId
                                     + ":"
                                     + targetOwnerGeneration);
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
@@ -971,11 +972,13 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         }
 
         @Override
-        public void publishActor(
+        public CompletionStage<Void> publishActor(
                 PreparedSpot preparedSpot,
                 Object value,
                 String targetSpotId,
-                Long targetOwnerGeneration) {}
+                Long targetOwnerGeneration) {
+            return CompletableFuture.completedFuture(null);
+        }
 
         @Override
         public void completeActor(Object value) {}

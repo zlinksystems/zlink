@@ -503,7 +503,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                                 staged,
                                                 ZLinkActorAcceptedJournal.decode(queued.payload()))
                                         .thenApply(reply -> null));
-        owner.publishHidden(backlog, 8);
+        owner.publishHidden(backlog, 8).toCompletableFuture().join();
         var firstResolve =
                 new CompletableFuture<
                         systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget
@@ -609,7 +609,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                                     if (failure != null) observed.set(failure);
                                                 })
                                         .thenApply(reply -> null));
-        owner.publishHidden(backlog, 8);
+        owner.publishHidden(backlog, 8).toCompletableFuture().join();
         try {
             var publication = owner.drainDurableBacklog(backlog).toCompletableFuture();
             var replay = publication.join().toCompletableFuture();
@@ -1182,13 +1182,15 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         }
 
         @Override
-        public void publish(
+        public CompletionStage<Void> publish(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 long targetOwnerGeneration) {
             operations.add("publish-actor");
-            actorRuntime.publishPreparedTransferredActor(
-                    (ZLinkActorRuntime.PreparedTransferredActor) actor);
+            return actorRuntime
+                    .publishPreparedTransferredActor(
+                            (ZLinkActorRuntime.PreparedTransferredActor) actor)
+                    .thenApply(ignored -> null);
         }
 
         @Override

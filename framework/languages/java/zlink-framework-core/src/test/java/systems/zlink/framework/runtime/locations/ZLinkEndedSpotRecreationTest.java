@@ -711,14 +711,24 @@ final class ZLinkEndedSpotRecreationTest {
 
     @ParameterizedTest
     @CsvSource({
-        "provider, USER_SPOT",
-        "provider, INSTANCE_SPOT",
-        "memory, USER_SPOT",
-        "memory, INSTANCE_SPOT"
+        "provider, USER_SPOT, DISABLED",
+        "provider, USER_SPOT, RECREATE",
+        "provider, USER_SPOT, SNAPSHOT",
+        "provider, INSTANCE_SPOT, DISABLED",
+        "provider, INSTANCE_SPOT, RECREATE",
+        "provider, INSTANCE_SPOT, SNAPSHOT",
+        "memory, USER_SPOT, DISABLED",
+        "memory, USER_SPOT, RECREATE",
+        "memory, USER_SPOT, SNAPSHOT",
+        "memory, INSTANCE_SPOT, DISABLED",
+        "memory, INSTANCE_SPOT, RECREATE",
+        "memory, INSTANCE_SPOT, SNAPSHOT"
     })
-    void disabledEmptySteadyReadySpotCreatesNewGeneration(
-            String backend, ZLinkPlacementObjectKind kind) throws ReflectiveOperationException {
-        var fixture = fixture(backend, kind, ZLinkServiceAuthorityPayloadCodec.State.READY);
+    void endedSteadyReadySpotCreatesNewGenerationUnderEveryPolicy(
+            String backend, ZLinkPlacementObjectKind kind, ZLinkObjectMaintenancePolicyKind policy)
+            throws ReflectiveOperationException {
+        var fixture =
+                fixture(backend, kind, ZLinkServiceAuthorityPayloadCodec.State.READY, 1, policy);
         assertEquals(1, oldSpotSlots(fixture));
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
         var next =
@@ -748,7 +758,7 @@ final class ZLinkEndedSpotRecreationTest {
 
     @ParameterizedTest
     @CsvSource({"provider", "memory"})
-    void endedSpotReleaseRejectsChangedFactoryTargetDescriptor(String backend) throws Exception {
+    void endedSpotIsReleasedWithoutATarget(String backend) throws Exception {
         var provider = new ScanBoundaryProvider(false, false);
         ZLinkLocationRepository store =
                 backend.equals("provider")
@@ -762,42 +772,20 @@ final class ZLinkEndedSpotRecreationTest {
         store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
         var before = read(fixture, fixture.key);
         var request = request(fixture, fixture.newOwner, fixture.newDescriptor);
-        Runnable removeTarget =
-                () ->
-                        assertEquals(
-                                ZLinkLocationWriteStatus.STORED,
-                                store.removeMeshNode(request.targetDescriptor(), fixture.newOwner)
-                                        .toCompletableFuture()
-                                        .join());
-        if (backend.equals("provider"))
-            provider.afterSnapshot =
-                    () -> {
-                        removeTarget.run();
-                        provider.captureNextWrite = true;
-                    };
-        else removeTarget.run();
-
-        var failure =
-                assertThrows(
-                        CompletionException.class,
-                        () ->
-                                java.util.concurrent.CompletableFuture.completedFuture(before)
-                                        .thenCompose(
-                                                snapshot ->
-                                                        store.releaseEndedReservation(
-                                                                request,
-                                                                snapshot.storeVersion(),
-                                                                () -> false))
-                                        .join());
-
         assertEquals(
-                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-        if (backend.equals("provider")) {
-            assertInstanceOf(ZLinkStoreWriteConflict.class, provider.capturedWrite);
-        }
-        assertEquals(before.storeVersion(), read(fixture, fixture.key).storeVersion());
-        assertEquals(1, oldSpotSlots(fixture));
+                ZLinkLocationWriteStatus.STORED,
+                store.removeMeshNode(request.targetDescriptor(), fixture.newOwner)
+                        .toCompletableFuture()
+                        .join());
+
+        assertTrue(
+                store.releaseEndedReservation(fixture.key, before.storeVersion(), () -> false)
+                        .toCompletableFuture()
+                        .join());
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                store.read(fixture.key, () -> false).toCompletableFuture().join());
+        assertEquals(0, oldSpotSlots(fixture));
     }
 
     private static long oldSpotSlots(Fixture fixture) throws ReflectiveOperationException {
@@ -899,12 +887,25 @@ final class ZLinkEndedSpotRecreationTest {
         "memory, USER_SPOT",
         "memory, INSTANCE_SPOT"
     })
-    void unregisteredTypeDoesNotReleaseEndedReadySpot(
-            String backend, ZLinkPlacementObjectKind kind) {
+    void targetWithoutTheTypeStillReleasesEndedReadySpot(
+            String backend, ZLinkPlacementObjectKind kind) throws ReflectiveOperationException {
         var fixture =
                 fixture(backend, kind, ZLinkServiceAuthorityPayloadCodec.State.READY, 1, null);
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
-        assertUnavailableAndUnchanged(fixture);
+        var result =
+                fixture.store
+                        .reserve(
+                                request(fixture, fixture.newOwner, fixture.newDescriptor),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join();
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                assertInstanceOf(ZLinkObjectConflict.class, result).current());
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                fixture.store.read(fixture.key, () -> false).toCompletableFuture().join());
+        assertEquals(0, oldSpotSlots(fixture));
     }
 
     @ParameterizedTest
@@ -935,10 +936,7 @@ final class ZLinkEndedSpotRecreationTest {
                         fixture.store.read(fixture.key, () -> false).toCompletableFuture().join();
         assertFalse(
                 fixture.store
-                        .releaseEndedReservation(
-                                request(fixture, fixture.newOwner, fixture.newDescriptor),
-                                before.storeVersion(),
-                                () -> false)
+                        .releaseEndedReservation(fixture.key, before.storeVersion(), () -> false)
                         .toCompletableFuture()
                         .join());
         assertEquals(
@@ -966,26 +964,6 @@ final class ZLinkEndedSpotRecreationTest {
                                         .toCompletableFuture()
                                         .join())
                         .objectGeneration());
-    }
-
-    @ParameterizedTest
-    @CsvSource({
-        "provider, USER_SPOT",
-        "provider, INSTANCE_SPOT",
-        "memory, USER_SPOT",
-        "memory, INSTANCE_SPOT"
-    })
-    void nonDisabledTypeDoesNotReleaseEndedReadySpot(
-            String backend, ZLinkPlacementObjectKind kind) {
-        var fixture =
-                fixture(
-                        backend,
-                        kind,
-                        ZLinkServiceAuthorityPayloadCodec.State.READY,
-                        1,
-                        ZLinkObjectMaintenancePolicyKind.RECREATE);
-        fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
-        assertUnavailableAndUnchanged(fixture);
     }
 
     @ParameterizedTest
@@ -1522,14 +1500,13 @@ final class ZLinkEndedSpotRecreationTest {
 
     @ParameterizedTest
     @CsvSource({
-        "provider, 2040, true",
-        "provider, 2041, false",
+        "provider, 2041, true",
         "provider, 2042, false",
-        "memory, 2043, true",
-        "memory, 2044, false"
+        "memory, 2044, true",
+        "memory, 2045, false"
     })
     void endedMemberReleaseIsBoundedByOneProviderBatch(String backend, int members, boolean fits) {
-        // The Spot authority, owner lease and two descriptors use four keys. The provider
+        // The Spot authority, owner lease and source descriptor use three keys. The provider
         // also checks one isolation revision and updates three active capacity counters.
         // The in-memory repository counts one capacity record for the node.
         var probe = new ScanBoundaryProvider(false, false);
@@ -1572,7 +1549,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                 ZLinkOwnerLeaseRecordCodec.key(
                                                         fixture.oldOwner.ownerId()))));
                 assertEquals(
-                        members + 3,
+                        members + 2,
                         batch.conditions().stream()
                                 .filter(ZLinkStoreVersionCondition.class::isInstance)
                                 .count());

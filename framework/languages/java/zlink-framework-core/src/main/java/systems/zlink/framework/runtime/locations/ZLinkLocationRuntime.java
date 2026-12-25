@@ -548,7 +548,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return creation;
     }
 
-    private static ZLinkFrameworkException rightLost() {
+    /** Failure raised when the owner lease that created an object ended before registration. */
+    public static ZLinkFrameworkException rightLost() {
         return new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 "The owner lease under which the object was created has ended.");

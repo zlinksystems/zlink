@@ -670,18 +670,25 @@ final class ZLinkUserSpotRetireTargetFixture {
         }
 
         @Override
-        public void publishActor(
+        public CompletionStage<Void> publishActor(
                 PreparedSpot preparedSpot,
                 Object prepared,
                 String targetSpotId,
                 Long targetOwnerGeneration) {
             operations.add("publish-actor");
-            if (actorRuntime == null) live.add((String) prepared);
-            else {
-                var actor = (ZLinkActorRuntime.PreparedTransferredActor) prepared;
-                actorRuntime.publishPreparedTransferredActor(actor);
-                live.add(actor.actorId());
+            if (actorRuntime == null) {
+                live.add((String) prepared);
+                return CompletableFuture.completedFuture(null);
             }
+            var actor = (ZLinkActorRuntime.PreparedTransferredActor) prepared;
+            return actorRuntime
+                    .publishPreparedTransferredActor(actor)
+                    .thenApplyAsync(
+                            ignored -> {
+                                live.add(actor.actorId());
+                                return null;
+                            },
+                            executor);
         }
 
         @Override

@@ -805,11 +805,13 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         }
 
         @Override
-        public void publishActor(
+        public CompletionStage<Void> publishActor(
                 PreparedSpot preparedSpot,
                 Object preparedActor,
                 String targetSpotId,
-                Long targetOwnerGeneration) {}
+                Long targetOwnerGeneration) {
+            return CompletableFuture.completedFuture(null);
+        }
 
         @Override
         public void completeActor(Object preparedActor) {}

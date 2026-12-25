@@ -696,7 +696,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             f.replaceLease();
             f.awaitDiscardedRecord(id);
             beforeRegistration.release().complete(null);
-            assertNotFound(created);
+            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, created);
             Reply next = f.awaitReplacement(id);
             assertEquals(1, next.handled());
             assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
