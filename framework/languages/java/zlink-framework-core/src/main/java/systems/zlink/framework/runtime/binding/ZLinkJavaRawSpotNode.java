@@ -34,6 +34,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
@@ -2407,8 +2408,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         admitted.whenComplete(
                 (ignored, enqueueFailure) -> {
                     if (enqueueFailure != null) {
-                        if (systems.zlink.framework.execution.ZLinkSerialExecutionQueue
-                                .RelocatedOwnerException.matches(enqueueFailure)) {
+                        if (ZLinkRelocatedOwnerFailure.matches(enqueueFailure)) {
                             forwardOrResolveSpot(
                                     header,
                                     header.target().spotId(),
@@ -4257,8 +4257,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 failure,
                 admissionFailure,
                 closeOnOtherFailure,
-                systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocatedOwnerException
-                        .matches(admissionFailure));
+                ZLinkRelocatedOwnerFailure.matches(admissionFailure));
     }
 
     private void handleInstanceAdmissionFailure(
@@ -4904,8 +4903,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         return enqueueLocalSpot(target, false, localReceived, null)
                 .exceptionallyCompose(
                         failure ->
-                                systems.zlink.framework.execution.ZLinkSerialExecutionQueue
-                                                .RelocatedOwnerException.matches(failure)
+                                ZLinkRelocatedOwnerFailure.matches(failure)
                                         ? forwardOrResolveLocalSpotSend(
                                                 source,
                                                 targetSpotId,
@@ -5155,8 +5153,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         dispatched.whenComplete(
                 (ignored, failure) -> {
                     if (failure != null) {
-                        if (systems.zlink.framework.execution.ZLinkSerialExecutionQueue
-                                .RelocatedOwnerException.matches(failure)) {
+                        if (ZLinkRelocatedOwnerFailure.matches(failure)) {
                             forwardOrResolveSpot(
                                     header,
                                     targetSpotId,

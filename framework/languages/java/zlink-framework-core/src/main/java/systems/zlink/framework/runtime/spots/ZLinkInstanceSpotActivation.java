@@ -1,12 +1,12 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocatedOwnerException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -301,7 +301,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                             .whenComplete(
                                     (ignored, failure) -> {
                                         if (failure != null
-                                                && RelocatedOwnerException.matches(failure)) {
+                                                && ZLinkRelocatedOwnerFailure.matches(failure)) {
                                             received.close();
                                         }
                                     });
@@ -327,7 +327,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         accepted.whenComplete(
                 (ignored, failure) -> {
                     if (failure != null) {
-                        if (!RelocatedOwnerException.matches(failure)) received.close();
+                        if (!ZLinkRelocatedOwnerFailure.matches(failure)) received.close();
                     } else {
                         received.requestProgress().peerAdmitted();
                     }
@@ -500,7 +500,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                 .exceptionallyCompose(
                         failure -> {
                             Throwable cause = unwrapCompletion(failure);
-                            return RelocatedOwnerException.matches(cause)
+                            return ZLinkRelocatedOwnerFailure.matches(cause)
                                     ? CompletableFuture.failedFuture(
                                             systems.zlink.framework.runtime.messaging
                                                     .ZLinkFrameworkErrorOrigin.framework(
