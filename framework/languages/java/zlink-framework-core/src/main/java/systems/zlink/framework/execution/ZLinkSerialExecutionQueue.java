@@ -1350,16 +1350,6 @@ public final class ZLinkSerialExecutionQueue {
         public RelocatedOwnerException() {
             super("queue owner has relocated");
         }
-
-        public static boolean matches(Throwable failure) {
-            Throwable current = failure;
-            while ((current instanceof java.util.concurrent.CompletionException
-                            || current instanceof java.util.concurrent.ExecutionException)
-                    && current.getCause() != null) {
-                current = current.getCause();
-            }
-            return current instanceof RelocatedOwnerException;
-        }
     }
 
     /** Enqueues accepted work, holding it while execution authority is paused. */
