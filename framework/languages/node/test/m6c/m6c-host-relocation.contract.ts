@@ -1303,7 +1303,13 @@ for (const operation of ['read', 'lease', 'preserve'] as const) {
         settleSourceAuthority(...args: unknown[]): Promise<unknown>;
       };
       await assert.rejects(
-        source.settleSourceAuthority(fixture.envelope, fixture.expected, target, () => true, {}),
+        source.settleSourceAuthority(
+          fixture.envelope,
+          fixture.expected,
+          target,
+          () => -Infinity,
+          {}
+        ),
         (observed) => observed === error
       );
       assert.equal(calls, 1);
@@ -1327,7 +1333,13 @@ test('source settlement retains its fence after a provider read failure', async 
     settleSourceAuthority(...args: unknown[]): Promise<unknown>;
   };
   assert.deepEqual(
-    await source.settleSourceAuthority(fixture.envelope, fixture.expected, target, () => false, {}),
+    await source.settleSourceAuthority(
+      fixture.envelope,
+      fixture.expected,
+      target,
+      () => Infinity,
+      {}
+    ),
     {
       kind: 'target',
       followAuthorities: new Map([

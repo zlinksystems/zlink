@@ -62,10 +62,12 @@ async function destroyedAfterJoin(t) {
   const relocations = new MemoryRelocationStore();
   const joined = { source: deferred(), target: deferred() };
   const releaseReads = deferred();
+  const cleanups = [];
   const left = deferred();
   const apps = [];
   let leaves = 0;
   t.after(async () => {
+    for (const cleanup of cleanups.reverse()) cleanup();
     releaseReads.resolve();
     for (const app of apps.reverse()) await app.close();
   });
@@ -181,26 +183,42 @@ async function destroyedAfterJoin(t) {
   const missingRead = deferred();
   const noticeArrived = deferred();
   let restoreExpired = false;
+  let seenRestoreDeadlineAtMs;
   let leaseExpired = false;
+  let leaseHook;
+  let clockOffsetMs = 0;
+  let clockMocked = false;
   let deadlineChecks = 0;
   let preserves = 0;
   let missing = false;
 
+  const ensureClockMock = () => {
+    if (clockMocked) return;
+    clockMocked = true;
+    const realNow = performance.now.bind(performance);
+    t.mock.method(performance, 'now', () => realNow() + clockOffsetMs);
+  };
+
   const settle = runtime.settleSourceAuthority.bind(runtime);
-  t.mock.method(runtime, 'settleSourceAuthority', async (envelope, primary, to, _due, ...rest) => {
-    const due = () => {
-      deadlineChecks++;
-      return restoreExpired;
-    };
-    try {
-      const result = await settle(envelope, primary, to, due, ...rest);
-      settled.resolve(result);
-      return result;
-    } catch (error) {
-      settled.resolve(error);
-      throw error;
+  t.mock.method(
+    runtime,
+    'settleSourceAuthority',
+    async (envelope, primary, to, deadlineAtFn, window, metric) => {
+      seenRestoreDeadlineAtMs = deadlineAtFn();
+      const deadlineAt = () => {
+        deadlineChecks++;
+        return restoreExpired ? -Infinity : deadlineAtFn();
+      };
+      try {
+        const result = await settle(envelope, primary, to, deadlineAt, window, metric);
+        settled.resolve(result);
+        return result;
+      } catch (error) {
+        settled.resolve(error);
+        throw error;
+      }
     }
-  });
+  );
   const readSettlement = runtime.readSourceSettlement.bind(runtime);
   t.mock.method(runtime, 'readSourceSettlement', async (...args) => {
     settling.resolve();
@@ -213,6 +231,7 @@ async function destroyedAfterJoin(t) {
   const readLease = store.readOwnerLease.bind(store);
   t.mock.method(store, 'readOwnerLease', async (...args) => {
     const lease = await readLease(...args);
+    if (leaseHook !== undefined) return await leaseHook(lease, args[0], args[1]);
     return leaseExpired ? { ...lease, leaseExpiresAt: lease.storeNow } : lease;
   });
   const write = store.compareExchangeAuthority.bind(store);
@@ -271,8 +290,19 @@ async function destroyedAfterJoin(t) {
     leaves: () => leaves,
     preserves: () => preserves,
     expireRestore: () => (restoreExpired = true),
+    seenRestoreDeadlineAt: () => seenRestoreDeadlineAtMs,
     expireLease: () => (leaseExpired = true),
+    onLeaseRead: (hook) => (leaseHook = hook),
+    beforeClose: (cleanup) => cleanups.push(cleanup),
+    advanceClock: (ms) => {
+      ensureClockMock();
+      clockOffsetMs += ms;
+    },
     readMissing: () => releaseReads.resolve(),
+    waitMissingRead: async () => {
+      releaseReads.resolve();
+      await missingRead.promise;
+    },
     /** The source has read the missing authority and looked for the notice again. */
     async waits() {
       releaseReads.resolve();
@@ -410,4 +440,291 @@ test('a host stop ends the wait for a leave notice', timeout, async (t) => {
   assert.equal(completion.kind, Unavailable);
   assertEnded(await move.queued);
   assert.equal(move.leaves(), 0);
+});
+
+function leaseWithRemaining(lease, remainingMs) {
+  assert.equal(lease.kind, 'found');
+  return {
+    ...lease,
+    leaseExpiresAt: new Date(lease.storeNow.getTime() + remainingMs)
+  };
+}
+
+test('a leave notice after the Restore deadline does not confirm the Join', timeout, async (t) => {
+  const move = await destroyedAfterJoin(t);
+  const entered = deferred();
+  const release = deferred();
+  move.beforeClose(() => {
+    move.expireRestore();
+    release.resolve();
+  });
+  move.onLeaseRead(async (lease) => {
+    entered.resolve();
+    await release.promise;
+    return leaseWithRemaining(lease, 120_000);
+  });
+  await move.waitMissingRead();
+  await entered.promise;
+  const deadlineAt = move.seenRestoreDeadlineAt();
+  assert.ok(Number.isFinite(deadlineAt));
+  move.advanceClock(deadlineAt - performance.now() + 100);
+  move.deliver();
+  release.resolve();
+  await assertLost(move);
+});
+
+test(
+  'a leave notice after the source lease expires does not confirm the Join',
+  timeout,
+  async (t) => {
+    const move = await destroyedAfterJoin(t);
+    const entered = deferred();
+    const release = deferred();
+    move.onLeaseRead(async (lease) => {
+      entered.resolve();
+      await release.promise;
+      return leaseWithRemaining(lease, 300);
+    });
+    await move.waitMissingRead();
+    await entered.promise;
+    move.advanceClock(400);
+    move.deliver();
+    release.resolve();
+    await assertLost(move);
+  }
+);
+
+for (const [label, beforeAdvance, expectCommit] of [
+  ['before the deadline', 100, true],
+  ['after the deadline', 400, false]
+])
+  test(`a leave notice arriving during a lease read is decided ${label}`, timeout, async (t) => {
+    const move = await destroyedAfterJoin(t);
+    const entered = deferred();
+    const release = deferred();
+    move.onLeaseRead(async (lease) => {
+      entered.resolve();
+      await release.promise;
+      return leaseWithRemaining(lease, 300);
+    });
+    await move.waitMissingRead();
+    await entered.promise;
+    move.advanceClock(beforeAdvance);
+    move.deliver();
+    move.advanceClock(400 - beforeAdvance);
+    release.resolve();
+    if (expectCommit) await assertCommitted(move);
+    else await assertLost(move);
+  });
+
+test(
+  'a leave notice arriving before the Restore deadline confirms the Join when checked later',
+  timeout,
+  async (t) => {
+    const move = await destroyedAfterJoin(t);
+    const entered = deferred();
+    const release = deferred();
+    move.beforeClose(() => {
+      move.expireRestore();
+      release.resolve();
+    });
+    move.onLeaseRead(async (lease) => {
+      entered.resolve();
+      await release.promise;
+      return leaseWithRemaining(lease, 120_000);
+    });
+    await move.waitMissingRead();
+    await entered.promise;
+    const deadlineAt = move.seenRestoreDeadlineAt();
+    assert.ok(Number.isFinite(deadlineAt));
+    move.advanceClock(deadlineAt - performance.now() - 1_000);
+    move.deliver();
+    move.advanceClock(2_000);
+    assert.ok(performance.now() >= deadlineAt);
+    release.resolve();
+    await assertCommitted(move);
+  }
+);
+
+test('the source lease expiry uses the renewed lease', timeout, async (t) => {
+  const move = await destroyedAfterJoin(t);
+  const firstEntered = deferred();
+  const firstRelease = deferred();
+  const secondEntered = deferred();
+  const secondRelease = deferred();
+  let reads = 0;
+  move.onLeaseRead(async (lease) => {
+    reads++;
+    if (reads === 1) {
+      firstEntered.resolve();
+      await firstRelease.promise;
+      return leaseWithRemaining(lease, 300);
+    }
+    secondEntered.resolve();
+    await secondRelease.promise;
+    return leaseWithRemaining(lease, 2_000);
+  });
+  await move.waitMissingRead();
+  await firstEntered.promise;
+  firstRelease.resolve();
+  await secondEntered.promise;
+  move.advanceClock(400);
+  move.deliver();
+  secondRelease.resolve();
+  await assertCommitted(move);
+});
+
+for (const [label, firstRemainingMs, expectCommit] of [
+  ['expired', 300, false],
+  ['valid', 2_000, true]
+])
+  test(
+    `the source lease expiry keeps the last known value on an indeterminate read (${label})`,
+    timeout,
+    async (t) => {
+      const move = await destroyedAfterJoin(t);
+      const firstEntered = deferred();
+      const firstRelease = deferred();
+      const secondEntered = deferred();
+      const secondRelease = deferred();
+      let reads = 0;
+      move.onLeaseRead(async (lease) => {
+        reads++;
+        if (reads === 1) {
+          firstEntered.resolve();
+          await firstRelease.promise;
+          return leaseWithRemaining(lease, firstRemainingMs);
+        }
+        secondEntered.resolve();
+        await secondRelease.promise;
+        throw new Error('lease read indeterminate');
+      });
+      await move.waitMissingRead();
+      await firstEntered.promise;
+      firstRelease.resolve();
+      await secondEntered.promise;
+      move.advanceClock(400);
+      move.deliver();
+      secondRelease.resolve();
+      if (expectCommit) await assertCommitted(move);
+      else await assertLost(move);
+    }
+  );
+
+for (const [label, afterDeadline, expectCommit] of [
+  ['before the Restore deadline', false, true],
+  ['after the Restore deadline', true, false]
+])
+  test(
+    `an unreadable source lease decides against the Restore deadline (${label})`,
+    timeout,
+    async (t) => {
+      const move = await destroyedAfterJoin(t);
+      const entered = deferred();
+      const release = deferred();
+      move.beforeClose(() => {
+        move.expireRestore();
+        release.resolve();
+      });
+      move.onLeaseRead(async () => {
+        entered.resolve();
+        await release.promise;
+        throw new Error('lease read indeterminate');
+      });
+      await move.waitMissingRead();
+      await entered.promise;
+      const deadlineAt = move.seenRestoreDeadlineAt();
+      assert.ok(Number.isFinite(deadlineAt));
+      move.advanceClock(
+        afterDeadline
+          ? deadlineAt - performance.now() + 100
+          : deadlineAt - performance.now() - 1_000
+      );
+      move.deliver();
+      if (!afterDeadline) move.advanceClock(2_000);
+      release.resolve();
+      if (expectCommit) await assertCommitted(move);
+      else await assertLost(move);
+    }
+  );
+
+for (const [label, makeLease] of [
+  ['missing', () => ({ kind: 'missing' })],
+  [
+    'different generation',
+    (lease) => ({
+      ...lease,
+      token: { ...lease.token, leaseGeneration: lease.token.leaseGeneration + 1n }
+    })
+  ],
+  ['expired', (lease) => leaseWithRemaining(lease, 0)]
+])
+  test(
+    `a ${label} source lease rejects a notice after the missing authority`,
+    timeout,
+    async (t) => {
+      const move = await destroyedAfterJoin(t);
+      const entered = deferred();
+      const release = deferred();
+      move.onLeaseRead(async (lease) => {
+        entered.resolve();
+        await release.promise;
+        return makeLease(lease);
+      });
+      await move.waitMissingRead();
+      await entered.promise;
+      move.deliver();
+      release.resolve();
+      await assertLost(move);
+    }
+  );
+
+test(
+  'a missing source lease still confirms a notice before the missing authority',
+  timeout,
+  async (t) => {
+    const move = await destroyedAfterJoin(t);
+    move.onLeaseRead(async () => ({ kind: 'missing' }));
+    move.deliver();
+    move.readMissing();
+    await assertCommitted(move);
+  }
+);
+
+test('the first arrival time of a leave notice is kept', timeout, async (t) => {
+  const move = await destroyedAfterJoin(t);
+  const entered = deferred();
+  const release = deferred();
+  move.onLeaseRead(async (lease) => {
+    entered.resolve();
+    await release.promise;
+    return leaseWithRemaining(lease, 300);
+  });
+  await move.waitMissingRead();
+  await entered.promise;
+  move.advanceClock(100);
+  move.deliver();
+  move.advanceClock(300);
+  move.deliver();
+  release.resolve();
+  await assertCommitted(move);
+});
+
+test('a late leave notice does not leave its source while draining', timeout, async (t) => {
+  const move = await destroyedAfterJoin(t);
+  const entered = deferred();
+  const release = deferred();
+  move.onLeaseRead(async (lease) => {
+    entered.resolve();
+    await release.promise;
+    return leaseWithRemaining(lease, 300);
+  });
+  await move.waitMissingRead();
+  await entered.promise;
+  move.advanceClock(400);
+  move.deliver();
+  const drained = move.source.host.serviceRelocation.drainActorJoinSources();
+  release.resolve();
+  await assertLost(move);
+  await drained;
 });

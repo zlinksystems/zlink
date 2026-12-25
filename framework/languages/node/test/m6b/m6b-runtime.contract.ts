@@ -3157,7 +3157,7 @@ test('confirmed Preserve publishes the affected Instance fence before local roll
       },
       primary,
       { ownerId: 'other-owner', ownerLeaseGeneration: 6n } as never,
-      () => true,
+      () => -Infinity,
       undefined
     );
     assert.equal(settlement, 'source');
