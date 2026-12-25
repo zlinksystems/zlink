@@ -24,16 +24,24 @@ $passed = 0
 $exitCode = 0
 $oldNativeDir = $env:ZLINK_RUST_NATIVE_DIR
 $oldPath = $env:PATH
+$resolvedPrefix = $null
+if ($CorePrefix) {
+    if (-not (Test-Path -LiteralPath $CorePrefix -PathType Container)) {
+        [Console]::Error.WriteLine("Rust tests: failed (0 stages passed). Core prefix directory was not found: $CorePrefix")
+        exit 1
+    }
+    $resolvedPrefix = (Resolve-Path -LiteralPath $CorePrefix).Path
+}
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    if (-not $CorePrefix) {
+    if (-not $resolvedPrefix) {
         throw 'Pass -CorePrefix or set ZLINK_CORE_PACKAGE_PREFIX.'
     }
-    $runtime = Join-Path $CorePrefix 'bin\zlink.dll'
+    $runtime = Join-Path $resolvedPrefix 'bin\zlink.dll'
     if (-not (Test-Path -LiteralPath $runtime -PathType Leaf)) {
         throw "Core runtime was not found: $runtime"
     }
-    $env:ZLINK_RUST_NATIVE_DIR = $CorePrefix
+    $env:ZLINK_RUST_NATIVE_DIR = $resolvedPrefix
     $env:PATH = "$(Split-Path -Parent $runtime);$oldPath"
 
     Invoke-Stage 'cargo test library and test suites' {

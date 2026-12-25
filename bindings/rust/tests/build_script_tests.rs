@@ -7,14 +7,26 @@
 mod build_script;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct NativeDirectory(PathBuf);
 
 impl NativeDirectory {
     fn with_files(test: &str, files: &[&str]) -> Self {
-        let directory = Self(
-            std::env::temp_dir().join(format!("zlink-rust-build-{}-{test}", std::process::id())),
-        );
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let root = loop {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate = std::env::temp_dir().join(format!(
+                "zlink-rust-build-{}-{id}-{test}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("failed to create {}: {error}", candidate.display()),
+            }
+        };
+        let directory = Self(root);
         for file in files {
             let path = directory.0.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

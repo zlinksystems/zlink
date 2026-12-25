@@ -22,7 +22,7 @@ bindings/rust/target/doc/zlink/index.html
 - Domain objects (`Message`, error types, enums)
 - FFI internals (`zlink::ffi`) are private and excluded
 
-This crate version targets the Core 1.26.0 ABI and the Linux x86_64 and Windows x86_64 runtimes. Other target triples fail during build until a matching native
+This crate version targets the Core ABI matching `include/zlink.h` and the Linux x86_64 and Windows x86_64 runtimes. Other target triples fail during build until a matching native
 runtime has passed the Core package provenance and clean-consumer checks.
 
 On Windows, set `ZLINK_RUST_NATIVE_DIR` to an unpacked Core package (`bin/zlink.dll` and
