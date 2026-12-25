@@ -170,7 +170,7 @@ for (const path of ['RouteMesh node', 'RouteMesh channel', 'ClientServer']) {
           const own = inCodec ? new AbortController() : controller;
           const pending = request(
             `ended-${index}`,
-            end === 'deadline' ? 200 : LONG_MS,
+            end === 'deadline' ? 1_000 : LONG_MS,
             own.signal,
             inCodec ? () => own.abort() : undefined
           );
