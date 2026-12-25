@@ -400,7 +400,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             // closing callbacks.
             ShutdownStep("drain_stream_sessions");
             var streamSessionsDrained = await _operations
-                .DrainStreamSessions(deadlineToken)
+                .DrainStreamSessions(deadlineToken, monotonicDeadline)
                 .ConfigureAwait(false);
             if (!streamSessionsDrained)
             {
@@ -848,7 +848,7 @@ internal sealed record ZLinkDrainExecutionOperations(
         ZLinkRelocationWorkloadDrainControl,
         ValueTask<ZLinkRelocationWorkloadDrainResult>
     > DrainRelocationWorkloads,
-    Func<CancellationToken, ValueTask<bool>> DrainStreamSessions,
+    Func<CancellationToken, TimeSpan, ValueTask<bool>> DrainStreamSessions,
     Func<CancellationToken, ValueTask> FreezeOwnerWrites,
     Func<CancellationToken, ValueTask> CleanupOwner,
     Func<ZLinkDrainRemainderCounts> GetRemainderCounts,

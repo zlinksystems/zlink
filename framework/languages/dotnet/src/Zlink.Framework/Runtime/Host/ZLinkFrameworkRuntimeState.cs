@@ -189,6 +189,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     public async ValueTask ForceStopStreamSessionsAsync(CancellationToken cancellationToken)
     {
         var streams = RunStateAsync(() => StreamNodes.Values.ToArray()).GetAwaiter().GetResult();
+        foreach (var stream in streams)
+            stream.Socket.LimitLinger(TimeSpan.Zero);
         await Task.WhenAll(
                 streams.Select(stream => stream.ForceStopSessionsAsync(cancellationToken).AsTask())
             )
@@ -285,10 +287,17 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         await WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
         Capture(ApplicationJobQueue.Dispose);
         foreach (var stream in resources.StreamNodes)
+        {
+            Capture(() => stream.LimitLinger(listenerCloseDeadline));
             await CaptureAsync(stream.RequestStopAsync).ConfigureAwait(false);
+        }
 
         foreach (var stream in resources.StreamNodes)
-            await CaptureAsync(() => DisposeSafelyAsync(() => stream.DisposeAsync(forceStopToken)))
+            await CaptureAsync(() =>
+                    DisposeSafelyAsync(() =>
+                        stream.DisposeAsync(forceStopToken, listenerCloseDeadline)
+                    )
+                )
                 .ConfigureAwait(false);
 
         foreach (var runtime in resources.ClientServerClientRuntimes)

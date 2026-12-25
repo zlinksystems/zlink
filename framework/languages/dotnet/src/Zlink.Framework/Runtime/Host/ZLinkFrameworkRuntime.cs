@@ -323,7 +323,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal ZLinkRelocationInterruptionObserver RelocationInterruption => _relocationInterruption;
 
-    internal async ValueTask<bool> DrainStreamSessionsAsync(CancellationToken cancellationToken)
+    internal async ValueTask<bool> DrainStreamSessionsAsync(
+        CancellationToken cancellationToken,
+        TimeSpan closeDeadline
+    )
     {
         var state = _state;
         if (state is null)
@@ -333,7 +336,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             state.RunStateAsync(() => state.StreamNodes.Values.ToArray())
         );
         foreach (var streamNode in streamNodes)
-            drained &= await streamNode.DrainSessionsAsync(cancellationToken).ConfigureAwait(false);
+            drained &= await streamNode
+                .DrainSessionsAsync(cancellationToken, closeDeadline)
+                .ConfigureAwait(false);
         return drained;
     }
 
@@ -1685,6 +1690,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             catch (Exception startFailure)
             {
+                ClearStreamLinger(_state);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
@@ -1708,6 +1714,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _gate.Release();
         }
     }
+
+    internal static void ClearStreamLinger(ZLinkFrameworkComponentState? state)
+    {
+        if (state is null)
+            return;
+        foreach (var stream in state.StreamNodes.Values)
+            stream.Socket.LimitLinger(TimeSpan.Zero);
+    }
+
+    internal void ClearStreamLinger() => ClearStreamLinger(_state);
 
     public ValueTask StopAsync(
         CancellationToken cancellationToken,
