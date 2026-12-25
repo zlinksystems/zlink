@@ -86,10 +86,7 @@ public sealed class LocationStoreFormatMarkerTests
             {
                 Assert.Equal("1", started.Single(row => row.Key == GenerationFloor).Value);
                 // The Store ID precedes the format keys, and all precede the first lease write.
-                Assert.Equal(
-                    new[] { StoreId, GenerationFloor, Marker },
-                    store.WrittenKeys.Take(3)
-                );
+                Assert.Equal(new[] { StoreId, GenerationFloor, Marker }, store.WrittenKeys.Take(3));
             }
         }
         finally
