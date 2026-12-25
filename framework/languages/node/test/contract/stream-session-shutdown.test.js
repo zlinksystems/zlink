@@ -441,7 +441,12 @@ async function primeDrainClient(t, endpoint) {
     reconnect: { enabled: false }
   });
   t.after(() => client.close());
-  client.onDisconnected(() => closed.resolve([client.receivedCount('Final') === 1 ? 'Final' : null, client.closeReason]));
+  const received = [];
+  client.on('Final', () => received.push('Final'));
+  client.onDisconnected(() => {
+    received.push(client.closeReason);
+    closed.resolve(received);
+  });
   await client.connect();
   await client.send({}).packetName('Prime').submit();
   return closed;
@@ -466,7 +471,10 @@ for (const protocol of ['tcp', 'tls', 'ws', 'wss']) {
     const closed = await primeDrainClient(t, endpoint);
     await submitted.promise;
     const result = await host.shutdown({ deadlineMs: 5000 });
-    assert.equal(result.outcome, ZLinkFrameworkTerminationOutcome.Stopped);
+    assert.deepEqual(result, {
+      outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+      reason: ZLinkFrameworkTerminationReason.None
+    });
     assert.equal(values[1], 1000);
     assert.deepEqual(await closed.promise, ['Final', 'ServerDrain']);
   });
@@ -515,10 +523,13 @@ for (const [mode, budget] of [
   ['bounded', 350],
   ['forced', 350]
 ]) {
-  test(`STREAM ${mode} applies the stream deadline to sessions and the socket`, async () => {
+  test(`STREAM ${mode} applies the stream deadline to sessions and the socket`, async (t) => {
     const { ZLinkStreamRuntimeManager } = require('../../packages/framework/dist/runtime/streams');
     const manager = new ZLinkStreamRuntimeManager({});
     const observed = [];
+    const now = 1_700_000_000_000;
+    let current = now;
+    t.mock.method(Date, 'now', () => current);
     const newContext = binding.createContext();
     const socket = binding.createStreamSocket(newContext);
     let backend;
@@ -539,27 +550,202 @@ for (const [mode, budget] of [
         monitor: {
           async dispose() {
             if (mode !== 'forced') socket.options.linger = 1000;
+            if (mode === 'bounded') current += 100;
           }
         }
       });
       socket.options.linger = 1000;
       if (mode === 'forced') manager.clearMeshLinger('drain');
       const deadline = budget === undefined ? undefined : {
-        wallTime: new Date(Date.now() + budget),
+        wallTime: new Date(now + budget),
         signal: new AbortController().signal
       };
       await manager.dispose(undefined, deadline);
-      assert.equal(observed.length, 2);
-      for (const value of observed) {
-        if (mode === 'bounded') assert.ok(value > 0 && value <= budget);
-        else assert.equal(value, 0);
-      }
+      assert.deepEqual(observed, mode === 'bounded' ? [350, 250] : [0, 0]);
     } finally {
       (backend ?? socket).close();
       newContext.close();
     }
   });
 }
+
+for (const [scope, budget, expected] of [
+  ['scoped', 350, 350],
+  ['scoped', -1, 0],
+  ['scoped', undefined, 0],
+  ['unscoped', 350, 350],
+  ['unscoped', -1, 0],
+  ['unscoped', undefined, 0]
+]) {
+  test(`STREAM ${scope} drain limits linger before closing sessions (budget=${budget})`, async (t) => {
+    const { ZLinkStreamRuntimeManager } = require('../../packages/framework/dist/runtime/streams');
+    const manager = new ZLinkStreamRuntimeManager({});
+    const observed = [];
+    const now = 1_700_000_000_000;
+    t.mock.method(Date, 'now', () => now);
+    const newContext = binding.createContext();
+    const socket = binding.createStreamSocket(newContext);
+    let backend;
+    try {
+      socket.options.recvMode = binding.StreamRecvMode.Packet;
+      socket.options.sendTimeout = 10000;
+      socket.bind('tcp://127.0.0.1:*');
+      backend = wrapSocket(socket);
+      socket.options.linger = 1000;
+      manager.attachNodeForTesting('drain', {
+        socket: {
+          get lingerMs() { return backend.lingerMs; },
+          set lingerMs(value) { backend.lingerMs = value; },
+          async dispose() {}
+        },
+        meshName: scope === 'scoped' ? 'drain' : undefined,
+        nativeSessionServices: [],
+        runtime: {
+          async drainCloseSessions() {
+            observed.push(socket.options.linger);
+          }
+        }
+      });
+      const signal = new AbortController().signal;
+      const deadline = budget === undefined ? undefined : {
+        wallTime: new Date(now + budget),
+        signal
+      };
+      if (scope === 'scoped') await manager.notifyServerDrain('drain', deadline);
+      else await manager.notifyUnscopedServerDrain(signal, deadline);
+      assert.deepEqual(observed, [expected]);
+    } finally {
+      (backend ?? socket).close();
+      newContext.close();
+    }
+  });
+}
+
+test('STREAM dispose shares one deadline across two nodes', async (t) => {
+  const { ZLinkStreamRuntimeManager } = require('../../packages/framework/dist/runtime/streams');
+  const manager = new ZLinkStreamRuntimeManager({});
+  const observed = [];
+  const now = 1_700_000_000_000;
+  let current = now;
+  t.mock.method(Date, 'now', () => current);
+  const newContext = binding.createContext();
+  const sockets = [binding.createStreamSocket(newContext), binding.createStreamSocket(newContext)];
+  const backends = [];
+  try {
+    for (const [index, name] of ['drain-a', 'drain-b'].entries()) {
+      const socket = sockets[index];
+      socket.options.recvMode = binding.StreamRecvMode.Packet;
+      socket.options.sendTimeout = 10000;
+      socket.bind('tcp://127.0.0.1:*');
+      const backend = wrapSocket(socket);
+      backends.push(backend);
+      socket.options.linger = 1000;
+      manager.attachNodeForTesting(name, {
+        socket: {
+          get lingerMs() { return backend.lingerMs; },
+          set lingerMs(value) { backend.lingerMs = value; },
+          async dispose() { observed.push([name, socket.options.linger]); }
+        },
+        nativeSessionServices: [],
+        runtime: {
+          async dispose() {
+            if (name === 'drain-b') current += 100;
+          }
+        }
+      });
+    }
+    await manager.dispose(undefined, {
+      wallTime: new Date(now + 350),
+      signal: new AbortController().signal
+    });
+    assert.deepEqual(observed, [['drain-b', 250], ['drain-a', 250]]);
+  } finally {
+    for (let index = 0; index < sockets.length; index++) {
+      (backends[index] ?? sockets[index]).close();
+    }
+    newContext.close();
+  }
+});
+
+test('STREAM host shutdown limits linger before disconnecting a session', { timeout: 15000 }, async (t) => {
+  const create = binding.createStreamSocket;
+  const observed = [];
+  t.mock.method(binding, 'createStreamSocket', function (...args) {
+    const socket = create.apply(this, args);
+    const disconnectRid = socket.disconnectRid;
+    t.mock.method(socket, 'disconnectRid', function (...disconnectArgs) {
+      observed.push(socket.options.linger);
+      return disconnectRid.apply(this, disconnectArgs);
+    });
+    return socket;
+  });
+  const { host, endpoint, submitted } = await startDrainNode(t, 'tcp');
+  await primeDrainClient(t, endpoint);
+  await submitted.promise;
+  const result = await host.shutdown({ deadlineMs: 350 });
+  assert.deepEqual(result, {
+    outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+    reason: ZLinkFrameworkTerminationReason.None
+  });
+  assert.equal(observed.length, 1);
+  assert.ok(observed[0] <= 350, `linger=${observed[0]}`);
+});
+
+test('STREAM shutdown with two nodes completes within deadline', { timeout: 15000 }, async (t) => {
+  let received = 0;
+  const submitted = deferred();
+  class FactoryA {
+    async create(context) {
+      return {
+        context,
+        async onDispatch() {
+          await context.client.send({ ok: true }).packetName('Final').submit();
+          if (++received === 2) submitted.resolve();
+        }
+      };
+    }
+  }
+  class FactoryB {
+    async create(context) {
+      return {
+        context,
+        async onDispatch() {
+          await context.client.send({ ok: true }).packetName('Final').submit();
+          if (++received === 2) submitted.resolve();
+        }
+      };
+    }
+  }
+  const builder = nest.zlinkFramework();
+  builder.addStreamNode('drain-a').bind('tcp://127.0.0.1:*').registerSession(FactoryA);
+  builder.addStreamNode('drain-b').bind('tcp://127.0.0.1:*').registerSession(FactoryB);
+  class AppModule {}
+  Module({ imports: [nest.ZLinkModule.forRoot(builder.build())] })(AppModule);
+  const app = await NestFactory.createApplicationContext(AppModule, {
+    logger: false,
+    abortOnError: false
+  });
+  t.after(() => app.close());
+  const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+  const clients = [new net.Socket({ allowHalfOpen: true }), new net.Socket({ allowHalfOpen: true })];
+  t.after(() => { for (const client of clients) client.destroy(); });
+  for (const [index, name] of ['drain-a', 'drain-b'].entries()) {
+    const endpoint = host.getListenerStatus('stream', name).endpoint;
+    const ready = once(clients[index], 'connect');
+    clients[index].connect(Number(new URL(endpoint).port), '127.0.0.1');
+    await ready;
+    clients[index].write(drainRequest());
+  }
+  await submitted.promise;
+  const start = performance.now();
+  const result = await host.shutdown({ deadlineMs: 5000 });
+  const elapsed = performance.now() - start;
+  assert.deepEqual(result, {
+    outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+    reason: ZLinkFrameworkTerminationReason.None
+  });
+  assert.ok(elapsed <= 5000, `elapsed=${elapsed}`);
+});
 
 test('STREAM shutdown budget with 100 clients', { timeout: 20000 }, async t => {
   const durations = [];
@@ -589,8 +775,12 @@ test('STREAM shutdown budget with 100 clients', { timeout: 20000 }, async t => {
     tick();
     const start = performance.now();
     try {
-      await host.shutdown({ deadlineMs: 5000 });
+      const result = await host.shutdown({ deadlineMs: 5000 });
       durations.push(performance.now() - start);
+      assert.deepEqual(result, {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
       await nextTurn();
       t.diagnostic(JSON.stringify({ count, shutdownMs: durations.at(-1), eventLoopMs: longest }));
       assert.ok(longest <= 2000);

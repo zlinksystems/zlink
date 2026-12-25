@@ -544,20 +544,26 @@ export class ZLinkStreamRuntimeManager {
     }
   }
 
-  async notifyServerDrain(meshName: string): Promise<void> {
-    await Promise.all(
-      [...this.nodes.values()]
-        .filter((node) => node.meshName === meshName)
-        .map((node) => node.runtime?.drainCloseSessions())
-    );
+  async notifyServerDrain(
+    meshName: string,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    const nodes = [...this.nodes.values()].filter((node) => node.meshName === meshName);
+    for (const node of nodes) {
+      limitStreamLinger(node.socket, listenerLingerDeadline);
+    }
+    await Promise.all(nodes.map((node) => node.runtime?.drainCloseSessions()));
   }
 
-  async notifyUnscopedServerDrain(shutdownSignal: AbortSignal): Promise<void> {
-    await Promise.all(
-      [...this.nodes.values()]
-        .filter((node) => node.meshName === undefined)
-        .map((node) => node.runtime?.drainCloseSessions(shutdownSignal))
-    );
+  async notifyUnscopedServerDrain(
+    shutdownSignal: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    const nodes = [...this.nodes.values()].filter((node) => node.meshName === undefined);
+    for (const node of nodes) {
+      limitStreamLinger(node.socket, listenerLingerDeadline);
+    }
+    await Promise.all(nodes.map((node) => node.runtime?.drainCloseSessions(shutdownSignal)));
   }
 }
 

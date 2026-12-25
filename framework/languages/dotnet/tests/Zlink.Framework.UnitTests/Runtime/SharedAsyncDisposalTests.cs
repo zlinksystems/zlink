@@ -2,6 +2,7 @@ using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Locations;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
@@ -19,6 +20,364 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class SharedAsyncDisposalTests
 {
+    [Fact]
+    public async Task Stream_linger_before_session_drain_uses_shared_deadline()
+    {
+        var clock = new ControllableTimeProvider();
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options => options.UseTestTimeProvider(clock));
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var maintenance = provider.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        var observed = new List<(string Node, string Operation, TimeSpan? Linger)>();
+        var first = CreateDrainNode(
+            "drain-a",
+            context,
+            provider,
+            state,
+            clock,
+            observed,
+            () => clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(100))
+        );
+        var second = CreateDrainNode("drain-b", context, provider, state, clock, observed);
+        state.StreamNodes.Add(ZLinkStreamNodeName.FromBoundary("drain-a", "nodeName"), first.Node);
+        state.StreamNodes.Add(
+            ZLinkStreamNodeName.FromBoundary("drain-b", "nodeName"),
+            second.Node
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        first.Node.Start();
+        second.Node.Start();
+        first.Monitor.EmitReady(RoutingId.From("peer-a"));
+        second.Monitor.EmitReady(RoutingId.From("peer-b"));
+        await WaitForSessionCountAsync(first.Node, 1, timeout.Token);
+        await WaitForSessionCountAsync(second.Node, 1, timeout.Token);
+
+        var result = await maintenance
+            .ShutdownAsync(TimeSpan.FromMilliseconds(350), timeout.Token)
+            .AsTask()
+            .WaitAsync(timeout.Token);
+
+        Assert.Equal(
+            new ZLinkFrameworkTerminationResult(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                ZLinkFrameworkTerminationReason.None
+            ),
+            result
+        );
+        Assert.Equal(
+            [
+                ("drain-a", "send", TimeSpan.FromMilliseconds(350)),
+                ("drain-a", "disconnect", TimeSpan.FromMilliseconds(350)),
+                ("drain-b", "send", TimeSpan.FromMilliseconds(250)),
+                ("drain-b", "disconnect", TimeSpan.FromMilliseconds(250)),
+            ],
+            observed
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Startup_failure_after_runtime_start_clears_stream_linger(bool cancelStartup)
+    {
+        var clock = new ControllableTimeProvider();
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options => options.UseTestTimeProvider(clock));
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var routeMeshRuntime = provider.GetRequiredService<ZLinkRouteMeshRuntimeService>();
+        var maintenance = provider.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>();
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var socket = context.CreateStreamSocket();
+        socket.Options.Linger = TimeSpan.FromSeconds(1);
+        var proxy = DispatchProxy.Create<IStreamSocket, BlockingStreamProxy>();
+        var capture = (BlockingStreamProxy)(object)proxy;
+        var closing = new BlockingSocket();
+        capture.Close = closing;
+        capture.Socket = socket;
+        var wrapper = new ZLinkBackendStreamSocketWrapper(
+            proxy,
+            null!,
+            new ZLinkMeshCompletionTable(),
+            ownsNode: false
+        );
+        var monitor = DispatchProxy.Create<IZLinkBackendSocketMonitor, BlockingMonitorProxy>();
+        var monitorClose = new BlockingSocket();
+        monitorClose.Release.TrySetResult();
+        ((BlockingMonitorProxy)(object)monitor).Close = monitorClose;
+        using var startupCts = new CancellationTokenSource();
+        var autoConnect = new ZLinkAutoConnectLifecycleCoordinator(
+            start: (state, _, _, _) =>
+            {
+                var node = new ZLinkStreamNodeRuntime(
+                    "startup-fail",
+                    provider,
+                    wrapper,
+                    monitor,
+                    null,
+                    state.TaskRunner,
+                    "tcp",
+                    clock
+                );
+                state.StreamNodes.Add(
+                    ZLinkStreamNodeName.FromBoundary("startup-fail", "nodeName"),
+                    node
+                );
+                if (cancelStartup)
+                    startupCts.Cancel();
+                return ValueTask.FromException(new InvalidOperationException("ready failed"));
+            },
+            stop: _ => ValueTask.CompletedTask
+        );
+        var coordinator = new ZLinkFrameworkHostRuntimeCoordinator(
+            runtime,
+            routeMeshRuntime,
+            null,
+            autoConnect,
+            maintenance
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var starting = coordinator.StartAsync(startupCts.Token);
+        try
+        {
+            await closing.Started.Task.WaitAsync(timeout.Token);
+            Assert.Equal(TimeSpan.Zero, socket.Options.Linger);
+        }
+        finally
+        {
+            closing.Release.TrySetResult();
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() =>
+                starting.WaitAsync(timeout.Token)
+            );
+            if (cancelStartup)
+                Assert.IsType<InvalidOperationException>(failure);
+            else
+                Assert.All(
+                    Assert.IsType<AggregateException>(failure).InnerExceptions,
+                    inner => Assert.IsType<InvalidOperationException>(inner)
+                );
+        }
+    }
+
+    private static (
+        ZLinkStreamNodeRuntime Node,
+        ReadySocketMonitor Monitor,
+        IStreamSocket Socket
+    ) CreateDrainNode(
+        string name,
+        IContext context,
+        IServiceProvider provider,
+        ZLinkFrameworkComponentState state,
+        TimeProvider clock,
+        List<(string Node, string Operation, TimeSpan? Linger)> observed,
+        Action? onSend = null
+    )
+    {
+        var nativeSocket = context.CreateStreamSocket();
+        nativeSocket.Options.Linger = TimeSpan.FromSeconds(1);
+        var wrapper = new ZLinkBackendStreamSocketWrapper(
+            nativeSocket,
+            null!,
+            new ZLinkMeshCompletionTable(),
+            ownsNode: false
+        );
+        var socket = new DrainObservingStreamSocket(name, nativeSocket, wrapper, observed, onSend);
+        var monitor = new ReadySocketMonitor();
+        var node = new ZLinkStreamNodeRuntime(
+            name,
+            provider,
+            socket,
+            monitor,
+            typeof(NoopDrainSession),
+            state.TaskRunner,
+            "tcp",
+            clock
+        );
+        return (node, monitor, nativeSocket);
+    }
+
+    private static async Task WaitForSessionCountAsync(
+        ZLinkStreamNodeRuntime node,
+        int expected,
+        CancellationToken cancellationToken
+    )
+    {
+        while (node.SessionCount < expected)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Delay(5, cancellationToken);
+        }
+    }
+
+    private sealed class NoopDrainSession(IZLinkSessionContext context) : IZLinkSession
+    {
+        public IZLinkSessionContext Context { get; } = context;
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(
+            ZLinkStreamError error,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnDispatchAsync(
+            ZLinkSessionDispatchContext dispatch,
+            ZLinkMessage payload,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    private sealed class WakePoller(Func<bool> hasPending) : IZLinkBackendSocketPoller
+    {
+        private readonly SemaphoreSlim _signal = new(0);
+
+        public async ValueTask<ZLinkBackendSocketReadiness> WaitAsync(
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        )
+        {
+            if (hasPending())
+                return ZLinkBackendSocketReadiness.Readable;
+            if (timeout == TimeSpan.Zero)
+                return ZLinkBackendSocketReadiness.None;
+            if (timeout == Timeout.InfiniteTimeSpan)
+                await _signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+            else
+                await _signal.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            return hasPending()
+                ? ZLinkBackendSocketReadiness.Readable
+                : ZLinkBackendSocketReadiness.None;
+        }
+
+        public ValueTask ResumeAsync() => ValueTask.CompletedTask;
+
+        public void Wake() => _signal.Release();
+
+        public async ValueTask WaitForWakeAsync(CancellationToken cancellationToken)
+        {
+            if (hasPending())
+                return;
+            await _signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Wake();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ReadySocketMonitor : IZLinkBackendSocketMonitor
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<ZLinkBackendSocketMonitorEvent> _events =
+            new();
+        private WakePoller? _poller;
+
+        public IZLinkBackendSocketPoller CreateReceivePoller() =>
+            _poller = new WakePoller(() => !_events.IsEmpty);
+
+        public void EmitReady(RoutingId routingId)
+        {
+            _events.Enqueue(
+                new ZLinkBackendSocketMonitorEvent(
+                    ZLinkSocketNativeEventType.ConnectionReady,
+                    routingId,
+                    "tcp://127.0.0.1:1",
+                    "remote",
+                    1,
+                    MonitorEventFlags.ConnectionReadyEdge
+                )
+            );
+            _poller?.Wake();
+        }
+
+        public bool TryRecv(out ZLinkBackendSocketMonitorEvent monitorEvent) =>
+            _events.TryDequeue(out monitorEvent);
+
+        public ValueTask DisposeAsync()
+        {
+            _poller?.Wake();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class DrainObservingStreamSocket(
+        string name,
+        IStreamSocket nativeSocket,
+        ZLinkBackendStreamSocketWrapper wrapper,
+        List<(string Node, string Operation, TimeSpan? Linger)> observed,
+        Action? onSend
+    ) : IZLinkBackendStreamSocket
+    {
+        public void Bind(string endpoint) => wrapper.Bind(endpoint);
+
+        public IZLinkBackendSocketPoller CreateReceivePoller() => new WakePoller(() => false);
+
+        public void LimitLinger(TimeSpan remaining) => wrapper.LimitLinger(remaining);
+
+        public void SetTlsServer(string certPath, string keyPath, bool requireClientCert) =>
+            wrapper.SetTlsServer(certPath, keyPath, requireClientCert);
+
+        public bool RecvPacket(
+            out ZLinkBackendStreamReceive? received,
+            RecvFlags flags = RecvFlags.None
+        )
+        {
+            received = null;
+            return false;
+        }
+
+        public Task SendAsync(
+            RoutingId routingId,
+            Message payload,
+            CancellationToken cancellationToken = default
+        )
+        {
+            lock (observed)
+                observed.Add((name, "send", nativeSocket.Options.Linger));
+            onSend?.Invoke();
+            payload.Dispose();
+            return Task.CompletedTask;
+        }
+
+        public void DisconnectPeer(RoutingId routingId)
+        {
+            lock (observed)
+                observed.Add((name, "disconnect", nativeSocket.Options.Linger));
+        }
+
+        public ValueTask BindActorAsync(
+            RoutingId sessionRid,
+            ZLinkBackendActorRef actor,
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public ValueTask UnbindActorAsync(
+            RoutingId sessionRid,
+            string actorId,
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public bool SendBoundActor(
+            RoutingId sessionRid,
+            string actorId,
+            IReadOnlyList<Message> parts,
+            SendFlags flags
+        ) => throw new NotSupportedException();
+
+        public ValueTask DisposeAsync() => wrapper.DisposeAsync();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -55,32 +56,49 @@ public sealed class StreamFlowEndToEndTests
                 Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
             }
         );
+        var received = new ConcurrentQueue<string>();
         var closed = new TaskCompletionSource<ZlinkStreamCloseReason>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         using var observation = client.OnDisconnected(
             (info, _) =>
             {
+                received.Enqueue(info.CloseReason.ToString());
                 closed.TrySetResult(info.CloseReason);
                 return ValueTask.CompletedTask;
             }
         );
-        await client.Connect.Async();
-        var reply = new TaskCompletionSource<ZlinkStreamResult<FlowReply>>(
+        var final = new TaskCompletionSource<FlowReply>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        client
-            .Request(new FlowRequest("request"))
-            .PacketName(nameof(FlowRequest))
-            .Timeout(TimeSpan.FromSeconds(5))
-            .Submit<FlowReply>(result => reply.TrySetResult(result));
+        using var finalObservation = client.On<FlowReply>(
+            (message, _) =>
+            {
+                received.Enqueue(message.Payload.Value);
+                final.TrySetResult(message.Payload);
+                return ValueTask.CompletedTask;
+            }
+        );
+        await client.Connect.Async();
+        await client.Send(new FlowRequest("final")).PacketName(nameof(FlowRequest)).Async();
         var timeout = TimeSpan.FromSeconds(5);
         await gate.Entered.Task.WaitAsync(timeout);
         gate.Release.TrySetResult();
         await gate.Submitted.Task.WaitAsync(timeout);
-        await runtime.ShutdownAsync(timeout);
-        Assert.Equal("reply", (await reply.Task.WaitAsync(timeout)).Value?.Value);
+        var result = await runtime.ShutdownAsync(timeout);
+        Assert.Equal(
+            new ZLinkFrameworkTerminationResult(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                ZLinkFrameworkTerminationReason.None
+            ),
+            result
+        );
+        Assert.Equal("reply", (await final.Task.WaitAsync(timeout)).Value);
         Assert.Equal(ZlinkStreamCloseReason.ServerDrain, await closed.Task.WaitAsync(timeout));
+        Assert.Equal(
+            new[] { "reply", nameof(ZlinkStreamCloseReason.ServerDrain) },
+            received.ToArray()
+        );
     }
 
     [Fact]
@@ -112,8 +130,15 @@ public sealed class StreamFlowEndToEndTests
                 if (count > 0)
                     await gate.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 var watch = System.Diagnostics.Stopwatch.StartNew();
-                await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+                var result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
                 watch.Stop();
+                Assert.Equal(
+                    new ZLinkFrameworkTerminationResult(
+                        ZLinkFrameworkTerminationOutcome.Stopped,
+                        ZLinkFrameworkTerminationReason.None
+                    ),
+                    result
+                );
                 Console.WriteLine($"clients={count} shutdownMs={watch.Elapsed.TotalMilliseconds}");
                 return watch.Elapsed;
             }
@@ -127,6 +152,50 @@ public sealed class StreamFlowEndToEndTests
         var baseline = await MeasureAsync(0);
         var loaded = await MeasureAsync(100);
         Assert.True(loaded - baseline <= TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task Stream_shutdown_with_two_nodes_completes_within_deadline()
+    {
+        var builder = Host.CreateApplicationBuilder();
+        var gate = new FlowHandlerGate { Remaining = 2 };
+        builder.Services.AddSingleton(gate);
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.AddStreamNode("budget-a").Bind("tcp://127.0.0.1:0").AddSession<FlowSession>();
+            options
+                .AddStreamNode("budget-b")
+                .Bind("tcp://127.0.0.1:0")
+                .AddSession<SecondFlowSession>();
+        });
+        using var host = builder.Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var firstAddress = new Uri(
+            runtime.GetListenerStatus(ZLinkListenerKind.Stream, "budget-a").Endpoint
+        );
+        var secondAddress = new Uri(
+            runtime.GetListenerStatus(ZLinkListenerKind.Stream, "budget-b").Endpoint
+        );
+        using var firstClient = new System.Net.Sockets.TcpClient();
+        using var secondClient = new System.Net.Sockets.TcpClient();
+        await Task.WhenAll(
+            firstClient.ConnectAsync(firstAddress.Host, firstAddress.Port),
+            secondClient.ConnectAsync(secondAddress.Host, secondAddress.Port)
+        );
+        await gate.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var deadline = TimeSpan.FromSeconds(5);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var result = await runtime.ShutdownAsync(deadline);
+        watch.Stop();
+        Assert.Equal(
+            new ZLinkFrameworkTerminationResult(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                ZLinkFrameworkTerminationReason.None
+            ),
+            result
+        );
+        Assert.True(watch.Elapsed <= deadline, $"elapsed={watch.Elapsed.TotalMilliseconds}ms");
     }
 
     [Theory]
@@ -704,7 +773,10 @@ public sealed class StreamFlowEndToEndTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class FlowSession(IZLinkSessionContext context, FlowHandlerGate gate)
+    private sealed class SecondFlowSession(IZLinkSessionContext context, FlowHandlerGate gate)
+        : FlowSession(context, gate);
+
+    private class FlowSession(IZLinkSessionContext context, FlowHandlerGate gate)
         : IZLinkSession
     {
         public IZLinkSessionContext Context { get; } = context;
@@ -735,6 +807,8 @@ public sealed class StreamFlowEndToEndTests
             await gate.Release.Task.WaitAsync(cancellationToken);
             if (request.Value == "request")
                 await Context.Client.Reply(new FlowReply("reply", Context.SessionId)).Async();
+            else if (request.Value == "final")
+                await Context.Client.Send(new FlowReply("reply", Context.SessionId)).Async();
             gate.Submitted.TrySetResult();
         }
     }

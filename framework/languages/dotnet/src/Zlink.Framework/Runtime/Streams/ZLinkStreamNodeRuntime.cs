@@ -142,8 +142,15 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         await _sessions.RequestStopAsync().ConfigureAwait(false);
     }
 
-    internal ValueTask<bool> DrainSessionsAsync(CancellationToken cancellationToken) =>
-        _sessions.DrainSessionsAsync(cancellationToken);
+    internal ValueTask<bool> DrainSessionsAsync(
+        CancellationToken cancellationToken,
+        TimeSpan? closeDeadline = null
+    )
+    {
+        if (closeDeadline is { } deadline)
+            LimitLinger(deadline);
+        return _sessions.DrainSessionsAsync(cancellationToken);
+    }
 
     internal ValueTask SealSessionAdmissionAsync(CancellationToken cancellationToken) =>
         _sessions.SealAdmissionAsync(cancellationToken);

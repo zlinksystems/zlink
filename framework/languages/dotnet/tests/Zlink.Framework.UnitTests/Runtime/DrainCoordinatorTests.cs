@@ -1545,7 +1545,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         {
             HasAutoConnect = false,
             HasLocationRuntime = false,
-            DrainStreamSessions = _ =>
+            DrainStreamSessions = (_, _) =>
             {
                 deadline.Cancel();
                 return ValueTask.FromResult(false);
@@ -1576,7 +1576,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         {
             HasAutoConnect = false,
             HasLocationRuntime = false,
-            DrainStreamSessions = _ => ValueTask.FromResult(false),
+            DrainStreamSessions = (_, _) => ValueTask.FromResult(false),
         };
         var executor = new ZLinkFrameworkDrainExecutor(
             new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
@@ -2243,10 +2243,10 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     ? ValueTask.FromException(new OperationCanceledException(token))
                     : ValueTask.FromException(new InvalidOperationException($"{site} failed"));
             },
-            DrainStreamSessions = token =>
+            DrainStreamSessions = (token, deadline) =>
             {
                 if (site != "drain_stream_sessions_false" || !failOnce)
-                    return probe.Operations.DrainStreamSessions(token);
+                    return probe.Operations.DrainStreamSessions(token, deadline);
                 failOnce = false;
                 ExpireIfNeeded();
                 return ValueTask.FromResult(false);
@@ -3698,7 +3698,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                         new ZLinkRelocationWorkloadDrainResult(true, null, 0)
                     );
                 },
-                DrainStreamSessions: _ =>
+                DrainStreamSessions: (_, _) =>
                 {
                     Events.Add("drain-sessions");
                     return ValueTask.FromResult(true);
