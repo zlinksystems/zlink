@@ -91,7 +91,6 @@ test('GetOrCreate still rejects another Spot ID when its target capacity is full
 });
 
 const internal = require('../../packages/framework/dist/internal');
-const { encodeRoutingIdStorageHex } = require('../../packages/framework/dist/runtime/routing-id');
 const {
   ZLinkOwnerLeaseTracker
 } = require('../../packages/framework/dist/runtime/locations/lease-tracker');
@@ -238,13 +237,20 @@ async function creationFixture(policy = 'disabled') {
       if (
         live.kind !== 'found' ||
         live.leaseExpiresAt.getTime() <= live.storeNow.getTime() ||
-        excluded?.has(encodeRoutingIdStorageHex('node'))
+        excluded?.contains({ ...descriptor, ...owner })
       )
         return undefined;
       const capacity = (await store.listMeshNodes('mesh', {}, signal)).items[0].populationCapacity
         .spots;
       if (capacity.active + capacity.reserved >= capacity.limit) return undefined;
-      return { meshName: 'mesh', nodeRid: 'node', nodeGeneration: 1n, owner, isLocal: true };
+      return {
+        meshName: 'mesh',
+        nodeRid: 'node',
+        nodeGeneration: 1n,
+        descriptorRevision: descriptor.descriptorRevision,
+        owner,
+        isLocal: true
+      };
     }
   });
   return {
