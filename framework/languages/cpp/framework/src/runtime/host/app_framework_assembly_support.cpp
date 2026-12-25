@@ -70,8 +70,6 @@ void validate_object_store_configuration (
         const auto relocatable =
           registration->spot_state->lane
             .run_checked ([&] {
-                if (!registration->spot_state->snapshot.instance_spot_names.empty ())
-                    return true;
                 const auto relocatable_actor = std::any_of (
                   registration->spot_state->actor_factories.begin (),
                   registration->spot_state->actor_factories.end (), [] (const auto &factory) {

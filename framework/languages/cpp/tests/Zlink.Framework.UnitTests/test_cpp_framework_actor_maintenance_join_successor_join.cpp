@@ -6,6 +6,16 @@
 
 namespace zlink::framework::test::actor_maintenance_join
 {
+TEST (ActorMaintenanceJoin, RemoteJoinBacklogPrecedesNewIngress)
+{
+    remote_join_backlog (false);
+}
+
+TEST (ActorMaintenanceJoin, RemoteJoinBacklogMovesItsSuffixOnce)
+{
+    remote_join_backlog (true);
+}
+
 TEST (ActorMaintenanceJoin, NextLocalJoinTakesUnstartedSuffixOnce)
 {
     next_join_suffix (false);

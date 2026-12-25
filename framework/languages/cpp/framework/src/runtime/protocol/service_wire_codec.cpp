@@ -554,112 +554,7 @@ void append_application_body (Buffer &result, const Payload &payload)
         result.insert (result.end (), bytes.begin (), bytes.end ());
     }
 }
-
-[[noreturn]] void throw_recovery_validation_error (const service_wire::ValidationError &error)
-{
-    throw service_wire_error_t (std::string (error.rule) + " " + std::string (error.field.view ()));
-}
 } // namespace
-
-std::vector<std::uint8_t>
-encode_instance_activation_recovery (const instance_activation_recovery_t &record)
-{
-    namespace wire = service_wire;
-    const auto &activation = record.activation;
-    const auto &target = activation.target;
-    wire::pb::InstanceActivationRecoveryV2 recovery;
-    recovery.set_target_spot_id (target.spot_id);
-    recovery.set_stable_type (target.stable_type);
-    recovery.set_target_mesh_name (target.mesh_name);
-    recovery.set_target_node_rid (target.target_node_routing_id.data (),
-                                  target.target_node_routing_id.size ());
-    recovery.set_target_node_generation (target.target_node_generation);
-    recovery.set_target_descriptor_version (target.descriptor_version);
-    recovery.set_source_node_rid (activation.source_node_routing_id.data (),
-                                  activation.source_node_routing_id.size ());
-    recovery.set_source_node_generation (activation.source_node_generation);
-    if (activation.source_spot_id)
-        recovery.set_source_spot_id (*activation.source_spot_id);
-    recovery.set_operation_kind (activation.request ? wire::pb::INSTANCE_OPERATION_KIND_REQUEST
-                                                    : wire::pb::INSTANCE_OPERATION_KIND_SEND);
-    recovery.mutable_operation ()->set_high (activation.operation.high);
-    recovery.mutable_operation ()->set_low (activation.operation.low);
-    if (activation.request)
-        recovery.mutable_reply_route ()->set_reply_route_id (activation.reply_route_id);
-    recovery.set_deadline_unix_ms (target.deadline_unix_ms);
-
-    instance_spot_wire::write_metadata (record.metadata, recovery);
-
-    constexpr auto format = wire::DURABLE::InstanceActivationRecoveryV2;
-    constexpr auto max_body = format.maxEnvelopeBytes - wire::DURABLE_OVERHEAD;
-    const auto payload_size = application_body_size (record.application_payload);
-    if (payload_size > max_body)
-        throw service_wire_error_t ("Instance activation payload exceeds durable envelope bound");
-    auto &descriptor = *recovery.mutable_payload_descriptor ();
-    descriptor.set_packet_name (record.application_payload.packet_name ());
-    descriptor.set_content_type (record.application_payload.content_type ());
-    auto &payload = *recovery.mutable_payload ();
-    payload.reserve (payload_size);
-    append_application_body (payload, record.application_payload);
-
-    if (const auto error = wire::validate (recovery))
-        throw_recovery_validation_error (*error);
-    const auto body_size = recovery.ByteSizeLong ();
-    std::vector<std::uint8_t> bytes (body_size + wire::DURABLE_OVERHEAD);
-    // Write directly into the envelope's body region.
-    auto output = std::as_writable_bytes (std::span (bytes));
-    auto body = output.subspan (wire::DURABLE_OVERHEAD - sizeof (std::uint32_t), body_size);
-    if (!recovery.SerializeToArray (body.data (), static_cast<int> (body.size ())))
-        throw service_wire_error_t ("Instance activation protobuf serialization failed");
-    if (const auto sealed = wire::seal_durable (format, body, output);
-        std::holds_alternative<wire::ValidationError> (sealed))
-        throw_recovery_validation_error (std::get<wire::ValidationError> (sealed));
-    return bytes;
-}
-
-instance_activation_recovery_t
-decode_instance_activation_recovery (std::span<const std::uint8_t> bytes)
-{
-    namespace wire = service_wire;
-    const auto opened =
-      wire::open_durable (wire::DURABLE::InstanceActivationRecoveryV2, std::as_bytes (bytes));
-    if (const auto *error = std::get_if<wire::ValidationError> (&opened))
-        throw_recovery_validation_error (*error);
-    const auto body = std::get<wire::ByteView> (opened);
-    wire::pb::InstanceActivationRecoveryV2 recovery;
-    if (!recovery.ParseFromArray (body.data (), static_cast<int> (body.size ())))
-        throw service_wire_error_t ("Instance activation protobuf parsing failed");
-    if (const auto error = wire::validate (recovery))
-        throw_recovery_validation_error (*error);
-
-    const auto copy_bytes = [] (const std::string &value) -> std::vector<std::uint8_t> {
-        return {value.begin (), value.end ()};
-    };
-    instance_activation_recovery_t result;
-    auto &activation = result.activation;
-    auto &target = activation.target;
-    target.target_node_routing_id = copy_bytes (recovery.target_node_rid ());
-    target.target_node_generation = recovery.target_node_generation ();
-    target.spot_id = recovery.target_spot_id ();
-    target.mesh_name = recovery.target_mesh_name ();
-    target.stable_type = recovery.stable_type ();
-    target.descriptor_version = recovery.target_descriptor_version ();
-    target.deadline_unix_ms = recovery.deadline_unix_ms ();
-    activation.source_node_generation = recovery.source_node_generation ();
-    activation.source_node_routing_id = copy_bytes (recovery.source_node_rid ());
-    if (recovery.has_source_spot_id ())
-        activation.source_spot_id = recovery.source_spot_id ();
-    activation.request = recovery.operation_kind () == wire::pb::INSTANCE_OPERATION_KIND_REQUEST;
-    activation.operation = {recovery.operation ().high (), recovery.operation ().low ()};
-    activation.reply_route_id = recovery.reply_route ().reply_route_id ();
-    result.metadata = instance_spot_wire::read_metadata (recovery.metadata ());
-    activation.has_metadata = result.metadata.has_value ();
-    if (recovery.has_payload ())
-        result.application_payload = application_payload_t{
-          recovery.payload_descriptor ().packet_name (),
-          recovery.payload_descriptor ().content_type (), copy_bytes (recovery.payload ())};
-    return result;
-}
 
 namespace
 {
@@ -921,6 +816,8 @@ zlink::message_t decode_application_header (const application_payload_t &payload
     return std::move (parts.front ());
 }
 
+namespace
+{
 bool same_application_body (const application_payload_t &left, const application_payload_t &right)
 {
     if (left.packet_name () != right.packet_name ()
@@ -962,6 +859,7 @@ bool same_application_body (const application_payload_t &left, const application
     }
     return offset == bytes.size ();
 }
+} // namespace
 
 bool operator== (const application_payload_t &left, const application_payload_t &right)
 {

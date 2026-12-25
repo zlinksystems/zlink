@@ -175,11 +175,11 @@ internal sealed class ZLinkLocationObjectQuery(
         var state = ZLinkLocationObjectState.Creating;
         if (snapshot.Allocation.State == ZLinkPlacementAllocationState.Active)
         {
-            var remaining = await ReadAsync(
+            var live = await ReadAsync(
                     "object-location-owner-lease-read",
                     cancellationToken,
                     token =>
-                        leaseTracker.GetOwnerTokenRemainingAdmissionLifetimeAsync(
+                        leaseTracker.IsOwnerTokenLiveAsync(
                             new ZLinkLocationOwnerToken(
                                 snapshot.OwnerId,
                                 snapshot.OwnerLeaseGeneration
@@ -188,9 +188,7 @@ internal sealed class ZLinkLocationObjectQuery(
                         )
                 )
                 .ConfigureAwait(false);
-            state = remaining is null
-                ? ZLinkLocationObjectState.Unavailable
-                : ZLinkLocationObjectState.Ready;
+            state = live ? ZLinkLocationObjectState.Ready : ZLinkLocationObjectState.Unavailable;
         }
 
         return new ZLinkLocationObjectEntry(

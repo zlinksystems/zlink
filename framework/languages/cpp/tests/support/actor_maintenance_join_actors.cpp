@@ -42,6 +42,8 @@ fw::task_t<void> actor_t::on_join_completed (const fw::actor_join_completion_t &
 {
     if (observations->join_completion_view)
         co_await observations->join_completion_view ();
+    if (observations->on_join_completed_hook)
+        co_await observations->on_join_completed_hook (_context, completion);
     bool hold = false;
     std::shared_ptr<native_handoff_hold_t> held_suffix;
     const auto current_spot = _context.spot_id ();
@@ -250,9 +252,11 @@ room_t::close_session (actor_t &actor, fw::message_context_t &, const close_sess
     co_return probe_t{request.value};
 }
 
-fw::task_t<void> room_t::view (actor_t &actor, fw::message_context_t &, const view_request_t &)
+fw::task_t<void>
+room_t::view (actor_t &actor, fw::message_context_t &, const view_request_t &request)
 {
-    co_await actor.context ().bound_session ().send (view_t{actor.instance}).async ();
+    const auto view = view_t{request.value != 0 ? request.value : actor.instance};
+    co_await actor.context ().bound_session ().send (view).async ();
 }
 
 fw::task_t<probe_t> room_t::ordinary_probe (const probe_t &request)

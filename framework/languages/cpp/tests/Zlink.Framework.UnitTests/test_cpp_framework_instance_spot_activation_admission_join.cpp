@@ -15,7 +15,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
@@ -45,19 +44,20 @@ namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace
 {
-enum class retransmission_input_t
+// The first message arrives a second time while the Spot is being created.
+enum class repeated_first_message_t
 {
-    unchanged,
-    metadata,
-    payload
+    none,
+    same,
+    other_deadline,
+    other_metadata,
+    other_payload
 };
 
 static void verify_same_target_activation_order (
   bool ready_request,
-  bool retransmission_mismatch = false,
-  bool close_during_terminal = false,
-  bool read_after_delete = false,
-  retransmission_input_t mismatch_input = retransmission_input_t::unchanged,
+  repeated_first_message_t repeated = repeated_first_message_t::none,
+  bool close_during_commit = false,
   bool reject_intervening_send = false,
   bool verify_ready_preparation = false)
 {
@@ -65,8 +65,6 @@ static void verify_same_target_activation_order (
     namespace fw = zlink::framework;
     namespace rt = fw::runtime;
     namespace host = rt::host;
-    retransmission_mismatch =
-      retransmission_mismatch || mismatch_input != retransmission_input_t::unchanged;
     class held_reservation_t final : public rt::in_memory_location_repository_t
     {
       public:
@@ -91,24 +89,6 @@ static void verify_same_target_activation_order (
                 co_await release.task ();
             co_return result;
         }
-        fw::task_t<fw::authority_compare_exchange_result_t> compare_exchange_authority_core (
-          fw::authority_key_t key,
-          std::string version,
-          fw::authority_mutation_t mutation,
-          zlink::framework::location_store_cancellation_t stop = {}) override
-        {
-            if (hold_terminal) {
-                terminal_entered.set_value ();
-                co_await terminal_release.task ();
-                hold_terminal = false;
-            }
-            co_return co_await rt::in_memory_location_repository_t::
-              compare_exchange_authority_core (std::move (key), std::move (version),
-                                               std::move (mutation), stop);
-        }
-        bool hold_terminal = false;
-        std::promise<void> terminal_entered;
-        fw::task_completion_source_t<void> terminal_release;
         bool hold_commit = false;
         std::atomic_int reserves{0};
         std::atomic_int commits{0};
@@ -117,7 +97,6 @@ static void verify_same_target_activation_order (
     auto store = std::make_shared<held_reservation_t> ();
     store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
     store->hold_commit = ready_request;
-    store->hold_terminal = close_during_terminal;
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          store->claim_owner_lease ("owner", 60s).result ().value ())
                          .token;
@@ -143,42 +122,6 @@ static void verify_same_target_activation_order (
                  .result ()
                  .value ()
                  .status);
-    class delete_before_read_store_t final : public fw::relocation_store_t
-    {
-      public:
-        fw::task_t<fw::blob_put_result_t> put (fw::blob_reference_t reference,
-                                               std::span<const std::byte> payload,
-                                               std::chrono::milliseconds retention) override
-        {
-            return inner.put (std::move (reference), payload, retention);
-        }
-        fw::task_t<fw::blob_read_result_t> read (fw::blob_reference_t reference) override
-        {
-            if (read_after_delete) {
-                read_entered.store (true);
-                co_await deleted.task ();
-            }
-            co_return co_await inner.read (std::move (reference));
-        }
-        fw::task_t<fw::blob_renew_result_t> renew (fw::blob_reference_t reference,
-                                                   std::chrono::milliseconds retention) override
-        {
-            return inner.renew (std::move (reference), retention);
-        }
-        fw::task_t<void> erase (fw::blob_reference_t reference) override
-        {
-            co_await inner.erase (std::move (reference));
-            deleted.complete (fw::result_t<void>::success ());
-        }
-        rt::in_memory_relocation_store_t inner;
-        bool read_after_delete = false;
-        std::atomic_bool read_entered{false};
-        fw::task_completion_source_t<void> deleted;
-    };
-    auto blob_store = std::make_shared<delete_before_read_store_t> ();
-    blob_store->read_after_delete = read_after_delete;
-    auto blobs = std::make_shared<rt::provider_relocation_repository_t> (*blob_store);
-    auto relocations = std::make_shared<rt::stateful::public_relocation_store_adapter_t> (blobs);
     auto options = host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "same-target",
                               .node_routing_id = zlink::routing_id_t::from ("target").to_bytes (),
@@ -195,10 +138,10 @@ static void verify_same_target_activation_order (
     }
     auto target = std::make_shared<host::public_host_runtime_t> (std::move (options));
     std::vector<std::uint64_t> queued;
+    std::atomic_int accepted{0};
     fw::task_completion_source_t<void> next_ready_preparation;
-    fw::task_completion_source_t<host::instance_spot_activation_result_t> first_handler;
     target->configure_instance_spot_operations (
-      store, relocations, [owner] { return owner; },
+      store, [owner] { return owner; },
       host::instance_spot_activation_materializer_t{
         [&] (const auto &request, const auto &, auto &) -> fw::task_t<bool> {
             if (request.operation.low == 3)
@@ -220,8 +163,7 @@ static void verify_same_target_activation_order (
                   failure->terminal_result, failure->failure_code, std::nullopt};
             }
             accept_activation ();
-            if (read_after_delete && command->activation.operation.low == 1)
-                co_return co_await first_handler.task ();
+            ++accepted;
             co_return host::instance_spot_activation_result_t{
               wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
               command->activation.request
@@ -237,9 +179,6 @@ static void verify_same_target_activation_order (
     };
     const cleanup_t cleanup{[&] {
         store->release.complete (fw::result_t<void>::success ());
-        first_handler.complete (
-          fw::result_t<host::instance_spot_activation_result_t>::success ({}));
-        blob_store->deleted.complete (fw::result_t<void>::success ());
         target->close ();
     }};
     const auto deadline =
@@ -273,20 +212,47 @@ static void verify_same_target_activation_order (
     ASSERT_EQ (1, store->reserves);
     if (ready_request)
         ASSERT_EQ (1, store->commits);
+    if (close_during_commit) {
+        std::promise<void> closing_entered;
+        auto closing = std::async (std::launch::async, [&] {
+            closing_entered.set_value ();
+            target->close ();
+        });
+        closing_entered.get_future ().wait ();
+        EXPECT_EQ (std::future_status::timeout, closing.wait_for (100ms));
+        store->release.complete (fw::result_t<void>::success ());
+        ASSERT_EQ (std::future_status::ready, closing.wait_for (3s));
+        closing.get ();
+        EXPECT_EQ (0, accepted);
+        EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (
+          store->read_authority (rt::spot_authority_key ("room")).result ().value ()));
+        return;
+    }
+    if (repeated != repeated_first_message_t::none) {
+        // Location runtime §7.1: the identity of the operation alone decides.
+        auto copy = event;
+        auto copy_payload = payload;
+        std::optional<std::map<std::string, std::string>> copy_metadata;
+        if (repeated == repeated_first_message_t::other_deadline)
+            ++copy.target.deadline_unix_ms;
+        if (repeated == repeated_first_message_t::other_metadata) {
+            copy.has_metadata = true;
+            copy_metadata = std::map<std::string, std::string>{{"trace", "abc"}};
+        }
+        if (repeated == repeated_first_message_t::other_payload)
+            copy_payload.payload_bytes () = {2};
+        ASSERT_TRUE (target
+                       ->send_instance_spot_activation_remote (target->status ().routing_id (),
+                                                               copy, copy_metadata, copy_payload)
+                       .result ());
+        pump ();
+    }
     auto request = event;
     request.request = true;
-    request.operation.low = retransmission_mismatch ? 1 : 2;
+    request.operation.low = 2;
     request.reply_route_id = 2;
-    if (retransmission_mismatch && mismatch_input == retransmission_input_t::unchanged)
-        ++request.target.deadline_unix_ms;
-    auto request_payload = payload;
-    std::optional<std::map<std::string, std::string>> request_metadata;
-    if (mismatch_input == retransmission_input_t::metadata) {
-        request.has_metadata = true;
-        request_metadata = std::map<std::string, std::string>{{"trace", "abc"}};
-    }
-    if (mismatch_input == retransmission_input_t::payload)
-        request_payload.payload_bytes () = {2};
+    const auto &request_payload = payload;
+    const std::optional<std::map<std::string, std::string>> request_metadata;
     if (ready_request) {
         const auto authority =
           store->read_authority (rt::spot_authority_key ("room")).result ().value ();
@@ -330,62 +296,22 @@ static void verify_same_target_activation_order (
     if (ready_request)
         EXPECT_EQ (std::future_status::timeout, result.wait_for (100ms));
     store->release.complete (fw::result_t<void>::success ());
-    if (read_after_delete) {
-        while (!blob_store->read_entered.load ()
-               && result.wait_for (0ms) != std::future_status::ready
-               && std::chrono::steady_clock::now () < until)
-            pump ();
-        ASSERT_TRUE (blob_store->read_entered.load ()
-                     || result.wait_for (0ms) == std::future_status::ready);
-        first_handler.complete (
-          fw::result_t<host::instance_spot_activation_result_t>::success ({}));
-    }
-    if (close_during_terminal) {
-        auto entered = store->terminal_entered.get_future ();
-        while (entered.wait_for (0ms) != std::future_status::ready
-               && std::chrono::steady_clock::now () < until)
-            pump ();
-        if (entered.wait_for (0ms) != std::future_status::ready) {
-            store->terminal_release.complete (fw::result_t<void>::success ());
-            FAIL () << "Store terminal did not start";
-        }
-        std::promise<void> closing_entered;
-        auto closing = std::async (std::launch::async, [&] {
-            closing_entered.set_value ();
-            target->close ();
-        });
-        closing_entered.get_future ().wait ();
-        EXPECT_EQ (std::future_status::timeout, closing.wait_for (100ms));
-        store->terminal_release.complete (fw::result_t<void>::success ());
-        ASSERT_EQ (std::future_status::ready, closing.wait_for (3s));
-        closing.get ();
-        return;
-    }
-    while ((result.wait_for (0ms) != std::future_status::ready
-            || (read_after_delete && !blob_store->deleted.task ().await_ready ()))
+    while (result.wait_for (0ms) != std::future_status::ready
            && std::chrono::steady_clock::now () < until)
         pump ();
     ASSERT_EQ (std::future_status::ready, result.wait_for (0ms));
     EXPECT_EQ (1, store->reserves);
-    if (read_after_delete) {
-        EXPECT_TRUE (blob_store->deleted.task ().await_ready ());
-        EXPECT_FALSE (blob_store->read_entered.load ());
-    }
     const auto header = result.get ();
-    EXPECT_EQ (
-      retransmission_mismatch
-        ? static_cast<std::uint32_t> (rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR)
-        : static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_OK),
-      header.terminal_result)
+    EXPECT_EQ (static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_OK),
+               header.terminal_result)
       << (header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             ? std::string{}
             : rt::messaging::request_failure_mapper_t{}
                 .reply_header_exception (header.terminal_result, header.failure_code,
                                          "Instance Spot activation request")
                 .what ());
-    EXPECT_EQ (retransmission_mismatch   ? std::vector<std::uint64_t>{1}
-               : reject_intervening_send ? (std::vector<std::uint64_t>{1, 0, 2})
-                                         : (std::vector<std::uint64_t>{1, 2}),
+    EXPECT_EQ (reject_intervening_send ? (std::vector<std::uint64_t>{1, 0, 2})
+                                       : (std::vector<std::uint64_t>{1, 2}),
                queued);
     if (reject_intervening_send) {
         std::unique_lock lock (errors->mutex);
@@ -466,45 +392,33 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     verify_same_target_activation_order (false);
 }
 
-TEST (ZLinkFrameworkInstanceSpotActivation, SameTargetRetransmissionMismatchIsRejectedBeforeJoin)
+TEST (ZLinkFrameworkInstanceSpotActivation, ARepeatedFirstMessageIsDroppedWhateverItsContent)
 {
-    verify_same_target_activation_order (false, true);
+    for (const bool ready_request : {false, true})
+        for (const auto repeated :
+             {repeated_first_message_t::same, repeated_first_message_t::other_deadline,
+              repeated_first_message_t::other_metadata, repeated_first_message_t::other_payload}) {
+            SCOPED_TRACE (ready_request);
+            SCOPED_TRACE (static_cast<int> (repeated));
+            verify_same_target_activation_order (ready_request, repeated);
+        }
 }
 
-TEST (ZLinkFrameworkInstanceSpotActivation, PendingAdmissionJoinsAfterRecoveryRootDeletion)
+TEST (ZLinkFrameworkInstanceSpotActivation, HostCloseWaitsForThePendingReadyRecord)
 {
-    verify_same_target_activation_order (false, false, false, true);
+    verify_same_target_activation_order (true, repeated_first_message_t::none, true);
 }
 
-TEST (ZLinkFrameworkInstanceSpotActivation, PendingAdmissionRejectsRetransmissionMetadataMismatch)
-{
-    verify_same_target_activation_order (false, false, false, false,
-                                         retransmission_input_t::metadata);
-}
-
-TEST (ZLinkFrameworkInstanceSpotActivation, PendingAdmissionRejectsRetransmissionPayloadMismatch)
-{
-    verify_same_target_activation_order (false, false, false, false,
-                                         retransmission_input_t::payload);
-}
-
-TEST (ZLinkFrameworkInstanceSpotActivation, HostCloseWaitsForAcceptedActivationStoreTerminal)
-{
-    verify_same_target_activation_order (false, true, true);
-}
-
-TEST (ZLinkFrameworkInstanceSpotActivation, ReadyOperationJoinsBeforeDurableFirstRecordAdmission)
+TEST (ZLinkFrameworkInstanceSpotActivation, ReadyOperationJoinsBeforeTheFirstMessageIsQueued)
 {
     verify_same_target_activation_order (true);
 }
 TEST (ZLinkFrameworkInstanceSpotActivation, ReadyWaiterKeepsCreationOutcomeAfterSendRefusal)
 {
-    verify_same_target_activation_order (true, false, false, false,
-                                         retransmission_input_t::unchanged, true);
+    verify_same_target_activation_order (true, repeated_first_message_t::none, false, true);
 }
 TEST (ZLinkFrameworkInstanceSpotActivation, ReadyPreparationCanWaitForNextClaimedInput)
 {
-    verify_same_target_activation_order (true, false, false, false,
-                                         retransmission_input_t::unchanged, false, true);
+    verify_same_target_activation_order (true, repeated_first_message_t::none, false, false, true);
 }
 } // namespace

@@ -154,17 +154,6 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
         _accept_application_dispatch.store (!_location_runtime
                                               || _location_runtime->owner_lease_usable (),
                                             std::memory_order_release);
-        std::shared_ptr<stateful::relocation_store_port_t> instance_relocations;
-        const auto has_instance_factories = std::any_of (
-          _registrations.begin (), _registrations.end (), [] (const auto &registration) {
-              return registration && registration->spot_state
-                     && !registration->spot_state->snapshot.instance_spot_names.empty ();
-          });
-        if (has_instance_factories) {
-            auto &relocations = services.get_required<stateful::relocation_store_port_t> ();
-            instance_relocations = std::shared_ptr<stateful::relocation_store_port_t> (
-              &relocations, [] (auto *) noexcept {});
-        }
         for (std::size_t index = 0; index < _nodes.size (); ++index) {
             const auto registration = _registrations[index];
             const auto source = _nodes[index];
@@ -294,10 +283,6 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                             std::move (done));
               });
             if (!registration->spot_state->snapshot.instance_spot_names.empty ()) {
-                if (!instance_relocations)
-                    throw framework_exception_t (
-                      framework_error_kind_t::not_configured,
-                      "Instance Spot factories require a Relocation Store");
                 registration->spot_state->admit_instance_spot_idle_eviction =
                   [weak_source = std::weak_ptr (source)] (
                     const spot_id_t &spot_id, std::string_view stable_type,
@@ -347,8 +332,11 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           || created->state == spot_create_state_t::existing;
                     }
                 };
+                std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation;
+                if (_location_runtime)
+                    cleanup_reservation = _location_runtime->discarded_reservation_cleanup ();
                 _nodes[index]->configure_instance_spot_operations (
-                  store, instance_relocations, [this] { return current_location_owner (); },
+                  store, [this] { return current_location_owner (); },
                   host::instance_spot_activation_materializer_t{
                     [weak_registration = std::weak_ptr (registration)] (
                       const protocol::instance_spot_activation_header_t &request,
@@ -359,7 +347,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           preparation_terminal);
                     },
                     [this, weak_registration = std::weak_ptr (registration), &services] (
-                      std::shared_ptr<const protocol::instance_activation_recovery_t>
+                      std::shared_ptr<const protocol::instance_activation_message_t>
                         original_command,
                       std::function<task_t<zlink::message_t> (std::function<void ()> &)> missing,
                       std::function<void ()> accept_activation) {
@@ -506,7 +494,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                             request.target.mesh_name, snapshot.object_generation,
                             snapshot.authority_owner_generation);
                     },
-                    registration->spot_state->snapshot.instance_spot_names});
+                    registration->spot_state->snapshot.instance_spot_names,
+                    std::move (cleanup_reservation)});
             }
         }
         for (std::size_t index = 0; index < _nodes.size (); ++index) {

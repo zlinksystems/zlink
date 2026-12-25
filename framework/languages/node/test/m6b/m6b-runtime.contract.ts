@@ -902,7 +902,7 @@ test('remote User Spot command 20 success tails use operation discriminators 13 
   );
 });
 
-test('remote Actor command 49 preserves target fences and replays one terminal', async () => {
+test('remote Actor command 49 preserves target fences and coalesces in-flight terminal', async () => {
   let ingress!: (record: {
     readonly command: number;
 
@@ -937,6 +937,10 @@ test('remote Actor command 49 preserves target fences and replays one terminal',
   } as unknown as RawServiceMeshRuntime;
   const runtime = new ServiceStatefulRuntime(raw, 'target', 7n);
   let executions = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
   runtime.registerUserSpotOperationHandler({
     create: async () => {
       throw new Error('not used');
@@ -946,6 +950,9 @@ test('remote Actor command 49 preserves target fences and replays one terminal',
     },
     createActor: async (record) => {
       executions++;
+      if (executions === 1) {
+        await firstGate;
+      }
       return {
         terminalResult: RequestResult.Ok,
         failureCode: 0,
@@ -997,6 +1004,11 @@ test('remote Actor command 49 preserves target fences and replays one terminal',
     await new Promise((resolve) => setImmediate(resolve));
   }
   assert.equal(executions, 1);
+  assert.equal(replies.length, 0);
+  releaseFirst();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(executions, 1);
   assert.equal(replies.length, 2);
   for (const [index, correlation] of [29n, 31n].entries()) {
     assert.deepEqual(decodeStatefulReply(replies[index]![0]!, correlation, 'actorCreate').tail, {
@@ -1009,10 +1021,32 @@ test('remote Actor command 49 preserves target fences and replays one terminal',
       }
     });
   }
+  // After settlement, a resent request re-enters the handler so the coordinator can check Store terminal.
+  assert.equal(
+    await ingress({
+      command: M6bServiceWireCommand.actorCreate,
+      sourceRoutingId: 'source',
+      requestSequence: 3n,
+      parts: [encodeActorCreateHeader({ ...request, correlation: 33n }), Buffer.from('req')]
+    }),
+    'infrastructure'
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(executions, 2);
+  assert.equal(replies.length, 3);
+  assert.deepEqual(decodeStatefulReply(replies[2]![0]!, 33n, 'actorCreate').tail, {
+    kind: 'actorCreate',
+    createResult: 'created',
+    actor: {
+      nodeRid: 'target',
+      actorId: 'actor-command-49',
+      generation: 17n
+    }
+  });
   runtime.close();
 });
 
-test('remote User Spot target executes once and rewrites correlation on terminal replay', async () => {
+test('remote User Spot target coalesces in-flight execution and rewrites correlation', async () => {
   let ingress!: (record: {
     readonly command: number;
 
@@ -1047,9 +1081,16 @@ test('remote User Spot target executes once and rewrites correlation on terminal
   } as unknown as RawServiceMeshRuntime;
   const runtime = new ServiceStatefulRuntime(raw, 'target', 7n);
   let executions = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
   runtime.registerUserSpotOperationHandler({
     create: async (record) => {
       executions++;
+      if (executions === 1) {
+        await firstGate;
+      }
       return {
         terminalResult: RequestResult.Ok,
         failureCode: 0,
@@ -1077,7 +1118,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
       packetName: 'ZLinkFrameworkCreationRequest',
       contentType: 'application/octet-stream'
     },
-    deadlineUnixMs: BigInt(Date.now() + 250)
+    deadlineUnixMs: BigInt(Date.now() + 5_000)
   };
   for (const [index, correlation] of [29n, 31n].entries()) {
     const header = encodeUserSpotCreateHeader({ ...request, correlation });
@@ -1094,36 +1135,29 @@ test('remote User Spot target executes once and rewrites correlation on terminal
     await new Promise((resolve) => setImmediate(resolve));
   }
   assert.equal(executions, 1);
-  assert.equal(replies.length, 2);
-  assert.equal(
-    decodeStatefulReply(replies[0]![0]!, 29n, 'userSpotCreate').tail?.kind,
-    'userSpotCreate'
-  );
-  assert.equal(
-    decodeStatefulReply(replies[1]![0]!, 31n, 'userSpotCreate').tail?.kind,
-    'userSpotCreate'
-  );
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const expiredReplay = encodeUserSpotCreateHeader({
-    ...request,
-    correlation: 33n
-  });
-  assert.equal(
-    await ingress({
-      command: M6bServiceWireCommand.userSpotCreate,
+  assert.equal(replies.length, 0);
 
-      sourceRoutingId: 'source',
-      requestSequence: 3n,
-      parts: [expiredReplay, Buffer.from('req')]
-    }),
-    'infrastructure'
-  );
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(executions, 1);
-  assert.equal(
-    decodeStatefulReply(replies[2]![0]!, 33n, 'userSpotCreate').tail?.kind,
-    'userSpotCreate'
-  );
+  const originalDateNow = Date.now;
+  try {
+    for (const wallJumpMs of [5 * 60_000 + 1_000, -5 * 60_000 - 1_000]) {
+      Date.now = () => originalDateNow() + wallJumpMs;
+      assert.equal(
+        await ingress({
+          command: M6bServiceWireCommand.userSpotCreate,
+
+          sourceRoutingId: 'source',
+          requestSequence: 3n,
+          parts: [encodeUserSpotCreateHeader({ ...request, correlation: 42n }), Buffer.from('req')]
+        }),
+        'infrastructure'
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(executions, 1);
+    }
+  } finally {
+    Date.now = originalDateNow;
+  }
+
   const expiredNew = encodeUserSpotCreateHeader({
     ...request,
     correlation: 35n,
@@ -1142,9 +1176,10 @@ test('remote User Spot target executes once and rewrites correlation on terminal
   );
   assert.equal(executions, 1);
   assert.equal(
-    decodeStatefulReply(replies[3]![0]!, 35n, 'userSpotCreate').terminalResult,
+    decodeStatefulReply(replies[0]![0]!, 35n, 'userSpotCreate').terminalResult,
     RequestResult.TimedOut
   );
+
   const wrongTargetLifecycle = encodeUserSpotCreateHeader({
     ...request,
     correlation: 36n,
@@ -1164,9 +1199,10 @@ test('remote User Spot target executes once and rewrites correlation on terminal
   );
   assert.equal(executions, 1);
   assert.equal(
-    decodeStatefulReply(replies[4]![0]!, 36n, 'userSpotCreate').failureCode,
+    decodeStatefulReply(replies[1]![0]!, 36n, 'userSpotCreate').failureCode,
     code.routeNotConnected
   );
+
   const terminalTable = (
     runtime as unknown as {
       admittedUserSpotOperations: Map<
@@ -1206,61 +1242,41 @@ test('remote User Spot target executes once and rewrites correlation on terminal
   );
   assert.equal(executions, 1);
   assert.equal(
-    decodeStatefulReply(replies[5]![0]!, 37n, 'userSpotCreate').terminalResult,
+    decodeStatefulReply(replies[2]![0]!, 37n, 'userSpotCreate').terminalResult,
     RequestResult.Busy
   );
-  const originalDateNow = Date.now;
-  try {
-    for (const wallJumpMs of [5 * 60_000 + 1_000, -5 * 60_000 - 1_000]) {
-      Date.now = () => originalDateNow() + wallJumpMs;
-      assert.equal(
-        await ingress({
-          command: M6bServiceWireCommand.userSpotCreate,
 
-          sourceRoutingId: 'source',
-          requestSequence: 7n,
-          parts: [encodeUserSpotCreateHeader({ ...request, correlation: 42n }), Buffer.from('req')]
-        }),
-        'infrastructure'
-      );
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(executions, 1);
-      assert.equal(
-        decodeStatefulReply(replies.pop()![0]!, 42n, 'userSpotCreate').terminalResult,
-        RequestResult.Ok
-      );
-    }
-  } finally {
-    Date.now = originalDateNow;
+  releaseFirst();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(executions, 1);
+  assert.equal(replies.length, 7);
+  for (const [offset, correlation] of [29n, 31n, 42n, 42n].entries()) {
+    const decoded = decodeStatefulReply(replies[3 + offset]![0]!, correlation, 'userSpotCreate');
+    assert.equal(decoded.terminalResult, RequestResult.Ok);
+    assert.equal(decoded.tail?.kind, 'userSpotCreate');
   }
-  const originalPerformanceNow = performance.now.bind(performance);
-  Object.defineProperty(performance, 'now', {
-    configurable: true,
-    value: () => originalPerformanceNow() + 5 * 60_000 + 1_000
-  });
-  try {
-    const retiredReplay = encodeUserSpotCreateHeader({
-      ...request,
-      correlation: 43n
-    });
-    assert.equal(
-      await ingress({
-        command: M6bServiceWireCommand.userSpotCreate,
 
-        sourceRoutingId: 'source',
-        requestSequence: 7n,
-        parts: [retiredReplay, Buffer.from('req')]
-      }),
-      'infrastructure'
-    );
-    assert.equal(executions, 1);
-    assert.equal(
-      decodeStatefulReply(replies[6]![0]!, 43n, 'userSpotCreate').terminalResult,
-      RequestResult.TimedOut
-    );
-  } finally {
-    Reflect.deleteProperty(performance, 'now');
+  for (let index = 0; index < 65_536; index++) {
+    terminalTable.delete(`occupied-${index}`);
   }
+  // After settlement, a resent request re-enters the handler so the coordinator can check Store terminal.
+  assert.equal(
+    await ingress({
+      command: M6bServiceWireCommand.userSpotCreate,
+      sourceRoutingId: 'source',
+      requestSequence: 7n,
+      parts: [encodeUserSpotCreateHeader({ ...request, correlation: 33n }), Buffer.from('req')]
+    }),
+    'infrastructure'
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(executions, 2);
+  assert.equal(replies.length, 8);
+  assert.equal(
+    decodeStatefulReply(replies[7]![0]!, 33n, 'userSpotCreate').tail?.kind,
+    'userSpotCreate'
+  );
   runtime.close();
 });
 

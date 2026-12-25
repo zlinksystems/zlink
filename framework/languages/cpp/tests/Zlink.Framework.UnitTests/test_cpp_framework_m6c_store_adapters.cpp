@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -490,7 +491,9 @@ void test_public_authority_store_adapter (test_context_t &test)
     actor_wire::append_u64be (captured_slot, source.object_generation);
     actor_wire::append_u64be (captured_slot,
                               absent_wire_field); // Source capture has no target attempt.
-    actor_wire::append_text16be (captured_slot, "root-public");
+    constexpr std::string_view root_reference = "root-public";
+    actor_wire::append_u16be (captured_slot, static_cast<std::uint16_t> (root_reference.size ()));
+    actor_wire::append_bytes (captured_slot, std::as_bytes (std::span (root_reference)));
     actor_wire::append_u32be (captured_slot, 42);
     actor_wire::append_text8 (captured_slot, source.node_id);
     actor_wire::append_u64be (captured_slot, source_projection->node_generation);

@@ -186,7 +186,7 @@ task_t<result_t<bool>> spot_node_runtime_t::run_actor_turn (
     const auto actor_executor = std::move (target->actor_executor);
     auto outcome = std::make_shared<std::optional<result_t<bool>>> ();
     auto completion = std::make_shared<task_completion_source_t<void>> ();
-    const auto submitted = executor->execute_actor_lifecycle (
+    executor->execute_actor_lifecycle (
       actor_executor, "actor-handler-turn",
       [target = std::move (*target), work = std::move (work), cancellation, outcome, completion,
        key] (auto complete) mutable {
@@ -201,13 +201,7 @@ task_t<result_t<bool>> spot_node_runtime_t::run_actor_turn (
                 });
             });
       },
-      [completion] {
-          completion->complete (result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                                         "Actor handler-turn gate is closed"));
-      });
-    if (!submitted)
-        co_return result_t<bool>::failure (framework_error_kind_t::shutting_down,
-                                           "Actor handler-turn queue is closed");
+      [completion] (const result_t<void> &refused) { completion->complete (refused); });
     try {
         co_await completion->task ();
     }

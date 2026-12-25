@@ -144,7 +144,7 @@ internal sealed class ZLinkLocationRegistration
                     new ZLinkProviderLocationRepository(
                         store,
                         _timeProvider?.Invoke(),
-                        Options.OwnerLeaseFencingMargin,
+                        ZLinkLocationTimeRules.ReleaseWait(Options),
                         GetLifetime(store)
                     )
                 );
@@ -156,7 +156,7 @@ internal sealed class ZLinkLocationRegistration
                     new ZLinkProviderLocationRepository(
                         new ZLinkInMemoryProviderLocationStore(),
                         _timeProvider?.Invoke(),
-                        Options.OwnerLeaseFencingMargin
+                        ZLinkLocationTimeRules.ReleaseWait(Options)
                     )
                 );
             }

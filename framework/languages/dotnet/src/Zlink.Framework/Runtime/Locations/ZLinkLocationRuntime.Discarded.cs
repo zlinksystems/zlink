@@ -18,12 +18,18 @@ internal sealed partial class ZLinkLocationRuntime
 
     private sealed record IsolationState(
         ZLinkProviderLocationRepository.IsolationScan Scan,
-        long RenewalSequence
+        long RenewalSequence,
+        long AttemptNumber
     );
 
-    private sealed class ActiveIsolationRenewal(long sequence, CancellationToken deadlineToken)
+    private sealed class ActiveIsolationRenewal(
+        long sequence,
+        long attemptNumber,
+        CancellationToken deadlineToken
+    )
     {
         internal long Sequence { get; } = sequence;
+        internal long AttemptNumber = attemptNumber;
         internal CancellationToken DeadlineToken { get; } = deadlineToken;
         internal bool Ended;
     }
@@ -60,14 +66,38 @@ internal sealed partial class ZLinkLocationRuntime
             _ => null,
         };
 
-    private static bool CreatedAfterRenewal(object execution, long renewalSequence) =>
-        renewalSequence > 0 && ExecutionCreatedAtRenewal(execution) >= renewalSequence;
+    private static bool CreatedAfterRenewal(
+        object execution,
+        long renewalSequence,
+        long attemptNumber
+    ) =>
+        (renewalSequence > 0 && ExecutionCreatedAtRenewal(execution) >= renewalSequence)
+        || (attemptNumber > 0 && ExecutionCreatedAttempt(execution) >= attemptNumber);
 
     private static long ExecutionCreatedAtRenewal(object execution) =>
         execution switch
         {
             ZLinkActorRuntimeState actor => actor.IsolationCreationRenewal,
             ZLinkSpotActivation spot => spot.IsolationCreationRenewal,
+            _ => 0,
+        };
+
+    private static long ExecutionTerm(object execution) =>
+        execution switch
+        {
+            ZLinkActorRuntimeState actor => actor.ExecutionTerm
+            == ZLinkActorRuntimeState.NoExecutionTerm
+                ? long.MaxValue
+                : actor.ExecutionTerm,
+            ZLinkSpotActivation spot => spot.ExecutionTerm,
+            _ => long.MaxValue,
+        };
+
+    private static long ExecutionCreatedAttempt(object execution) =>
+        execution switch
+        {
+            ZLinkActorRuntimeState actor => actor.CreatedAttempt,
+            ZLinkSpotActivation spot => spot.CreatedAttempt,
             _ => 0,
         };
 
@@ -88,7 +118,7 @@ internal sealed partial class ZLinkLocationRuntime
         _isolatedAuthorities is { } isolated
         && ExecutionAuthority(execution) is { } key
         && isolated.Scan.Keys.Contains(key)
-        && !CreatedAfterRenewal(execution, isolated.RenewalSequence);
+        && !CreatedAfterRenewal(execution, isolated.RenewalSequence, isolated.AttemptNumber);
 
     // Publish the admission decision on the state lane before the lease is written.
     // Only the current renewal applies its scan, and objects registered after that
@@ -115,12 +145,13 @@ internal sealed partial class ZLinkLocationRuntime
                     return (true, keys, []);
                 var active = CaptureExecutions?.Invoke() ?? new HashSet<object>();
                 var deferred = new HashSet<ZLinkAuthorityKey>();
+                var attemptNumber = renewal is null ? 0 : Volatile.Read(ref renewal.AttemptNumber);
                 if (keys.Count != 0 && renewal is not null)
                     foreach (var execution in active)
                         if (
                             ExecutionAuthority(execution) is { } key
                             && keys.Contains(key)
-                            && CreatedAfterRenewal(execution, renewal.Sequence)
+                            && CreatedAfterRenewal(execution, renewal.Sequence, attemptNumber)
                         )
                             deferred.Add(key);
                 var effective =
@@ -133,7 +164,7 @@ internal sealed partial class ZLinkLocationRuntime
                     : scan with { Keys = effective };
                 _isolatedAuthorities = nextScan is null
                     ? null
-                    : new IsolationState(nextScan, renewal?.Sequence ?? 0);
+                    : new IsolationState(nextScan, renewal?.Sequence ?? 0, attemptNumber);
                 if (effective.Count != 0)
                 {
                     var failed = _discardedExecutions
@@ -243,15 +274,24 @@ internal sealed partial class ZLinkLocationRuntime
         await Task.WhenAll(snapshots).ConfigureAwait(false);
     }
 
-    private void DiscardExecutionsOnLane(IReadOnlySet<object> executions)
+    private void DiscardExecutionsOnLane(
+        IReadOnlySet<object> executions,
+        long? onlyBeforeTerm = null
+    )
     {
-        var discarded = new HashSet<object>(executions);
+        var discarded = new HashSet<object>(
+            onlyBeforeTerm is { } term
+                ? executions.Where(execution => ExecutionTerm(execution) < term)
+                : executions
+        );
+        if (discarded.Count == 0)
+            return;
         foreach (
             var member in (
                 CaptureExecutions?.Invoke() ?? new HashSet<object>()
             ).OfType<ZLinkActorRuntimeState>()
         )
-            if (member.Activation is { } parent && executions.Contains(parent))
+            if (member.Activation is { } parent && discarded.Contains(parent))
                 discarded.Add(member);
         var snapshots = discarded
             .Where(item => !_discardedExecutions.ContainsKey(item))
@@ -353,16 +393,14 @@ internal sealed partial class ZLinkLocationRuntime
                     !IsIsolated(execution)
                     && snapshot is not null
                     && discarded.Key is { } key
-                    && !await _store
-                        .CleanupDiscardedAuthorityAsync(
-                            key,
-                            snapshot,
-                            await GetOwnerTokenAsync().ConfigureAwait(false),
-                            cancellationToken
-                        )
-                        .AsTask()
-                        .WaitAsync(cancellationToken)
-                        .ConfigureAwait(false)
+                    && (
+                        !TryGetLiveOwnerToken(out var owner)
+                        || !await _store
+                            .CleanupDiscardedAuthorityAsync(key, snapshot, owner, cancellationToken)
+                            .AsTask()
+                            .WaitAsync(cancellationToken)
+                            .ConfigureAwait(false)
+                    )
                 )
                     continue;
             }
@@ -381,11 +419,7 @@ internal sealed partial class ZLinkLocationRuntime
             if (snapshot is not null && ForgetDiscardedAuthorityAsync is { } forget)
                 await forget(execution, snapshot).ConfigureAwait(false);
             await _lane
-                .RunAsync(() =>
-                {
-                    _discardedExecutions.Remove(execution);
-                    GetHealthSnapshot().StoreOutage?.CompleteExecution(execution);
-                })
+                .RunAsync(() => _discardedExecutions.Remove(execution))
                 .ConfigureAwait(false);
         }
     }
