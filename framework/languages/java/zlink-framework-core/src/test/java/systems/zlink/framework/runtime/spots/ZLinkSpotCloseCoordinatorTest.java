@@ -130,6 +130,36 @@ final class ZLinkSpotCloseCoordinatorTest {
         assertTrue(secondClose.get(3, TimeUnit.SECONDS));
     }
 
+    @ParameterizedTest
+    @EnumSource(ZLinkRelocationClosingRace.UncertainClosingOutcome.class)
+    void aCloseThatCommitsDuringTheReReadDecidesForItsWaiter(
+            ZLinkRelocationClosingRace.UncertainClosingOutcome outcome) throws Exception {
+        var calls = new AtomicInteger();
+        var resolved = new CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome>();
+        var close =
+                new ZLinkSpotCloseCoordinator(
+                        () ->
+                                calls.incrementAndGet() == 1
+                                        ? CompletableFuture.failedFuture(
+                                                new ZLinkSpotCloseCoordinator
+                                                        .UncertainCommitFailure(
+                                                        new IllegalStateException("write"),
+                                                        new IllegalStateException("read")))
+                                        : CompletableFuture.completedFuture(true),
+                        List.of(),
+                        ignored -> {});
+        close.setUncertainResolver(ignored -> resolved);
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> close.close().toCompletableFuture().join());
+
+        var decision = close.resolveClosingDecision().toCompletableFuture();
+        assertTrue(close.close().toCompletableFuture().get(3, TimeUnit.SECONDS));
+        resolved.complete(outcome);
+
+        assertTrue(decision.get(3, TimeUnit.SECONDS));
+    }
+
     @Test
     void idleUncertainCommitUsesResolverOnceForConcurrentWaiters() throws Exception {
         var resolutions = new AtomicInteger();

@@ -153,9 +153,11 @@ final class ZLinkSpotCloseCoordinator {
                 .thenCompose(
                         outcome -> {
                             synchronized (this) {
-                                // A Close that started meanwhile decides instead of the re-read.
-                                if (next < 0
-                                        && closingDecision != null
+                                // A Close that ran meanwhile decides instead of the re-read.
+                                if (next >= 0) {
+                                    return CompletableFuture.completedFuture(true);
+                                }
+                                if (closingDecision != null
                                         && closingDecision != uncertainDecision) {
                                     return closingDecision.copy();
                                 }

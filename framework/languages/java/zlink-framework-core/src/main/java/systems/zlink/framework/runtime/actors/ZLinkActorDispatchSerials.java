@@ -736,7 +736,7 @@ final class ZLinkActorDispatchSerials {
     CompletionStage<Void> beginTeardown(
             String actorId, Object incarnation, Supplier<CompletionStage<Void>> cleanup) {
         ZLinkHandlerTurn ownTurn = turnToFollow(actorId, null, Caller.current());
-        return registerAcceptedTeardown(actorId, incarnation, cleanup, ownTurn)
+        return registerAcceptedTeardown(actorId, incarnation, () -> COMPLETED, cleanup, ownTurn)
                 // Stop and ownership loss wait for the terminal. A call in the Actor's own turn
                 // would wait for itself.
                 .thenCompose(setup -> ownTurn == null ? setup.teardown() : acceptance(setup));
@@ -751,9 +751,10 @@ final class ZLinkActorDispatchSerials {
     private CompletionStage<TeardownSetup> registerAcceptedTeardown(
             String actorId,
             Object incarnation,
+            Supplier<CompletionStage<Void>> beforeStart,
             Supplier<CompletionStage<Void>> cleanup,
             ZLinkHandlerTurn ownTurn) {
-        return registerTeardown(actorId, incarnation, () -> COMPLETED, cleanup, null, null, ownTurn)
+        return registerTeardown(actorId, incarnation, beforeStart, cleanup, null, null, ownTurn)
                 .thenCompose(
                         setup ->
                                 acceptance(setup)
@@ -765,6 +766,7 @@ final class ZLinkActorDispatchSerials {
                                                                 : afterRefusedDestroy(
                                                                         actorId,
                                                                         incarnation,
+                                                                        beforeStart,
                                                                         cleanup,
                                                                         ownTurn))
                                         .thenCompose(registered -> registered));
@@ -773,6 +775,7 @@ final class ZLinkActorDispatchSerials {
     private CompletionStage<TeardownSetup> afterRefusedDestroy(
             String actorId,
             Object incarnation,
+            Supplier<CompletionStage<Void>> beforeStart,
             Supplier<CompletionStage<Void>> cleanup,
             ZLinkHandlerTurn ownTurn) {
         return onRegistry(
@@ -784,10 +787,10 @@ final class ZLinkActorDispatchSerials {
                         uncertain -> {
                             if (uncertain == null) {
                                 return registerAcceptedTeardown(
-                                        actorId, incarnation, cleanup, ownTurn);
+                                        actorId, incarnation, beforeStart, cleanup, ownTurn);
                             }
                             return takeOverUncertainClosing(
-                                            actorId, uncertain, null, cleanup, ownTurn)
+                                            actorId, uncertain, null, beforeStart, cleanup, ownTurn)
                                     .thenCompose(
                                             active ->
                                                     active != null
@@ -799,6 +802,7 @@ final class ZLinkActorDispatchSerials {
                                                                                     registerAcceptedTeardown(
                                                                                             actorId,
                                                                                             incarnation,
+                                                                                            beforeStart,
                                                                                             cleanup,
                                                                                             ownTurn)));
                         });
@@ -827,7 +831,7 @@ final class ZLinkActorDispatchSerials {
             Object incarnation,
             Supplier<CompletionStage<Void>> beforeStart,
             Supplier<CompletionStage<Void>> cleanup) {
-        return registerTeardown(actorId, incarnation, beforeStart, cleanup, null, null, null)
+        return registerAcceptedTeardown(actorId, incarnation, beforeStart, cleanup, null)
                 .thenApply(TeardownSetup::teardown);
     }
 
@@ -1362,6 +1366,7 @@ final class ZLinkActorDispatchSerials {
                         actorId,
                         uncertain,
                         CompletableFuture.completedFuture(null),
+                        () -> COMPLETED,
                         uncertain.cleanup,
                         null)
                 .whenComplete(
@@ -1389,6 +1394,7 @@ final class ZLinkActorDispatchSerials {
             String actorId,
             UncertainClosing uncertain,
             CompletableFuture<Void> accepted,
+            Supplier<CompletionStage<Void>> beforeStart,
             Supplier<CompletionStage<Void>> cleanup,
             ZLinkHandlerTurn turn) {
         return onRegistry(
@@ -1415,13 +1421,17 @@ final class ZLinkActorDispatchSerials {
                             teardowns.put(actorId, active);
                             return active;
                         })
-                .thenApply(
+                .thenCompose(
                         active -> {
-                            if (active != null) {
-                                if (active.barrier() != null) active.barrier().complete(null);
-                                startTeardown(actorId, active, uncertain.registered, cleanup);
-                            }
-                            return active;
+                            if (active == null) return CompletableFuture.completedFuture(null);
+                            if (active.barrier() != null) active.barrier().complete(null);
+                            return startRegisteredTeardown(
+                                            actorId,
+                                            active,
+                                            uncertain.registered,
+                                            beforeStart,
+                                            cleanup)
+                                    .thenApply(ignored -> active);
                         });
     }
 
