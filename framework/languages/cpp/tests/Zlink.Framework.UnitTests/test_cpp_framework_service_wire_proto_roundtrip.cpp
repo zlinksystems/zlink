@@ -410,7 +410,7 @@ int main (int, char **)
       {"bound-session-replaced-v2.json", {1, 4, 0}},
       {"bound-session-send-v2.json", {3, 3, 4}},
       {"canonical-wire-regressions-v2.json", {5, 2, 0}},
-      {"creation-operation-terminal-v2.json", {2, 1, 0}},
+      {"creation-operation-terminal-v2.json", {4, 3, 0}},
       {"instance-activation-recovery-v2.json", {1, 6, 0}},
       {"protobuf-operation-boundaries-v2.json", {14, 22, 0}},
       {"relocation-control-v2.json", {11, 5, 0}},

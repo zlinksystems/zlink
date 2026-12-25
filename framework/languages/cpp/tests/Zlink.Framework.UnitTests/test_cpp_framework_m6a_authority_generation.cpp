@@ -150,7 +150,7 @@ void verify_authority_generation_request (std::string_view path, bool invalidate
           path == "actor-create"
             ? source.request_actor_create (remote.node_routing_id,
                                            actor_create_request (local, remote, "authority-actor"),
-                                           2s, callback)
+                                           {}, 2s, callback)
           : path == "user-spot-create"
             ? source.request_user_spot_create (
                 remote.node_routing_id,
@@ -161,10 +161,11 @@ void verify_authority_generation_request (std::string_view path, bool invalidate
                   local.lifecycle_generation,
                   "authority-spot",
                   "room",
-                  {"authority-reservation", "authority-store", 1, 1, remote.node_routing_id,
-                   remote.lifecycle_generation, "authority-owner", 1, 1},
-                  unix_deadline},
-                2s, callback)
+                  unix_deadline,
+                  remote.node_routing_id,
+                  remote.lifecycle_generation,
+                  {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}},
+                {}, 2s, callback)
           : path == "user-spot-close"
             ? source.request_user_spot_close (remote.node_routing_id,
                                               protocol::user_spot_close_header_t{

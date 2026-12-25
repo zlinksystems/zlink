@@ -193,15 +193,16 @@ void verify_actor_create_does_not_replay_after_reciprocal_handover ()
       source_descriptor.lifecycle_generation,
       "handover-actor",
       "player",
-      {"handover-reservation", "handover-store", 1, 1, target_descriptor.node_routing_id,
-       target_descriptor.lifecycle_generation, "handover-owner", 1, 1},
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () + 2s)
-                                    .count ())};
+                                    .count ()),
+      target_descriptor.node_routing_id,
+      target_descriptor.lifecycle_generation,
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     std::promise<completion_t> promise;
     auto completion = promise.get_future ();
     assert (await_task (
-      source.request_actor_create (target_descriptor.node_routing_id, request,
+      source.request_actor_create (target_descriptor.node_routing_id, request, {},
                                    std::chrono::duration_cast<std::chrono::milliseconds> (
                                      deadline - std::chrono::steady_clock::now ()),
                                    [&promise] (auto terminal, auto payload) {

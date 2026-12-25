@@ -255,17 +255,14 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           target->status ().lifecycle_generation (),
           spot_id,
           "room",
-          {reservation->fence.reservation_id, reservation->fence.expected_store_version,
-           reservation->fence.object_generation, reservation->fence.authority_owner_generation,
-           target->status ().routing_id ().to_bytes (), target->status ().lifecycle_generation (),
-           reservation->fence.target.owner.owner_id,
-           static_cast<std::uint64_t> (reservation->fence.target.owner.lease_generation),
-           reservation->fence.capacity_bundle.spot_slots},
-          deadline_ms};
+          deadline_ms,
+          target->status ().routing_id ().to_bytes (),
+          target->status ().lifecycle_generation (),
+          {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
         const auto submitted =
           target
             ->create_user_spot_remote (
-              target->status ().routing_id (), request, 5s,
+              target->status ().routing_id (), request, {}, 5s,
               [&] (foundation::operation_terminal_t terminal,
                    result_t<protocol::user_spot_create_reply_t> completion_reply,
                    std::optional<protocol::application_payload_t>) {
@@ -1055,20 +1052,17 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
       source->status ().lifecycle_generation (),
       spot_id,
       "room",
-      {reservation->fence.reservation_id, reservation->fence.expected_store_version,
-       reservation->fence.object_generation, reservation->fence.authority_owner_generation,
-       target->status ().routing_id ().to_bytes (), target->status ().lifecycle_generation (),
-       reservation->fence.target.owner.owner_id,
-       static_cast<std::uint64_t> (reservation->fence.target.owner.lease_generation),
-       reservation->fence.capacity_bundle.spot_slots},
-      unix_deadline};
+      unix_deadline,
+      target->status ().routing_id ().to_bytes (),
+      target->status ().lifecycle_generation (),
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     const auto send_create_to = [&] (const std::shared_ptr<host::public_host_runtime_t> &sender,
                                      const std::shared_ptr<host::public_host_runtime_t> &receiver,
                                      const protocol::user_spot_create_header_t &request) {
         std::optional<protocol::user_spot_create_reply_t> reply;
         assert (sender
                   ->create_user_spot_remote (
-                    receiver->status ().routing_id (), request, 5s,
+                    receiver->status ().routing_id (), request, {}, 5s,
                     [&] (foundation::operation_terminal_t terminal,
                          result_t<protocol::user_spot_create_reply_t> completion_reply,
                          std::optional<protocol::application_payload_t>) {
@@ -1136,16 +1130,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                         std::chrono::system_clock::now ().time_since_epoch () + 5s)
                                         .count ());
-        invalid_create.reservation = {
-          fence.reservation_id,
-          fence.expected_store_version,
-          fence.object_generation,
-          fence.authority_owner_generation,
-          target->status ().routing_id ().to_bytes (),
-          target->status ().lifecycle_generation (),
-          fence.target.owner.owner_id,
-          static_cast<std::uint64_t> (fence.target.owner.lease_generation),
-          fence.capacity_bundle.spot_slots};
+        invalid_create.target_node_routing_id = target->status ().routing_id ().to_bytes ();
+        invalid_create.target_node_generation = target->status ().lifecycle_generation ();
         const auto invalid_reply = send_create_and_wait (invalid_create);
         assert (invalid_reply.header.terminal_result
                 == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
@@ -1190,10 +1176,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                         std::chrono::system_clock::now ().time_since_epoch () + 5s)
                                         .count ());
-        command.reservation.reservation_id = reserved.fence.reservation_id;
-        command.reservation.expected_store_version = reserved.fence.expected_store_version;
-        command.reservation.object_generation = reserved.fence.object_generation;
-        command.reservation.authority_owner_generation = reserved.fence.authority_owner_generation;
+        command.target_node_routing_id = target->status ().routing_id ().to_bytes ();
+        command.target_node_generation = target->status ().lifecycle_generation ();
         return std::pair{command, reserved};
     };
     const auto read_terminal = [&] (const protocol::user_spot_create_header_t &request) {
@@ -1318,8 +1302,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (!read_terminal (late_spot));
 
     auto [fenced, unchanged_reservation] = prepare_create ("wrong-reservation", 5);
-    fenced.reservation.reservation_id += "-stale";
-    ++fenced.reservation.object_generation;
+    // Wire v0.1.20 no longer carries reservation fence in cmd 47.
     const auto stale_reply = send_create_and_wait (fenced);
     assert (stale_reply.header.terminal_result
             == static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT));
@@ -1346,7 +1329,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::optional<protocol::user_spot_create_reply_t> mismatch_reply;
     assert (source
               ->create_user_spot_remote (
-                target->status ().routing_id (), mismatch_create, 5s,
+                target->status ().routing_id (), mismatch_create, {}, 5s,
                 [&] (foundation::operation_terminal_t terminal,
                      result_t<protocol::user_spot_create_reply_t> completion_reply,
                      std::optional<protocol::application_payload_t>) {
@@ -1369,7 +1352,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::optional<protocol::user_spot_create_reply_t> replayed_mismatch_reply;
     assert (source
               ->create_user_spot_remote (
-                target->status ().routing_id (), mismatch_create, 5s,
+                target->status ().routing_id (), mismatch_create, {}, 5s,
                 [&] (foundation::operation_terminal_t terminal,
                      result_t<protocol::user_spot_create_reply_t> completion_reply,
                      std::optional<protocol::application_payload_t>) {
@@ -1454,7 +1437,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           ++create_terminal_count;
       };
     assert (
-      source->create_user_spot_remote (target->status ().routing_id (), create, 5s, record_create)
+      source->create_user_spot_remote (target->status ().routing_id (), create, {}, 5s, record_create)
         .result ()
         .value ());
     deadline = std::chrono::steady_clock::now () + 5s;
@@ -1482,7 +1465,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::optional<protocol::user_spot_create_reply_t> replayed_create_reply;
     assert (source
               ->create_user_spot_remote (
-                target->status ().routing_id (), create, 5s,
+                target->status ().routing_id (), create, {}, 5s,
                 [&] (foundation::operation_terminal_t terminal,
                      result_t<protocol::user_spot_create_reply_t> completion_reply,
                      std::optional<protocol::application_payload_t>) {
@@ -1504,11 +1487,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
 
     auto distinct_create = create;
     distinct_create.operation = {99, 3};
-    ++distinct_create.reservation.object_generation;
     std::optional<protocol::user_spot_create_reply_t> distinct_reply;
     assert (source
               ->create_user_spot_remote (
-                target->status ().routing_id (), distinct_create, 5s,
+                target->status ().routing_id (), distinct_create, {}, 5s,
                 [&] (foundation::operation_terminal_t terminal,
                      result_t<protocol::user_spot_create_reply_t> completion_reply,
                      std::optional<protocol::application_payload_t>) {
@@ -1532,7 +1514,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::this_thread::sleep_for (200ms);
     auto expired_create = create;
     expired_create.operation = {99, 4};
-    ++expired_create.reservation.object_generation;
     expired_create.deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () - 1ms)
@@ -1540,7 +1521,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::optional<protocol::user_spot_create_reply_t> expired_reply;
     assert (source
               ->create_user_spot_remote (
-                target->status ().routing_id (), expired_create, 5s,
+                target->status ().routing_id (), expired_create, {}, 5s,
                 [&] (foundation::operation_terminal_t terminal,
                      result_t<protocol::user_spot_create_reply_t> completion_reply,
                      std::optional<protocol::application_payload_t>) {
@@ -1597,7 +1578,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             && ready_replay.header.failure_code == 0);
     assert (ready_replay.result == wire_pb::USER_SPOT_CREATE_RESULT_CREATED);
     assert (ready_replay.spot_id == create.spot_id);
-    assert (ready_replay.object_generation == create.reservation.object_generation);
+    assert (ready_replay.object_generation > 0);
     assert (replay_factory_calls.load () == 0);
     replay_source->close ();
     replay_target->close ();
@@ -1633,7 +1614,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::optional<protocol::user_spot_create_reply_t> capacity_filler_reply;
     assert (source
               ->create_user_spot_remote (
-                target->status ().routing_id (), capacity_filler, 5s,
+                target->status ().routing_id (), capacity_filler, {}, 5s,
                 [&] (foundation::operation_terminal_t terminal,
                      result_t<protocol::user_spot_create_reply_t> completion_reply,
                      std::optional<protocol::application_payload_t>) {
@@ -1790,7 +1771,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     create_reply.reset ();
     create_has_application_reply = true;
     assert (
-      source->create_user_spot_remote (target->status ().routing_id (), create, 5s, record_create)
+      source->create_user_spot_remote (target->status ().routing_id (), create, {}, 5s, record_create)
         .result ()
         .value ());
     assert (target->transport ().mailbox ().pending_messages (

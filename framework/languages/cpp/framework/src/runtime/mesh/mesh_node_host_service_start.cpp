@@ -578,15 +578,26 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                       }
                   };
             }
+            std::function<task_t<void> (discarded_reservation_t)> actor_cleanup_reservation;
+            if (_location_runtime)
+                actor_cleanup_reservation = _location_runtime->discarded_reservation_cleanup ();
             node->configure_actor_create_operations (
-              [weak_node = std::weak_ptr (node), store,
-               weak_registration = std::weak_ptr (registration)] (
+              [this, weak_node = std::weak_ptr (node), store,
+               weak_registration = std::weak_ptr (registration),
+               cleanup = std::move (actor_cleanup_reservation)] (
                 const protocol::actor_create_header_t &request,
+                std::vector<std::uint8_t> creation_payload,
                 host::actor_create_operation_target_completion_t completion) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   const auto node = detail::lock_runtime_owner (weak_node);
-                  execute_actor_create_operation_target (node, store, registration, request,
-                                                         completion);
+                  const auto owns_live = [this] {
+                      return !_location_runtime || _location_runtime->owner_lease_usable ();
+                  };
+                  // Stage B: wire _location_runtime->on_owner_lease_ended(...) once #959 merges.
+                  execute_actor_create_operation_target (
+                    node, store, registration, request, std::move (creation_payload),
+                    _unconfirmed_reservations, [this] { return current_location_owner (); },
+                    owns_live, {}, cleanup, completion);
               });
             co_await node->start (
               [registration] (const stateful::object_ref_t &participant)

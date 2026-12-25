@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/locations/location_repository_values.hpp"
+#include "runtime/locations/target_reservation.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 
 #include <atomic>
@@ -92,6 +93,18 @@ std::optional<user_spot_creation_terminal_t>
 decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
                                     const protocol::user_spot_create_header_t &request);
 
+// Builds a dependency-injected target_reservation_ops_t backed by location_repository_t.
+// Stage B wires location_runtime_t::on_owner_lease_ended and object_already_completed_t.
+target_reservation_ops_t
+make_target_reservation_ops (std::shared_ptr<location_repository_t> store,
+                             std::function<bool ()> owns_live = {},
+                             on_owner_lease_ended_fn on_owner_lease_ended = {},
+                             cleanup_discarded_reservation_fn cleanup_reservation = {});
+
+// Extracts raw application creation payload bytes from frame 2 of cmd 47/49.
+std::optional<std::vector<std::uint8_t>>
+extract_creation_payload_frame (const std::vector<zlink::message_t> &parts);
+
 std::vector<std::byte>
 actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
                          std::optional<service::v1::FrameworkErrorCode> failure_code,
@@ -115,6 +128,12 @@ void execute_actor_create_operation_target (
   std::shared_ptr<location_repository_t> store,
   std::shared_ptr<detail::mesh_node_builder_state_t> registration,
   const protocol::actor_create_header_t &request,
+  std::vector<std::uint8_t> creation_payload,
+  std::shared_ptr<unconfirmed_reservation_tracker_t> tracker,
+  std::function<std::optional<location_owner_token_t> ()> current_owner,
+  std::function<bool ()> owns_live,
+  on_owner_lease_ended_fn on_owner_lease_ended,
+  cleanup_discarded_reservation_fn cleanup_reservation,
   host::actor_create_operation_target_completion_t completion);
 
 class terminal_callback_guard_t final

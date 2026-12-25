@@ -7,13 +7,14 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
-#include "runtime/locations/source_creation_cleanup.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
+#include "runtime/locations/target_reservation.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/timers/async_delay.hpp"
 
 #include <algorithm>
@@ -30,6 +31,11 @@ using mesh_node_host_service_detail::choose_placement_target;
 using mesh_node_host_service_detail::next_mesh_operation;
 using mesh_node_host_service_detail::placement_candidates;
 
+namespace
+{
+constexpr std::chrono::milliseconds default_stored_terminal_renew_timeout{3000};
+} // namespace
+
 task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
   std::shared_ptr<detail::mesh_node_runtime_t> request_source,
   bool exclusive,
@@ -40,6 +46,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
   std::chrono::milliseconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
+    const auto operation_deadline = std::chrono::system_clock::now () + timeout;
     if (!_location_store || stable_type.empty ())
         co_return result_t<spot_create_result_t>::failure (
           framework_error_kind_t::not_configured,
@@ -81,36 +88,42 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
               "caller-provided SpotId uses the reserved Entry Spot format");
         }
     }
-    const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
-    std::set<std::pair<std::string, std::uint64_t>> excluded_targets;
-    std::optional<mesh_node_descriptor_t> placement_target;
+
     std::vector<std::uint8_t> request_body;
     std::string content_type;
     if (request) {
         const auto raw = detail::message_to_raw (*request, *_serializers);
-        if (raw.bytes ().size () > location_store_limits::value_bytes)
-            throw std::invalid_argument ("User Spot creation request exceeds 1 MiB");
+        if (raw.bytes ().size () > protocol::kMaxCreationRequestPayloadBytes)
+            co_return result_t<spot_create_result_t>::failure (
+              framework_error_kind_t::invalid_operation,
+              "User Spot creation request exceeds 1 MiB");
         request_body = raw.to_bytes ();
         if (request->typed ())
             content_type = _serializers->content_type (request->_type);
     }
-    auto application_bytes = mesh_node_host_service_detail::encode_creation_intent (
-      content_type, std::move (request_body));
-    if (application_bytes.size () > location_store_limits::value_bytes)
-        throw std::invalid_argument ("User Spot creation request exceeds 1 MiB");
-    const object_creation_key_t key{placement_object_kind_t::user_spot, *spot_id};
-    object_reservation_fence_t fence;
-    object_reserve_request_t reserve_request;
-    reserve_request.operation_deadline =
-      std::chrono::time_point_cast<std::chrono::system_clock::duration> (
-        std::chrono::system_clock::now () + (deadline - std::chrono::steady_clock::now ()));
-    reserve_request.key = key;
-    reserve_request.intent.stable_type = stable_type;
-    reserve_request.creation_request = std::move (application_bytes);
-    reserve_request.capacity_bundle = {
-      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, stable_type, 1}};
-    // Static coroutine with by-value inputs: a capturing coroutine lambda would read
-    // its captures after suspension (CP.51).
+    if (content_type.empty ())
+        content_type = std::string (messaging::envelope_codec_t::default_content_type);
+
+    const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
+    const auto source_status = source->native_node ().status ();
+    const protocol::wire_operation_id_t wire_op{
+      source_status.lifecycle_generation (),
+      next_mesh_operation.fetch_add (1, std::memory_order_relaxed)};
+    const creation_operation_identity_t operation{
+      node_rid_t::from_string (source_status.routing_id ().to_string ()),
+      source_status.lifecycle_generation (),
+      {wire_op.high, wire_op.low}};
+    const auto renew_timeout = _location_runtime
+                                 ? _location_runtime->options ().owner_lease_renew_timeout
+                                 : default_stored_terminal_renew_timeout;
+
+    std::set<std::pair<std::string, std::uint64_t>> excluded_targets;
+    live_location_reader_t authority_reader (*_location_store);
+    const auto wire_deadline = static_cast<std::uint64_t> (
+      std::chrono::duration_cast<std::chrono::milliseconds> (operation_deadline.time_since_epoch ())
+        .count ());
+
+    // Static coroutine with by-value inputs (CP.51).
     struct select_user_spot_target_t
     {
         static task_t<std::optional<mesh_node_descriptor_t>>
@@ -134,24 +147,40 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
             co_return choose_placement_target (candidates, id);
         }
     };
-    const auto use_target = [&] {
-        reserve_request.target = {placement_target->mesh_name,
-                                  node_rid_t::from_string (placement_target->rid.to_string ()),
-                                  placement_target->lifecycle_generation,
-                                  {placement_target->owner_id, placement_target->lease_generation}};
-        const auto &target = reserve_request.target;
-        reserve_request.creating_payload = encode_user_spot_authority_payload (
-          {.state = user_spot_authority_state_t::creating,
-           .stable_type = stable_type,
-           .spot_id = *spot_id,
-           .owner_id = target.owner.owner_id,
-           .owner_lease_generation = static_cast<std::uint64_t> (target.owner.lease_generation),
-           .mesh_name = target.mesh_name,
-           .node_rid = target.node_rid,
-           .node_generation = target.node_lifecycle_generation});
+
+    const auto decode_stored_outcome =
+      [&] (const creation_terminal_record_t &stored,
+           const mesh_node_descriptor_t &target) -> result_t<spot_create_result_t> {
+        protocol::user_spot_create_header_t header;
+        header.correlation = 0;
+        header.spot_id = *spot_id;
+        header.target_node_routing_id = target.rid.to_bytes ();
+        header.target_node_generation = target.lifecycle_generation;
+        const auto decoded = mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+          stored.terminal_envelope, header);
+        if (!decoded)
+            return result_t<spot_create_result_t>::failure (
+              framework_error_kind_t::data_lost, "Stored User Spot creation terminal is unreadable");
+        if (decoded->reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK)
+            return result_t<spot_create_result_t>::failure (
+              user_spot_terminal::map_user_spot_operation_failure (
+                foundation::operation_terminal_t::completed, decoded->reply.header, true),
+              "User Spot creation operation previously failed");
+        std::optional<message_t> decoded_reply;
+        if (decoded->application_reply)
+            decoded_reply = message_t::from_raw (
+              protocol::encode_service_payload_frame (*decoded->application_reply), _serializers);
+        return result_t<spot_create_result_t>::success (
+          {{spot_id_t (decoded->reply.spot_id), decoded->reply.object_generation, target.mesh_name,
+            node_rid_t::from_string (target.rid.to_string ())},
+           decoded->reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_EXISTING
+             ? spot_create_state_t::existing
+           : decoded->reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED
+             ? spot_create_state_t::created
+             : spot_create_state_t::rejected,
+           std::move (decoded_reply)});
     };
-    object_reserve_result_t reserved;
-    live_location_reader_t authority_reader (*_location_store);
+
     while (true) {
         if (std::chrono::steady_clock::now () >= deadline)
             co_return result_t<spot_create_result_t>::failure (
@@ -177,8 +206,12 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                 owner_unavailable = !owner_available;
             }
             if (reservation_pending || owner_unavailable) {
+                object_reserve_request_t release_request;
+                release_request.key = {placement_object_kind_t::user_spot, *spot_id};
+                release_request.intent.stable_type = stable_type;
+                release_request.operation_deadline = operation_deadline;
                 const auto released = co_await _location_store->release_ended_reservation (
-                  spot_authority_key (*spot_id), current->store_version, {}, reserve_request);
+                  spot_authority_key (*spot_id), current->store_version, {}, release_request);
                 if (released)
                     continue;
                 auto after_release =
@@ -186,6 +219,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                 const auto *same = std::get_if<authority_snapshot_t> (&after_release);
                 if (!same || same->store_version != current->store_version)
                     continue;
+                // Pitfall +C: surface Unavailable cleanly for dead owner without tight-looping.
                 if (!(co_await authority_reader.owner_available (same->owner)))
                     co_return result_t<spot_create_result_t>::failure (
                       framework_error_kind_t::unavailable,
@@ -212,154 +246,185 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                           deadline - std::chrono::steady_clock::now ())));
             continue;
         }
+
+        // Source does NOT reserve (§7): choose candidate and send cmd 47 directly with frame 2.
+        const auto placement_target = co_await select_user_spot_target_t::run (
+          this, selected_mesh, stable_type, source, deadline, excluded_targets, *spot_id);
         if (!placement_target) {
-            placement_target = co_await select_user_spot_target_t::run (
-              this, selected_mesh, stable_type, source, deadline, excluded_targets, *spot_id);
-            if (placement_target)
-                use_target ();
-        }
-        if (!placement_target) {
-            // A winner may have committed between the Missing observation and
-            // placement lookup. Only the outer observation classifies it.
             auto raced = co_await _location_store->read_authority (spot_authority_key (*spot_id));
             if (!std::holds_alternative<authority_missing_t> (raced))
                 continue;
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::unavailable, "No eligible User Spot target is ready");
         }
-        reserved = co_await _location_store->reserve (reserve_request);
-        if (exclusive
-            && (std::holds_alternative<object_already_exists_t> (reserved)
-                || std::holds_alternative<object_reserve_conflict_t> (reserved)))
+        const auto &target = *placement_target;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+          deadline - std::chrono::steady_clock::now ());
+        if (remaining <= std::chrono::milliseconds::zero ())
             co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::already_exists,
-              "Framework-generated User SpotId already has an authority claim");
-        if (std::holds_alternative<object_placement_capacity_exhausted_t> (reserved)) {
-            excluded_targets.emplace (placement_target->rid.to_hex (),
-                                      placement_target->lifecycle_generation);
-            placement_target.reset ();
-            continue;
+              framework_error_kind_t::deadline_exceeded, "User Spot creation deadline elapsed");
+
+        protocol::user_spot_create_header_t command{
+          0,
+          wire_op,
+          source_status.routing_id ().to_bytes (),
+          source_status.lifecycle_generation (),
+          *spot_id,
+          stable_type,
+          wire_deadline,
+          target.rid.to_bytes (),
+          target.lifecycle_generation,
+          {std::string (protocol::kCreationRequestPacketName), content_type}};
+
+        struct create_wire_outcome_t
+        {
+            bool admitted = false;
+            foundation::operation_terminal_t terminal =
+              foundation::operation_terminal_t::transport_failed;
+            result_t<protocol::user_spot_create_reply_t> reply =
+              result_t<protocol::user_spot_create_reply_t>::failure (
+                framework_error_kind_t::unavailable, "User Spot creation did not complete");
+            std::optional<protocol::application_payload_t> application_reply;
+        };
+        auto completion = std::make_shared<task_completion_source_t<create_wire_outcome_t>> ();
+        auto output = completion->task ();
+        auto on_complete = [completion] (
+                             foundation::operation_terminal_t terminal,
+                             result_t<protocol::user_spot_create_reply_t> outcome,
+                             std::optional<protocol::application_payload_t> application_reply) {
+            completion->complete (result_t<create_wire_outcome_t>::success (
+              {true, terminal, std::move (outcome), std::move (application_reply)}));
+        };
+        try {
+            auto accepted = source->native_node ().create_user_spot_remote (
+              target.rid, std::move (command), request_body, remaining, on_complete);
+            detail::observe_task_completion (
+              accepted, [completion] (const result_t<bool> &result) mutable {
+                  if (result && result.value ())
+                      return;
+                  completion->complete (result_t<create_wire_outcome_t>::success (
+                    {false, foundation::operation_terminal_t::transport_failed,
+                     result_t<protocol::user_spot_create_reply_t>::failure (
+                       result ? framework_error_kind_t::rejected : detail::failure_kind (result),
+                       result && !result.value ()
+                         ? "User Spot create operation was not admitted"
+                         : (result.error () ? result.error ()->what ()
+                                            : "User Spot create submission failed")),
+                     std::nullopt}));
+              });
         }
-        if (std::holds_alternative<object_already_exists_t> (reserved)
-            || std::holds_alternative<object_reserve_conflict_t> (reserved)) {
-            placement_target.reset ();
-            continue;
+        catch (const framework_exception_t &error) {
+            completion->complete (result_t<create_wire_outcome_t>::success (
+              {false, foundation::operation_terminal_t::transport_failed,
+               detail::result_access_t::failure<protocol::user_spot_create_reply_t> (error),
+               std::nullopt}));
         }
-        break;
-    }
-    auto target = std::move (*placement_target);
-    if (const auto *mismatch = std::get_if<object_type_mismatch_t> (&reserved)) {
-        if (exclusive && mismatch->current.allocation.state == placement_allocation_state_t::active)
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::already_exists,
-              "Framework-generated User SpotId already exists");
-        co_return result_t<spot_create_result_t>::failure (framework_error_kind_t::type_mismatch,
-                                                           "User Spot stable type does not match");
-    }
-    if (const auto *created = std::get_if<object_reserved_t> (&reserved)) {
-        fence = created->fence;
-    } else {
-        co_return result_t<spot_create_result_t>::failure (framework_error_kind_t::internal_failure,
-                                                           "User Spot reservation failed");
-    }
-    timeout = std::chrono::duration_cast<std::chrono::milliseconds> (
-      deadline - std::chrono::steady_clock::now ());
-    if (timeout <= std::chrono::milliseconds::zero ()) {
-        (void) co_await await_result (_location_store->abort ({key, fence}));
-        co_return result_t<spot_create_result_t>::failure (
-          framework_error_kind_t::deadline_exceeded, "User Spot creation deadline elapsed");
-    }
-    const auto source_status = source->native_node ().status ();
-    protocol::user_spot_create_header_t command{
-      0,
-      {source_status.lifecycle_generation (),
-       next_mesh_operation.fetch_add (1, std::memory_order_relaxed)},
-      source_status.routing_id ().to_bytes (),
-      source_status.lifecycle_generation (),
-      *spot_id,
-      stable_type,
-      {fence.reservation_id, fence.expected_store_version, fence.object_generation,
-       fence.authority_owner_generation, target.rid.to_bytes (), target.lifecycle_generation,
-       fence.target.owner.owner_id,
-       static_cast<std::uint64_t> (fence.target.owner.lease_generation),
-       fence.capacity_bundle.spot_slots},
-      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    reserve_request.operation_deadline.time_since_epoch ())
-                                    .count ())};
-    auto completion = std::make_shared<task_completion_source_t<spot_create_result_t>> ();
-    auto output = completion->task ();
-    auto on_complete = [completion, target, serializers = _serializers, store = _location_store,
-                        key,
-                        fence] (foundation::operation_terminal_t terminal,
-                                result_t<protocol::user_spot_create_reply_t> outcome,
-                                std::optional<protocol::application_payload_t> application_reply) {
-        if (!outcome) {
-            (void) cleanup_source_created_reservation (store, key, fence, true);
-            completion->complete (detail::propagate_failure<spot_create_result_t> (
-              outcome, "User Spot creation failed"));
-            return;
+        catch (const std::exception &error) {
+            completion->complete (result_t<create_wire_outcome_t>::success (
+              {false, foundation::operation_terminal_t::transport_failed,
+               result_t<protocol::user_spot_create_reply_t>::failure (
+                 framework_error_kind_t::internal_failure, error.what ()),
+               std::nullopt}));
         }
-        const auto &reply = outcome.value ();
-        if (terminal != foundation::operation_terminal_t::completed
-            || reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
-            if (terminal == foundation::operation_terminal_t::completed)
-                (void) cleanup_source_created_reservation (store, key, fence, true);
-            //  Spec 16 §9 / 26 — preserve the mapped kind and the exact
-            //  operation/wire terminal in the message instead of
-            //  collapsing every failure into one opaque string.
-            const auto mapped_kind =
-              user_spot_terminal::map_user_spot_operation_failure (terminal, reply.header, true);
-            completion->complete (result_t<spot_create_result_t>::failure (
-              mapped_kind, "Remote User Spot creation failed (kind="
-                             + std::to_string (static_cast<int> (mapped_kind))
-                             + ", operationTerminal=" + std::to_string (static_cast<int> (terminal))
-                             + ", terminalResult=" + std::to_string (reply.header.terminal_result)
-                             + ", failureCode=" + std::to_string (reply.header.failure_code)
-                             + ")"));
-            return;
+
+        // Pitfall #9: local & remote callers both honor caller deadline while target
+        // settlement continues independently in the background.
+        const auto waited = co_await observe_until (std::move (output), deadline);
+        bool lost_answer = false;
+        result_t<spot_create_result_t> fallback = result_t<spot_create_result_t>::failure (
+          framework_error_kind_t::unavailable, "User Spot creation did not complete");
+        if (!waited) {
+            lost_answer = true;
+            fallback = detail::propagate_failure<spot_create_result_t> (
+              waited, "User Spot creation wait interrupted");
+        } else {
+            const auto &outcome = waited.value ();
+            if (!outcome.admitted) {
+                // Request was never submitted to transport: safe to exclude and retry.
+                excluded_targets.emplace (target.rid.to_hex (), target.lifecycle_generation);
+                continue;
+            }
+            if (!outcome.reply) {
+                lost_answer = true;
+                fallback = detail::propagate_failure<spot_create_result_t> (
+                  outcome.reply, "User Spot creation failed");
+            } else {
+                const auto &reply = outcome.reply.value ();
+                if (outcome.terminal == foundation::operation_terminal_t::completed
+                    && reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
+                    if (reply.header.failure_code
+                        == static_cast<std::uint32_t> (
+                          protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
+                        // Target confirmed no reservation in Store: exclude host run.
+                        excluded_targets.emplace (target.rid.to_hex (),
+                                                  target.lifecycle_generation);
+                        continue;
+                    }
+                    if (reply.header.failure_code
+                        == static_cast<std::uint32_t> (
+                          protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)) {
+                        // Authority changed: re-read authority without excluding candidate.
+                        continue;
+                    }
+                    const auto mapped_kind = user_spot_terminal::map_user_spot_operation_failure (
+                      outcome.terminal, reply.header, true);
+                    co_return result_t<spot_create_result_t>::failure (
+                      mapped_kind, "Remote User Spot creation failed (kind="
+                                     + std::to_string (static_cast<int> (mapped_kind))
+                                     + ", operationTerminal="
+                                     + std::to_string (static_cast<int> (outcome.terminal))
+                                     + ", terminalResult="
+                                     + std::to_string (reply.header.terminal_result)
+                                     + ", failureCode="
+                                     + std::to_string (reply.header.failure_code) + ")");
+                }
+                if (outcome.terminal != foundation::operation_terminal_t::completed) {
+                    lost_answer = true;
+                    const auto mapped_kind = user_spot_terminal::map_user_spot_operation_failure (
+                      outcome.terminal, reply.header, true);
+                    fallback = result_t<spot_create_result_t>::failure (
+                      mapped_kind, "Remote User Spot creation transport did not complete");
+                } else {
+                    std::optional<message_t> decoded_reply;
+                    if (outcome.application_reply)
+                        decoded_reply = message_t::from_raw (
+                          protocol::encode_service_payload_frame (*outcome.application_reply),
+                          _serializers);
+                    co_return result_t<spot_create_result_t>::success (
+                      {{spot_id_t (reply.spot_id), reply.object_generation, target.mesh_name,
+                        node_rid_t::from_string (target.rid.to_string ())},
+                       reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_EXISTING
+                         ? spot_create_state_t::existing
+                       : reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED
+                         ? spot_create_state_t::created
+                         : spot_create_state_t::rejected,
+                       std::move (decoded_reply)});
+                }
+            }
         }
-        if (reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED)
-            (void) cleanup_source_created_reservation (store, key, fence, true);
-        std::optional<message_t> decoded_reply;
-        if (application_reply)
-            decoded_reply = message_t::from_raw (
-              protocol::encode_service_payload_frame (*application_reply), serializers);
-        completion->complete (result_t<spot_create_result_t>::success (
-          {{spot_id_t (reply.spot_id), reply.object_generation, target.mesh_name,
-            node_rid_t::from_string (target.rid.to_string ())},
-           reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_EXISTING
-             ? spot_create_state_t::existing
-           : reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED
-             ? spot_create_state_t::created
-             : spot_create_state_t::rejected,
-           std::move (decoded_reply)}));
-    };
-    try {
-        auto accepted = source->native_node ().create_user_spot_remote (target.rid, command,
-                                                                        timeout, on_complete);
-        detail::observe_task_completion (accepted, [completion, store = _location_store, key,
-                                                    fence] (const result_t<bool> &result) mutable {
-            if (result && result.value ())
-                return;
-            (void) cleanup_source_created_reservation (store, key, fence, true);
-            completion->complete (result_t<spot_create_result_t>::failure (
-              result ? framework_error_kind_t::rejected : detail::failure_kind (result),
-              result && !result.value ()
-                ? "User Spot create operation was not admitted"
-                : (result.error () ? result.error ()->what ()
-                                   : "User Spot create submission failed")));
-        });
+
+        if (lost_answer) {
+            // Location Runtime §7 (PR #1229): single stored-result read after lost answer.
+            const auto lookup = co_await read_stored_creation_terminal_once (
+              {[store = _location_store] (const creation_operation_identity_t &op) {
+                   return store->read_creation_terminal (op);
+               },
+               operation, deadline, renew_timeout, {}});
+            if (lookup.status == stored_terminal_status_t::data_lost)
+                co_return result_t<spot_create_result_t>::failure (
+                  framework_error_kind_t::data_lost, lookup.error_message);
+            if (lookup.status == stored_terminal_status_t::deadline_exceeded)
+                co_return result_t<spot_create_result_t>::failure (
+                  framework_error_kind_t::deadline_exceeded,
+                  "User Spot creation deadline elapsed");
+            if (lookup.status == stored_terminal_status_t::cancelled)
+                co_return result_t<spot_create_result_t>::failure (
+                  framework_error_kind_t::shutting_down, "User Spot creation was cancelled");
+            if (lookup.status == stored_terminal_status_t::found && lookup.terminal)
+                co_return decode_stored_outcome (*lookup.terminal, target);
+            co_return fallback;
+        }
     }
-    catch (const framework_exception_t &error) {
-        (void) cleanup_source_created_reservation (_location_store, key, fence, true);
-        completion->complete (detail::result_access_t::failure<spot_create_result_t> (error));
-    }
-    catch (const std::exception &error) {
-        (void) cleanup_source_created_reservation (_location_store, key, fence, true);
-        completion->complete (result_t<spot_create_result_t>::failure (
-          framework_error_kind_t::internal_failure, error.what ()));
-    }
-    co_return co_await await_result (std::move (output));
 }
 
 task_t<std::optional<spot_ref_t>> mesh_node_host_service_t::find_user_spot (spot_id_t spot_id)
@@ -396,8 +461,6 @@ mesh_node_host_service_t::close_user_spot (std::shared_ptr<detail::mesh_node_run
     const auto read =
       co_await _location_store->read_authority (spot_authority_key (spot.spot_id ()));
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-    // Without an authority no owner can hold this incarnation. Otherwise the
-    // row only addresses the owner, which classifies the request (§7.1).
     if (!snapshot)
         co_return result_t<bool>::success (false);
     const auto source_status = source->native_node ().status ();

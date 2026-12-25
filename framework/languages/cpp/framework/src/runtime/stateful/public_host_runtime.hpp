@@ -406,13 +406,18 @@ struct actor_create_operation_result_t
 {
     protocol::actor_create_reply_t reply;
     std::optional<protocol::application_payload_t> application_reply;
+    // Set when target owner lease or lifecycle ended before outcome confirmation (§7).
+    // Remote transport dispatch suppresses the wire reply completely.
+    bool suppress_reply = false;
 };
 
 using actor_create_operation_target_completion_t =
   std::function<void (actor_create_operation_result_t)>;
 
-using actor_create_operation_target_t = std::function<void (
-  const protocol::actor_create_header_t &, actor_create_operation_target_completion_t)>;
+using actor_create_operation_target_t =
+  std::function<void (const protocol::actor_create_header_t &,
+                      std::vector<std::uint8_t> creation_payload,
+                      actor_create_operation_target_completion_t)>;
 
 using actor_create_operation_completion_t =
   std::function<void (foundation::operation_terminal_t,
@@ -849,10 +854,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<std::size_t> release_ended_instance_spots ();
     task_t<bool> create_user_spot_remote (const zlink::routing_id_t &target_node,
                                           protocol::user_spot_create_header_t request,
+                                          std::vector<std::uint8_t> creation_payload,
                                           std::chrono::milliseconds timeout,
                                           user_spot_create_completion_t completion);
     task_t<bool> create_actor_remote (zlink::routing_id_t target_node,
                                       protocol::actor_create_header_t request,
+                                      std::vector<std::uint8_t> creation_payload,
                                       std::chrono::milliseconds timeout,
                                       actor_create_operation_completion_t completion);
     task_t<bool> close_user_spot_remote (const zlink::routing_id_t &target_node,

@@ -10,6 +10,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/target_reservation.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -25,17 +26,23 @@ using mesh_node_host_service_detail::actor_result_from_terminal;
 using mesh_node_host_service_detail::actor_terminal_envelope;
 using mesh_node_host_service_detail::complete_actor_creation;
 using mesh_node_host_service_detail::creation_failed_envelope;
+using mesh_node_host_service_detail::make_target_reservation_ops;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
 namespace
 {
 
-/* The reservation's immutable creation intent is an Application payload
- * envelope (packet name + content type + serialized body), not the bare
- * serialized request.  .NET, Java and Node all write and read it that way, and
- * Node fences the packet name on read, so a bare body is refused by every
- * decoding target (#549). */
 constexpr std::string_view framework_creation_packet_name = "ZLinkFrameworkCreationRequest";
+constexpr std::chrono::milliseconds default_stored_terminal_renew_timeout{3000};
+
+target_reserve_result_t adapt_reserve_result (object_reserve_result_t result)
+{
+    return std::visit (
+      [] (auto &&value) -> target_reserve_result_t {
+          return target_reserve_result_t{std::forward<decltype (value)> (value)};
+      },
+      std::move (result));
+}
 
 } // namespace
 
@@ -78,6 +85,47 @@ std::vector<std::byte> encode_creation_intent (const std::string &content_type,
     return result;
 }
 
+std::optional<std::vector<std::uint8_t>>
+extract_creation_payload_frame (const std::vector<zlink::message_t> &parts)
+{
+    if (parts.size () < 2)
+        return std::nullopt;
+    const auto bytes = protocol::message_bytes (parts[1]);
+    if (bytes.size () > protocol::kMaxCreationRequestPayloadBytes)
+        return std::nullopt;
+    return std::vector<std::uint8_t> (bytes.begin (), bytes.end ());
+}
+
+target_reservation_ops_t
+make_target_reservation_ops (std::shared_ptr<location_repository_t> store,
+                             std::function<bool ()> owns_live,
+                             on_owner_lease_ended_fn on_owner_lease_ended,
+                             cleanup_discarded_reservation_fn cleanup_reservation)
+{
+    target_reservation_ops_t ops;
+    ops.reserve = [store] (const object_reserve_request_t &request,
+                           const std::string &reservation_id) -> task_t<target_reserve_result_t> {
+        auto copy = request;
+        copy.attempt = std::make_shared<object_reservation_attempt_t> (
+          object_reservation_attempt_t{reservation_id, false});
+        // Stage B: when location_repository_t adds object_already_completed_t and
+        // object_reserve_request_t::operation, pass operation through and handle that arm here.
+        auto reserved = co_await store->reserve (copy);
+        co_return adapt_reserve_result (std::move (reserved));
+    };
+    ops.abort = [store] (const object_abort_request_t &request) { return store->abort (request); };
+    ops.read_authority = [store] (const authority_key_t &key) {
+        return store->read_authority (key);
+    };
+    ops.read_creation_terminal = [store] (const creation_operation_identity_t &operation) {
+        return store->read_creation_terminal (operation);
+    };
+    ops.owns_live = std::move (owns_live);
+    ops.on_owner_lease_ended = std::move (on_owner_lease_ended);
+    ops.cleanup_discarded_reservation = std::move (cleanup_reservation);
+    return ops;
+}
+
 task_t<std::optional<pending_object_creation_t>>
 read_actor_creation_reservation (location_repository_t &store,
                                  const protocol::actor_create_header_t &request)
@@ -86,21 +134,11 @@ read_actor_creation_reservation (location_repository_t &store,
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::actor
         || snapshot->allocation.state != placement_allocation_state_t::reserved
-        || snapshot->store_version != request.reservation.expected_store_version
         || snapshot->allocation.stable_type != request.stable_type
-        || snapshot->object_generation != request.reservation.object_generation
-        || snapshot->authority_owner_generation != request.reservation.authority_owner_generation
-        || snapshot->allocation.target.node_lifecycle_generation
-             != request.reservation.target_node_generation
-        || snapshot->allocation.target.owner.owner_id != request.reservation.target_owner_id
-        || snapshot->allocation.target.owner.lease_generation
-             != request.reservation.target_owner_lease_generation
-        || snapshot->allocation.capacity_bundle.actor_slots
-             != request.reservation.pending_capacity_delta
-        || snapshot->allocation.capacity_bundle.spot_slots != 0 || !snapshot->pending_creation
-        || snapshot->pending_creation->reservation_id != request.reservation.reservation_id)
+        || snapshot->allocation.target.node_lifecycle_generation != request.target_node_generation
+        || !snapshot->pending_creation)
         co_return std::nullopt;
-    const auto target_rid = zlink::routing_id_t::from (request.reservation.target_node_routing_id);
+    const auto target_rid = zlink::routing_id_t::from (request.target_node_routing_id);
     if (snapshot->allocation.target.node_rid.value () != target_rid.to_string ())
         co_return std::nullopt;
     co_return snapshot->pending_creation;
@@ -132,13 +170,6 @@ creation_interruption (std::chrono::system_clock::time_point deadline, std::exce
     return std::nullopt;
 }
 
-/* The Location Store reservation record keeps the Application's creation
- * intent (requestContentReference/requestSha256/requestEncodedSize) and the
- * Framework's Actor authority payload in two separate slots.  Both the
- * Creating reservation and the Ready completion write the same canonical
- * authority body for the chosen placement target; only the state differs.
- * The target decodes this slot before it materializes the Actor, so the
- * Application request must never be written here (#549). */
 task_t<object_complete_creation_result_t>
 complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
                          std::shared_ptr<location_repository_t> store,
@@ -201,10 +232,12 @@ mesh_node_host_service_t::complete_remote_actor_creation (
   std::chrono::system_clock::time_point operation_deadline,
   actor_id_t actor_id,
   std::string stable_type,
-  object_creation_key_t reserve_key,
-  object_reservation_fence_t fence,
-  creation_operation_identity_t operation)
+  std::vector<std::uint8_t> creation_payload,
+  std::string content_type,
+  creation_operation_identity_t operation,
+  bool &stale_authority_retry)
 {
+    stale_authority_retry = false;
     const auto source_status = source->native_node ().status ();
     protocol::actor_create_header_t command;
     command.operation = {operation.operation_id.high, operation.operation_id.low};
@@ -212,36 +245,20 @@ mesh_node_host_service_t::complete_remote_actor_creation (
     command.source_node_generation = source_status.lifecycle_generation ();
     command.actor_id = std::string (actor_id.value ());
     command.stable_type = stable_type;
-    command.reservation = {fence.reservation_id,
-                           fence.expected_store_version,
-                           fence.object_generation,
-                           fence.authority_owner_generation,
-                           target.rid.to_bytes (),
-                           target.lifecycle_generation,
-                           fence.target.owner.owner_id,
-                           static_cast<std::uint64_t> (fence.target.owner.lease_generation),
-                           static_cast<std::uint32_t> (fence.capacity_bundle.actor_slots)};
     command.deadline_unix_ms = static_cast<std::uint64_t> (
       std::chrono::duration_cast<std::chrono::milliseconds> (operation_deadline.time_since_epoch ())
         .count ());
+    command.target_node_routing_id = target.rid.to_bytes ();
+    command.target_node_generation = target.lifecycle_generation;
+    command.payload_descriptor = {
+      std::string (protocol::kCreationRequestPacketName),
+      content_type.empty () ? std::string (messaging::envelope_codec_t::default_content_type)
+                            : std::move (content_type)};
     using remote_result_t = result_t<std::optional<actor_create_result_t>>;
     const auto now = std::chrono::steady_clock::now ();
-    if (now >= deadline) {
-        auto store = _location_store;
-        auto aborted = store->abort ({reserve_key, fence});
-        auto failures = _runtime_failures;
-        detail::observe_task_terminal (
-          aborted,
-          [store = std::move (store), reserve_key = std::move (reserve_key),
-           fence = std::move (fence), failures = std::move (failures)] (const auto &result) {
-              failures->capture ([&] { result.value (); });
-              (void) store;
-              (void) reserve_key;
-              (void) fence;
-          });
+    if (now >= deadline)
         co_return remote_result_t::failure (framework_error_kind_t::deadline_exceeded,
                                             "Actor creation timed out");
-    }
     const auto remaining = deadline - now;
     struct remote_actor_create_completion_t
     {
@@ -254,92 +271,84 @@ mesh_node_host_service_t::complete_remote_actor_creation (
     std::optional<result_t<actor_create_result_t>> incomplete_result;
     try {
         const auto accepted = co_await source->native_node ().create_actor_remote (
-          target.rid, std::move (command), std::chrono::ceil<std::chrono::milliseconds> (remaining),
+          target.rid, std::move (command), std::move (creation_payload),
+          std::chrono::ceil<std::chrono::milliseconds> (remaining),
           [remote] (foundation::operation_terminal_t terminal, protocol::actor_create_reply_t reply,
                     std::optional<protocol::application_payload_t> application_reply) mutable {
               remote->complete (result_t<remote_actor_create_completion_t>::success (
                 {terminal, std::move (reply), std::move (application_reply)}));
           });
         if (!accepted) {
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+            // Request was not submitted to transport: safe to try another candidate (§7).
+            co_return remote_result_t::success (std::nullopt);
+        }
+        const auto completed_remote = co_await remote->task ();
+        if (completed_remote.terminal != foundation::operation_terminal_t::completed) {
             incomplete_result = result_t<actor_create_result_t>::failure (
-              framework_error_kind_t::rejected, "Actor creation operation was not admitted");
-        } else {
-            const auto completed_remote = co_await remote->task ();
-            //  Spec 32-framework-error-model:87-120 — classify the remote creation
-            //  outcome instead of collapsing every failure to InternalFailure.
-            if (completed_remote.terminal != foundation::operation_terminal_t::completed) {
-                //  Non-completed local operation terminals classify exactly like
-                //  the sibling User Spot lifecycle path (timed_out ->
-                //  DeadlineExceeded, transport_failed -> Unavailable, cancelled ->
-                //  InvalidOperation, shutdown -> ShuttingDown).
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  user_spot_terminal::map_user_spot_operation_failure (completed_remote.terminal,
-                                                                       {}, true),
-                  "Remote Actor creation transport did not complete");
-            } else if (completed_remote.reply.header.terminal_result
-                         != protocol::pb::REQUEST_TERMINAL_RESULT_OK
-                       && completed_remote.reply.header.failure_code
-                            == static_cast<std::uint32_t> (
-                              protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
-                //  Actor model §6.3: the target has no Entry Spot accepting the type; it ended
-                //  the creation before the factory and cancelled the reservation.
-                co_return remote_result_t::success (std::nullopt);
-            } else if (completed_remote.reply.header.terminal_result
-                       != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
-                //  A carried wire terminal + fine failure code classifies via the
-                //  shared ownership-aware remote-reply mapper (spec 32:83-118,
-                //  99-108) — e.g. Busy+None -> Unavailable and workerTimedOut ->
-                //  DeadlineExceeded.
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  messaging::request_failure_mapper_t{}
-                    .reply_header_exception (completed_remote.reply.header.terminal_result,
-                                             completed_remote.reply.header.failure_code,
-                                             "Remote Actor creation")
-                    .kind (),
-                  "Remote Actor creation target rejected the operation");
-            } else if (completed_remote.reply.result == protocol::actor_create_result_t::rejected) {
-                std::optional<message_t> rejected_reply;
-                if (completed_remote.application_reply)
-                    rejected_reply = message_t::from_raw (
-                      protocol::encode_service_payload_frame (*completed_remote.application_reply),
-                      _serializers);
+              user_spot_terminal::map_user_spot_operation_failure (completed_remote.terminal, {},
+                                                                   true),
+              "Remote Actor creation transport did not complete");
+        } else if (completed_remote.reply.header.terminal_result
+                     != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                   && completed_remote.reply.header.failure_code
+                        == static_cast<std::uint32_t> (
+                          protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
+            // Target confirmed no reservation was stored: exclude host run and try next candidate.
+            co_return remote_result_t::success (std::nullopt);
+        } else if (completed_remote.reply.header.terminal_result
+                     != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                   && completed_remote.reply.header.failure_code
+                        == static_cast<std::uint32_t> (
+                          protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)) {
+            // Authority changed: re-read authority without excluding candidate (§7).
+            stale_authority_retry = true;
+            co_return remote_result_t::success (std::nullopt);
+        } else if (completed_remote.reply.header.terminal_result
+                   != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
+            incomplete_result = result_t<actor_create_result_t>::failure (
+              messaging::request_failure_mapper_t{}
+                .reply_header_exception (completed_remote.reply.header.terminal_result,
+                                         completed_remote.reply.header.failure_code,
+                                         "Remote Actor creation")
+                .kind (),
+              "Remote Actor creation target rejected the operation");
+        } else if (completed_remote.reply.result == protocol::actor_create_result_t::rejected) {
+            std::optional<message_t> rejected_reply;
+            if (completed_remote.application_reply)
+                rejected_reply = message_t::from_raw (
+                  protocol::encode_service_payload_frame (*completed_remote.application_reply),
+                  _serializers);
+            co_return remote_result_t::success (
+              actor_create_rejected_t{std::move (rejected_reply)});
+        } else if (completed_remote.reply.result == protocol::actor_create_result_t::existing) {
+            if (completed_remote.reply.actor_id == actor_id.value ()
+                && completed_remote.reply.node_routing_id == target.rid.to_bytes ()) {
                 co_return remote_result_t::success (
-                  actor_create_rejected_t{std::move (rejected_reply)});
-            } else if (completed_remote.reply.result == protocol::actor_create_result_t::existing) {
-                if (completed_remote.reply.actor_id == actor_id.value ()
-                    && completed_remote.reply.node_routing_id == target.rid.to_bytes ()) {
-                    co_return remote_result_t::success (
-                      actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
-                        node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                        completed_remote.reply.actor_id,
-                        completed_remote.reply.object_generation)});
-                }
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  framework_error_kind_t::protocol_error,
-                  "Remote Actor creation returned a malformed existing reply");
-            } else if (completed_remote.reply.result != protocol::actor_create_result_t::created
-                       || completed_remote.reply.actor_id != actor_id.value ()
-                       || completed_remote.reply.node_routing_id != target.rid.to_bytes ()
-                       || completed_remote.reply.object_generation != fence.object_generation) {
-                //  Spec 32:91-92 — a reply that cannot be processed (unknown
-                //  result discriminator or fields disagreeing with the request)
-                //  is a ProtocolError, not InternalFailure.
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  framework_error_kind_t::protocol_error,
-                  "Remote Actor creation returned a malformed reply");
-            } else {
-                const auto created = ::zlink::framework::detail::actor_ref_access_t::make (
-                  node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                  completed_remote.reply.actor_id, completed_remote.reply.object_generation);
-                std::optional<message_t> reply;
-                if (completed_remote.application_reply)
-                    reply = message_t::from_raw (
-                      protocol::encode_service_payload_frame (*completed_remote.application_reply),
-                      _serializers);
-                co_return remote_result_t::success (
-                  actor_create_created_t{created, std::move (reply)});
+                  actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
+                    node_rid_t::from_string (target.rid.to_string ()), stable_type,
+                    completed_remote.reply.actor_id, completed_remote.reply.object_generation)});
             }
+            incomplete_result = result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::protocol_error,
+              "Remote Actor creation returned a malformed existing reply");
+        } else if (completed_remote.reply.result != protocol::actor_create_result_t::created
+                   || completed_remote.reply.actor_id != actor_id.value ()
+                   || completed_remote.reply.node_routing_id != target.rid.to_bytes ()
+                   || completed_remote.reply.object_generation == 0) {
+            incomplete_result = result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::protocol_error,
+              "Remote Actor creation returned a malformed reply");
+        } else {
+            const auto created = ::zlink::framework::detail::actor_ref_access_t::make (
+              node_rid_t::from_string (target.rid.to_string ()), stable_type,
+              completed_remote.reply.actor_id, completed_remote.reply.object_generation);
+            std::optional<message_t> reply;
+            if (completed_remote.application_reply)
+                reply = message_t::from_raw (
+                  protocol::encode_service_payload_frame (*completed_remote.application_reply),
+                  _serializers);
+            co_return remote_result_t::success (
+              actor_create_created_t{created, std::move (reply)});
         }
     }
     catch (const framework_exception_t &error) {
@@ -349,9 +358,29 @@ mesh_node_host_service_t::complete_remote_actor_creation (
         incomplete_result = result_t<actor_create_result_t>::failure (
           framework_error_kind_t::internal_failure, error.what ());
     }
-    if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
+
+    // Location Runtime §7: single stored-result read after lost answer, bounded by
+    // min(renew_timeout, caller_remaining) with separate caller deadline timer.
+    const auto renew_timeout = _location_runtime
+                                 ? _location_runtime->options ().owner_lease_renew_timeout
+                                 : default_stored_terminal_renew_timeout;
+    const auto lookup = co_await read_stored_creation_terminal_once (
+      {[store = _location_store] (const creation_operation_identity_t &op) {
+           return store->read_creation_terminal (op);
+       },
+       operation, deadline, renew_timeout, {}});
+    if (lookup.status == stored_terminal_status_t::data_lost)
+        co_return remote_result_t::failure (framework_error_kind_t::data_lost,
+                                            lookup.error_message);
+    if (lookup.status == stored_terminal_status_t::deadline_exceeded)
+        co_return remote_result_t::failure (framework_error_kind_t::deadline_exceeded,
+                                            "Actor creation timed out");
+    if (lookup.status == stored_terminal_status_t::cancelled)
+        co_return remote_result_t::failure (framework_error_kind_t::shutting_down,
+                                            "Actor creation was cancelled");
+    if (lookup.status == stored_terminal_status_t::found && lookup.terminal)
         co_return remote_result_t::success (actor_result_from_terminal (
-          *terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
+          *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
           [this] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), _serializers);
           }));
@@ -363,9 +392,6 @@ mesh_node_host_service_t::complete_remote_actor_creation (
       *incomplete_result, "Remote Actor creation failed");
 }
 
-/* The local Actor's entry Spot join completes through its operation
- * completion; the creation terminal is published from there, not from a
- * caller that waits for the join. */
 task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_creation (
   task_t<zlink::framework::detail::actor_join_reply_t> joining,
   mesh_node_descriptor_t target,
@@ -374,40 +400,65 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
   std::string stable_type,
   object_creation_key_t reserve_key,
   object_reservation_fence_t fence,
+  authority_snapshot_t creating_snapshot,
   creation_operation_identity_t operation,
-  std::chrono::system_clock::time_point operation_deadline)
+  std::chrono::system_clock::time_point operation_deadline,
+  unconfirmed_reservation_tracker_t::handle_t tracked)
 {
+    const auto owns_live = [this] {
+        return !_location_runtime || _location_runtime->owner_lease_usable ();
+    };
+    const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
+                                           : cleanup_discarded_reservation_fn{};
+    // Stage B: wire _location_runtime->on_owner_lease_ended(...) once #959 merges.
+    const auto ops = make_target_reservation_ops (_location_store, owns_live, {}, cleanup);
+
     const auto deadline =
       std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
     const auto joined = co_await observe_until (std::move (joining), deadline);
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
           operation_deadline, joined.exception ())) {
-        (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+        const bool confirmed =
+          co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
+        if (!confirmed && !owns_live ())
+            co_return detail::result_access_t::failure<actor_create_result_t> (
+              target_outcome_unconfirmed_exception_t ());
         co_return result_t<actor_create_result_t>::failure (*interrupted,
                                                             "Actor creation was interrupted");
     }
     if (!joined) {
         if (joined.error ()
             && detail::error_origin (*joined.error ()) == detail::error_origin_t::framework) {
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+            const bool confirmed =
+              co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
+            if (!confirmed && !owns_live ())
+                co_return detail::result_access_t::failure<actor_create_result_t> (
+                  target_outcome_unconfirmed_exception_t ());
             co_return detail::propagate_failure<actor_create_result_t> (
               joined, "Actor creation could not reach Entry Spot completion");
         }
         const auto failed_envelope = creation_failed_envelope (placement_object_kind_t::actor);
         const creation_terminal_publication_t failed_publication{operation, failed_envelope,
                                                                  operation_deadline};
-        const auto published = co_await await_result (_location_store->complete_creation (
-          {reserve_key, fence, object_creation_failed_t{failed_publication}}));
-        if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-              operation_deadline, published.exception ());
-            !published && interrupted) {
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
-            co_return detail::propagate_failure<actor_create_result_t> (
-              published, "Actor failure publication was interrupted");
-        }
+        const auto settled = co_await settle_target_creation (
+          {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
+           operation, [store = _location_store, reserve_key, fence, failed_publication] (
+                        const authority_snapshot_t &refreshed) -> task_t<bool> {
+               auto current_fence = fence;
+               current_fence.expected_store_version = refreshed.store_version;
+               const auto outcome = co_await store->complete_creation (
+                 {reserve_key, current_fence, object_creation_failed_t{failed_publication}});
+               co_return std::holds_alternative<object_creation_completed_result_t> (outcome)
+                 || std::holds_alternative<object_creation_already_completed_result_t> (outcome);
+           }});
+        if (settled.outcome == settle_outcome_t::lease_ended)
+            co_return detail::result_access_t::failure<actor_create_result_t> (
+              target_outcome_unconfirmed_exception_t ());
+        tracked.mark_creation_finished ();
         co_return detail::propagate_failure<actor_create_result_t> (
           joined, "Actor creation callback failed");
     }
+
     const bool accepted = joined.value ().result_code == 0;
     std::optional<message_t> reply;
     if (!joined.value ().reply.is_empty ())
@@ -420,52 +471,57 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
       service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
       accepted ? protocol::actor_create_result_t::created
                : protocol::actor_create_result_t::rejected,
-      accepted ? std::make_optional (created) : std::nullopt, terminal_reply);
+      created, terminal_reply);
     const creation_terminal_publication_t publication{operation, envelope, operation_deadline};
-    object_creation_completion_t completion;
-    if (accepted)
-        completion = object_creation_completed_t{
-          target_actor_authority_payload (actor_authority_state_t::ready, stable_type, actor_id,
-                                          target),
-          publication};
-    else
-        completion = object_creation_rejected_t{publication};
     std::shared_ptr<host::public_host_runtime_t> owner;
     for (const auto &local : _nodes)
         if (target.rid == local->native_node ().status ().routing_id ())
             owner = local->native_node ().shared_from_this ();
-    const auto completed = co_await await_result (
-      complete_actor_creation (std::move (owner), _location_store,
-                               {reserve_key, fence, std::move (completion)}, stable_type));
-    if (!completed) {
-        if (mesh_node_host_service_detail::creation_interruption (operation_deadline,
-                                                                  completed.exception ()))
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
-        co_return detail::propagate_failure<actor_create_result_t> (
-          completed, "Actor creation completion failed");
-    }
-    if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed.value ())) {
-        if (accepted
-            && (!done->ready
-                || done->ready->allocation.state != placement_allocation_state_t::active))
-            co_return (result_t<actor_create_result_t>::failure (
-              framework_error_kind_t::unavailable, "Actor creation did not reach active state"));
-    } else if (const auto *already =
-                 std::get_if<object_creation_already_completed_result_t> (&completed.value ())) {
-        co_return (result_t<actor_create_result_t>::success (actor_result_from_terminal (
-          already->terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
+    const auto settled = co_await settle_target_creation (
+      {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
+       operation, [owner, store = _location_store, reserve_key, fence, accepted, stable_type,
+                   actor_id, target, publication] (
+                    const authority_snapshot_t &refreshed) -> task_t<bool> {
+           auto current_fence = fence;
+           current_fence.expected_store_version = refreshed.store_version;
+           object_creation_completion_t completion;
+           if (accepted)
+               completion = object_creation_completed_t{
+                 target_actor_authority_payload (actor_authority_state_t::ready, stable_type,
+                                                 actor_id, target),
+                 publication};
+           else
+               completion = object_creation_rejected_t{publication};
+           const auto completed = co_await complete_actor_creation (
+             owner, store, {reserve_key, current_fence, std::move (completion)}, stable_type);
+           if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed))
+               co_return !accepted
+                 || (done->ready
+                     && done->ready->allocation.state == placement_allocation_state_t::active);
+           co_return std::holds_alternative<object_creation_already_completed_result_t> (completed);
+       }});
+    if (settled.outcome == settle_outcome_t::lease_ended)
+        co_return detail::result_access_t::failure<actor_create_result_t> (
+          target_outcome_unconfirmed_exception_t ());
+    if (settled.outcome == settle_outcome_t::terminal_found && settled.terminal) {
+        tracked.mark_creation_finished ();
+        co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
+          *settled.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
           [this] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), _serializers);
-          })));
-    } else {
-        co_return (result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::unavailable, "Actor creation completion was fenced"));
+          }));
     }
+    if (settled.outcome != settle_outcome_t::applied) {
+        tracked.finish_processing ();
+        co_return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
+                                                            "Actor creation completion was fenced");
+    }
+    // Ready confirmed and opened: remove from renewal cleanup (Pitfall #4).
+    tracked.mark_creation_finished ();
     if (accepted)
-        co_return (result_t<actor_create_result_t>::success (
-          actor_create_created_t{created, std::move (reply)}));
-    co_return (
-      result_t<actor_create_result_t>::success (actor_create_rejected_t{std::move (reply)}));
+        co_return result_t<actor_create_result_t>::success (
+          actor_create_created_t{created, std::move (reply)});
+    co_return result_t<actor_create_result_t>::success (actor_create_rejected_t{std::move (reply)});
 }
 
 } // namespace zlink::framework::runtime
