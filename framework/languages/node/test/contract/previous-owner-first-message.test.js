@@ -35,7 +35,11 @@ class Join {
   }
 }
 
-async function until(predicate, label = 'Expected runtime transition did not occur.', timeoutMs = 15_000) {
+async function until(
+  predicate,
+  label = 'Expected runtime transition did not occur.',
+  timeoutMs = 15_000
+) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
     const found = await predicate();
@@ -51,8 +55,7 @@ async function waitForPeer(app, mesh, peerRid) {
     if (
       event.status.isReady &&
       event.status.peers.some(
-        (peer) =>
-          String(peer.nodeRid) === peerRid && peer.state === framework.ZLinkPeerState.Ready
+        (peer) => String(peer.nodeRid) === peerRid && peer.state === framework.ZLinkPeerState.Ready
       )
     ) {
       return;
@@ -61,7 +64,10 @@ async function waitForPeer(app, mesh, peerRid) {
   assert.fail(`Peer route to '${peerRid}' did not become ready.`);
 }
 
-async function startPair(t, { messageFollowDurationMs = 6_000, routeCacheMaxAgeMs = 1_000, onSourceReady } = {}) {
+async function startPair(
+  t,
+  { messageFollowDurationMs = 6_000, routeCacheMaxAgeMs = 1_000, onSourceReady } = {}
+) {
   const nonce = randomUUID().slice(0, 8);
   const mesh = `prev-owner-${nonce}`;
   const backing = new ZLinkInMemoryProviderLocationStore();
@@ -134,34 +140,64 @@ async function startPair(t, { messageFollowDurationMs = 6_000, routeCacheMaxAgeM
     }
     class ActorNoticeHandler {
       handle(_spot, actor, _ctx, req) {
-        handled.push({ kind: 'actor-send', host: label, actorId: actor.context.actorId, tag: req.tag });
+        handled.push({
+          kind: 'actor-send',
+          host: label,
+          actorId: actor.context.actorId,
+          tag: req.tag
+        });
       }
     }
     class ActorAskHandler {
       handle(_spot, actor, _ctx, req) {
-        handled.push({ kind: 'actor-ask', host: label, actorId: actor.context.actorId, tag: req.tag });
+        handled.push({
+          kind: 'actor-ask',
+          host: label,
+          actorId: actor.context.actorId,
+          tag: req.tag
+        });
         return { host: label, tag: req.tag };
       }
     }
     class RoomNoticeHandler {
       handle(spot, req) {
-        handled.push({ kind: 'spot-send', host: label, spotId: String(spot.context.spotId), tag: req.tag });
+        handled.push({
+          kind: 'spot-send',
+          host: label,
+          spotId: String(spot.context.spotId),
+          tag: req.tag
+        });
       }
     }
     class RoomAskHandler {
       handle(spot, req) {
-        handled.push({ kind: 'spot-ask', host: label, spotId: String(spot.context.spotId), tag: req.tag });
+        handled.push({
+          kind: 'spot-ask',
+          host: label,
+          spotId: String(spot.context.spotId),
+          tag: req.tag
+        });
         return { host: label, tag: req.tag };
       }
     }
     class InstNoticeHandler {
       handle(spot, req) {
-        handled.push({ kind: 'inst-send', host: label, spotId: String(spot.context.spotId), tag: req.tag });
+        handled.push({
+          kind: 'inst-send',
+          host: label,
+          spotId: String(spot.context.spotId),
+          tag: req.tag
+        });
       }
     }
     class InstAskHandler {
       handle(spot, req) {
-        handled.push({ kind: 'inst-ask', host: label, spotId: String(spot.context.spotId), tag: req.tag });
+        handled.push({
+          kind: 'inst-ask',
+          host: label,
+          spotId: String(spot.context.spotId),
+          tag: req.tag
+        });
         return { host: label, tag: req.tag };
       }
     }
@@ -292,8 +328,16 @@ test(
           actorId = `actor-${ids.nonce}`;
           spotId = `room-${ids.nonce}`;
           instId = `inst-${ids.nonce}`;
-          await src.app.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(actorId, 'player').inMesh(ids.mesh).submit();
-          await src.app.get(nest.ZLINK_SPOT_MANAGER).getOrCreate(spotId, 'room').inMesh(ids.mesh).submit();
+          await src.app
+            .get(nest.ZLINK_ACTOR_MANAGER)
+            .getOrCreate(actorId, 'player')
+            .inMesh(ids.mesh)
+            .submit();
+          await src.app
+            .get(nest.ZLINK_SPOT_MANAGER)
+            .getOrCreate(spotId, 'room')
+            .inMesh(ids.mesh)
+            .submit();
           const instInit = await src.app
             .get(nest.ZLINK_SPOT_OUTBOUND)
             .requestToSpot(instId, new Ask('warmup'))
@@ -310,14 +354,20 @@ test(
     const sourceSpotOutbound = source.app.get(nest.ZLINK_SPOT_OUTBOUND);
 
     // Populate route caches on the source node before moving.
-    assert.deepEqual(await sourceActorClient.requestToActor(actorId, new Ask('pre')).timeout(5_000).submit(), {
-      host: 'source',
-      tag: 'pre'
-    });
-    assert.deepEqual(await sourceSpotOutbound.requestToSpot(spotId, new Ask('pre')).timeout(5_000).submit(), {
-      host: 'source',
-      tag: 'pre'
-    });
+    assert.deepEqual(
+      await sourceActorClient.requestToActor(actorId, new Ask('pre')).timeout(5_000).submit(),
+      {
+        host: 'source',
+        tag: 'pre'
+      }
+    );
+    assert.deepEqual(
+      await sourceSpotOutbound.requestToSpot(spotId, new Ask('pre')).timeout(5_000).submit(),
+      {
+        host: 'source',
+        tag: 'pre'
+      }
+    );
 
     const moved = await source.host.relocate({
       mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
@@ -332,15 +382,24 @@ test(
 
     // Very first send and request from the previous owner node for Actor, User Spot, and Instance Spot.
     await sourceActorClient.sendToActor(actorId, new Notice('a-send')).submit();
-    const aReply = await sourceActorClient.requestToActor(actorId, new Ask('a-ask')).timeout(5_000).submit();
+    const aReply = await sourceActorClient
+      .requestToActor(actorId, new Ask('a-ask'))
+      .timeout(5_000)
+      .submit();
     assert.deepEqual(aReply, { host: 'target', tag: 'a-ask' });
 
     await sourceSpotOutbound.sendToSpot(spotId, new Notice('s-send')).submit();
-    const sReply = await sourceSpotOutbound.requestToSpot(spotId, new Ask('s-ask')).timeout(5_000).submit();
+    const sReply = await sourceSpotOutbound
+      .requestToSpot(spotId, new Ask('s-ask'))
+      .timeout(5_000)
+      .submit();
     assert.deepEqual(sReply, { host: 'target', tag: 's-ask' });
 
     await sourceSpotOutbound.sendToSpot(instId, new Notice('i-send')).submit();
-    const iReply = await sourceSpotOutbound.requestToSpot(instId, new Ask('i-ask')).timeout(5_000).submit();
+    const iReply = await sourceSpotOutbound
+      .requestToSpot(instId, new Ask('i-ask'))
+      .timeout(5_000)
+      .submit();
     assert.deepEqual(iReply, { host: 'target', tag: 'i-ask' });
 
     await until(
@@ -360,9 +419,7 @@ test('sendToSpot with cached self route forwards through active message follow',
   const {
     ServiceStatefulRuntime
   } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-  const {
-    SubmitResult
-  } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
   const sent = [];
   const raw = {
@@ -421,5 +478,8 @@ test('sendToSpot with cached self route forwards through active message follow',
     payload: Buffer.from('{}')
   });
   assert.equal(result, SubmitResult.Ok);
-  await until(() => sent.some((entry) => entry.targetNodeRid === 'node-target'), 'Expected forwarded send on node-target');
+  await until(
+    () => sent.some((entry) => entry.targetNodeRid === 'node-target'),
+    'Expected forwarded send on node-target'
+  );
 });
