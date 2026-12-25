@@ -270,6 +270,12 @@ class spot_node_builder_state_t
     };
     std::map<std::string, actor_cleanup_t> actor_cleanups;
     bool actor_disposed (const std::string &key) const;
+    /* The destroy of this incarnation that has not left the node, if any. Lane only. */
+    std::shared_ptr<actor_destroy_t> actor_destroy (const std::string &key,
+                                                    std::uint64_t generation) const;
+    /* Whether this incarnation is gone for good: its Closing CAS succeeded, or this node has
+     * already erased it as not found. Lane only. */
+    bool actor_ended (const std::string &key, std::uint64_t generation) const;
     // A request id is reserved before dispatch and receives one terminal
     // reply. The table owns both states so replay and retry use the same
     // exactly-once transition.

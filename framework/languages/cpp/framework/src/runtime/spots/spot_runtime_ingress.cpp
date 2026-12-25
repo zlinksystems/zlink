@@ -39,6 +39,20 @@ void report_actor_packet_rejection (const detail::spot_node_builder_state_t &sta
                           {"reason", "stale_target"}});
 }
 
+/* Spec 04-actor-model 6.8: a session disconnect that arrives while the Closing CAS is unresolved
+ * waits for it. A failed CAS leaves the Actor alive, so `relay` judges the notification again; a
+ * successful one drops it. `relay` is a coroutine parameter, so the arguments it owns outlive the
+ * relay. */
+template <typename Relay>
+task_t<std::optional<zlink::message_t>> relay_after_actor_destroy (
+  std::shared_ptr<detail::spot_node_builder_state_t::actor_destroy_t> destroy, Relay relay)
+{
+    const auto accepted = co_await runtime::await_result (destroy->accepted.task ());
+    if (accepted)
+        co_return result_t<std::optional<zlink::message_t>>::success (zlink::message_t{});
+    co_return co_await relay ();
+}
+
 runtime::messaging::message_parts_t
 handoff_reply_envelope (const runtime::messaging::envelope_header_t &request_header,
                         const result_t<zlink::message_t> &completed)
@@ -460,23 +474,37 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
       _state, message_flow_outcome_t::received, dispatch_kind, packet_name, {},
       actor_ref.actor_id ().value (), "relay_actor_packet.enter",
       admitted_message_follow_target == nullptr ? "follow_fence=none" : "follow_fence=present");
+    const bool session_disconnected =
+      message_kind == stream_message_kind_t::request
+      && packet_name == runtime::protocol::session_disconnected_packet_name;
     struct actor_relay_prefence_state_snapshot_t
     {
         std::optional<framework_error_kind_t> destroy_rejection;
         bool authority_projected = false;
         bool has_current_authority = false;
         std::optional<runtime::protocol::actor_route_fence_t> authority_fence;
+        // Set only for a session disconnect, which no destroy rejects.
+        bool actor_ended = false;
+        std::shared_ptr<detail::spot_node_builder_state_t::actor_destroy_t> pending_destroy{};
     };
+    // The token remembers what its first admission saw. A session disconnect can come back here
+    // after a destroy failed, so it always reads the current state.
     const auto prefence_snapshot =
-      admission_token
+      admission_token && !session_disconnected
         ? actor_relay_prefence_state_snapshot_t{admission_token->initial_destroy_rejection (), true,
                                                 admission_token->initial_authority_fence ()
                                                   .has_value (),
                                                 admission_token->initial_authority_fence ()}
         : _state->lane.run_sync ([&] {
               actor_relay_prefence_state_snapshot_t snapshot;
-              snapshot.destroy_rejection = _state->actor_destroy_rejection (key);
-              if (snapshot.destroy_rejection)
+              if (session_disconnected) {
+                  const auto generation = actor_ref.object_generation ();
+                  snapshot.actor_ended = _state->actor_ended (key, generation);
+                  snapshot.pending_destroy = _state->actor_destroy (key, generation);
+              } else {
+                  snapshot.destroy_rejection = _state->actor_destroy_rejection (key);
+              }
+              if (snapshot.destroy_rejection || snapshot.actor_ended || snapshot.pending_destroy)
                   return snapshot;
               snapshot.authority_projected = admitted_message_follow_target != nullptr;
               const auto current = _state->actor_authority_fences.find (key);
@@ -489,6 +517,11 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         co_return result_t<std::optional<zlink::message_t>>::failure (
           *prefence_snapshot.destroy_rejection, "actor destruction is pending");
     }
+    if (prefence_snapshot.actor_ended)
+        co_return result_t<std::optional<zlink::message_t>>::success (zlink::message_t{});
+    if (prefence_snapshot.pending_destroy)
+        co_return result_t<std::optional<zlink::message_t>>::failure (
+          framework_error_kind_t::unavailable, "actor destruction is pending");
     // A cold hit carries no follow fence (e.g. a client probing the actor's
     // former owner directly, unaware it already relocated). Relocation
     // preserves ObjectGeneration, so a retained Message Follow route for this
@@ -1113,6 +1146,9 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
           *dispatch_planned, "actor dispatch state projection failed");
     }
     auto dispatch_plan = std::move (dispatch_planned->value ());
+    // The session was bound to an earlier incarnation of this key.
+    if (session_disconnected && dispatch_plan.current_generation != actor_ref.object_generation ())
+        co_return result_t<std::optional<zlink::message_t>>::success (zlink::message_t{});
     if (admission_token && admission_token->lifecycle_claimed ()
         && !admission_token->protects_context (dispatch_plan.context_state)) {
         co_return result_t<std::optional<zlink::message_t>>::failure (

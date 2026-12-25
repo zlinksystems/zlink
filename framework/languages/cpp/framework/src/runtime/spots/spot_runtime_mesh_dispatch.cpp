@@ -548,7 +548,11 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             std::optional<runtime::protocol::actor_route_fence_t> authority_fence;
             std::string relay_parking_node_rid;
             std::shared_ptr<actor_dispatch_admission_token_t> admission_token;
+            bool actor_ended = false;
         };
+        const bool session_disconnected =
+          record.kind == runtime::host::record_kind_t::actor_request
+          && decoded_header->message_name == runtime::protocol::session_disconnected_packet_name;
         const auto project_actor_mesh_dispatch_state =
           [&] (std::optional<std::string_view> resolved_type) {
               return _state->lane
@@ -583,6 +587,9 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                       _state, snapshot.actor_key,
                       _state->actor_destroy_rejection (snapshot.actor_key),
                       std::move (token_authority_fence), snapshot.actor_message_follow_relay);
+                    if (session_disconnected)
+                        snapshot.actor_ended = _state->actor_ended (
+                          snapshot.actor_key, owner.actor->object_generation ());
                     return snapshot;
                 })
                 .get ();
@@ -618,6 +625,16 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               zlink::message_t::from (""));
             (void) runtime::host::reply (record.reply_token, reply.items ());
         };
+        // Spec 04-actor-model 6.8: a destroyed Actor drops this notification without an error.
+        // The destroy steps remove what the route admission below compares, so this comes first.
+        if (session_disconnected && (actor_type.empty () || dispatch_snapshot.actor_ended)) {
+            const auto reply = detail::encode_actor_reply (
+              replies.create_reply_header (runtime::messaging::message_kind_t::response,
+                                           header.channel_name, header),
+              zlink::message_t{});
+            (void) runtime::host::reply (record.reply_token, reply.items ());
+            return true;
+        }
         if (actor_type.empty ()) {
             reply_error (framework_exception_t (framework_error_kind_t::not_found,
                                                 "Actor type is not registered"));
