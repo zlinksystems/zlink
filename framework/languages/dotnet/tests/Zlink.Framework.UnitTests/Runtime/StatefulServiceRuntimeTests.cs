@@ -16,6 +16,7 @@ using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Timers;
@@ -3271,9 +3272,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(
             await catalog.PublishReservedAsync(prepared, prepared.InstanceStableType!, null!)
         );
-        await prepared.Activation._serial.RecordActivationTerminalAsync(static _ =>
-            ValueTask.CompletedTask
-        );
+        await catalog.OpenInstanceAsync(prepared, Task.CompletedTask);
     }
 
     [Fact]
@@ -5099,10 +5098,9 @@ public sealed partial class StatefulServiceRuntimeTests
                 IsRequest = true,
                 ReplyRouteId = operation.OperationId.Low,
             };
-            application = ZLinkInstanceActivationRecoveryCodec.Encode(
-                operation,
-                null,
-                new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }
+            application = ZLinkServiceDurableEnvelope.Encode(
+                ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
+                new Pb.InstanceActivationRecoveryV2 { TargetSpotId = operation.Target.TargetSpotId }
             );
             using var head = Message.From(
                 ZLinkServiceWireCodec.EncodeInstanceSpotActivation(
@@ -6300,7 +6298,7 @@ public sealed partial class StatefulServiceRuntimeTests
         TaskCompletionSource release
     ) : IInstanceSpotActivationTarget
     {
-        public async ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public async ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
@@ -6333,7 +6331,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             );
 
-        public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
@@ -6341,7 +6339,7 @@ public sealed partial class StatefulServiceRuntimeTests
         )
         {
             Arrivals.Enqueue(payload[0].Span[0]);
-            return new ValueTask<InstanceSpotActivationTerminal>(_ready.Task);
+            return new ValueTask<InstanceSpotActivationTerminal?>(_ready.Task!);
         }
     }
 
@@ -6355,7 +6353,7 @@ public sealed partial class StatefulServiceRuntimeTests
         internal IReadOnlyList<ReadOnlyMemory<byte>> LastPayload { get; private set; } =
             Array.Empty<ReadOnlyMemory<byte>>();
 
-        public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
@@ -6367,7 +6365,7 @@ public sealed partial class StatefulServiceRuntimeTests
             LastMetadata = metadata;
             LastPayload = payload;
             Interlocked.Increment(ref _count);
-            return ValueTask.FromResult(
+            return ValueTask.FromResult<InstanceSpotActivationTerminal?>(
                 new InstanceSpotActivationTerminal(
                     RequestResult.Ok,
                     Pb.FrameworkErrorCode.Unspecified,
@@ -6379,7 +6377,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
     private sealed class RefusingInstanceSpotActivationTarget : IInstanceSpotActivationTarget
     {
-        public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
@@ -6409,7 +6407,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             );
 
-        public async ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public async ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
