@@ -245,7 +245,10 @@ final class ZLinkTargetEarlyAdmissionTest {
                         FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE
                     },
                     ZLinkRequestFailureMapping.outgoing(rejection));
-            fixture.open();
+            var openFailure =
+                    assertThrows(java.util.concurrent.ExecutionException.class, fixture::open);
+            assertInstanceOf(
+                    java.util.concurrent.CancellationException.class, openFailure.getCause());
             assertTrue(fixture.executed.isEmpty());
         }
     }
@@ -536,8 +539,8 @@ final class ZLinkTargetEarlyAdmissionTest {
                             },
                             boundSession ? sessionRoutes() : null,
                             Duration.ofSeconds(1),
-                            preparedAuthority ->
-                                    coordinator.normalizePublished(preparedAuthority, () -> false),
+                            (preparedAuthority, cancellation) ->
+                                    coordinator.normalizePublished(preparedAuthority, cancellation),
                             null,
                             null,
                             store,

@@ -394,9 +394,38 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 .thenCompose(
                         sealedResult -> {
                             if (sealedResult.isEmpty()) {
+                                boolean deadline = cancellation.isCancellationRequested();
+                                boolean closing = !deadline && relocationReplies.isClosing();
+                                if (!deadline && !closing) {
+                                    return failed(
+                                            new IllegalStateException(
+                                                    "Actor relocation queue cannot be sealed"));
+                                }
+                                String message =
+                                        deadline
+                                                ? "Actor relocation deadline elapsed before queue"
+                                                        + " seal"
+                                                : "Host is shutting down before Actor queue seal";
                                 return failed(
-                                        new IllegalStateException(
-                                                "Actor relocation queue cannot be sealedResult"));
+                                        directJoin != null
+                                                ? new systems.zlink.framework.errors
+                                                        .ZLinkFrameworkException(
+                                                        deadline
+                                                                ? systems.zlink.framework.errors
+                                                                        .ZLinkFrameworkErrorKind
+                                                                        .DEADLINE_EXCEEDED
+                                                                : systems.zlink.framework.errors
+                                                                        .ZLinkFrameworkErrorKind
+                                                                        .SHUTTING_DOWN,
+                                                        message)
+                                                : new ZLinkUserSpotRetireRuntime
+                                                        .RelocationBlockedException(
+                                                        deadline
+                                                                ? ZLinkFrameworkRelocationReason
+                                                                        .DEADLINE_EXCEEDED
+                                                                : ZLinkFrameworkRelocationReason
+                                                                        .SHUTDOWN_REQUESTED,
+                                                        message));
                             }
                             long sealedNanos = System.nanoTime();
                             metrics.sealed(sealedNanos);
@@ -573,6 +602,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                 metrics,
                                                                                 coordinator,
                                                                                 locations,
+                                                                                locationResolvers,
                                                                                 actors,
                                                                                 relocationReplies,
                                                                                 sessionSealer,
@@ -1217,6 +1247,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         final ZLinkRelocationMetricOperation metrics;
         private final ZLinkAggregateRelocationCoordinator coordinator;
         private final ZLinkLocationRepository locations;
+        private final ZLinkStoreLocationResolvers locationResolvers;
         private final ZLinkActorSessionCoordinator actors;
         private final ZLinkSpotRuntime relocationReplies;
         private final ZLinkSessionRelocationPeerClient sessionSealer;
@@ -1251,6 +1282,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 ZLinkRelocationMetricOperation metrics,
                 ZLinkAggregateRelocationCoordinator coordinator,
                 ZLinkLocationRepository locations,
+                ZLinkStoreLocationResolvers locationResolvers,
                 ZLinkActorSessionCoordinator actors,
                 ZLinkSpotRuntime relocationReplies,
                 ZLinkSessionRelocationPeerClient sessionSealer,
@@ -1266,6 +1298,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             this.metrics = metrics;
             this.coordinator = coordinator;
             this.locations = locations;
+            this.locationResolvers = Objects.requireNonNull(locationResolvers, "locationResolvers");
             this.actors = actors;
             this.relocationReplies = relocationReplies;
             this.sessionSealer = sessionSealer;
@@ -1600,6 +1633,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                     .thenCompose(
                             retained ->
                                     actors.commitRelocationMessageFollowAsync(sourceRoute())
+                                            .thenRun(
+                                                    () ->
+                                                            ZLinkRelocationHandOff
+                                                                    .invalidateRelocatedRoutes(
+                                                                            locationResolvers,
+                                                                            stageRequest))
                                             .thenApply(ignored -> retained))
                     .thenCompose(
                             systems.zlink.framework.runtime.internal.relocation
@@ -1726,9 +1765,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                             })
                     .thenCompose(stage -> stage)
                     .thenCompose(
-                            systems.zlink.framework.runtime.internal.relocation
-                                            .ZLinkRetainedSerialQueueCommit.Commit
-                                    ::discard);
+                            retained ->
+                                    actors.abortRelocationMessageFollowAsync(sourceRoute())
+                                            .thenCompose(ignored -> retained.discard()));
         }
 
         /** Ends a unit before relay readiness: the Aborted record precedes source restoration. */

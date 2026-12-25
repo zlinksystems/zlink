@@ -296,7 +296,15 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                             received.parts(),
                             received.applicationMetadataSize(),
                             received.acceptedJournalRecordSize()));
-            CompletionStage<Void> dispatched = admitRoute(received);
+            CompletionStage<Void> dispatched =
+                    admitRoute(received)
+                            .whenComplete(
+                                    (ignored, failure) -> {
+                                        if (failure != null
+                                                && RelocatedOwnerException.matches(failure)) {
+                                            received.close();
+                                        }
+                                    });
             tail = tail.thenCombine(dispatched, (ignored, done) -> null);
         }
         return tail;
@@ -318,8 +326,11 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                 admission == null ? new CompletableFuture<>() : admission;
         accepted.whenComplete(
                 (ignored, failure) -> {
-                    if (failure != null) received.close();
-                    else received.requestProgress().peerAdmitted();
+                    if (failure != null) {
+                        if (!RelocatedOwnerException.matches(failure)) received.close();
+                    } else {
+                        received.requestProgress().peerAdmitted();
+                    }
                 });
         long routeBytes =
                 ZLinkReceiveBatchBudget.bytesOf(
@@ -489,7 +500,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                 .exceptionallyCompose(
                         failure -> {
                             Throwable cause = unwrapCompletion(failure);
-                            return cause instanceof RelocatedOwnerException
+                            return RelocatedOwnerException.matches(cause)
                                     ? CompletableFuture.failedFuture(
                                             systems.zlink.framework.runtime.messaging
                                                     .ZLinkFrameworkErrorOrigin.framework(

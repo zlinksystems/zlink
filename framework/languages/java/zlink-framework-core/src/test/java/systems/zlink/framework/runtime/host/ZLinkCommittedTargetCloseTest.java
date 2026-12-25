@@ -78,9 +78,9 @@ final class ZLinkCommittedTargetCloseTest {
                             new ZLinkFrameworkRuntimeTestAccess.Construction()
                                     .targetNormalizerDecorator(
                                             normalize ->
-                                                    request ->
+                                                    (request, cancellation) ->
                                                             normalize
-                                                                    .apply(request)
+                                                                    .apply(request, cancellation)
                                                                     .thenCompose(
                                                                             ignored -> {
                                                                                 entered.complete(

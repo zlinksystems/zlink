@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
-import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpoint.OPEN;
 
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
@@ -154,7 +153,8 @@ public final class ZLinkUserSpotRetireRuntime {
             java.util.function.UnaryOperator<ZLinkLocationRepository>
                     aggregateRelocationAuthorityStoreDecorator,
             java.util.function.UnaryOperator<
-                            java.util.function.Function<Object, CompletionStage<Void>>>
+                            java.util.function.BiFunction<
+                                    Object, ZLinkStoreCancellation, CompletionStage<Void>>>
                     targetNormalizerDecorator) {
         this.spots = Objects.requireNonNull(spots, "spots");
         Objects.requireNonNull(targetAdmissionSealed, "targetAdmissionSealed");
@@ -233,14 +233,21 @@ public final class ZLinkUserSpotRetireRuntime {
                             spots, adapters, registration.meshName());
             var peerClient = new ZLinkSessionRelocationPeerClient(node);
             var relocationReplyClient = ZLinkSpotRetireControl.client(node);
-            java.util.function.Function<Object, CompletionStage<Void>> normalize =
-                    value ->
-                            coordinator.normalizePublished(
-                                    (ZLinkAggregateRelocationCoordinator.Prepared) value, OPEN);
-            var normalized =
-                    targetNormalizerDecorator == null
-                            ? normalize
-                            : targetNormalizerDecorator.apply(normalize);
+            ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer baseNormalizer =
+                    coordinator::normalizePublished;
+            java.util.function.BiFunction<Object, ZLinkStoreCancellation, CompletionStage<Void>>
+                    decoratedNormalizer =
+                            targetNormalizerDecorator == null
+                                    ? null
+                                    : targetNormalizerDecorator.apply(
+                                            (value, cancellation) ->
+                                                    baseNormalizer.normalize(
+                                                            (ZLinkAggregateRelocationCoordinator
+                                                                            .Prepared)
+                                                                    value,
+                                                            cancellation));
+            ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer steadyNormalizer =
+                    decoratedNormalizer == null ? baseNormalizer : decoratedNormalizer::apply;
             var target =
                     new ZLinkUserSpotRetireTargetEndpoint(
                             node.status().routingId(),
@@ -258,7 +265,7 @@ public final class ZLinkUserSpotRetireRuntime {
                             null,
                             peerClient,
                             CONTROL_TIMEOUT,
-                            normalized::apply,
+                            steadyNormalizer,
                             spots,
                             relocationReplyClient,
                             locations,

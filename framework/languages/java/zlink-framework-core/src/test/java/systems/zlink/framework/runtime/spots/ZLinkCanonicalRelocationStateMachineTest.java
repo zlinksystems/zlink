@@ -284,7 +284,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     void standaloneActorCommitsAndPublishesWithoutAggregateRecords() {
         var accesses = new CopyOnWriteArrayList<String>();
         var locations = markerlessLocations(accesses);
-        var coordinator = new ZLinkAggregateRelocationCoordinator(locations);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(locations, ignored -> true);
         var authority =
                 new AtomicReference<ZLinkAggregateRelocationCoordinator.TargetIngressAuthority>();
         var endpoint =
@@ -365,7 +365,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 .toCompletableFuture()
                 .join();
         fixture.target().sealAcceptedTargetRelocations().toCompletableFuture().join();
-        var coordinator = new ZLinkAggregateRelocationCoordinator(fixture.locations());
+        var coordinator =
+                new ZLinkAggregateRelocationCoordinator(fixture.locations(), ignored -> true);
         coordinator
                 .clearStandaloneSourceProgress(
                         new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
@@ -435,6 +436,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var delegate = markerlessLocations(new CopyOnWriteArrayList<>());
         var attempts = new AtomicInteger();
         var targetLease = new AtomicReference<ZLinkLocationOwnerToken>();
+        var targetLeaseLive = new AtomicBoolean(true);
         var locations =
                 ZLinkAggregateRelocationCoordinatorTestAccess.failStandaloneAbort(
                         delegate,
@@ -445,6 +447,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                 delegate.releaseOwnerLease(targetLease.get())
                                         .toCompletableFuture()
                                         .join();
+                                targetLeaseLive.set(false);
                             }
                         });
         var endpoint = new CountingEndpoint();
@@ -457,7 +460,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         scheduled,
                         null,
                         java.util.function.UnaryOperator.identity(),
-                        locations);
+                        locations,
+                        owner -> !loseLease || targetLeaseLive.get());
         var request = fixture.request(new byte[] {1});
         targetLease.set(
                 new ZLinkLocationOwnerToken(
@@ -523,7 +527,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         original.capacityBundle(),
                         original.targetOwner(),
                         original.coordinatorExpectedStoreVersion());
-        var coordinator = new ZLinkAggregateRelocationCoordinator(locations);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(locations, ignored -> true);
         var replacement =
                 coordinator.prepare(successor, authority, OPEN).toCompletableFuture().join();
         var current = readActorAuthority(fixture);
@@ -581,7 +585,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                                 null))
                         .toList();
 
-        new ZLinkAggregateRelocationCoordinator(locations)
+        new ZLinkAggregateRelocationCoordinator(locations, ignored -> true)
                 .commit(prepared, rows, OPEN)
                 .toCompletableFuture()
                 .join();
@@ -1615,7 +1619,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         throw failure.getCause();
                                     }
                                 });
-        var coordinator = new ZLinkAggregateRelocationCoordinator(retryingLocations);
+        var coordinator =
+                new ZLinkAggregateRelocationCoordinator(retryingLocations, ignored -> true);
         UUID relocationId = UUID.randomUUID();
         ZLinkSealedActorInventoryFixture.seal(
                 coordinator, relocationId, authorityKey, sourceSnapshot, targetAuthority, OPEN);
@@ -2445,7 +2450,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
     private void assertTargetCoordinatorFence(String changed) throws Exception {
         Fixture f = fixture();
-        new ZLinkAggregateRelocationCoordinator(f.locations())
+        new ZLinkAggregateRelocationCoordinator(f.locations(), ignored -> true)
                 .captureSource(
                         List.of(
                                 new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
@@ -2847,6 +2852,26 @@ final class ZLinkCanonicalRelocationStateMachineTest {
             java.util.function.BooleanSupplier targetAdmissionSealed,
             java.util.function.UnaryOperator<ZLinkInternalMeshNode> decorateSource,
             ZLinkLocationRepository locations) {
+        return fixture(
+                endpoint,
+                disconnectFirstPrepare,
+                sessionRoute,
+                routeDeadlines,
+                targetAdmissionSealed,
+                decorateSource,
+                locations,
+                ignored -> true);
+    }
+
+    private Fixture fixture(
+            CountingEndpoint endpoint,
+            boolean disconnectFirstPrepare,
+            CompletableFuture<Void> sessionRoute,
+            List<Runnable> routeDeadlines,
+            java.util.function.BooleanSupplier targetAdmissionSealed,
+            java.util.function.UnaryOperator<ZLinkInternalMeshNode> decorateSource,
+            ZLinkLocationRepository locations,
+            java.util.function.Predicate<ZLinkLocationOwnerToken> ownerLeaseValid) {
         RoutingId sourceRid = RoutingId.from("source-node");
         RoutingId targetRid = RoutingId.from("target-node");
         String actorId = "actor-a";
@@ -2933,7 +2958,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         throw failure.getCause();
                                     }
                                 });
-        var coordinator = new ZLinkAggregateRelocationCoordinator(tracedLocations);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(tracedLocations, ownerLeaseValid);
         UUID relocationId = UUID.randomUUID();
         byte[] targetAuthority =
                 new ZLinkActorAuthorityPayloadCodec()

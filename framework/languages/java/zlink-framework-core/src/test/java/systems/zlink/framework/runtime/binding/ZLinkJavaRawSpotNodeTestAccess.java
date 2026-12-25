@@ -26,4 +26,38 @@ public final class ZLinkJavaRawSpotNodeTestAccess {
             relocationStagingIngressHandler(ZLinkInternalSpotNode node) {
         return ((ZLinkJavaRawSpotNode) node).relocationStagingIngressHandler;
     }
+
+    public static boolean hasCommittedSpotForward(
+            ZLinkInternalSpotNode node, String spotId, long spotGeneration) {
+        return ((ZLinkJavaRawSpotNode) node).hasCommittedSpotForward(spotId, spotGeneration);
+    }
+
+    public static ZLinkBackendSpot localSpot(ZLinkInternalSpotNode node, String spotId) {
+        return ((ZLinkJavaRawSpotNode) node).localSpot(spotId);
+    }
+
+    public static systems.zlink.framework.errors.ZLinkFrameworkErrorKind spotForwardRejection(
+            ZLinkInternalSpotNode node,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence
+                    source) {
+        return ((ZLinkJavaRawSpotNode) node).spotForwardRejectionForTest(source);
+    }
+
+    public static void putExpiredSpotForward(
+            ZLinkInternalSpotNode node,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence
+                    source,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence
+                    target) {
+        ((ZLinkJavaRawSpotNode) node).putExpiredSpotForwardForTest(source, target);
+    }
+
+    public static void clearStagedRelocationSpotForward(
+            ZLinkInternalSpotNode node,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence
+                    source,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence
+                    target) {
+        node.clearStagedRelocationSpotForward(source, target);
+    }
 }
