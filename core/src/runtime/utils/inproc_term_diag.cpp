@@ -165,17 +165,32 @@ const char *size_fmt_or_busy (size_t v_, char *buf_, size_t buf_sz_)
     return buf_;
 }
 
-void print_pipe_line (const char *label_,
+FILE *open_diag_stream (bool *should_close_)
+{
+    *should_close_ = false;
+    const char *path = std::getenv ("ZLINK_INPROC_TERM_DIAG_FILE");
+    if (path && *path) {
+        FILE *f = std::fopen (path, "a");
+        if (f) {
+            *should_close_ = true;
+            return f;
+        }
+    }
+    return stderr;
+}
+
+void print_pipe_line (FILE *out_,
+                      const char *label_,
                       const void *ptr_,
                       const pipe_snapshot_t &p_)
 {
     if (!p_.valid) {
-        std::fprintf (stderr, "[zlink-diag]   pipe[%s] ptr=%p (absent)\n",
+        std::fprintf (out_, "[zlink-diag]   pipe[%s] ptr=%p (absent)\n",
                       label_, ptr_);
         return;
     }
     std::fprintf (
-      stderr,
+      out_,
       "[zlink-diag]   pipe[%s] ptr=%p state=%d delay=%d out_sync_locked=%d "
       "out_pipe=%d peer=%d sink=%d life_refs=%u life_term=%d "
       "in_pipe=%d in_c_nonnull=%d bind_tok=%llu written=%llu peer_read_pub=%llu "
@@ -193,19 +208,20 @@ void print_pipe_line (const char *label_,
       static_cast<unsigned long long> (p_.ack_rcvd));
 }
 
-void print_socket_line (const char *label_,
+void print_socket_line (FILE *out_,
+                        const char *label_,
                         const void *ptr_,
                         const socket_snapshot_t &s_)
 {
     if (!s_.valid) {
-        std::fprintf (stderr, "[zlink-diag]   sock[%s] ptr=%p (absent)\n",
+        std::fprintf (out_, "[zlink-diag]   sock[%s] ptr=%p (absent)\n",
                       label_, ptr_);
         return;
     }
     char att_buf[32];
     char out_buf[32];
     std::fprintf (
-      stderr,
+      out_,
       "[zlink-diag]   sock[%s] ptr=%p type=%d prog_lk=%d pipes_lk=%d "
       "async_active=%d quiesce_pend=%d quiesce_done=%d stop_req=%d retained=%d "
       "owner_refs=%u comp_refs=%u pending_acks=%d attached=%s out_pipes=%s "
@@ -226,12 +242,13 @@ void print_socket_line (const char *label_,
       static_cast<unsigned long long> (s_.ack_rcvd));
 }
 
-void print_mailbox_line (const char *label_,
+void print_mailbox_line (FILE *out_,
+                         const char *label_,
                          const void *ptr_,
                          const mailbox_snapshot_t &m_)
 {
     if (!m_.valid) {
-        std::fprintf (stderr, "[zlink-diag]   mb[%s] ptr=%p (absent)\n",
+        std::fprintf (out_, "[zlink-diag]   mb[%s] ptr=%p (absent)\n",
                       label_, ptr_);
         return;
     }
@@ -242,7 +259,7 @@ void print_mailbox_line (const char *label_,
     const int64_t ack_u =
       static_cast<int64_t> (m_.ack_enq) - static_cast<int64_t> (m_.ack_deq);
     std::fprintf (
-      stderr,
+      out_,
       "[zlink-diag]   mb[%s] ptr=%p sync_lk=%d io_ctx=%d handler=%d sched=%d "
       "active=%d c_nonnull=%d last_cpipe=%d hint=%d prim_req=%d sigs=%zu "
       "enq=%llu deq=%llu unread=%lld term(e=%llu d=%llu u=%lld) "
@@ -310,8 +327,11 @@ void emit_dump (diag_state_t *state_, const dump_bundle_t &b_)
             - static_cast<int64_t> (b_.d_mb.ack_deq)
         : -1;
 
+    bool close_out = false;
+    FILE *const out = open_diag_stream (&close_out);
+
     std::fprintf (
-      stderr,
+      out,
       "[zlink-diag] === SUMMARY elapsed_ms=%llu owner_is_router=%d "
       "mb_unread(L=%d c=%d term_u=%lld ack_u=%lld | P=%d c=%d term_u=%lld ack_u=%lld) "
       "cnt(Lp:ts=%llu/tr=%llu/as=%llu/ar=%llu Pp:ts=%llu/tr=%llu/as=%llu/ar=%llu "
@@ -338,18 +358,18 @@ void emit_dump (diag_state_t *state_, const dump_bundle_t &b_)
       static_cast<unsigned long long> (b_.d_sock.ack_sent),
       static_cast<unsigned long long> (b_.d_sock.ack_rcvd));
 
-    print_pipe_line ("local", b_.router_pipe, b_.r_pipe);
-    print_pipe_line ("peer", b_.peer_pipe, b_.d_pipe);
-    print_socket_line ("local", b_.router_socket, b_.r_sock);
-    print_socket_line ("peer", b_.peer_socket, b_.d_sock);
-    print_mailbox_line ("local", b_.router_mailbox, b_.r_mb);
-    print_mailbox_line ("peer", b_.peer_mailbox, b_.d_mb);
+    print_pipe_line (out, "local", b_.router_pipe, b_.r_pipe);
+    print_pipe_line (out, "peer", b_.peer_pipe, b_.d_pipe);
+    print_socket_line (out, "local", b_.router_socket, b_.r_sock);
+    print_socket_line (out, "peer", b_.peer_socket, b_.d_sock);
+    print_mailbox_line (out, "local", b_.router_mailbox, b_.r_mb);
+    print_mailbox_line (out, "peer", b_.peer_mailbox, b_.d_mb);
 
-    std::fprintf (stderr, "[zlink-diag]   trace (last %zu events):\n", count);
+    std::fprintf (out, "[zlink-diag]   trace (last %zu events):\n", count);
     for (size_t i = 0; i < count; ++i) {
         const trace_entry_t &e = entries[i];
         std::fprintf (
-          stderr,
+          out,
           "[zlink-diag]   #%llu t=%llu tid=%llx ev=%s p1=%p p2=%p v1=%lld v2=%lld v3=%lld\n",
           static_cast<unsigned long long> (e.seq),
           static_cast<unsigned long long> (e.ts_ms),
@@ -357,13 +377,23 @@ void emit_dump (diag_state_t *state_, const dump_bundle_t &b_)
           e.ptr1, e.ptr2, static_cast<long long> (e.v1),
           static_cast<long long> (e.v2), static_cast<long long> (e.v3));
     }
-    std::fprintf (stderr, "[zlink-diag] === END ===\n");
-    std::fflush (stderr);
+    std::fprintf (out, "[zlink-diag] === END ===\n");
+    std::fflush (out);
+    if (close_out)
+        std::fclose (out);
 }
 
 void watchdog_main ()
 {
     diag_state_t *const state = get_state ();
+    {
+        bool close_out = false;
+        FILE *const out = open_diag_stream (&close_out);
+        std::fprintf (out, "[zlink-diag] watchdog started\n");
+        std::fflush (out);
+        if (close_out)
+            std::fclose (out);
+    }
     while (!state->stopping.load (std::memory_order_acquire)) {
         std::this_thread::sleep_for (
           std::chrono::milliseconds (watchdog_poll_ms));

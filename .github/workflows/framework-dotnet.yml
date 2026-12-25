@@ -253,11 +253,21 @@ jobs:
           for name in net8.0-a net8.0-b net10.0-a net10.0-b; do
             framework=${name%-*}; config=Debug
             if [ "$framework" = net10.0 ]; then config=Release; fi
-            dotnet test "$FRAMEWORK_UNIT_TESTS" -c "$config" -f "$framework" --no-build --filter FullyQualifiedName~Peer_past_the_reply_bound --logger "console;verbosity=detailed" > "$RUNNER_TEMP/$name.txt" 2>&1 &
+            ZLINK_INPROC_TERM_DIAG_FILE="$RUNNER_TEMP/$name.diag.txt" \
+              dotnet test "$FRAMEWORK_UNIT_TESTS" -c "$config" -f "$framework" --no-build --filter FullyQualifiedName~Peer_past_the_reply_bound --logger "console;verbosity=detailed" > "$RUNNER_TEMP/$name.txt" 2>&1 &
             pids+=($!)
           done
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-          for name in net8.0-a net8.0-b net10.0-a net10.0-b; do echo "== $name"; cat "$RUNNER_TEMP/$name.txt"; done
+          for name in net8.0-a net8.0-b net10.0-a net10.0-b; do
+            echo "== $name"
+            cat "$RUNNER_TEMP/$name.txt"
+            echo "== $name.diag"
+            if [ -f "$RUNNER_TEMP/$name.diag.txt" ]; then
+              cat "$RUNNER_TEMP/$name.diag.txt"
+            else
+              echo "(no diag file)"
+            fi
+          done
           exit "$failed"
 
       # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
