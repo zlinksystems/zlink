@@ -125,11 +125,13 @@ async function startObserver(t, scenario, { beforeSpawn } = {}) {
     const accepted = { owner: [], caller: [] };
     const servers = [];
     let observer;
+    let closed;
     const cleanup = async () => {
-      if (observer !== undefined && observer.exitCode === null) {
-        const exited = once(observer, 'close');
-        observer.kill();
-        await exited;
+      if (observer !== undefined) {
+        if (observer.exitCode === null && observer.signalCode === null) {
+          observer.kill();
+        }
+        await closed;
       }
       for (const socket of [...accepted.owner, ...accepted.caller]) socket.destroy();
       for (const server of servers) await closeServer(server);
@@ -150,18 +152,20 @@ async function startObserver(t, scenario, { beforeSpawn } = {}) {
         [observerScript, root, 'run', scenario, String(ports.owner), String(ports.caller), root],
         { stdio: ['ignore', 'inherit', 'pipe'] }
       );
+      closed = once(observer, 'close');
+      closed.catch(() => {});
       let stderr = '';
       observer.stderr.setEncoding('utf8');
       observer.stderr.on('data', (chunk) => {
         stderr += chunk;
       });
-      const closed = once(observer, 'close');
       while (!fs.existsSync(path.join(root, 'run.wire.ready'))) {
-        if (observer.exitCode !== null) {
+        if (observer.exitCode !== null || observer.signalCode !== null) {
           const [code, signal] = await closed;
           if (isObserverPortInUse(stderr, ports)) {
             await cleanup();
             observer = undefined;
+            closed = undefined;
             break;
           }
           if (stderr.length > 0) process.stderr.write(stderr);
