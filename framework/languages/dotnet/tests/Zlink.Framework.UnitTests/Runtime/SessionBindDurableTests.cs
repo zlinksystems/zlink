@@ -174,6 +174,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var store = new ZLinkProviderLocationRepository(
                 runtime.Registration.Locations.StoreInstance!
             );
+            await store.ClaimLiveOwnerAsync("relocating-host", TimeSpan.FromMinutes(5));
             var newOwner = RoutingId.From("relocated-owner");
             const ulong newOwnerNodeGeneration = 7;
             var current = await AuthorityLocationTestFixture.PublishActorAsync(

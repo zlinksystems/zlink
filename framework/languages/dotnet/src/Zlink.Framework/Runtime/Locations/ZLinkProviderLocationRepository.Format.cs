@@ -10,26 +10,56 @@ internal sealed partial class ZLinkProviderLocationRepository
     private const string LegacyCapacityPrefix = Prefix + "capacity:";
     private static readonly ZLinkStoreKey FormatKey = Key("zlink:v12:format");
     private static readonly ZLinkStoreKey GenerationFloorKey = Key("zlink:v12:generation-floor");
-    private static readonly byte[] ConvertedFormat = "converted"u8.ToArray();
-    private ulong _generationFloor;
+    private static readonly byte[] CurrentFormat = "single-store"u8.ToArray();
+    private static readonly byte[] EarlierVersionFormat = "converted"u8.ToArray();
 
-    public async ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken)
+    public async ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(
+        CancellationToken cancellationToken
+    )
     {
-        if (Volatile.Read(ref _generationFloor) != 0)
-            return;
-
-        var format = await _provider.ReadAsync(FormatKey, cancellationToken).ConfigureAwait(false);
-        ulong floor;
-        ReadOnlyMemory<byte> marker;
-        if (format is ZLinkStoreReadResult.Found found)
+        try
         {
-            marker = found.Value.Bytes;
+            var store = await PreparedStoreAsync(cancellationToken).ConfigureAwait(false);
+            return new ZLinkStorePreparationResult.Ready(store.Id);
+        }
+        catch (StoreChangedException)
+        {
+            return new ZLinkStorePreparationResult.StoreChanged();
+        }
+    }
+
+    internal async ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken) =>
+        await RequirePreparedStoreAsync(cancellationToken).ConfigureAwait(false);
+
+    private async ValueTask<JoinedStore> RequirePreparedStoreAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await PreparedStoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (StoreChangedException error)
+        {
+            throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, error.Message);
+        }
+    }
+
+    private async ValueTask<JoinedStore> PreparedStoreAsync(CancellationToken cancellationToken)
+    {
+        var store = await JoinStoreAsync(cancellationToken).ConfigureAwait(false);
+        if (store.GenerationFloor != 0)
+            return store;
+
+        ulong floor;
+        if (await HasCurrentFormatAsync(cancellationToken).ConfigureAwait(false))
+        {
             var storedFloor = await _provider
                 .ReadAsync(GenerationFloorKey, cancellationToken)
                 .ConfigureAwait(false);
             if (storedFloor is not ZLinkStoreReadResult.Found)
                 throw new ZLinkConfigurationException(
-                    "The converted Location Store has no generation floor."
+                    "The Location Store has a format but no generation floor."
                 );
             floor = DecodeMigrationGeneration(storedFloor);
         }
@@ -38,16 +68,39 @@ internal sealed partial class ZLinkProviderLocationRepository
             await SettleLegacyAggregatesAsync(cancellationToken).ConfigureAwait(false);
             floor = await EnsureGenerationFloorAsync(cancellationToken).ConfigureAwait(false);
             await MoveLegacyCapacityAsync(cancellationToken).ConfigureAwait(false);
-            marker = await PutMissingMigrationKeyAsync(
-                    FormatKey,
-                    ConvertedFormat,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // An earlier version can write its own value first.
+            RequireCurrentFormat(
+                await PutMissingMigrationKeyAsync(FormatKey, CurrentFormat, cancellationToken)
+                    .ConfigureAwait(false)
+            );
         }
-        if (!marker.Span.SequenceEqual(ConvertedFormat))
-            throw new ZLinkConfigurationException("The Location Store format is unrecognized.");
-        Volatile.Write(ref _generationFloor, floor);
+        store.GenerationFloor = floor;
+        return store;
+    }
+
+    /// <summary>
+    /// False for a Store without a format. Throws for a format that this version does not use.
+    /// Every write to the Store comes after this check (Location Store §8.2).
+    /// </summary>
+    private async ValueTask<bool> HasCurrentFormatAsync(CancellationToken cancellationToken)
+    {
+        var format = await _provider.ReadAsync(FormatKey, cancellationToken).ConfigureAwait(false);
+        if (format is not ZLinkStoreReadResult.Found found)
+            return false;
+        RequireCurrentFormat(found.Value.Bytes);
+        return true;
+    }
+
+    private static void RequireCurrentFormat(ReadOnlyMemory<byte> format)
+    {
+        if (format.Span.SequenceEqual(CurrentFormat))
+            return;
+        throw new ZLinkConfigurationException(
+            format.Span.SequenceEqual(EarlierVersionFormat)
+                ? "The Location Store was used by Framework 0.36 or earlier. Stop every server, "
+                    + "empty the store, and start again."
+                : "The Location Store format is unrecognized."
+        );
     }
 
     private async ValueTask<ulong> EnsureGenerationFloorAsync(CancellationToken cancellationToken)
@@ -292,15 +345,23 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A Store that was emptied can accept every other condition of these batches.
+        var store = _joinedStore ?? throw new StoreChangedException();
         try
         {
             var result = await _provider
-                .WriteAsync(request, cancellationToken)
+                .WriteAsync(
+                    new([.. request.Conditions, store.Condition], request.Mutations),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return result switch
             {
                 ZLinkStoreWriteResult.Applied => true,
-                ZLinkStoreWriteResult.Conflict => false,
+                ZLinkStoreWriteResult.Conflict => await IsStillJoinedAsync(store, cancellationToken)
+                    .ConfigureAwait(false)
+                    ? false
+                    : throw new StoreChangedException(),
                 _ => throw new ZLinkConfigurationException(
                     "The Location Store rejected a conversion batch."
                 ),

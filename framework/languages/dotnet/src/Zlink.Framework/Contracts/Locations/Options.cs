@@ -21,6 +21,12 @@ public sealed class ZLinkLocationOptions
     /// as stale everywhere.</summary>
     public TimeSpan OwnerLeaseTtl { get; set; } = ZLinkServiceRuntimeRules.OwnerLeaseTtl;
 
+    /// <summary>
+    /// Time after which a host that reaches neither the store nor another host
+    /// closes new work. When null, it is <see cref="OwnerLeaseTtl"/> plus 30 seconds.
+    /// </summary>
+    public TimeSpan? OwnerIsolationTimeout { get; set; }
+
     private bool _storeOutageRetention;
     private bool _storeOutageRetentionFrozen;
 

@@ -600,12 +600,10 @@ public sealed partial class LocationRuntimeTests
         {
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(actorKey));
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(spotKey));
-            time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(15) - TimeSpan.FromTicks(1));
-            Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+            await PassAsync(TimeSpan.FromSeconds(35) - TimeSpan.FromTicks(1));
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(actorKey));
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(spotKey));
-            time.AdvanceMonotonicWithoutTimers(TimeSpan.FromTicks(1));
-            Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+            await PassAsync(TimeSpan.FromTicks(1));
         }
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(actorKey));
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(spotKey));
@@ -640,6 +638,21 @@ public sealed partial class LocationRuntimeTests
         Assert.NotEqual(oldActor.ObjectGeneration, newActor.ObjectGeneration);
         Assert.Equal(second.Locations.OwnerId, newActor.OwnerId);
         Assert.Equal(1, second.Probe.FactoryCalls);
+
+        // Both clocks advance while the host keeps its new owner lease.
+        async Task PassAsync(TimeSpan duration)
+        {
+            while (duration > TimeSpan.Zero)
+            {
+                var step = TimeSpan.FromTicks(
+                    Math.Min(duration.Ticks, TimeSpan.FromSeconds(5).Ticks)
+                );
+                time.AdvanceMonotonicWithoutTimers(step);
+                time.AdjustUtc(step);
+                Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+                duration -= step;
+            }
+        }
     }
 
     [Theory]

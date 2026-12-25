@@ -158,15 +158,13 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
     public async Task EndedUserSpotReleasesEndedOwnerMembers(bool liveMember)
     {
         Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        await using var store = fixture.CreateStore(out _);
-        // The ended owner is reclaimed only after the three-margin release wait
-        // (#3877); the monotonic clock is controlled as in the Node Redis test.
+        await using var redis = fixture.CreateStore(out _);
+        // An ended owner is reclaimed only after the release wait on both the monotonic
+        // clock and the Store time (Location runtime §6.1).
+        var releaseWait = ZLinkLocationTimeRules.DefaultReleaseWait;
         var monotonic = new MonotonicTimeProvider();
-        var repository = new ZLinkProviderLocationRepository(
-            store,
-            monotonic,
-            TimeSpan.FromSeconds(5)
-        );
+        var store = new StoreTimeAhead(redis);
+        var repository = new ZLinkProviderLocationRepository(store, monotonic, releaseWait);
         var oldOwner = await ClaimAsync(repository, "spot-old-owner");
         var oldDescriptor = SpotDescriptor("source", oldOwner);
         Assert.Equal(
@@ -256,7 +254,8 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         await ReserveIsUnavailableAsync();
         if (liveMember)
         {
-            monotonic.Advance(TimeSpan.FromSeconds(15));
+            monotonic.Advance(releaseWait);
+            store.Advance(releaseWait);
             await ReserveIsUnavailableAsync();
             Assert.Equal(
                 spot.Reservation.ObjectGeneration,
@@ -271,7 +270,8 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
             );
             return;
         }
-        monotonic.Advance(TimeSpan.FromMilliseconds(14_999));
+        store.Advance(releaseWait);
+        monotonic.Advance(releaseWait - TimeSpan.FromMilliseconds(1));
         await ReserveIsUnavailableAsync();
         monotonic.Advance(TimeSpan.FromMilliseconds(1));
         var recreated = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
@@ -411,8 +411,71 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         );
     }
 
-    /// <summary>Controls only the monotonic clock the release wait reads;
-    /// wall-clock time stays real.</summary>
+    /// <summary>Moves the Store time of every response ahead of the Redis server time.</summary>
+    private sealed class StoreTimeAhead(IZLinkLocationStore inner) : IZLinkLocationStore
+    {
+        private TimeSpan _ahead;
+
+        public void Advance(TimeSpan delta) => _ahead += delta;
+
+        public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) =>
+            await inner.ReadAsync(key, cancellationToken) switch
+            {
+                ZLinkStoreReadResult.Found found => new ZLinkStoreReadResult.Found(
+                    Ahead(found.Value)
+                ),
+                ZLinkStoreReadResult.Missing missing => new ZLinkStoreReadResult.Missing(
+                    missing.StoreNow + _ahead
+                ),
+                var other => other,
+            };
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        ) =>
+            await inner.WriteAsync(request, cancellationToken) switch
+            {
+                ZLinkStoreWriteResult.Applied applied => applied with
+                {
+                    StoreNow = applied.StoreNow + _ahead,
+                },
+                ZLinkStoreWriteResult.Conflict conflict => new ZLinkStoreWriteResult.Conflict(
+                    conflict.StoreNow + _ahead
+                ),
+                var other => other,
+            };
+
+        public async ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) =>
+            await inner.ScanAsync(request, cancellationToken) is ZLinkStoreScanResult.Page page
+                ? new ZLinkStoreScanResult.Page(
+                    page.Value with
+                    {
+                        Items =
+                        [
+                            .. page.Value.Items.Select(item =>
+                                KeyValuePair.Create(item.Key, Ahead(item.Value))
+                            ),
+                        ],
+                        StoreNow = page.Value.StoreNow + _ahead,
+                    }
+                )
+                : new ZLinkStoreScanResult.Expired();
+
+        private ZLinkStoreValue Ahead(ZLinkStoreValue value) =>
+            value with
+            {
+                StoreNow = value.StoreNow + _ahead,
+            };
+    }
+
+    /// <summary>Controls the monotonic clock the release wait reads.</summary>
     private sealed class MonotonicTimeProvider : TimeProvider
     {
         private long _timestamp;

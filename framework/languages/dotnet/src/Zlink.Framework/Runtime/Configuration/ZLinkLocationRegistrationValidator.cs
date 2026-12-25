@@ -6,7 +6,7 @@ internal static partial class ZLinkFrameworkRegistrationValidator
     {
         var locations = registration.Locations;
         ValidateLocationPollingTimes(locations.Options);
-        ValidateOwnerLeaseTimes(locations.Options);
+        ZLinkLocationTimeRules.Validate(locations.Options);
         ValidateObjectRoutingTimes(locations.Options);
         ValidateRelocationTransferOptions(registration, locations.Options);
         if (locations.HasExplicitStore && locations.UseInMemoryStores)
@@ -23,34 +23,6 @@ internal static partial class ZLinkFrameworkRegistrationValidator
         if (options.PollingInterval <= TimeSpan.Zero || options.StoreFailureGrace <= TimeSpan.Zero)
             throw new ZLinkConfigurationException(
                 "PollingInterval and StoreFailureGrace must both be greater than zero."
-            );
-    }
-
-    private static void ValidateOwnerLeaseTimes(ZLinkLocationOptions options)
-    {
-        if (
-            options.OwnerLeaseRenewInterval <= TimeSpan.Zero
-            || options.OwnerLeaseTtl <= TimeSpan.Zero
-            || options.OwnerLeaseFencingMargin <= TimeSpan.Zero
-            || options.OwnerLeaseRenewTimeout <= TimeSpan.Zero
-        )
-            throw new ZLinkConfigurationException(
-                "Owner lease renewal, TTL, fencing margin, and renewal timeout "
-                    + "must all be greater than zero."
-            );
-
-        var maximumRenewalTime =
-            options.OwnerLeaseRenewInterval > options.OwnerLeaseRenewTimeout
-                ? options.OwnerLeaseRenewInterval
-                : options.OwnerLeaseRenewTimeout;
-        var fencedLifetime = options.OwnerLeaseTtl - options.OwnerLeaseFencingMargin;
-        if (
-            maximumRenewalTime >= fencedLifetime
-            || options.OwnerLeaseRenewTimeout >= fencedLifetime - maximumRenewalTime
-        )
-            throw new ZLinkConfigurationException(
-                "max(OwnerLeaseRenewInterval, OwnerLeaseRenewTimeout) + OwnerLeaseRenewTimeout must be "
-                    + "less than OwnerLeaseTtl - OwnerLeaseFencingMargin."
             );
     }
 

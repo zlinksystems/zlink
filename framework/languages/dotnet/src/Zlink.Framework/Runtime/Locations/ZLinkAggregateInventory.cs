@@ -359,8 +359,9 @@ internal static class ZLinkAggregateInventory
             IZLinkLocationStore store,
             string prefix,
             ZLinkAggregateFence fence,
+            ZLinkStoreCondition.Value writerLease,
             CancellationToken cancellationToken
-        ) => WriteAsync(store, prefix, fence, _tree, _participants, cancellationToken);
+        ) => WriteAsync(store, prefix, fence, writerLease, _tree, _participants, cancellationToken);
     }
 
     internal static PlanData PlanPrepared(IReadOnlyList<Participant> participants) =>
@@ -480,6 +481,7 @@ internal static class ZLinkAggregateInventory
         IZLinkLocationStore store,
         string prefix,
         ZLinkAggregateFence fence,
+        ZLinkStoreCondition.Value writerLease,
         IReadOnlyList<ZLinkAggregateParticipant> participants,
         CancellationToken cancellationToken
     )
@@ -487,7 +489,8 @@ internal static class ZLinkAggregateInventory
         var plan = PlanPrepared(Prepare(participants));
         try
         {
-            await plan.SealAsync(store, prefix, fence, cancellationToken).ConfigureAwait(false);
+            await plan.SealAsync(store, prefix, fence, writerLease, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (SealConflictException error)
         {
@@ -505,6 +508,7 @@ internal static class ZLinkAggregateInventory
         IZLinkLocationStore store,
         string prefix,
         ZLinkAggregateFence fence,
+        ZLinkStoreCondition.Value writerLease,
         Tree tree,
         IReadOnlyList<Participant> participants,
         CancellationToken cancellationToken
@@ -515,10 +519,14 @@ internal static class ZLinkAggregateInventory
             return;
 
         var scanPrefix = KeyPrefix(prefix, fence);
-        var rootCondition = new ZLinkStoreCondition.Missing(root.Key);
-        var rootBytes = ZLinkStoreBatchKeys.EncodedBytes(new([rootCondition], []), [root.Key], []);
+        ZLinkStoreCondition[] guards = [new ZLinkStoreCondition.Missing(root.Key), writerLease];
+        var guardBytes = ZLinkStoreBatchKeys.EncodedBytes(
+            new(guards, []),
+            [root.Key, writerLease.Key],
+            []
+        );
         var batch = new List<ZLinkStoreMutation.Put>();
-        var batchBytes = rootBytes;
+        var batchBytes = guardBytes;
         foreach (var participant in participants)
         {
             var payload = new ZLinkStoreMutation.Put(
@@ -533,26 +541,33 @@ internal static class ZLinkAggregateInventory
             );
             ZLinkStoreKey[] pairKeys = [payload.Key, membership.Key];
             var pairBytes = ZLinkStoreBatchKeys.EncodedBytes(
-                BatchRequest([payload, membership]),
+                BatchRequest([payload, membership], []),
                 pairKeys,
                 pairKeys
             );
-            if (rootBytes + pairBytes > ZLinkLocationStoreLimits.MaximumEncodedBatchBytes)
+            if (guardBytes + pairBytes > ZLinkLocationStoreLimits.MaximumEncodedBatchBytes)
                 throw new ArgumentException(
                     "Aggregate inventory participant exceeds the Store batch limit."
                 );
             if (
-                batch.Count + 3 > ZLinkLocationStoreLimits.MaximumUniqueKeys
+                batch.Count + 2 + guards.Length > ZLinkLocationStoreLimits.MaximumUniqueKeys
                 || batchBytes + pairBytes > ZLinkLocationStoreLimits.MaximumEncodedBatchBytes
             )
             {
                 if (
-                    await WriteBatchAsync(store, scanPrefix, root, batch, cancellationToken)
+                    await WriteBatchAsync(
+                            store,
+                            scanPrefix,
+                            root,
+                            writerLease,
+                            batch,
+                            cancellationToken
+                        )
                         .ConfigureAwait(false)
                 )
                     return;
                 batch.Clear();
-                batchBytes = rootBytes;
+                batchBytes = guardBytes;
             }
             batch.Add(payload);
             batch.Add(membership);
@@ -560,7 +575,7 @@ internal static class ZLinkAggregateInventory
         }
         if (
             batch.Count != 0
-            && await WriteBatchAsync(store, scanPrefix, root, batch, cancellationToken)
+            && await WriteBatchAsync(store, scanPrefix, root, writerLease, batch, cancellationToken)
                 .ConfigureAwait(false)
         )
             return;
@@ -572,12 +587,19 @@ internal static class ZLinkAggregateInventory
                 null
             );
             if (
-                await WriteBatchAsync(store, scanPrefix, root, [put], cancellationToken)
+                await WriteBatchAsync(
+                        store,
+                        scanPrefix,
+                        root,
+                        writerLease,
+                        [put],
+                        cancellationToken
+                    )
                     .ConfigureAwait(false)
             )
                 return;
         }
-        await WriteBatchAsync(store, scanPrefix, root, [root], cancellationToken)
+        await WriteBatchAsync(store, scanPrefix, root, writerLease, [root], cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -597,14 +619,13 @@ internal static class ZLinkAggregateInventory
 
     private static ZLinkStoreWriteRequest BatchRequest(
         IReadOnlyList<ZLinkStoreMutation.Put> records,
-        ZLinkStoreKey? rootGuard = null
+        IReadOnlyList<ZLinkStoreCondition> guards
     )
     {
-        var conditions = new List<ZLinkStoreCondition>(records.Count + (rootGuard is null ? 0 : 1));
+        var conditions = new List<ZLinkStoreCondition>(records.Count + guards.Count);
         foreach (var record in records)
             conditions.Add(new ZLinkStoreCondition.Missing(record.Key));
-        if (rootGuard is { } guard)
-            conditions.Add(new ZLinkStoreCondition.Missing(guard));
+        conditions.AddRange(guards);
         return new(conditions, records.ToArray());
     }
 
@@ -612,15 +633,19 @@ internal static class ZLinkAggregateInventory
         IZLinkLocationStore store,
         string scanPrefix,
         ZLinkStoreMutation.Put root,
+        ZLinkStoreCondition.Value writerLease,
         IReadOnlyList<ZLinkStoreMutation.Put> records,
         CancellationToken cancellationToken
     )
     {
-        ZLinkStoreKey? rootGuard = records[0].Key == root.Key ? null : root.Key;
+        ZLinkStoreCondition[] guards =
+            records[0].Key == root.Key
+                ? [writerLease]
+                : [new ZLinkStoreCondition.Missing(root.Key), writerLease];
         while (records.Count != 0)
         {
             var result = await store
-                .WriteAsync(BatchRequest(records, rootGuard), cancellationToken)
+                .WriteAsync(BatchRequest(records, guards), cancellationToken)
                 .ConfigureAwait(false);
             if (result is ZLinkStoreWriteResult.Applied)
                 return false;
@@ -628,6 +653,9 @@ internal static class ZLinkAggregateInventory
                 throw DataLost(records[0].Key);
             if (await MatchesSealedRootAsync(store, root, cancellationToken).ConfigureAwait(false))
                 return true;
+            await ZLinkProviderLocationRepository
+                .RequireLiveWriterLeaseAsync(store, writerLease, cancellationToken)
+                .ConfigureAwait(false);
 
             var expected = records.ToDictionary(record => record.Key);
             var matched = new HashSet<ZLinkStoreKey>();
