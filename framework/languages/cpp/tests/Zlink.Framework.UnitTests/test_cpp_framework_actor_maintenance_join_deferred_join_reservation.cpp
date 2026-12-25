@@ -102,9 +102,10 @@ void restore_probe (replay_case_t test_case, bool multiple_packets = false)
       .object_stable_types = {"framework.spot", "probe"}});
     native->start ();
     node->native_node = native;
-    auto held = mesh->application_jobs->try_reserve_supply ();
+    auto held = mesh->application_jobs->try_reserve_supply (
+      rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held);
-    held->mark_queued ();
+    held->mark_queued (0);
 
     auto spot = std::make_shared<detail::spot_context_state_t> ();
     spot->node = node;
@@ -425,9 +426,10 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
     fw::serializer_registry_t serializers;
     fw::service_collection_t services;
     node->root_services = services.build_provider ();
-    mesh->application_jobs =
-      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{
-        fw::application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+    auto configuration = rt::application_job_queue_configuration_t{
+      fw::application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1};
+    configuration.memory_limit_bytes = 1;
+    mesh->application_jobs = std::make_shared<rt::application_job_queue_t> (configuration);
     auto native = std::make_shared<rt::host::public_host_runtime_t> (rt::host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "probe-mesh",
                               .node_routing_id =
@@ -440,9 +442,10 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
       .object_stable_types = {"framework.spot", "probe"}});
     native->start ();
     node->native_node = native;
-    auto held = mesh->application_jobs->try_reserve_supply ();
+    auto held = mesh->application_jobs->try_reserve_supply (
+      rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held);
-    held->mark_queued ();
+    held->mark_queued (0);
 
     auto spot = std::make_shared<detail::spot_context_state_t> ();
     spot->node = node;
@@ -603,20 +606,17 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
                          false,
                          accepted_record (mesh->application_jobs, metadata.empty () ? 1 : 2)}));
     detail::spot_node_runtime_t (node).fail_remote_actor_transfer (actor, false, std::nullopt);
-    ASSERT_TRUE (until ([&] {
-        return first_started.load () || mesh->application_jobs->snapshot ().capacity_waiters == 1;
-    }));
-    // The held initial reservation must prevent the first replay callback.
-    EXPECT_FALSE (first_started.load ());
-    EXPECT_EQ (mesh->application_jobs->snapshot ().capacity_waiters, 1u);
-    if (first_started.load ())
-        return;
-    held.reset ();
+    // The held job reaches both limits. A saved record is in memory already and does not wait.
     ASSERT_TRUE (until ([&] { return first_started.load (); }));
-    auto supply = mesh->application_jobs->try_reserve_supply ();
-    ASSERT_TRUE (supply);
-    ordinary_permit = std::make_shared<rt::application_job_queue_t::permit_t> (std::move (*supply));
-    ordinary_permit->mark_queued ();
+    EXPECT_EQ (mesh->application_jobs->snapshot ().permits_in_use, 1u);
+    held.reset ();
+    const auto acquire = [&] {
+        auto permit = mesh->application_jobs->acquire_without_waiting (
+          rt::application_job_queue_t::source_kind_t::pausable, 0);
+        mesh->application_jobs->publish_pressure ();
+        return permit;
+    };
+    ordinary_permit = std::make_shared<rt::application_job_queue_t::permit_t> (acquire ());
     auto ordinary = detail::spot_node_runtime_t (node).relay_actor_packet (
       actor, detail::actor_gateway_runtime_t{}.actor_context (actor),
       detail::stream_message_kind_t::send, packet_name, zlink::message_t::from ("{}"),
@@ -625,42 +625,31 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
       [ordinary_permit] { ordinary_permit->release_for_handler_entry (); }, {},
       zlink::routing_id_t::from ("probe-source"), {1, 3}, 0, std::nullopt, {}, 0, {},
       accepted_record (mesh->application_jobs, 3));
+    // A record behind saved work is saved too, and returns the permit that it brought.
     ASSERT_TRUE (until ([&] { return mesh->application_jobs->snapshot ().permits_in_use == 0; }));
-    held = mesh->application_jobs->try_reserve_supply ();
-    ASSERT_TRUE (held);
-    held->mark_queued ();
     release_first.complete (fw::result_t<void>::success ());
-    ASSERT_TRUE (until ([&] {
-        return second_started.load () || mesh->application_jobs->snapshot ().capacity_waiters == 1;
-    }));
-    EXPECT_FALSE (second_started.load ());
-    EXPECT_EQ (mesh->application_jobs->snapshot ().capacity_waiters, 1u);
+    ASSERT_TRUE (until ([&] { return second_started.load (); }));
     bool lifecycle_ran = false;
     rt::serial_work_options_t lifecycle{rt::serial_work_lane_t::lifecycle};
     ASSERT_TRUE (spot->ensure_spot_serial_executor ()->spot_queue ()->try_post (
-      "permit-wait-lifecycle", [&] { lifecycle_ran = true; }, lifecycle));
+      "following-lifecycle", [&] { lifecycle_ran = true; }, lifecycle));
     scheduler->run_all ();
     ASSERT_TRUE (lifecycle_ran);
-    held.reset ();
-    scheduler->run_all ();
     ASSERT_TRUE (ordinary.result ());
     spot->ensure_spot_serial_executor ()->actor_executor (actor_key)->queue ()->drain ();
-    if (extra_supply) {
-        auto extra = mesh->application_jobs->try_reserve_supply ();
-        ASSERT_TRUE (extra);
-        extra.reset ();
-    }
+    if (extra_supply)
+        (void) acquire ();
     const auto final = mesh->application_jobs->snapshot ();
-    EXPECT_EQ (final.peak_permits_in_use, 1u);
+    // The held job and one saved record at a time.
+    EXPECT_EQ (final.peak_permits_in_use, 2u);
     EXPECT_EQ (final.permits_in_use, 0u);
     EXPECT_EQ (final.capacity_waiters, 0u);
-    EXPECT_EQ (final.capacity_wait_count, 2u);
-    // At capacity one with no cancellations, a supply acquisition either
-    // starts a pause or fulfills a capacity wait without a state transition.
+    EXPECT_EQ (final.capacity_wait_count, 0u);
+    // At capacity one each counted job starts a pause, except the first record, which was
+    // counted beside the held job.
     const auto supply_acquisitions =
-      mesh->application_jobs->pressure_metrics_snapshot ().paused_transition_count
-      + final.capacity_wait_count;
-    EXPECT_EQ (supply_acquisitions, 6u);
+      mesh->application_jobs->pressure_metrics_snapshot ().paused_transition_count;
+    EXPECT_EQ (supply_acquisitions, 4u);
     std::lock_guard lock (order_mutex);
     EXPECT_EQ (order, (std::vector<std::string>{"first", "second", "ordinary"}));
 }
@@ -669,7 +658,7 @@ TEST (DeferredJoinReservation, FailedHandlerTaskDiscardsDeferredJoin)
     capacity_probe (true);
 }
 
-TEST (DeferredJoinReservation, DurablePrefixTakesLateIngressPermitAtCapacityOne)
+TEST (DeferredJoinReservation, SavedRecordsRunOverBothLimitsAndTakeOnePermitEach)
 {
     capacity_probe ();
 }

@@ -213,6 +213,12 @@ app_t::app_t () : _state (std::make_unique<detail::app_state_t> ())
       service_lifetime_t::singleton);
 }
 
+std::shared_ptr<runtime::application_job_queue_t>
+detail::app_test_access_t::application_jobs (app_t &app)
+{
+    return app._state->application_job_queue;
+}
+
 task_t<bool> detail::app_test_access_t::startup_publication (app_t &app)
 {
     return app._state->startup_publication ();

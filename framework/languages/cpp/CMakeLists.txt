@@ -4009,8 +4009,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_link_libraries(test_cpp_framework_manual_ingress_wait PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_manual_ingress_wait PRIVATE
-      "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_wait"
-      "LINKER:--wrap=zlink_set_router_option" "LINKER:--wrap=zlink_socket_monitor_recv")
+      "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_modify"
+      "LINKER:--wrap=zlink_poller_wait" "LINKER:--wrap=zlink_set_router_option"
+      "LINKER:--wrap=zlink_socket_monitor_recv")
   endif()
   add_zlink_framework_test(
     test_cpp_framework_manual_dispatch_owner
@@ -4133,6 +4134,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       "LINKER:--wrap=zlink_socket_set_receive_flow_state")
   endif()
   target_include_directories(test_cpp_framework_application_job_queue PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_application_job_queue_limits
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_application_job_queue_limits.cpp
+    "framework-unit;framework-regression;execution;admission")
+  target_use_zlink_gtest_main(test_cpp_framework_application_job_queue_limits)
+  target_include_directories(test_cpp_framework_application_job_queue_limits PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_spot_subscribe

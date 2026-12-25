@@ -419,9 +419,20 @@ void stream_host_service_t::listener_t::run_core_stream ()
         poller.add (*_core_monitor, zlink::poll_event_flag_t::pollin, 2);
         _core_wake_timer.attach (poller);
         _core_application_supply = std::make_unique<application_supply_slot_t> (
-          _application_jobs, [this] { _core_wake_timer.signal (); });
+          _application_jobs, [this] { _core_wake_timer.signal (); },
+          application_job_queue_t::source_kind_t::unpausable);
         const short pollin = static_cast<short> (zlink::poll_event_flag_t::pollin);
         const short pollerr = static_cast<short> (zlink::poll_event_flag_t::pollerr);
+        const auto base_events =
+          zlink::poll_event_flag_t::pollout | zlink::poll_event_flag_t::pollcompletion;
+        bool pollin_armed = true;
+        const auto set_pollin_armed = [&] (bool armed) {
+            if (pollin_armed == armed)
+                return;
+            poller.modify (*_core_socket,
+                           armed ? (zlink::poll_event_flag_t::pollin | base_events) : base_events);
+            pollin_armed = armed;
+        };
         const auto poll_stream = [&] (std::chrono::milliseconds timeout) {
             std::array<zlink::poll_event_t, 3> events;
             const auto count = poller.wait (events.data (), events.size (), timeout);
@@ -456,13 +467,19 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 if (wake_executor)
                     wake_scope.emplace (*wake_executor);
                 std::optional<application_job_queue_t::permit_batch_t> permits;
-                if ((revents & pollin) != 0) {
+                if (!pollin_armed && _core_application_supply->has_supply ()) {
+                    set_pollin_armed (true);
+                    permits = _core_application_supply->take_budget ();
+                    _core_reader_liveness.observe_permit (permits.has_value ());
+                } else if ((revents & pollin) != 0) {
                     // Request supply only after observing readability. Once the grant
                     // is spent, return to the poller before requesting more.
                     _core_application_supply->ensure_waiter (
                       static_cast<std::uint32_t> (batch.max_messages));
                     permits = _core_application_supply->take_budget ();
                     _core_reader_liveness.observe_permit (permits.has_value ());
+                    if (!permits)
+                        set_pollin_armed (false);
                 }
                 while (permits && *permits && !_stop->load (std::memory_order_acquire)) {
                     auto reserved = permits->take ();
@@ -1184,7 +1201,10 @@ bool stream_host_service_t::listener_t::process_core_packet (
             return false;
 
         current->liveness->record_inbound (received_at, true);
-        permit.mark_queued ();
+        const auto packet_bytes = packet.header ().size () + packet.body ().size ();
+        permit.mark_queued (packet_bytes);
+        if (_application_jobs)
+            _application_jobs->publish_pressure ();
         auto queued = std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
         auto submitted = _runtime.dispatch_infrastructure_async (
           current->stream,
