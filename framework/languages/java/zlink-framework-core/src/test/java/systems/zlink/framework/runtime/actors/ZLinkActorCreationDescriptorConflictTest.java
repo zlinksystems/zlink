@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,7 +14,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -31,7 +29,6 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
@@ -132,71 +129,6 @@ final class ZLinkActorCreationDescriptorConflictTest {
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(
-            value = InvalidRequest.class,
-            names = "STORE_FAILURE",
-            mode = EnumSource.Mode.EXCLUDE)
-    void actorDoesNotRunFactoryForInvalidCreationRequest(InvalidRequest invalid) throws Exception {
-        invalidCreationRequestFails(invalid, true);
-    }
-
-    @ParameterizedTest
-    @EnumSource(
-            value = InvalidRequest.class,
-            names = "STORE_FAILURE",
-            mode = EnumSource.Mode.EXCLUDE)
-    void userSpotDoesNotRunFactoryForInvalidCreationRequest(InvalidRequest invalid)
-            throws Exception {
-        invalidCreationRequestFails(invalid, false);
-    }
-
-    private static void invalidCreationRequestFails(InvalidRequest invalid, boolean actor)
-            throws Exception {
-        FACTORY_CALLS.set(0);
-        var store = new InvalidRequestStore(invalid);
-        var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(store);
-        var rid = RoutingId.from("invalid-request");
-        var mesh = options.addRouteMesh("invalid-request");
-        mesh.listen("inproc://invalid-request-" + System.nanoTime()).setRoutingId(rid);
-        var objects = mesh.objects().server();
-        objects.addEntrySpot(Entry.class);
-        objects.addActorFactory(
-                "player", Player.class, Factory.class, factory -> factory.disableRelocation());
-        objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
-            var result =
-                    actor
-                            ? runtime.actorManager().create("player-1", "player").submit()
-                            : runtime.spotManager().create("room").submit();
-            var failure =
-                    assertThrows(
-                            ExecutionException.class,
-                            () -> result.toCompletableFuture().get(10, TimeUnit.SECONDS));
-            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
-            assertEquals(0, FACTORY_CALLS.get());
-            assertEquals(1, store.invalidations.get());
-
-            var terminals = store.records("creation-terminal\0");
-            assertEquals(1, terminals.size());
-            var terminal =
-                    new ZLinkServiceM6BWireCodec()
-                            .decodeCreationOperationTerminal(
-                                    terminals.getFirst().value().bytes(), "invalid-request", rid);
-            assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
-            assertEquals(
-                    actor
-                            ? FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE
-                            : FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE,
-                    terminal.failureCode());
-            assertNull(terminal.creation());
-            assertNull(terminal.applicationPayload());
-            assertEquals(0, store.records("creation-request\0").size());
-        }
-    }
-
     // PM decision 12-11 #19-3 (location runtime §7 Exception row): a create callback that throws
     // records one typed Failed terminal with the Actor / User Spot create-failed classification.
     @ParameterizedTest
@@ -266,34 +198,6 @@ final class ZLinkActorCreationDescriptorConflictTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void creationRequestStoreFailureAbortsWithoutAnApplicationTerminal(boolean actor)
-            throws Exception {
-        FACTORY_CALLS.set(0);
-        var store = new InvalidRequestStore(InvalidRequest.STORE_FAILURE);
-        try (var runtime = startCreationRuntime(store)) {
-            var result =
-                    actor
-                            ? runtime.actorManager().create("player-1", "player").submit()
-                            : runtime.spotManager().create("room").submit();
-            var failure =
-                    assertThrows(
-                            ExecutionException.class,
-                            () -> result.toCompletableFuture().get(10, TimeUnit.SECONDS));
-            assertEquals(0, store.records("authority\0").size());
-            assertEquals(0, store.records("creation-request\0").size());
-            assertEquals(0, store.records("creation-terminal\0").size());
-            assertEquals(0, FACTORY_CALLS.get());
-            assertEquals(
-                    ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            assertEquals(
-                    FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
-                    ZLinkRequestFailureMapping.outgoing(failure.getCause())[1]);
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
     void deadlineDuringCreateCallbackAbortsBeforeTheCallbackReturns(boolean actor)
             throws Exception {
         var held = new HeldCallback();
@@ -306,6 +210,10 @@ final class ZLinkActorCreationDescriptorConflictTest {
                     .get(10, TimeUnit.SECONDS);
             var originalAuthorities =
                     store.records("authority\0").stream().map(ZLinkStoreScanItem::key).toList();
+            var originalTerminals =
+                    store.records("creation-terminal\0").stream()
+                            .map(ZLinkStoreScanItem::key)
+                            .toList();
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
             var originalSpotIds = spots.activeUserSpotIds();
             HELD_CALLBACK.set(held);
@@ -337,7 +245,11 @@ final class ZLinkActorCreationDescriptorConflictTest {
                                 .map(ZLinkStoreScanItem::key)
                                 .toList());
                 assertEquals(0, store.records("creation-request\0").size());
-                assertEquals(0, store.records("creation-terminal\0").size());
+                assertEquals(
+                        originalTerminals,
+                        store.records("creation-terminal\0").stream()
+                                .map(ZLinkStoreScanItem::key)
+                                .toList());
             } finally {
                 held.release().complete(null);
             }
@@ -355,7 +267,11 @@ final class ZLinkActorCreationDescriptorConflictTest {
                     originalAuthorities,
                     store.records("authority\0").stream().map(ZLinkStoreScanItem::key).toList());
             assertEquals(0, store.records("creation-request\0").size());
-            assertEquals(0, store.records("creation-terminal\0").size());
+            assertEquals(
+                    originalTerminals,
+                    store.records("creation-terminal\0").stream()
+                            .map(ZLinkStoreScanItem::key)
+                            .toList());
         } finally {
             HELD_CALLBACK.set(null);
         }

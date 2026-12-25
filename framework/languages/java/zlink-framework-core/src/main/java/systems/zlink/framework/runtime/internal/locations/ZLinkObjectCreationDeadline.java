@@ -4,13 +4,17 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -26,10 +30,7 @@ public final class ZLinkObjectCreationDeadline {
             CompletionStage<T> creation, long deadlineUnixMs, LongSupplier currentTimeMillis) {
         return creation.exceptionallyCompose(
                 error -> {
-                    Throwable cause = error;
-                    while (cause instanceof CompletionException && cause.getCause() != null) {
-                        cause = cause.getCause();
-                    }
+                    Throwable cause = unwrap(error);
                     if ((cause instanceof CancellationException
                                     || cause instanceof TimeoutException)
                             && currentTimeMillis.getAsLong() >= deadlineUnixMs) {
@@ -80,13 +81,90 @@ public final class ZLinkObjectCreationDeadline {
         }
         return stage.exceptionallyCompose(
                 failure -> {
-                    Throwable cause = failure;
-                    while (cause instanceof CompletionException && cause.getCause() != null) {
-                        cause = cause.getCause();
-                    }
+                    Throwable cause = unwrap(failure);
                     return CompletableFuture.failedFuture(
                             isCancellation(cause) ? cause : new ApplicationFailure(cause));
                 });
+    }
+
+    private static Throwable unwrap(Throwable failure) {
+        Throwable cause = failure;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
+    }
+
+    /**
+     * Ends a creation whose answer is lost while its deadline remains: the stored result, or {@code
+     * failure} without one (Location runtime §7). A passed deadline or a cancellation ends {@code
+     * caller} itself: nothing is read after it, and a read in progress no longer holds the call.
+     *
+     * @param readWait the longest wait for the Store: the owner lease renew timeout
+     * @param decode turns a stored result into the answer of this call
+     */
+    public static <T> CompletionStage<T> afterLostAnswer(
+            ZLinkServiceOperationRegistry operations,
+            ZLinkServiceOperationRegistry.Operation<?> caller,
+            Throwable failure,
+            long deadlineUnixMs,
+            Duration readWait,
+            Function<ZLinkStoreCancellation, CompletionStage<ZLinkCreationTerminalReadResult>> read,
+            Function<byte[], CompletionStage<T>> decode) {
+        if (isKind(failure, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
+            return CompletableFuture.failedFuture(failure);
+        }
+        return operations
+                .submit(
+                        ZLinkServiceOperationIds.next(),
+                        readWait,
+                        // The call can end while this read waits for its turn.
+                        () ->
+                                caller.isDone() || System.currentTimeMillis() >= deadlineUnixMs
+                                        ? CompletableFuture.failedFuture(failure)
+                                        : read.apply(caller::isDone),
+                        ignored -> {})
+                .handle(
+                        (stored, readFailure) -> {
+                            // The Store can answer before the timer of the call runs.
+                            if (System.currentTimeMillis() >= deadlineUnixMs) {
+                                return CompletableFuture.<T>failedFuture(exceeded(failure));
+                            }
+                            if (stored instanceof ZLinkCreationTerminalFound found) {
+                                return decodeStored(found.terminalEnvelope(), decode);
+                            }
+                            Throwable cause = unwrap(readFailure);
+                            return CompletableFuture.<T>failedFuture(
+                                    isKind(cause, ZLinkFrameworkErrorKind.DATA_LOST)
+                                            ? cause
+                                            : failure);
+                        })
+                .thenCompose(answer -> answer);
+    }
+
+    private static <T> CompletionStage<T> decodeStored(
+            byte[] envelope, Function<byte[], CompletionStage<T>> decode) {
+        return CompletableFuture.completedFuture(envelope)
+                .thenCompose(decode)
+                .exceptionallyCompose(
+                        error -> {
+                            Throwable cause = unwrap(error);
+                            // The wire codec refuses malformed bytes with this exception.
+                            boolean damaged =
+                                    cause instanceof IllegalArgumentException
+                                            || cause.getCause() instanceof IllegalArgumentException;
+                            return CompletableFuture.failedFuture(
+                                    damaged
+                                            ? new ZLinkFrameworkException(
+                                                    ZLinkFrameworkErrorKind.DATA_LOST,
+                                                    "Stored creation result could not be decoded.",
+                                                    cause)
+                                            : cause);
+                        });
+    }
+
+    private static boolean isKind(Throwable cause, ZLinkFrameworkErrorKind kind) {
+        return cause instanceof ZLinkFrameworkException failure && failure.kind() == kind;
     }
 
     public static final class ApplicationFailure extends RuntimeException {

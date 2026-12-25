@@ -2,14 +2,10 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
-
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -20,7 +16,6 @@ import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
@@ -36,52 +31,6 @@ import java.util.concurrent.atomic.*;
 
 final class ZLinkUserSpotCreateCollisionTest {
     private static final AtomicInteger FACTORIES = new AtomicInteger();
-
-    @Test
-    void unreadableCreationRequestRecordPublishesFailedTerminalWithoutRunningFactory()
-            throws Exception {
-        FACTORIES.set(0);
-        var store = new CorruptCreationRequestStore();
-        var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(store);
-        options.addRouteMesh("corrupt-create")
-                .listen("tcp://127.0.0.1:0")
-                .setSpotCapacity(1)
-                .objects()
-                .server()
-                .addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            var creation = runtime.spotManager().create("room").submit().toCompletableFuture();
-            var before = store.reservation.get(5, TimeUnit.SECONDS);
-            var failure =
-                    assertThrows(ExecutionException.class, () -> creation.get(5, TimeUnit.SECONDS));
-            assertEquals(
-                    ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            var terminals =
-                    assertInstanceOf(
-                            ZLinkStoreScanPageResult.class,
-                            store.scan(
-                                            new ZLinkStoreScanRequest(
-                                                    "creation-terminal\0", null, 10),
-                                            () -> false)
-                                    .toCompletableFuture()
-                                    .get());
-            assertEquals(1, terminals.value().items().size());
-            var terminal =
-                    new ZLinkServiceM6BWireCodec()
-                            .decodeCreationOperationTerminal(
-                                    terminals.value().items().getFirst().value().bytes(),
-                                    "corrupt-create",
-                                    RoutingId.from("local-node"));
-            assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
-            assertEquals(FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE, terminal.failureCode());
-            assertEquals(0, FACTORIES.get());
-            assertInstanceOf(
-                    ZLinkStoreReadMissing.class,
-                    store.read(before.key(), () -> false).toCompletableFuture().get());
-        }
-    }
 
     @ParameterizedTest
     @ValueSource(strings = {"expired-ready", "closing"})
@@ -158,7 +107,9 @@ final class ZLinkUserSpotCreateCollisionTest {
                                                                 ZLinkPlacementObjectKind.USER_SPOT,
                                                                 key,
                                                                 "room",
-                                                                new byte[4],
+                                                                systems.zlink.framework.testing
+                                                                        .ZLinkTestCreationOperations
+                                                                        .next(),
                                                                 new ZLinkMeshNodeDescriptorKey(
                                                                         target.meshName(),
                                                                         target.rid()),

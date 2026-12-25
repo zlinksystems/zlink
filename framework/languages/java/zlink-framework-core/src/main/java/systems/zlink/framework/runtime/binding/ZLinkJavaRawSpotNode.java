@@ -549,12 +549,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             // can still run here (Location runtime §5.1), but the ID is no longer its own.
             existing.close();
         }
-        rememberSpotAuthority(
-                routingId(),
-                spotId,
-                lifecycleGeneration,
-                lifecycleGeneration,
-                owner.localAuthorityLeaseGeneration());
         return created;
     }
 
@@ -1128,6 +1122,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long sourceSessionSequence,
             long requestSequence,
             String packetName,
+            String contentType,
             Map<String, String> metadata,
             byte[] payload) {
         return owner.encodeLocalActorAccepted(
@@ -1138,6 +1133,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 sourceSessionSequence,
                 requestSequence,
                 packetName,
+                contentType,
                 metadata,
                 payload);
     }

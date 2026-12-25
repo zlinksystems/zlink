@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
@@ -1401,11 +1402,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     creation)
                             .thenApply(
                                     actor -> {
-                                        spotNode.rememberActorAuthority(
-                                                refFor(actor),
-                                                authorityOwnerGeneration,
-                                                spotNode.localAuthorityLeaseGeneration(),
-                                                spotNode.localNodeGeneration());
                                         ZLinkActorCreateResponse admission = response.get();
                                         return (ZLinkActorCreateResult)
                                                 new ZLinkActorCreateResult.Created(
@@ -2388,7 +2384,18 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     CompletionStage<Void> confirmReady(String actorId, ZLinkAuthoritySnapshot committed) {
         ZLinkActor actor = actorRegistry.actor(actorId);
         DefaultActorContext context = actor == null ? null : actorRegistry.context(actor);
-        return context == null || context.execution == null
+        if (context == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (committed != null) {
+            // §7: publish the Actor authority route only after Ready is confirmed in the Store.
+            spotNode.rememberActorAuthority(
+                    refFor(actor),
+                    committed.authorityOwnerGeneration(),
+                    committed.ownerLeaseGeneration(),
+                    committed.allocation().descriptorLifecycleGeneration());
+        }
+        return context.execution == null
                 ? CompletableFuture.completedFuture(null)
                 : context.execution.ready(committed);
     }
@@ -3010,6 +3017,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkStreamHeader header,
             Message payload) {
         ZLinkPayloadEncoding.requireOpenMessage(payload);
+        String contentType =
+                header.codec() == ZLinkStreamCodec.RAW
+                        ? BINARY_CONTENT_TYPE
+                        : ZLinkCodecRegistration.contentTypeForReceivedStreamCodec(
+                                serializer, header.codec());
         return spotNode.encodeLocalSessionActorAccepted(
                 actor,
                 sourceNodeRid,
@@ -3018,6 +3030,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 acceptedSessionSequence,
                 header.requestSequence().orElse(0L),
                 header.packetName(),
+                contentType,
                 header.metadata(),
                 payload.toByteArray());
     }
@@ -4279,6 +4292,22 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 target, actorId, operation, () -> {}, admission, header, payload);
     }
 
+    /** A message from outside does not reach an Actor whose Ready is not confirmed yet (§7). */
+    private boolean awaitsAuthority(String actorId, ZLinkBackendActorReceived header) {
+        if (header == null) return false;
+        DefaultActorContext context = actorRegistry.currentContext(actorId);
+        return context != null
+                && context.execution != null
+                && !context.execution.authorityConfirmed();
+    }
+
+    private static CompletionStage<Void> authorityNotConfirmed(String actorId) {
+        return CompletableFuture.failedFuture(
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.NOT_FOUND,
+                        "Actor creation is not confirmed: " + actorId));
+    }
+
     public CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
@@ -4287,6 +4316,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
+        if (awaitsAuthority(actorId, header)) {
+            if (release != null) release.run();
+            return authorityNotConfirmed(actorId);
+        }
         return submitActorDispatch(
                 target,
                 actorId,
@@ -4324,6 +4357,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
+        if (awaitsAuthority(actorId, header)) {
+            if (relocationRelease != null) relocationRelease.run();
+            return authorityNotConfirmed(actorId);
+        }
         return submitActorDispatch(
                 target,
                 actorId,

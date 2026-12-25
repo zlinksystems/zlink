@@ -434,6 +434,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             long sourceSessionSequence,
             long requestSequence,
             String packetName,
+            String contentType,
             Map<String, String> metadata,
             byte[] payload) {
         return null;

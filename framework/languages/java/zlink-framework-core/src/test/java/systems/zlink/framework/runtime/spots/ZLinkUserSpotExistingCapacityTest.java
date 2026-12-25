@@ -133,7 +133,8 @@ final class ZLinkUserSpotExistingCapacityTest {
                             ZLinkPlacementObjectKind.USER_SPOT,
                             key,
                             "room",
-                            new byte[0],
+                            new ZLinkCreationOperationIdentity(
+                                    descriptor.rid(), descriptor.lifecycleGeneration(), 0, 1),
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             descriptor.lifecycleGeneration(),
                             owner,
@@ -149,17 +150,6 @@ final class ZLinkUserSpotExistingCapacityTest {
                                             .get(5, TimeUnit.SECONDS))
                             .reservation();
             long deadline = System.currentTimeMillis() + 5_000;
-            var fence =
-                    new ZLinkServiceM6BWireCodec.ReservationFence(
-                            reservation.reservationVersion(),
-                            reservation.storeVersion(),
-                            reservation.objectGeneration(),
-                            reservation.authorityOwnerGeneration(),
-                            descriptor.rid(),
-                            descriptor.lifecycleGeneration(),
-                            owner.ownerId(),
-                            owner.leaseGeneration(),
-                            1);
             var request =
                     new ZLinkInternalMeshNode.UserSpotCreateRequest(
                             descriptor.rid(),
@@ -167,26 +157,54 @@ final class ZLinkUserSpotExistingCapacityTest {
                             0,
                             1,
                             new ZLinkInternalMeshNode.UserSpotCreateIntent(
-                                    spotId, "room", fence, deadline));
+                                    spotId,
+                                    "room",
+                                    descriptor.rid(),
+                                    descriptor.lifecycleGeneration(),
+                                    new systems.zlink.framework.runtime.internal.service
+                                            .ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                            "ZLinkFrameworkCreationRequest",
+                                            "application/json",
+                                            new byte[] {'{', '}'}),
+                                    deadline));
 
-            // Seed the durable outcome of the prior activation before delivering its request again.
+            // Seed the durable Created terminal alongside Ready before replaying the same request.
+            var operation =
+                    new ZLinkCreationOperationIdentity(
+                            request.sourceNodeRid(), request.sourceNodeGeneration(),
+                            request.operationHigh(), request.operationLow());
+            byte[] envelope =
+                    new ZLinkServiceM6BWireCodec()
+                            .encodeCreationOperationTerminal(
+                                    new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
+                                            systems.zlink.contracts.sockets.RequestResult.OK
+                                                    .value(),
+                                            0,
+                                            new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                                    ZLinkServiceM6BWireCodec.ActorCreateResult
+                                                            .CREATED,
+                                                    new systems.zlink.framework.actors.ActorRef(
+                                                            spotId,
+                                                            reservation.objectGeneration(),
+                                                            descriptor.meshName(),
+                                                            descriptor.rid())),
+                                            null));
+            var createdTerminal =
+                    new ZLinkCreationOperationTerminal(
+                            operation,
+                            reservation,
+                            ZLinkCreationTerminalState.CREATED,
+                            envelope,
+                            java.time.Instant.ofEpochMilli(deadline)
+                                    .plus(java.time.Duration.ofMinutes(5)));
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     repository
                             .commit(
                                     reservation,
                                     encode.apply(ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                    createdTerminal,
                                     deadline)
-                            .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS));
-            var operation =
-                    new ZLinkCreationOperationIdentity(
-                            request.sourceNodeRid(), request.sourceNodeGeneration(),
-                            request.operationHigh(), request.operationLow());
-            assertInstanceOf(
-                    ZLinkCreationTerminalMissing.class,
-                    repository
-                            .readCreationTerminal(operation, () -> false)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS));
             assertTrue(spots.activeUserSpotIds().isEmpty());
@@ -195,7 +213,7 @@ final class ZLinkUserSpotExistingCapacityTest {
 
             assertEquals(ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED, response.result());
             assertEquals(spotId, response.spotId());
-            assertEquals(fence.objectGeneration(), response.objectGeneration());
+            assertEquals(reservation.objectGeneration(), response.objectGeneration());
             assertTrue(response.applicationReply().isEmpty());
             assertEquals(0, FACTORY_CALLS.get());
             assertTrue(spots.activeUserSpotIds().isEmpty());
@@ -294,7 +312,9 @@ final class ZLinkUserSpotExistingCapacityTest {
                                                             ZLinkPlacementObjectKind.USER_SPOT,
                                                             key,
                                                             "room",
-                                                            new byte[4],
+                                                            systems.zlink.framework.testing
+                                                                    .ZLinkTestCreationOperations
+                                                                    .next(),
                                                             new ZLinkMeshNodeDescriptorKey(
                                                                     oldDescriptor.meshName(),
                                                                     oldDescriptor.rid()),

@@ -457,6 +457,7 @@ final class ZLinkSpotQueueDeadlineTest {
 
         ZLinkJavaRawSpot registerUserSpot(String spotId) {
             var spot = (ZLinkJavaRawSpot) spots.createSpot(spotId, 1L);
+            spots.rememberSpotAuthority(targetRid, spotId, 1L, 1L, 1L);
             spot.onDispatchEvent(
                     new ZLinkInternalAsyncSpotDispatchHandler() {
                         @Override

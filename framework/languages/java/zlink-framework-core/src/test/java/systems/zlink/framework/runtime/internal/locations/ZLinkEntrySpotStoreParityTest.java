@@ -152,7 +152,11 @@ final class ZLinkEntrySpotStoreParityTest {
                 kind,
                 ZLinkAuthorityKeyCodec.spot(ENTRY_SPOT_ID),
                 TYPE,
-                kind == ZLinkPlacementObjectKind.INSTANCE_SPOT ? new byte[0] : new byte[1],
+                kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
+                        ? null
+                        : new systems.zlink.framework.runtime.internal.locations
+                                .ZLinkCreationOperationIdentity(
+                                RoutingId.from("parity-src"), 1, 1, 1),
                 new ZLinkMeshNodeDescriptorKey(MESH, RoutingId.from(owner.ownerId())),
                 1,
                 owner,

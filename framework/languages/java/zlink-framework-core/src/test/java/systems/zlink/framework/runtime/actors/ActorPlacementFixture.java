@@ -75,10 +75,11 @@ record ActorPlacementFixture(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, arguments) -> {
-                                    if (method.getName().equals("readCreationTerminal"))
+                                    if (method.getName().equals("read"))
                                         return CompletableFuture.completedFuture(
                                                 new systems.zlink.framework.runtime.internal
-                                                        .locations.ZLinkCreationTerminalMissing());
+                                                        .locations.ZLinkAuthorityMissing(
+                                                        java.time.Instant.EPOCH));
                                     if (method.getName().equals("readOwnerLease"))
                                         return ZLinkCandidateLeaseFixture.read(
                                                 lease, (String) arguments[0], 1);

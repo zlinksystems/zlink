@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -108,8 +107,9 @@ final class ZLinkProviderCreationTerminalTest {
         assertEquals(1, fixture.provider.writes.size());
         var write = fixture.provider.writes.getFirst();
         boolean activated = state == ZLinkCreationTerminalState.CREATED;
-        assertEquals(activated ? 5 : 4, write.mutations().size());
-        assertTrue(write.mutations().contains(new ZLinkStoreDelete(fixture.requestKey())));
+        assertEquals(activated ? 4 : 3, write.mutations().size());
+        org.junit.jupiter.api.Assertions.assertFalse(
+                write.mutations().contains(new ZLinkStoreDelete(fixture.requestKey())));
         assertEquals(0, fixture.creationRequestCount());
         assertTrue(
                 write.mutations().contains(new ZLinkStoreAdd(fixture.capacityKey("pending"), -1)));
@@ -406,7 +406,7 @@ final class ZLinkProviderCreationTerminalTest {
                 ZLinkObjectAbortResult.ABORTED,
                 await(fixture.repository.abort(fixture.reservation, () -> false)));
         assertEquals(1, fixture.provider.writes.size());
-        assertEquals(3, fixture.provider.writes.getFirst().mutations().size());
+        assertEquals(2, fixture.provider.writes.getFirst().mutations().size());
         assertEquals(0, fixture.creationRequestCount());
         assertInstanceOf(
                 ZLinkCreationTerminalMissing.class,
@@ -423,7 +423,7 @@ final class ZLinkProviderCreationTerminalTest {
         var failed = fixture.terminal(ZLinkCreationTerminalState.FAILED);
         assertEquals(ZLinkObjectAbortResult.ABORTED, fixture.complete(failed));
         assertEquals(1, fixture.provider.writes.size());
-        assertEquals(4, fixture.provider.writes.getFirst().mutations().size());
+        assertEquals(3, fixture.provider.writes.getFirst().mutations().size());
         assertEquals(0, fixture.creationRequestCount());
         assertTerminal(
                 failed, await(fixture.repository.readCreationTerminal(OPERATION, () -> false)));
@@ -490,20 +490,24 @@ final class ZLinkProviderCreationTerminalTest {
 
     @ParameterizedTest
     @EnumSource(ZLinkCreationTerminalState.class)
-    void alreadyExpiredTerminalCannotPublishUsingLocalWallTime(ZLinkCreationTerminalState state) {
+    void alreadyExpiredTerminalOmitsTerminalRecordAndCompletesTransition(
+            ZLinkCreationTerminalState state) {
         var fixture = new Fixture();
         var terminal = fixture.terminal(state);
         fixture.clock.advance(ORIGINAL_DEADLINE.plus(RETENTION));
 
-        var failure = assertThrows(CompletionException.class, () -> fixture.complete(terminal));
-        assertInstanceOf(IllegalArgumentException.class, failure.getCause());
-        assertEquals(
-                "terminal expiresAt must be later than provider store time",
-                failure.getCause().getMessage());
-        assertTrue(fixture.provider.writes.isEmpty());
+        assertEquals(applied(state), fixture.complete(terminal));
+        assertTrue(fixture.provider.terminalPuts().isEmpty());
         assertInstanceOf(
                 ZLinkCreationTerminalMissing.class,
                 await(fixture.repository.readCreationTerminal(OPERATION, () -> false)));
+        var authority =
+                await(fixture.repository.read(fixture.reservation.authorityKey(), () -> false));
+        if (state == ZLinkCreationTerminalState.CREATED) {
+            assertInstanceOf(ZLinkAuthoritySnapshot.class, authority);
+        } else {
+            assertInstanceOf(ZLinkAuthorityMissing.class, authority);
+        }
     }
 
     @Test
@@ -655,36 +659,17 @@ final class ZLinkProviderCreationTerminalTest {
                         + keySha256);
 
         var fixture = new Fixture();
-        var request = fixture.request("actor");
-        byte[] payload = request.creationRequest();
-        var pending = request.describeCreation("r1");
-        assertEquals("record-v1", pending.requestContentReference());
-        assertEquals(payload.length, pending.requestEncodedSize());
-        assertArrayEquals(
-                MessageDigest.getInstance("SHA-256").digest(payload), pending.requestSha256());
-        await(
-                fixture.provider.delegate.write(
-                        new ZLinkStoreWriteRequest(
-                                List.of(),
-                                List.of(
-                                        new ZLinkStorePut(
-                                                new ZLinkStoreKey(keyValue), payload, null))),
-                        () -> false));
-
-        assertArrayEquals(
-                payload,
-                await(ZLinkCreationRequest.read(fixture.repository, pending, () -> false))
-                        .orElseThrow());
+        var pending = fixture.request("actor").describeCreation("r1");
+        assertEquals("r1", pending.reservationId());
     }
 
     @ParameterizedTest
     @EnumSource(
             value = ZLinkPlacementObjectKind.class,
             names = {"ACTOR", "USER_SPOT", "INSTANCE_SPOT"})
-    void reservationRetainsOnlyTheDataRequiredByItsObjectKind(ZLinkPlacementObjectKind kind) {
+    void reservationNeverStoresACreationRequestRecord(ZLinkPlacementObjectKind kind) {
         var fixture = new Fixture(kind);
         var write = fixture.reservationWrite;
-        var key = fixture.requestKey();
         var requestConditions =
                 write.conditions().stream()
                         .filter(
@@ -701,34 +686,21 @@ final class ZLinkProviderCreationTerminalTest {
                 write.mutations().stream()
                         .filter(mutation -> mutation.key().value().startsWith("creation-request\0"))
                         .toList();
-        if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
-            assertEquals(List.of(), requestConditions);
-            assertEquals(List.of(), requestMutations);
-            assertEquals(0, fixture.creationRequestCount());
-            var snapshot =
-                    assertInstanceOf(
-                            ZLinkAuthoritySnapshot.class,
-                            await(
-                                    fixture.repository.read(
-                                            fixture.reservation.authorityKey(), () -> false)));
-            var pending = snapshot.pendingCreation().orElseThrow();
-            assertTrue(!pending.reservationId().isBlank());
-            assertNull(pending.requestContentReference());
-            assertArrayEquals(new byte[0], pending.requestSha256());
-            assertEquals(0, pending.requestEncodedSize());
-        } else {
-            assertEquals(List.of(new ZLinkStoreMissingCondition(key)), requestConditions);
-            assertEquals(1, requestMutations.size());
-            var put = assertInstanceOf(ZLinkStorePut.class, requestMutations.getFirst());
-            assertEquals(key, put.key());
-            assertArrayEquals(fixture.request("actor").creationRequest(), put.bytes());
-            assertNull(put.retention());
-            assertEquals(1, fixture.creationRequestCount());
-        }
+        assertEquals(List.of(), requestConditions);
+        assertEquals(List.of(), requestMutations);
+        assertEquals(0, fixture.creationRequestCount());
+        var snapshot =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        await(
+                                fixture.repository.read(
+                                        fixture.reservation.authorityKey(), () -> false)));
+        var pending = snapshot.pendingCreation().orElseThrow();
+        assertTrue(!pending.reservationId().isBlank());
     }
 
     @Test
-    void staleReclaimDeletesCreationRequestInAuthorityBatch() {
+    void staleReclaimDeletesAuthorityWithoutCreationRequestRecord() {
         var fixture = new Fixture();
         fixture.clock.advance(Duration.ofHours(2));
         assertCleanedInAuthorityBatch(
@@ -743,7 +715,7 @@ final class ZLinkProviderCreationTerminalTest {
     }
 
     @Test
-    void removingOwnerDeletesCreationRequestInAuthorityBatch() {
+    void removingOwnerDeletesAuthorityWithoutCreationRequestRecord() {
         var fixture = new Fixture();
         assertCleanedInAuthorityBatch(
                 fixture,
@@ -751,12 +723,11 @@ final class ZLinkProviderCreationTerminalTest {
     }
 
     private static void assertCleanedInAuthorityBatch(Fixture fixture, Runnable cleanup) {
-        assertEquals(1, fixture.creationRequestCount());
+        assertEquals(0, fixture.creationRequestCount());
         cleanup.run();
         assertEquals(0, fixture.creationRequestCount());
         assertEquals(1, fixture.provider.writes.size());
         var mutations = fixture.provider.writes.getFirst().mutations();
-        assertTrue(mutations.contains(new ZLinkStoreDelete(fixture.requestKey())));
         assertTrue(
                 mutations.contains(
                         new ZLinkStoreDelete(
@@ -765,28 +736,22 @@ final class ZLinkProviderCreationTerminalTest {
     }
 
     @Test
-    void storesAuthorityForExactlyOneMiBCreationRequest() throws Exception {
+    void storesAuthorityWithoutCreationRequestRecord() throws Exception {
         var fixture = new Fixture();
-        // Free the pending slot taken by the fixture's own reservation.
         fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
         var repository = fixture.repository;
 
-        byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
-        for (int index = 0; index < content.length; index++) {
-            content[index] = (byte) (index * 31 + 7);
-        }
-        byte[] sha256 = MessageDigest.getInstance("SHA-256").digest(content);
         var request =
                 new ZLinkObjectReservationRequest(
                         ZLinkPlacementObjectKind.ACTOR,
-                        ZLinkAuthorityKeyCodec.actor("one-mib"),
+                        ZLinkAuthorityKeyCodec.actor("no-request-row"),
                         "actor",
-                        content,
+                        systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                         new ZLinkMeshNodeDescriptorKey(
                                 fixture.descriptor.meshName(), fixture.descriptor.rid()),
                         fixture.descriptor.lifecycleGeneration(),
                         fixture.owner,
-                        fixture.payload("one-mib", false),
+                        fixture.payload("no-request-row", false),
                         ZLinkPlacementCapacityBundle.actor(1));
 
         var reserved =
@@ -796,23 +761,16 @@ final class ZLinkProviderCreationTerminalTest {
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,
                         await(repository.read(request.authorityKey(), () -> false)));
-        var pending = stored.pendingCreation().orElseThrow();
-        assertEquals(content.length, pending.requestEncodedSize());
-        assertArrayEquals(sha256, pending.requestSha256());
-        assertEquals("record-v1", pending.requestContentReference());
-        var recordKey = ZLinkOpaqueRecordKey.of("creation-request", pending.reservationId());
-        var record =
-                assertInstanceOf(
-                                ZLinkStoreReadFound.class,
-                                await(fixture.provider.delegate.read(recordKey, () -> false)))
-                        .value();
-        assertArrayEquals(content, record.bytes());
+        assertEquals(
+                reserved.reservation().reservationVersion(),
+                stored.pendingCreation().orElseThrow().reservationId());
+        assertEquals(0, fixture.creationRequestCount());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 await(
                         repository.commit(
                                 reserved.reservation(),
-                                fixture.payload("one-mib", true),
+                                fixture.payload("no-request-row", true),
                                 () -> false)));
         var committed =
                 assertInstanceOf(
@@ -859,7 +817,7 @@ final class ZLinkProviderCreationTerminalTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 ZLinkAuthorityKeyCodec.actor(actorId),
                 "actor",
-                new byte[] {1},
+                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                 new ZLinkMeshNodeDescriptorKey(
                         fixture.descriptor.meshName(), fixture.descriptor.rid()),
                 fixture.descriptor.lifecycleGeneration(),
@@ -982,9 +940,7 @@ final class ZLinkProviderCreationTerminalTest {
                             ? ZLinkAuthorityKeyCodec.actor(id)
                             : ZLinkAuthorityKeyCodec.spot(id),
                     "actor",
-                    objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                            ? new byte[0]
-                            : new byte[4],
+                    systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(objectKind),
                     new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                     descriptor.lifecycleGeneration(),
                     owner,

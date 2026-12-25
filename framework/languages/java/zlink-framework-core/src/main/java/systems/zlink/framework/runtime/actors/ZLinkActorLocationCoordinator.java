@@ -79,6 +79,28 @@ final class ZLinkActorLocationCoordinator {
         return lifecycle == null ? null : lifecycle.startCreation();
     }
 
+    systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken currentOwnerToken() {
+        return lifecycle == null ? null : lifecycle.currentOwnerToken();
+    }
+
+    /** Creation runs only with a Location Store, so the lifecycle is present. */
+    java.time.Duration ownerLeaseRenewTimeout() {
+        return lifecycle.ownerLeaseRenewTimeout();
+    }
+
+    boolean holdsOwnerLease(
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken token) {
+        return lifecycle == null || lifecycle.holdsOwnerLease(token);
+    }
+
+    systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker
+            unconfirmedReservationTracker() {
+        return lifecycle == null
+                ? systems.zlink.framework.runtime.internal.locations
+                        .ZLinkUnconfirmedReservationTracker.NOOP
+                : lifecycle.unconfirmedReservationTracker();
+    }
+
     /** Before this host uses the record of an Actor whose creation ended here (§10). */
     CompletionStage<Void> settleEndedCreation(String actorId) {
         return lifecycle == null

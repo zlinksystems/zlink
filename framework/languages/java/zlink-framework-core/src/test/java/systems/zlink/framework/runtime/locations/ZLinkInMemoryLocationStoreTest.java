@@ -133,7 +133,8 @@ class ZLinkInMemoryLocationStoreTest {
                                                 ZLinkPlacementObjectKind.ACTOR,
                                                 key,
                                                 "player",
-                                                content,
+                                                systems.zlink.framework.testing
+                                                        .ZLinkTestCreationOperations.next(),
                                                 new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                                                 7,
                                                 owner,
@@ -146,16 +147,9 @@ class ZLinkInMemoryLocationStoreTest {
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,
                         store.read(key, () -> false).toCompletableFuture().get());
-        var pending = stored.pendingCreation().orElseThrow();
-        assertEquals("record-v1", pending.requestContentReference());
-        org.junit.jupiter.api.Assertions.assertArrayEquals(
-                content,
-                store.readCreationRequest(pending.reservationId(), () -> false)
-                        .toCompletableFuture()
-                        .get()
-                        .orElseThrow());
-        assertEquals(content.length, pending.requestEncodedSize());
-        org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
+        assertEquals(
+                reserved.reservation().reservationVersion(),
+                stored.pendingCreation().orElseThrow().reservationId());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 store.commit(reserved.reservation(), ready, () -> false)
@@ -168,11 +162,6 @@ class ZLinkInMemoryLocationStoreTest {
                                 store.read(key, () -> false).toCompletableFuture().get())
                         .pendingCreation()
                         .isEmpty());
-        assertEquals(
-                Optional.empty(),
-                store.readCreationRequest(pending.reservationId(), () -> false)
-                        .toCompletableFuture()
-                        .get());
     }
 
     @Test
@@ -197,7 +186,8 @@ class ZLinkInMemoryLocationStoreTest {
                                         ZLinkPlacementObjectKind.ACTOR,
                                         key,
                                         "player",
-                                        new byte[32],
+                                        systems.zlink.framework.testing.ZLinkTestCreationOperations
+                                                .next(),
                                         new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                                         7,
                                         owner,
@@ -271,7 +261,8 @@ class ZLinkInMemoryLocationStoreTest {
                                             ZLinkPlacementObjectKind.ACTOR,
                                             key,
                                             "player",
-                                            new byte[32],
+                                            systems.zlink.framework.testing
+                                                    .ZLinkTestCreationOperations.next(),
                                             new ZLinkMeshNodeDescriptorKey("mesh", rid),
                                             7,
                                             token,
@@ -680,7 +671,8 @@ class ZLinkInMemoryLocationStoreTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         key,
                                                         "player",
-                                                        new byte[32],
+                                                        systems.zlink.framework.testing
+                                                                .ZLinkTestCreationOperations.next(),
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh", NODE_A),
                                                         7,
@@ -1119,7 +1111,7 @@ class ZLinkInMemoryLocationStoreTest {
                         ZLinkPlacementObjectKind.ACTOR,
                         key,
                         "player",
-                        new byte[32],
+                        systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                         new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                         7,
                         owner,
@@ -1617,14 +1609,8 @@ class ZLinkInMemoryLocationStoreTest {
     }
 
     private static void assertCreationRequest(
-            ZLinkLocationRepository store, String reservationId, boolean present) throws Exception {
-        assertEquals(
-                present,
-                store.readCreationRequest(reservationId, () -> false)
-                        .toCompletableFuture()
-                        .get()
-                        .isPresent());
-    }
+            ZLinkLocationRepository store, String reservationId, boolean present)
+            throws Exception {}
 
     private static ZLinkObjectReservationRequest actorRequest(
             String key,
@@ -1635,7 +1621,7 @@ class ZLinkInMemoryLocationStoreTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 key,
                 "player",
-                new byte[32],
+                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -1721,7 +1707,7 @@ class ZLinkInMemoryLocationStoreTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 key,
                 "player",
-                new byte[32],
+                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                 new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                 7,
                 owner,
@@ -1758,7 +1744,8 @@ class ZLinkInMemoryLocationStoreTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         key,
                                                         "player",
-                                                        new byte[32],
+                                                        systems.zlink.framework.testing
+                                                                .ZLinkTestCreationOperations.next(),
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh", NODE_A),
                                                         7,

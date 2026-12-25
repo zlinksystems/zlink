@@ -842,16 +842,13 @@ final class ZLinkJavaDurableRequestTest {
                                             4,
                                             "actor",
                                             "player",
-                                            new ZLinkServiceM6BWireCodec.ReservationFence(
-                                                    "reservation",
-                                                    "version",
-                                                    9,
-                                                    10,
-                                                    target,
-                                                    8,
-                                                    "owner",
-                                                    6,
-                                                    1),
+                                            target,
+                                            8,
+                                            new systems.zlink.framework.runtime.internal.service
+                                                    .ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                                    "ZLinkFrameworkCreationRequest",
+                                                    "application/json",
+                                                    new byte[] {'{', '}'}),
                                             1_900_000_000_000L)));
             case BOUND_SESSION_BIND ->
                     List.of(

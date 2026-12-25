@@ -406,8 +406,8 @@ final class ZLinkPlacementDiscoveryTest {
                                             fixture.source,
                                             input.equals("excluded")
                                                     ? Set.of(
-                                                            new ZLinkMeshNodeDescriptorKey(
-                                                                    "mesh", fixture.rid))
+                                                            new ZLinkPlacementTarget(
+                                                                    "mesh", fixture.rid, 1L))
                                                     : Set.of(),
                                             null)
                                     .toCompletableFuture();

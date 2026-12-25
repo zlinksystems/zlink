@@ -26,9 +26,9 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
-import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementTarget;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -216,7 +216,7 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
                                 zoneNode(REPLACEMENT, ZLinkFrameworkRuntimeState.PREPARING, 0)),
                         ZONE_TYPE,
                         new RecordingMeshNode(),
-                        Set.of(new ZLinkMeshNodeDescriptorKey("mesh", REPLACEMENT))));
+                        Set.of(new ZLinkPlacementTarget("mesh", REPLACEMENT, 1L))));
     }
 
     @RepeatedTest(40)
@@ -236,7 +236,7 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
             List<ZLinkMeshNodeDescriptor> nodes,
             String stableType,
             ZLinkInternalMeshNode source,
-            Set<ZLinkMeshNodeDescriptorKey> excluded) {
+            Set<ZLinkPlacementTarget> excluded) {
         var decision =
                 ZLinkStoreLocationResolvers.classifyPlacement(
                         nodes, ZLinkPlacementObjectKind.USER_SPOT, stableType, source, excluded);

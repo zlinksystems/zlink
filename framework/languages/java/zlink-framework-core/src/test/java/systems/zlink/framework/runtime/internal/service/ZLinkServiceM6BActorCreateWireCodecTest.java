@@ -21,7 +21,10 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
     private final ZLinkServiceM6BWireCodec codec = new ZLinkServiceM6BWireCodec();
 
     @Test
-    void command49RoundTripsSourceOperationDeadlineAndReservation() {
+    void command49RoundTripsSourceOperationDeadlineTargetAndPayload() {
+        var payload =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "ZLinkFrameworkCreationRequest", "application/json", new byte[] {'{', '}'});
         var command =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
                         71,
@@ -31,30 +34,35 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         4,
                         "actor-1",
                         "player",
-                        reservation(),
+                        RoutingId.from("target"),
+                        5,
+                        payload,
                         1_900_000_000_000L);
 
         var decoded =
                 ZLinkControlWireTestDecoder.decodeActorCreateHeader(
                         codec, codec.encodeActorCreateHeader(command));
 
-        assertEquals(command, decoded);
+        assertEquals(command.correlation(), decoded.correlation());
+        assertEquals(command.operationHigh(), decoded.operationHigh());
+        assertEquals(command.operationLow(), decoded.operationLow());
+        assertEquals(command.sourceNodeRid(), decoded.sourceNodeRid());
+        assertEquals(command.sourceNodeGeneration(), decoded.sourceNodeGeneration());
+        assertEquals(command.actorId(), decoded.actorId());
+        assertEquals(command.stableType(), decoded.stableType());
+        assertEquals(command.targetNodeRid(), decoded.targetNodeRid());
+        assertEquals(command.targetNodeGeneration(), decoded.targetNodeGeneration());
+        assertEquals(command.payload().descriptor(), decoded.payload().descriptor());
+        assertArrayEquals(command.payload().payload(), decoded.payload().payload());
+        assertEquals(command.deadlineUnixMs(), decoded.deadlineUnixMs());
     }
 
     @Test
     void highBitOpaqueTokensRoundTripAcrossActorCreate() {
         long highBit = Long.MIN_VALUE;
-        var reservation =
-                new ZLinkServiceM6BWireCodec.ReservationFence(
-                        "reservation",
-                        "store-version",
-                        9,
-                        10,
-                        RoutingId.from("target"),
-                        highBit,
-                        "owner",
-                        6,
-                        1);
+        var payload =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "ZLinkFrameworkCreationRequest", "application/json", new byte[0]);
         var command =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
                         Long.MAX_VALUE,
@@ -64,12 +72,18 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         highBit,
                         "actor-1",
                         "player",
-                        reservation,
+                        RoutingId.from("target"),
+                        highBit,
+                        payload,
                         1_900_000_000_000L);
-        assertEquals(
-                command,
+        var decoded =
                 ZLinkControlWireTestDecoder.decodeActorCreateHeader(
-                        codec, codec.encodeActorCreateHeader(command)));
+                        codec, codec.encodeActorCreateHeader(command));
+        assertEquals(command.targetNodeGeneration(), decoded.targetNodeGeneration());
+        assertEquals(command.sourceNodeGeneration(), decoded.sourceNodeGeneration());
+        assertEquals(command.operationHigh(), decoded.operationHigh());
+        assertEquals(command.payload().descriptor(), decoded.payload().descriptor());
+        assertArrayEquals(command.payload().payload(), decoded.payload().payload());
         var overbound =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
                         highBit,
@@ -79,7 +93,9 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         highBit,
                         "actor-1",
                         "player",
-                        reservation,
+                        RoutingId.from("target"),
+                        highBit,
+                        payload,
                         1_900_000_000_000L);
         assertThrows(
                 ZLinkServiceWireException.class, () -> codec.encodeActorCreateHeader(overbound));
@@ -198,8 +214,38 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         assertEquals(null, failed.terminal().creation());
     }
 
-    private static ZLinkServiceM6BWireCodec.ReservationFence reservation() {
-        return new ZLinkServiceM6BWireCodec.ReservationFence(
-                "reservation", "store-version", 9, 10, RoutingId.from("target"), 5, "owner", 6, 1);
+    @Test
+    void rejectedCreationTerminalRequiresAndRoundTripsObjectIdentity() {
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () ->
+                        new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED, null));
+        var target = RoutingId.from("target");
+        var application =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "rejected", "application/json", new byte[] {'{', '}'});
+        var rejected =
+                new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
+                        0,
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
+                        new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
+                                new ActorRef("actor-1", 17L, "game", target)),
+                        application);
+        byte[] durable = codec.encodeCreationOperationTerminal(rejected);
+        var restored = codec.decodeCreationOperationTerminal(durable, "game", target);
+        assertEquals(rejected.creation(), restored.creation());
+        var replayed =
+                codec.decodeActorCreateReply(
+                        codec.encodeActorCreateReply(303, restored), "game", target);
+        assertEquals(rejected.creation(), replayed.terminal().creation());
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () -> codec.decodeCreationOperationTerminal(durable, null, target));
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () -> codec.decodeCreationOperationTerminal(durable, "game", null));
+        assertArrayEquals(durable, codec.encodeCreationOperationTerminal(restored));
     }
 }

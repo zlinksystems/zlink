@@ -415,7 +415,9 @@ final class ZLinkStoreRecordGoldenConformanceTest {
                             ZLinkPlacementObjectKind.ACTOR,
                             authorityContractKey,
                             stableType,
-                            new byte[32],
+                            new systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkCreationOperationIdentity(
+                                    targetDescriptorKey.rid(), descriptorLifecycleGeneration, 1, 1),
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),
@@ -531,10 +533,9 @@ final class ZLinkStoreRecordGoldenConformanceTest {
                             ZLinkPlacementObjectKind.USER_SPOT,
                             authorityContractKey,
                             stableType,
-                            // Raw bytes covered by the golden pendingCreation digest and size.
-                            HexFormat.of()
-                                    .parseHex(
-                                            "7a6c696e6b2063726561746520726f6f6d3a312072657175657374fbffff"),
+                            new systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkCreationOperationIdentity(
+                                    targetDescriptorKey.rid(), descriptorLifecycleGeneration, 1, 2),
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),
@@ -564,9 +565,9 @@ final class ZLinkStoreRecordGoldenConformanceTest {
             expected.put(
                     "authorityOwnerGeneration", actual.path("authorityOwnerGeneration").asText());
             expected.put("ownerLeaseGeneration", Long.toString(owner.token().leaseGeneration()));
-            ((ObjectNode) expected.path("pendingCreation"))
-                    .put("reservationId", reserved.reservation().reservationVersion())
-                    .put("requestContentReference", "record-v1");
+            ObjectNode pendingExpected = (ObjectNode) expected.path("pendingCreation");
+            pendingExpected.removeAll();
+            pendingExpected.put("reservationId", reserved.reservation().reservationVersion());
             // The fixture's authority-spot-normal vector pairs
             // allocation.state == "active" with a populated
             // pendingCreation to exercise the wire codec's field
@@ -634,7 +635,10 @@ final class ZLinkStoreRecordGoldenConformanceTest {
                                                     ZLinkAuthorityKeyCodec.actor(
                                                             "creation-terminal-golden"),
                                                     "creation-terminal-actor",
-                                                    new byte[0],
+                                                    new systems.zlink.framework.runtime.internal
+                                                            .locations
+                                                            .ZLinkCreationOperationIdentity(
+                                                            descriptorKey.rid(), 1L, 1, 3),
                                                     descriptorKey,
                                                     1L,
                                                     owner.token(),

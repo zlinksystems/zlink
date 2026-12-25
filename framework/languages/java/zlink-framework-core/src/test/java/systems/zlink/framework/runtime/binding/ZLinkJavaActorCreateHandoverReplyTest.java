@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
@@ -49,7 +48,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -135,6 +133,9 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                         ZLinkRegisteredLocationStores.fromUnified(repository),
                         new ZLinkLocationOptions());
         private final ZLinkActorRuntime actors;
+        private final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime
+                locationRuntime;
+        private final systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle lifecycle;
         private final SocketMonitor disconnects;
 
         Fixture() throws Exception {
@@ -143,6 +144,15 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                     new ZLinkActorRuntime(
                             spotNode(), Map.of(ACTOR_TYPE, PlayerFactory.class), WAIT, serializer);
             actors.setMeshName(MESH);
+            locationRuntime =
+                    new systems.zlink.framework.runtime.locations.ZLinkLocationRuntime(
+                            ZLinkRegisteredLocationStores.fromUnified(repository),
+                            Duration.ofHours(1),
+                            Duration.ofMinutes(10));
+            lifecycle =
+                    new systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle(
+                            locationRuntime);
+            actors.setLocationLifecycle(lifecycle);
             target.setRoutingId(targetRid);
             target.setBind("tcp://127.0.0.1:0");
             target.setActorCreateOperationHandler(
@@ -162,13 +172,13 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                             () -> target.router.monitorOpen(MonitorEventType.DISCONNECTED));
         }
 
-        /** Reserves the Actor on the target, as its source does before it sends the create. */
+        /** Publishes the target owner lease and descriptor so the target can reserve on arrival. */
         ZLinkServiceM6BWireCodec.ActorCreate reserve() throws Exception {
-            var owner =
-                    assertInstanceOf(
-                                    ZLinkOwnerLeaseClaimed.class,
-                                    join(repository.claimOwnerLease("owner", Duration.ofHours(1))))
-                            .token();
+            locationRuntime
+                    .start(targetRid)
+                    .toCompletableFuture()
+                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            var owner = locationRuntime.currentOwnerToken();
             var descriptor = descriptor(owner);
             assertEquals(
                     ZLinkLocationWriteStatus.STORED,
@@ -192,27 +202,15 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                     new ZLinkServiceM6AWireCodec()
                             .encodeApplicationPayload(
                                     new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                            "zlink.actor-create",
+                                            ZLinkServiceM6AWireCodec.CREATION_REQUEST_PACKET_NAME,
                                             LEGACY_JSON_CONTENT_TYPE,
                                             "\"create\"".getBytes(StandardCharsets.UTF_8)));
-            var reservation =
-                    assertInstanceOf(
-                                    ZLinkObjectReserved.class,
-                                    join(
-                                            repository.reserve(
-                                                    new ZLinkObjectReservationRequest(
-                                                            ZLinkPlacementObjectKind.ACTOR,
-                                                            ZLinkAuthorityKeyCodec.actor(ACTOR),
-                                                            ACTOR_TYPE,
-                                                            createRequest,
-                                                            new ZLinkMeshNodeDescriptorKey(
-                                                                    MESH, targetRid),
-                                                            descriptor.lifecycleGeneration(),
-                                                            owner,
-                                                            creating,
-                                                            ZLinkPlacementCapacityBundle.actor(1)),
-                                                    () -> false)))
-                            .reservation();
+            var createPayload =
+                    new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                            .ApplicationPayload(
+                            ZLinkServiceM6AWireCodec.CREATION_REQUEST_PACKET_NAME,
+                            LEGACY_JSON_CONTENT_TYPE,
+                            "\"create\"".getBytes(StandardCharsets.UTF_8));
             return new ZLinkServiceM6BWireCodec.ActorCreate(
                     1,
                     3,
@@ -221,16 +219,9 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                     1,
                     ACTOR,
                     ACTOR_TYPE,
-                    new ZLinkServiceM6BWireCodec.ReservationFence(
-                            reservation.reservationVersion(),
-                            reservation.storeVersion(),
-                            reservation.objectGeneration(),
-                            reservation.authorityOwnerGeneration(),
-                            targetRid,
-                            reservation.targetDescriptorLifecycleGeneration(),
-                            owner.ownerId(),
-                            owner.leaseGeneration(),
-                            1),
+                    targetRid,
+                    descriptor.lifecycleGeneration(),
+                    createPayload,
                     System.currentTimeMillis() + Duration.ofSeconds(30).toMillis());
         }
 
@@ -277,12 +268,27 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
             var created = decoded.terminal().creation();
             assertEquals(ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED, created.result());
             assertEquals(ACTOR, created.actor().actorId());
-            assertEquals(
-                    operation.reservation().objectGeneration(), created.actor().objectGeneration());
+            assertTrue(created.actor().objectGeneration() > 0);
             assertEquals(targetRid, created.actor().nodeRid());
         }
 
         private ZLinkInternalSpotNode spotNode() {
+            var entrySpot =
+                    (systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot)
+                            Proxy.newProxyInstance(
+                                    systems.zlink.framework.runtime.internal.backend
+                                            .ZLinkBackendSpot.class
+                                            .getClassLoader(),
+                                    new Class<?>[] {
+                                        systems.zlink.framework.runtime.internal.backend
+                                                .ZLinkBackendSpot.class
+                                    },
+                                    (p, m, a) ->
+                                            switch (m.getName()) {
+                                                case "spotId" ->
+                                                        "entry-00000000-0000-4000-8000-000000000001";
+                                                default -> null;
+                                            });
             return (ZLinkInternalSpotNode)
                     Proxy.newProxyInstance(
                             ZLinkInternalSpotNode.class.getClassLoader(),
@@ -290,6 +296,7 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                             (proxy, method, args) ->
                                     switch (method.getName()) {
                                         case "routingId" -> targetRid;
+                                        case "entrySpot" -> entrySpot;
                                         case "actorLookup" -> null;
                                         case "createActor" -> {
                                             creations.incrementAndGet();
@@ -372,6 +379,8 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                     disconnects) {
                 connections.forEach(SourceConnection::close);
                 join(actors.closeAsync());
+                lifecycle.close();
+                locationRuntime.close();
             }
         }
     }
@@ -413,7 +422,9 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                             operation.sourceNodeGeneration(),
                             operation.actorId(),
                             operation.stableType(),
-                            operation.reservation(),
+                            operation.targetNodeRid(),
+                            operation.targetNodeGeneration(),
+                            operation.payload(),
                             operation.deadlineUnixMs());
             return port.request(
                             router,
