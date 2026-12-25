@@ -1,0 +1,5 @@
+NEW="test/contract/instance-ready-materialization-reply.test.js test/contract/instance-disconnected-requester.test.js"
+build; one n22 $(dirname $(which node))
+if [ $JOB = linux ]; then N20=$(node20); one n20 $N20; checks; mutants p1_; rep n22 $(dirname $(which node)) 50; rep n20 $N20 50; related 'instance|spot|activation|ready' $(dirname $(which node)); m6 m6b
+  (cd ../../.. && git apply -R --include='*/src/*' $D/part1.patch); build; echo "== before the fix"; one before $(dirname $(which node))
+else rep $JOB $(dirname $(which node)) 20; fi

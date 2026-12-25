@@ -1,0 +1,415 @@
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+index 50a0f66cdd6fd66bdd1682d8036023f4280931dc..f41437305b20586de43c817f03bc8bf0d819f2de 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+@@ -3103,6 +3103,7 @@ export class ServiceStatefulRuntime {
+         ownedIngress,
+         record,
+         payloadFrame,
++        localReply,
+         metadataFrame
+       ).finally(() => ownedIngress.applicationJobOwner?.close());
+       ingress.onAdmitted?.();
+@@ -3291,6 +3292,7 @@ export class ServiceStatefulRuntime {
+       { readonly kind: 'instanceSpot'; readonly activation: 'ready' }
+     >,
+     payloadFrame: Buffer,
++    localReply?: NonNullable<ServiceStatefulMailboxData['reply']>,
+     metadataFrame?: ServiceMetadataWire
+   ): Promise<void> {
+     try {
+@@ -3328,7 +3330,7 @@ export class ServiceStatefulRuntime {
+         record,
+         payloadFrame,
+         spot,
+-        undefined,
++        localReply,
+         this.instanceApplicationTerminalCompletion(this.instanceApplicationTarget(refreshedRecord)),
+         metadataFrame,
+         undefined,
+@@ -3342,14 +3344,8 @@ export class ServiceStatefulRuntime {
+         this.reportInstanceSpotDrop(record, record.route.targetSpotId, error);
+         return;
+       }
+-      if (
+-        record.operationKind !== 'request' ||
+-        record.replyRouteId === undefined ||
+-        ingress.requestSequence === undefined
+-      )
+-        return;
+-      const result = failure(error);
+-      this.replyWire(ingress, record.replyRouteId, result.terminalResult, result.failureCode);
++      if (record.operationKind === 'request')
++        this.replyFailure(ingress, record.replyRouteId, error, localReply);
+     }
+   }
+ 
+@@ -3487,12 +3483,7 @@ export class ServiceStatefulRuntime {
+   ): void {
+     if (record.operationKind === 'request') {
+       if (record.deadlineUnixMs <= BigInt(Date.now())) return;
+-      const result = failure(error);
+-      if (localReply !== undefined) {
+-        localReply(result.terminalResult, result.failureCode);
+-      } else if (ingress.requestSequence !== undefined && record.replyRouteId !== undefined) {
+-        this.replyWire(ingress, record.replyRouteId, result.terminalResult, result.failureCode);
+-      }
++      this.replyFailure(ingress, record.replyRouteId, error, localReply);
+       return;
+     }
+     const reporter = this.dispatchErrors;
+@@ -5003,6 +4994,25 @@ export class ServiceStatefulRuntime {
+     this.raw.replyService(ingress, parts);
+   }
+ 
++  /** Nobody awaits the work that answers here, so a reply that cannot be sent is reported. */
++  private replyFailure(
++    ingress: RawServiceIngressRecord,
++    correlation: bigint | undefined,
++    error: unknown,
++    localReply?: ServiceStatefulMailboxData['reply']
++  ): void {
++    const result = failure(error);
++    try {
++      if (localReply !== undefined) {
++        localReply(result.terminalResult, result.failureCode);
++      } else if (ingress.requestSequence !== undefined && correlation !== undefined) {
++        this.replyWire(ingress, correlation, result.terminalResult, result.failureCode);
++      }
++    } catch (replyError) {
++      this.reportRelocationAdmissionError(ingress, replyError);
++    }
++  }
++
+   private handleUserSpotOperation(
+     ingress: RawServiceIngressRecord,
+     record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord
+@@ -6360,15 +6370,12 @@ export class ServiceStatefulRuntime {
+             wire.kind === 'instanceSpot' ? 0 : wire.messageFollowHopCount
+           );
+           if (hop === undefined) {
+-            if (correlation !== undefined) {
+-              const result = failure(
+-                new ServiceStaleGenerationError('spot', state.source.spot.spotId)
+-              );
+-              (current.localReply ?? this.replyPort(current.ingress, correlation))(
+-                result.terminalResult,
+-                result.failureCode
+-              );
+-            }
++            this.replyFailure(
++              current.ingress,
++              correlation,
++              new ServiceStaleGenerationError('spot', state.source.spot.spotId),
++              current.localReply
++            );
+             continue;
+           }
+           const header =
+@@ -6432,11 +6439,7 @@ export class ServiceStatefulRuntime {
+                 current.localReply(terminal.terminalResult, terminal.failureCode, terminal.payload);
+               }
+             } catch (error) {
+-              const result = failure(error);
+-              (current.localReply ?? this.replyPort(current.ingress, correlation))(
+-                result.terminalResult,
+-                result.failureCode
+-              );
++              this.replyFailure(current.ingress, correlation, error, current.localReply);
+             }
+           }
+           await this.notifySpotMessageFollowSource(state, current);
+@@ -6493,12 +6496,8 @@ export class ServiceStatefulRuntime {
+       if (current.wire.kind === 'instanceSpot' && current.wire.operationKind === 'send') {
+         const spotId = state.source.spot.spotId;
+         this.reportInstanceSpotDrop(current.wire, spotId, instanceSpotFollowUnavailable(spotId));
+-      } else if (correlation !== undefined) {
+-        const result = failure(error);
+-        (current.localReply ?? this.replyPort(current.ingress, correlation))(
+-          result.terminalResult,
+-          result.failureCode
+-        );
++      } else {
++        this.replyFailure(current.ingress, correlation, error, current.localReply);
+       }
+       this.takeSpotMessageFollow(state);
+     }
+diff --git a/framework/languages/node/test/contract/instance-disconnected-requester.test.js b/framework/languages/node/test/contract/instance-disconnected-requester.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d8a73db826765e03a95c175ac3bee5d32f14fb6
+--- /dev/null
++++ b/framework/languages/node/test/contract/instance-disconnected-requester.test.js
+@@ -0,0 +1,179 @@
++'use strict';
++// Spot messaging §4: a requester that disconnected gets no failure reply. That ends neither this
++// host nor the replies to the other requesters.
++const assert = require('node:assert/strict');
++const test = require('node:test');
++const {
++  ServiceStatefulRuntime
++} = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
++const {
++  M6bServiceWireCommand,
++  encodeInstanceSpotActivationHeader,
++  encodeInstanceSpotHeader
++} = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
++const {
++  decodeRouteMeshIngress
++} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
++
++const REQUESTER = { rid: 'requester', generation: 7n };
++const application = { packetName: 'Ping', contentType: 'application/json' };
++const payload = Buffer.from('{}');
++const route = {
++  targetNodeRid: 'node',
++  targetNodeGeneration: 3n,
++  targetSpotId: 'room-1',
++  objectGeneration: 4n,
++  ownerId: 'owner',
++  authorityOwnerGeneration: 12n,
++  leaseGeneration: 2n,
++  storeVersion: 'route-4'
++};
++const fence = {
++  spot: { spotId: route.targetSpotId, generation: route.objectGeneration },
++  targetNodeRid: route.targetNodeRid,
++  targetNodeGeneration: route.targetNodeGeneration,
++  authorityOwnerGeneration: route.authorityOwnerGeneration,
++  ownerLeaseGeneration: route.leaseGeneration,
++  storeVersion: route.storeVersion
++};
++
++function fixture(t) {
++  let receive;
++  let reported;
++  const raw = {
++    topology: { localDescriptor: () => undefined, peer: () => undefined },
++    setServiceIngress(handler) {
++      receive = handler;
++    },
++    beginInfrastructureRequest() {
++      throw new Error('The new owner is not connected.');
++    },
++    sendService: async () => true,
++    replyService: (record, parts) => record.reply(parts)
++  };
++  const runtime = new ServiceStatefulRuntime(raw, route.targetNodeRid, route.targetNodeGeneration);
++  t.after(() => runtime.close());
++  const report = new Promise((resolve) => (reported = resolve));
++  runtime.setDispatchErrorReporter(
++    {
++      captureEnabled: () => true,
++      flow: { flowCreationEnabled: () => false },
++      report: reported
++    },
++    'mesh'
++  );
++  const operation = (id) => ['request', { high: 1n, low: id }];
++  return {
++    runtime,
++    /** The next dispatch error that the runtime reports. */
++    report,
++    readyHeader: (id) =>
++      encodeInstanceSpotHeader(
++        route,
++        REQUESTER.generation,
++        REQUESTER.rid,
++        undefined,
++        ...operation(id),
++        id,
++        undefined,
++        false,
++        application
++      ),
++    missingHeader: (id) =>
++      encodeInstanceSpotActivationHeader(
++        {
++          targetNodeRid: route.targetNodeRid,
++          targetNodeGeneration: route.targetNodeGeneration,
++          targetSpotId: route.targetSpotId,
++          stableType: 'room',
++          targetMeshName: 'mesh',
++          descriptorVersion: '1'
++        },
++        REQUESTER.generation,
++        REQUESTER.rid,
++        undefined,
++        ...operation(id),
++        BigInt(Date.now() + 60_000),
++        id,
++        undefined,
++        application
++      ),
++    receive: (header, id, reply) =>
++      receive({
++        ...decodeRouteMeshIngress([header, payload], true),
++        command: M6bServiceWireCommand.instanceSpot,
++        sourceRoutingId: REQUESTER.rid,
++        sourceNodeGeneration: REQUESTER.generation,
++        requestSequence: id,
++        reply,
++        parts: [header, payload],
++        applicationJobOwner: {
++          retain() {
++            return this;
++          },
++          close() {}
++        }
++      })
++  };
++}
++
++const disconnected = new Error('The requester is not connected.');
++const refuse = () => {
++  throw disconnected;
++};
++
++test('a failed first activation reports a reply that cannot be sent', async (t) => {
++  const f = fixture(t);
++  f.runtime.registerAsyncInstanceActivationAuthority({
++    async read() {
++      throw new Error('The Store is not available.');
++    }
++  });
++  assert.equal(await f.receive(f.missingHeader(1n), 1n, refuse), 'infrastructure');
++  assert.equal((await f.report).error, disconnected);
++});
++
++test('a failed Ready materialization reports a reply that cannot be sent', async (t) => {
++  const f = fixture(t);
++  f.runtime.registerInstanceIntent('room', route);
++  f.runtime.registerInstanceApplicationLifecycle({
++    isMaterialized: () => false,
++    async materialize() {
++      throw new Error('The Room is not available.');
++    }
++  });
++  assert.equal(await f.receive(f.readyHeader(1n), 1n, refuse), 'infrastructure');
++  assert.equal((await f.report).error, disconnected);
++});
++
++for (const relocated of [true, false])
++  test(`a held request is answered after one whose requester has gone (relocated=${relocated})`, async (t) => {
++    const f = fixture(t);
++    f.runtime.restoreSpotAuthority(
++      route.targetSpotId,
++      'instance_spot',
++      'room',
++      route.objectGeneration,
++      route.authorityOwnerGeneration
++    );
++    f.runtime.registerInstanceIntent('room', route);
++    const seal = f.runtime.sealSpotMessageFollowIngress(fence);
++    const replies = [];
++    assert.equal(await f.receive(f.readyHeader(1n), 1n, refuse), 'application');
++    assert.equal(
++      await f.receive(f.readyHeader(2n), 2n, (parts) => replies.push(parts)),
++      'application'
++    );
++    const target = {
++      ...fence,
++      targetNodeRid: 'next-node',
++      authorityOwnerGeneration: fence.authorityOwnerGeneration + 1n,
++      ownerId: 'next-owner'
++    };
++    assert.equal(
++      await f.runtime.commitSpotMessageFollowIngress(seal, relocated ? target : null, 60_000),
++      true
++    );
++    assert.equal(replies.length, 1);
++    assert.equal((await f.report).error, disconnected);
++  });
+diff --git a/framework/languages/node/test/contract/instance-ready-materialization-reply.test.js b/framework/languages/node/test/contract/instance-ready-materialization-reply.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..28c1e177b5589955444e8db15d11e16043729b19
+--- /dev/null
++++ b/framework/languages/node/test/contract/instance-ready-materialization-reply.test.js
+@@ -0,0 +1,88 @@
++'use strict';
++// Spot messaging §4: a request to a Ready Instance Spot that has no local application makes the
++// application again. The caller on the same host gets the reply or the failure.
++const assert = require('node:assert/strict');
++const test = require('node:test');
++const { Injectable, Module, Scope } = require('@nestjs/common');
++const { NestFactory } = require('@nestjs/core');
++const framework = require('../../packages/framework/dist');
++const nestjs = require('../../packages/nestjs/dist');
++const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
++
++const MESH = 'ready-materialization';
++
++async function startHost(t) {
++  const made = [];
++  const room = { failure: undefined };
++  class Ping {}
++  class Room {
++    onInitialize() {
++      if (room.failure !== undefined) throw room.failure;
++      made.push(this);
++      this.number = made.length;
++    }
++  }
++  class PingHandler {
++    handle(spot) {
++      return { number: spot.number };
++    }
++  }
++  Injectable({ scope: Scope.TRANSIENT })(Room);
++  Injectable()(PingHandler);
++  nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Ping' })(PingHandler);
++  const builder = nestjs
++    .zlinkFramework()
++    .options({ locations: { useInMemoryStores: true } })
++    .addRelocationStore(new MemoryRelocationStore());
++  builder
++    .addRouteMesh(MESH)
++    .listen('tcp://127.0.0.1:0')
++    .objects()
++    .server()
++    .addInstanceSpotFactory('room', Room, (factory) => factory.disableRelocation());
++  class App {}
++  Module({
++    imports: [nestjs.ZLinkModule.forRoot(builder.build())],
++    providers: [Room, PingHandler]
++  })(App);
++  const app = await NestFactory.createApplicationContext(App, {
++    logger: false,
++    abortOnError: false
++  });
++  t.after(() => app.close());
++  const outbound = app.get(nestjs.ZLINK_SPOT_OUTBOUND);
++  const location = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
++  return {
++    made,
++    room,
++    ping: (spotId) =>
++      outbound.requestToSpot(spotId, new Ping()).instanceSpot('room').inMesh(MESH).submit(),
++    /** Drops the local application as a lost execution right does. The Ready record stays. */
++    dropApplication: (spot) => location.discardExecution(spot)
++  };
++}
++
++test('a local request to a Ready Instance Spot without its application gets the reply', async (t) => {
++  const host = await startHost(t);
++  assert.deepEqual(await host.ping('room-1'), { number: 1 });
++  host.dropApplication(host.made[0]);
++
++  assert.deepEqual(await host.ping('room-1'), { number: 2 });
++  assert.deepEqual(await host.ping('room-1'), { number: 2 });
++  assert.equal(host.made.length, 2);
++});
++
++test('a local request gets the failure of making the application again', async (t) => {
++  const host = await startHost(t);
++  assert.deepEqual(await host.ping('room-1'), { number: 1 });
++  host.dropApplication(host.made[0]);
++
++  host.room.failure = new Error('The Room is not available.');
++  const expected = { kind: framework.ZLinkFrameworkErrorKind.InternalFailure };
++  await assert.rejects(host.ping('room-1'), expected);
++  await assert.rejects(host.ping('room-2'), expected);
++
++  host.room.failure = undefined;
++  assert.deepEqual(await host.ping('room-3'), { number: 2 });
++  assert.deepEqual(await host.ping('room-1'), { number: 3 });
++});
