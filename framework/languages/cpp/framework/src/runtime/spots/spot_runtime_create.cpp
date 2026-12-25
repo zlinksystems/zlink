@@ -184,9 +184,24 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         bool entry_spot = false;
     };
     auto plan = co_await _state->lane.run_task ([&] {
-        /* graceful-drain-handoff §4-2: a draining node blocks new spot creation.
-         * Existing spots (and in-progress transfer commits) keep running. */
-        if (_state->host_draining () || _state->stopping.load (std::memory_order_acquire)) {
+        const auto instance_spot =
+          std::find (_state->snapshot.instance_spot_names.begin (),
+                     _state->snapshot.instance_spot_names.end (), spot_name)
+          != _state->snapshot.instance_spot_names.end ();
+        const auto entry_spot =
+          _state->snapshot.entry_spot_name && *_state->snapshot.entry_spot_name == spot_name;
+        /* 05-host-relocation-flow §7: local User Spot creation returns Unavailable
+         * during Relocating / Relocated and ShuttingDown during Draining / stopping.
+         * Instance Spot activation and relocation restore keep existing drain checks. */
+        if (!instance_spot && !entry_spot && !staged_restore) {
+            if (const auto denied = _state->local_creation_admission_error ()) {
+                throw framework_exception_t (
+                  *denied,
+                  *denied == framework_error_kind_t::unavailable
+                    ? "spot node is relocating and rejects new User Spot creation"
+                    : "spot node is draining and rejects new User Spot creation");
+            }
+        } else if (_state->host_draining () || _state->stopping.load (std::memory_order_acquire)) {
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "spot node is draining and rejects new spot creation");
         }
@@ -201,12 +216,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
             lifecycle != _state->spot_lifecycles.end ()) {
             result.lifecycle = lifecycle->second;
         }
-        const auto instance_spot =
-          std::find (_state->snapshot.instance_spot_names.begin (),
-                     _state->snapshot.instance_spot_names.end (), spot_name)
-          != _state->snapshot.instance_spot_names.end ();
-        result.entry_spot =
-          _state->snapshot.entry_spot_name && *_state->snapshot.entry_spot_name == spot_name;
+        result.entry_spot = entry_spot;
         result.root_services = _state->root_services;
         result.worker_executor = framework_worker_executor_core (_state);
         result.location_lifecycle = _state->location_lifecycle;

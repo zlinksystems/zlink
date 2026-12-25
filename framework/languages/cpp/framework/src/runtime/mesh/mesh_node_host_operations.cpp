@@ -75,6 +75,30 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             request_content_type = _serializers->content_type (request->_type);
     }
 
+    // 05-host-relocation-flow §7: check local host relocation/shutdown admission AFTER
+    // call-argument validation and BEFORE reading Location Store (even for existing objects
+    // or remote placement). Relocating / Relocated -> Unavailable; Draining -> ShuttingDown.
+    {
+        std::optional<framework_error_kind_t> denied;
+        for (const auto &registration : _registrations) {
+            if (!registration || !registration->spot_state)
+                continue;
+            const auto error = registration->spot_state->local_creation_admission_error ();
+            if (error == framework_error_kind_t::shutting_down) {
+                denied = error;
+                break;
+            }
+            if (error)
+                denied = error;
+        }
+        if (denied)
+            co_return result_t<actor_create_result_t>::failure (
+              *denied,
+              *denied == framework_error_kind_t::unavailable
+                ? "Host is relocating and rejects Actor creation"
+                : "Host is shutting down and rejects Actor creation");
+    }
+
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
     std::string selected_mesh;

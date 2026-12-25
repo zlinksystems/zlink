@@ -210,6 +210,23 @@ class spot_node_builder_state_t
     {
         return drain_flag && drain_flag->load (std::memory_order_acquire);
     }
+    // 05-host-relocation-flow §7: local Actor & User Spot Create/GetOrCreate admission gate.
+    // Returns Unavailable in Relocating / Relocated, ShuttingDown in Draining / stopping,
+    // or std::nullopt when open. (When relocation_admission_sealed merges, check it before phase.)
+    std::optional<framework_error_kind_t> local_creation_admission_error () const noexcept
+    {
+        if (host_lifecycle) {
+            const auto phase = host_lifecycle ().phase;
+            if (phase == framework_runtime_state_t::relocating
+                || phase == framework_runtime_state_t::relocated)
+                return framework_error_kind_t::unavailable;
+            if (phase == framework_runtime_state_t::draining)
+                return framework_error_kind_t::shutting_down;
+        }
+        if (host_draining () || stopping.load (std::memory_order_acquire))
+            return framework_error_kind_t::shutting_down;
+        return std::nullopt;
+    }
     std::shared_ptr<monitoring_runtime_state_t> monitoring;
     std::chrono::milliseconds instance_spot_idle_timeout{0};
     std::unique_ptr<core_timer_drain_loop_t> instance_spot_idle_timer;

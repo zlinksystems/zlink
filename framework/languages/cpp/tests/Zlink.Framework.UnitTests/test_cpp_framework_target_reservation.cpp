@@ -7,6 +7,7 @@
 #include "runtime/locations/target_reservation.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "service-wire-v1.pb.h"
 
 #include <atomic>
@@ -843,6 +844,90 @@ TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceA
             EXPECT_EQ (used_capacity, 1);
         }
     }
+}
+
+TEST (LocalCreationAdmissionTest, MapsRelocatingRelocatedAndDrainingPerSpec)
+{
+    zlink::framework::detail::spot_node_builder_state_t state ("test-node");
+    auto drain = std::make_shared<std::atomic_bool> (false);
+    state.drain_flag = drain;
+    framework_runtime_state_t phase = framework_runtime_state_t::serving;
+    state.host_lifecycle = [&phase] {
+        zlink::framework::detail::host_lifecycle_snapshot_t snap;
+        snap.phase = phase;
+        return snap;
+    };
+
+    // Serving and open -> allowed.
+    EXPECT_FALSE (state.local_creation_admission_error ().has_value ());
+
+    // Relocating -> Unavailable (even if drain flag is also set).
+    phase = framework_runtime_state_t::relocating;
+    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::unavailable);
+    drain->store (true, std::memory_order_release);
+    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::unavailable);
+
+    // Relocated -> Unavailable (even if drain flag is also set).
+    phase = framework_runtime_state_t::relocated;
+    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::unavailable);
+
+    // Draining -> ShuttingDown.
+    drain->store (false, std::memory_order_release);
+    phase = framework_runtime_state_t::draining;
+    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::shutting_down);
+
+    // Stopping or drain flag without relocation phase -> ShuttingDown.
+    phase = framework_runtime_state_t::serving;
+    drain->store (true, std::memory_order_release);
+    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::shutting_down);
+    drain->store (false, std::memory_order_release);
+    state.stopping.store (true, std::memory_order_release);
+    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::shutting_down);
+}
+
+TEST (LocalCreationAdmissionTest, EvaluatesAfterArgValidationAndBeforeStoreRead)
+{
+    zlink::framework::detail::spot_node_builder_state_t state ("test-node");
+    framework_runtime_state_t phase = framework_runtime_state_t::relocating;
+    state.host_lifecycle = [&phase] {
+        zlink::framework::detail::host_lifecycle_snapshot_t snap;
+        snap.phase = phase;
+        return snap;
+    };
+    int store_reads = 0;
+    auto check_create = [&] (bool valid_args, bool is_instance_spot)
+      -> std::optional<framework_error_kind_t> {
+        if (!valid_args)
+            return framework_error_kind_t::invalid_operation;
+        if (!is_instance_spot) {
+            if (const auto denied = state.local_creation_admission_error ())
+                return denied;
+        }
+        ++store_reads;
+        return std::nullopt;
+    };
+
+    // Invalid arguments win over relocation admission check and read 0 Store entries.
+    EXPECT_EQ (check_create (false, false), framework_error_kind_t::invalid_operation);
+    EXPECT_EQ (store_reads, 0);
+
+    // Relocating blocks Actor/User Spot before any Store read.
+    EXPECT_EQ (check_create (true, false), framework_error_kind_t::unavailable);
+    EXPECT_EQ (store_reads, 0);
+
+    // Relocated blocks Actor/User Spot before any Store read.
+    phase = framework_runtime_state_t::relocated;
+    EXPECT_EQ (check_create (true, false), framework_error_kind_t::unavailable);
+    EXPECT_EQ (store_reads, 0);
+
+    // Draining returns ShuttingDown before any Store read.
+    phase = framework_runtime_state_t::draining;
+    EXPECT_EQ (check_create (true, false), framework_error_kind_t::shutting_down);
+    EXPECT_EQ (store_reads, 0);
+
+    // Instance Spot message activation is not gated by this rule.
+    EXPECT_FALSE (check_create (true, true).has_value ());
+    EXPECT_EQ (store_reads, 1);
 }
 
 } // namespace

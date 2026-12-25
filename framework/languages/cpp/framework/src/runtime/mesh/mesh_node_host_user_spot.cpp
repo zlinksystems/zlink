@@ -15,6 +15,7 @@
 #include "runtime/locations/target_reservation.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
 
 #include <algorithm>
@@ -103,6 +104,30 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     }
     if (content_type.empty ())
         content_type = std::string (messaging::envelope_codec_t::default_content_type);
+
+    // 05-host-relocation-flow §7: check local host relocation/shutdown admission AFTER
+    // call-argument validation and BEFORE reading Location Store (even for existing objects
+    // or remote placement). Relocating / Relocated -> Unavailable; Draining -> ShuttingDown.
+    {
+        std::optional<framework_error_kind_t> denied;
+        for (const auto &registration : _registrations) {
+            if (!registration || !registration->spot_state)
+                continue;
+            const auto error = registration->spot_state->local_creation_admission_error ();
+            if (error == framework_error_kind_t::shutting_down) {
+                denied = error;
+                break;
+            }
+            if (error)
+                denied = error;
+        }
+        if (denied)
+            co_return result_t<spot_create_result_t>::failure (
+              *denied,
+              *denied == framework_error_kind_t::unavailable
+                ? "Host is relocating and rejects User Spot creation"
+                : "Host is shutting down and rejects User Spot creation");
+    }
 
     const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
     const auto source_status = source->native_node ().status ();
