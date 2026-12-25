@@ -273,30 +273,33 @@ jobs:
           echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
 
       - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        if: ${{ !cancelled() && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
 
       - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.target.name == 'linux-x64' }}
+        if: ${{ !cancelled() && (matrix.target.name == 'linux-x64') }}
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
 
       - name: Run framework unit tests (Debug, net8.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
 
       - name: Run framework contract tests (Debug, net8.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
 
       - name: Run stream connector tests (Debug, net8.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
 
       - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ !cancelled() && (startsWith(matrix.target.name, 'linux-')) }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
 
       - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ !cancelled() && (startsWith(matrix.target.name, 'linux-')) }}
         env:
           ZLINK_REQUIRE_PG: '1'
         run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
@@ -304,38 +307,47 @@ jobs:
       # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
       # without ZLINK_ETCD_ENDPOINTS (#4077).
       - name: Run etcd Location Store tests (Debug, net8.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
 
       # Built in CI but never run until #5865.
       - name: Run HttpClient unit tests (Debug, net8.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
 
       # A console program whose exit code is the number of failed regression checks (#5865).
       - name: Run scheduling regression checks (Debug, net8.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
 
       - name: Run framework unit tests (Release, net10.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
 
       - name: Run framework contract tests (Release, net10.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
 
       - name: Run stream connector tests (Release, net10.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
 
       - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ !cancelled() && (startsWith(matrix.target.name, 'linux-')) }}
         env:
           ZLINK_REQUIRE_PG: '1'
         run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover&Postgresql!=Long'
 
       - name: Run etcd Location Store tests (Release, net10.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
 
       - name: Run HttpClient unit tests (Release, net10.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
 
       - name: Run scheduling regression checks (Release, net10.0)
+        if: ${{ !cancelled() }}
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
 
       # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
