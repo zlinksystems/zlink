@@ -1041,7 +1041,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         });
         for (const state of states) {
           addActor(state, async (relocationSignal) => {
-            if (await this.shouldSkipClosingActor(state, false)) {
+            if (await this.shouldSkipClosingActor(state, false, relocationSignal)) {
               markCurrentRelocationUnitSkipped();
               return;
             }
@@ -1931,7 +1931,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId)) {
+    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
       return 'skipped';
     }
     return await activation.serial.executeControlLifecycleOperation(() =>
@@ -1956,7 +1956,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId)) {
+    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
       return 'skipped';
     }
     const store = this.requireLocationStore();
@@ -2056,7 +2056,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             spotMessageFollowSeal = this.sealSpotMessageFollow(meshName, spotAuthority, activation);
             // Both Spot seals run in the same event-loop turn after the Close decision.
             return { spotCaptureOperation: activation.captureRelocation(captureSignal) };
-          }
+          },
+          captureSignal
         );
         spotCapture = await spotCaptureOperation;
         return {
@@ -2329,13 +2330,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       { actorId: state.actorId },
       this.options.diagnosticLease?.()
     );
-    if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin)) {
+    if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
       return 'skipped';
     }
     const key = encodeAuthorityKey('actor', state.actorId);
     const read = await this.requireLocationStore().readAuthority(key, signal);
     if (read.kind !== 'snapshot') {
-      if (!retainSourceForActorJoin && (await this.shouldSkipClosingActor(state, false))) {
+      if (!retainSourceForActorJoin && (await this.shouldSkipClosingActor(state, false, signal))) {
         return 'skipped';
       }
       throw new Error(`Authority '${key.value}' is missing.`);
@@ -2412,7 +2413,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
       }
       await this.waitForRelocationBudgetHeadroom(String(target.rid), signal);
-      if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin)) {
+      if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
         skipped = true;
         return 'skipped';
       }
@@ -2500,7 +2501,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId)) {
+    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
       return 'skipped';
     }
     return await activation.serial.executeControlLifecycleOperation(() =>
@@ -2521,7 +2522,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion: bigint | undefined,
     signal?: AbortSignal
   ): Promise<'relocated' | 'skipped'> {
-    if (await this.awaitSpotCloseDecision(meshName, activation.spotId)) {
+    if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
       return 'skipped';
     }
     const spotKey = encodeAuthorityKey('user_spot', String(activation.spotId));
@@ -2587,7 +2588,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             interruptionStartedAt = performance.now();
             spotMessageFollowSeal = this.sealSpotMessageFollow(meshName, spotAuthority, activation);
             return { spotCaptureOperation: activation.captureRelocation(captureSignal) };
-          }
+          },
+          captureSignal
         );
         spotCapture = await spotCaptureOperation;
         return {
@@ -2704,7 +2706,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if (prepareOwnSession) {
           for (let attempt = 0; ; attempt += 1) {
             if (!retainSourceForActorJoin && this.isActorClosingOrGone(state)) {
-              if (await this.shouldSkipClosingActor(state, false)) {
+              if (await this.shouldSkipClosingActor(state, false, signal)) {
                 throw new ServiceRelocationObjectClosingError(
                   `Actor '${state.actorId}' is closing.`
                 );
@@ -2731,7 +2733,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 (this.isActorClosingOrGone(state) ||
                   state.destroyAttemptSequence !== destroyAttemptBefore)
               ) {
-                if (await this.shouldSkipClosingActor(state, false)) {
+                if (await this.shouldSkipClosingActor(state, false, signal)) {
                   throw new ServiceRelocationObjectClosingError(
                     `Actor '${state.actorId}' is closing.`
                   );
@@ -6557,7 +6559,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return value;
   }
 
-  afterSpotCloseDecision<T>(meshName: string, spotId: RoutingId, seal: () => T): T | Promise<T> {
+  afterSpotCloseDecision<T>(
+    meshName: string,
+    spotId: RoutingId,
+    seal: () => T,
+    signal?: AbortSignal
+  ): T | Promise<T> {
     const manager = this.requireSpotManager();
     const sealAfterDecision = (): T => {
       if (manager.isSpotClosing(meshName, spotId)) {
@@ -6566,7 +6573,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       return seal();
     };
     const decision = manager.pendingSpotCloseDecision(meshName, spotId);
-    return decision === undefined ? sealAfterDecision() : decision.then(sealAfterDecision);
+    if (decision === undefined) return sealAfterDecision();
+    return (signal === undefined ? decision : raceAbort(decision, signal)).then(sealAfterDecision);
   }
 
   private isSpotClosing(meshName: string, spotId: RoutingId): boolean {
@@ -6576,7 +6584,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return manager?.isSpotClosing?.(meshName, spotId) === true;
   }
 
-  private async awaitSpotCloseDecision(meshName: string, spotId: RoutingId): Promise<boolean> {
+  private async awaitSpotCloseDecision(
+    meshName: string,
+    spotId: RoutingId,
+    signal?: AbortSignal
+  ): Promise<boolean> {
     const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'spotManager'>>;
     const manager = options.spotManager?.() as
       | Partial<Pick<DefaultZLinkSpotManager, 'isSpotClosing' | 'pendingSpotCloseDecision'>>
@@ -6590,7 +6602,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         return manager.isSpotClosing?.(meshName, spotId) === true;
       }
       waited = decision;
-      await decision;
+      await (signal === undefined ? decision : raceAbort(decision, signal));
     }
   }
 
@@ -6607,11 +6619,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   private async shouldSkipClosingActor(
     state: ZLinkActorRuntimeState,
-    retainSourceForActorJoin: boolean
+    retainSourceForActorJoin: boolean,
+    signal?: AbortSignal
   ): Promise<boolean> {
     if (retainSourceForActorJoin) return false;
     if (typeof state.awaitClosingDecision === 'function') {
-      if (await state.awaitClosingDecision()) return true;
+      const decision = state.awaitClosingDecision();
+      if (await (signal === undefined ? decision : raceAbort(decision, signal))) return true;
     } else if (state.isDestroying === true) {
       return true;
     }

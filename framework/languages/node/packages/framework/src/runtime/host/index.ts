@@ -2336,6 +2336,7 @@ export class ZLinkFrameworkRuntimeHost
       } catch {
         storeUnavailable = true;
       }
+      if (!this.hasLocalStatefulRelocationWork()) return undefined;
       await new Promise<void>((resolve) =>
         scheduleDeadline(
           resolve,
@@ -2347,6 +2348,7 @@ export class ZLinkFrameworkRuntimeHost
         )
       );
     }
+    if (!this.hasLocalStatefulRelocationWork()) return undefined;
     return storeUnavailable
       ? ZLinkFrameworkRelocationReason.StoreUnavailable
       : ZLinkFrameworkRelocationReason.TargetUnavailable;

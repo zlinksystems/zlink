@@ -334,7 +334,6 @@ interface ZLinkTargetSpotCloseOperation {
     | import('../locations/spot-location-claims').ZLinkInstanceClosingAuthority
     | ZLinkUserSpotClosingAuthority;
   authorityDecision?: Promise<void>;
-  resolveAuthorityDecision?: () => void;
   ready?: Promise<boolean>;
   canExecuteApplication?(
     record: import('../execution/serial-execution-queue').ZLinkSerialWorkRecord<unknown>
@@ -1522,15 +1521,8 @@ export class DefaultZLinkSpotManager {
             )
           : execute(deadline);
       active.ready = run;
-      active.authorityDecision ??= new Promise<void>((resolve) => {
-        active.resolveAuthorityDecision = resolve;
-      });
       // Joiners wait on run itself. Its outcome settles before registration cleanup.
-      const release = () => {
-        active.resolveAuthorityDecision?.();
-        active.resolveAuthorityDecision = undefined;
-        this.releaseCloseOperation(key, active);
-      };
+      const release = () => this.releaseCloseOperation(key, active);
       void run.then(release, release);
       return await run;
     }
@@ -1658,14 +1650,8 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     operation: ZLinkTargetSpotCloseOperation
   ): Promise<import('../execution').ZLinkExecutionBarrierSeal | true | undefined> {
-    if (!operation.activation.canClose(operation.reason)) {
-      operation.resolveAuthorityDecision?.();
-      operation.resolveAuthorityDecision = undefined;
-      return undefined;
-    }
+    if (!operation.activation.canClose(operation.reason)) return undefined;
     if (operation.activation.executionBarrier.isSealed) {
-      operation.resolveAuthorityDecision?.();
-      operation.resolveAuthorityDecision = undefined;
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotMoving,
         `Spot '${String(spotId)}' is sealed for relocation.`,
@@ -1683,23 +1669,15 @@ export class DefaultZLinkSpotManager {
         }
       })
     );
-    const resolveDecision = operation.resolveAuthorityDecision;
-    operation.resolveAuthorityDecision = undefined;
-    const decisionPromise = authorityPromise.then(
+    operation.authorityDecision = authorityPromise.then(
       (authority) => {
         // Publish Closing before waking relocation waiters so isSpotClosing is already true.
         if (authority !== undefined && seal !== undefined) {
           operation.authority = authority;
         }
-        resolveDecision?.();
       },
-      () => {
-        resolveDecision?.();
-      }
+      () => undefined
     );
-    if (resolveDecision === undefined) {
-      operation.authorityDecision = decisionPromise;
-    }
     const authority = await authorityPromise;
     if (authority === undefined) return undefined;
     operation.authority = authority;
