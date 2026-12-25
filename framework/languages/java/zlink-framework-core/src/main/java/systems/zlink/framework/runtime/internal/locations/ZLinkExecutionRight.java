@@ -498,6 +498,13 @@ public final class ZLinkExecutionRight {
         return attempt.number <= lastAnsweredAttempt;
     }
 
+    /** True while no newer attempt has started and the Store has not been replaced since. */
+    public boolean isCurrentAttempt(Attempt attempt) {
+        synchronized (lock) {
+            return attempt.number == attempts && !isOutdated(attempt);
+        }
+    }
+
     private void renewLease(Attempt attempt, Instant expiresAt, Instant storeNow, Duration age) {
         if (storeId != null) receiveDirect(new StoreNews(storeId, storeNow));
         lastAnsweredAttempt = attempt.number;

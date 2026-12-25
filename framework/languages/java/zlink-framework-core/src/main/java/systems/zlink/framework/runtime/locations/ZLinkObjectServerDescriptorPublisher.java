@@ -133,6 +133,12 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                         : rejected(attempt, result.status()))
                 .thenCompose(
                         ignored -> {
+                            boolean settled =
+                                    claims.replace(
+                                            descriptor.meshName(),
+                                            attempt,
+                                            new Claim(attempt.owner(), null, true, false));
+                            if (!settled) return CompletableFuture.completedFuture(null);
                             nodes.get(descriptor.meshName())
                                     .confirmLocalOwnerFence(
                                             new ZLinkInternalMeshNode.PeerAuthorityFence(
@@ -140,14 +146,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                     descriptor.lifecycleGeneration(),
                                                     descriptor.ownerId(),
                                                     descriptor.leaseGeneration()));
-                            boolean settled =
-                                    claims.replace(
-                                            descriptor.meshName(),
-                                            attempt,
-                                            new Claim(attempt.owner(), null, true, false));
-                            return settled
-                                    ? observePublication.apply(descriptor)
-                                    : CompletableFuture.completedFuture(null);
+                            return observePublication.apply(descriptor);
                         });
     }
 
