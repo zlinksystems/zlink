@@ -306,9 +306,12 @@ int zlink::xpub_t::xsend (
         }
     }
 
+    bool wait_ended = false;
     const pipe_message_admission_t admission =
       _more_send ? pipe_message_admission_ready
-                 : _dist.check_publish_record_hwm (_lossy);
+                 : _dist.check_publish_record_hwm (_lossy, &wait_ended);
+    if (wait_ended)
+        notify_submit_progress ();
     int rc = -1;
     if (admission == pipe_message_admission_ready) {
         if (_dist.send_to_matching (msg_, true) == 0) {

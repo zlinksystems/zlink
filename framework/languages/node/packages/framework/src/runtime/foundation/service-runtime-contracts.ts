@@ -229,6 +229,7 @@ export interface ReceiveRecord {
     signal: AbortSignal
   ) => boolean | Promise<boolean>;
   readonly spotTargetAdmission?: import('./service-stateful-runtime').ServiceSpotTargetAdmission;
+  readonly publishTurn?: import('./service-stateful-runtime').ServiceSpotPublishTurn;
   readonly statefulMailboxRecord?: import('./service-mailbox').ServiceMailboxRecord;
   readonly requestSource?: import('../locations/request-source-resolver').ZLinkRequestSourceFence;
   readonly kind: number;
@@ -261,8 +262,6 @@ export interface ReceiveRecord {
   >;
   readonly messageFollowOrigin?: ZLinkMessageFollowOrigin;
   readonly onTerminalCompletion?: () => void | Promise<void>;
-  /** Marks the start of the first handler turn whose terminal record a Close waits for. */
-  readonly onHandlerTurnStarted?: () => void;
   readonly applicationJobPermit?: ApplicationJobPermitPort;
   readonly releaseRetainedIngress?: () => void;
   reply(parts: MessageLike | readonly MessageLike[], flags?: number): SubmitResult;
@@ -392,13 +391,13 @@ export interface MeshPublisher {
     channelName: string,
     topic: string,
     parts: MessageLike | readonly MessageLike[],
-    options?: { flags?: number }
+    options?: { flags?: number; applicationMetadata?: ServiceMetadataWire }
   ): Promise<void>;
   publishAsync(
     channelName: string,
     topic: string,
     parts: MessageLike | readonly MessageLike[],
-    options?: { flags?: number },
+    options?: { flags?: number; applicationMetadata?: ServiceMetadataWire },
     signal?: AbortSignal
   ): Promise<void>;
   close(): void;
@@ -454,7 +453,7 @@ export interface ServiceSpot {
     channelName: string,
     topic: string,
     parts: MessageLike | readonly MessageLike[],
-    options?: { flags?: number }
+    options?: { flags?: number; applicationMetadata?: ServiceMetadataWire }
   ): Promise<void>;
   setSubscription(channelName: string, topicFilter: string, kind?: number): void;
   unsetSubscription(channelName: string, topicFilter: string, kind?: number): void;

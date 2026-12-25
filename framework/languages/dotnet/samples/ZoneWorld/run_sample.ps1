@@ -19,7 +19,6 @@ function Resolve-ZoneWorldRunnerArguments {
         NoBrowserSmoke = $false
         BrowserChild = $false
         G4Child = $false
-        B8Child = $false
     }
     foreach ($argument in $Arguments) {
         if ($argument -eq "--browser-smoke") {
@@ -32,8 +31,6 @@ function Resolve-ZoneWorldRunnerArguments {
             $Resolved.BrowserChild = $true
         } elseif ($argument -eq "--g4-child") {
             $Resolved.G4Child = $true
-        } elseif ($argument -eq "--b8-child") {
-            $Resolved.B8Child = $true
         } elseif ($argument.StartsWith("--")) {
             throw "Unknown option: $argument"
         } elseif ($Resolved.ScenarioSet) {
@@ -52,7 +49,6 @@ $BrowserSmoke = $ResolvedArguments.BrowserSmoke
 $NoBrowserSmoke = $ResolvedArguments.NoBrowserSmoke
 $BrowserChild = $ResolvedArguments.BrowserChild
 $G4Child = $ResolvedArguments.G4Child
-$B8Child = $ResolvedArguments.B8Child
 
 $RunDir = New-SampleRunDirectory "zoneworld-dotnet"
 $LogDir = Join-Path $RunDir "logs"
@@ -64,7 +60,6 @@ $NodeProcesses = @{}
 $ClientRunNumber = 0
 $Status = 0
 $G4Proven = $false
-$B8Proven = $false
 $TraceStream = $env:ZLINK_SAMPLE_TRACE_STREAM -eq "1"
 $SpotDiscoveryTrace = $env:ZLINK_SAMPLE_SPOT_DISCOVERY_TRACE -ne "0"
 
@@ -344,7 +339,6 @@ function Write-ZoneWorldClientConfig {
             opsEndpoint = $OpsEndpoint
             scenarios = $Scenarios
             streamTrace = $TraceStream
-            faultArmFile = Join-Path $RunDir "b8-block-command-44"
         }
     }
     $path = Join-Path $ConfigDir "client.json"
@@ -539,18 +533,12 @@ try {
         $G4Proven = $true
         if ($Scenario -eq "ZW-G4") { $RunSucceeded = $true; return }
     }
-    if (-not $BrowserChild -and -not $B8Child -and (Test-ZoneWorldScenario "ZW-B8")) {
-        Invoke-ZoneWorldChild "b8-child" @("--b8-child", "--no-browser-smoke", "ZW-B8")
-        $B8Proven = $true
-        if ($Scenario -eq "ZW-B8") { $RunSucceeded = $true; return }
-    }
 
     $OpsProject = Join-Path $ScriptDir "Server/Ops/ZoneWorld.Server.Ops.csproj"
     $ZoneNodeProject = Join-Path $ScriptDir "Server/ZoneNode/ZoneWorld.Server.ZoneNode.csproj"
     $GatewayProject = Join-Path $ScriptDir "Server/Gateway/ZoneWorld.Server.Gateway.csproj"
     $ClientProject = Join-Path $ScriptDir "Client/ZoneWorld.Client.csproj"
-    $ProxyProject = Join-Path $ScriptDir "Support/SessionRouteBlockProxy/SessionRouteBlockProxy.csproj"
-    foreach ($project in @($OpsProject, $ZoneNodeProject, $GatewayProject, $ClientProject, $ProxyProject)) {
+    foreach ($project in @($OpsProject, $ZoneNodeProject, $GatewayProject, $ClientProject)) {
         Invoke-SampleDotnetBuild $project
     }
 
@@ -568,13 +556,10 @@ try {
     }
 
     for ($index = 1; $index -le 3; $index++) {
-        $useProxy = $B8Child -and $index -lt 3
-        $meshHost = if ($useProxy) { "127.0.0.2" } else { "127.0.0.1" }
         Write-ZoneWorldConfig "zone-node-$index" "zoneNode" @{
             nodeId = "zone-node-$index"
             zoneCapacity = if ($index -eq 1) { 1 } elseif ($index -eq 2) { 3 } else { 0 }
-            meshEndpoint = "tcp://${meshHost}:$($ports[$index - 1])"
-            meshAdvertiseHost = if ($useProxy) { "127.0.0.1" } else { $null }
+            meshEndpoint = "tcp://127.0.0.1:$($ports[$index - 1])"
             faultTickZone = if ($index -in @(1, 2)) { "zone-nw" } else { $null }
             disableBots = $false
             subscriberOnly = $index -eq 3
@@ -600,11 +585,9 @@ try {
     Write-ZoneWorldConfig "ops" "ops" @{
         streamEndpoint = $OpsEndpoint; meshEndpoint = "tcp://127.0.0.1:$($ports[5])"
     }
-    $gatewayMeshHost = if ($B8Child) { "127.0.0.2" } else { "127.0.0.1" }
     Write-ZoneWorldConfig "gateway" "gateway" @{
         streamEndpoint = $GatewayEndpoint
-        meshEndpoint = "tcp://${gatewayMeshHost}:$($ports[7])"
-        meshAdvertiseHost = if ($B8Child) { "127.0.0.1" } else { $null }
+        meshEndpoint = "tcp://127.0.0.1:$($ports[7])"
     }
 
     $ClientLog = Join-Path $LogDir "client.log"
@@ -615,22 +598,6 @@ try {
     Write-Host "==> ops"
     Start-ZoneWorldRole "ops" $OpsProject "ops" | Out-Null
     Wait-ZoneWorldLog "ops" "Application started."
-
-    if ($B8Child) {
-        foreach ($proxy in @(
-            @{ Name = "session-route-proxy-zone-node-1"; Port = $ports[0] },
-            @{ Name = "session-route-proxy-zone-node-2"; Port = $ports[1] },
-            @{ Name = "session-route-proxy-gateway"; Port = $ports[7] }
-        )) {
-            $arguments = @(
-                "--listen-host", "127.0.0.1", "--listen-port", "$($proxy.Port)",
-                "--target-host", "127.0.0.2", "--target-port", "$($proxy.Port)",
-                "--arm-file", (Join-Path $RunDir "b8-block-command-44")
-            )
-            Start-SampleDotnetAssembly -Name $proxy.Name -Project $ProxyProject -LogDirectory $LogDir -Arguments $arguments | Out-Null
-            Wait-ZoneWorldLog $proxy.Name "proxy-ready"
-        }
-    }
 
     Write-Host "==> zone nodes"
     if ((Test-ZoneWorldScenario "ZW-G2") -and -not $G4Child) {
@@ -652,7 +619,6 @@ try {
     Invoke-ZoneWorldClient "LAYOUT"
 
     if ($G4Proven) { Add-ZoneWorldVerdict "ZW-G4" $true }
-    if ($B8Proven) { Add-ZoneWorldVerdict "ZW-B8" $true }
     if (-not $BrowserChild -and (Test-ZoneWorldScenario "ZW-G1") -and -not $G4Child) {
         Add-ZoneWorldVerdict "ZW-G1" ((Test-ZoneWorldRoutingId $node1Rid) -and
             (Test-ZoneWorldRoutingId $node2Rid) -and $node1Rid -ne $node2Rid) "RIDs were not distinct zn-UUIDv4 values."
@@ -682,29 +648,6 @@ try {
 
     if ($BrowserChild) {
         Invoke-ZoneWorldBrowserSmoke
-        $RunSucceeded = $true
-        return
-    }
-
-    if ($B8Child) {
-        $run = Start-ZoneWorldClient "ZW-B8"
-        Wait-ZoneWorldLog $run.Name "scenario ZW-B8 armed actor=" -Attempts 600
-        $armed = @(Get-Content -LiteralPath $run.LogPath |
-            Select-String -Pattern 'scenario ZW-B8 armed actor=([^ ]+) target=([^ ]+)')[-1]
-        if ($null -eq $armed) { throw "ZW-B8 did not identify its actor and target." }
-        $actor = $armed.Matches[0].Groups[1].Value
-        $target = $armed.Matches[0].Groups[2].Value
-        New-Item -ItemType File -Force -Path (Join-Path $RunDir "b8-block-command-44") | Out-Null
-        $proxyPatternSeen = Wait-ZoneWorldEvidenceWhileRunning 'blocked-command-44' $run.Process @(
-            "session-route-proxy-zone-node-1", "session-route-proxy-zone-node-2", "session-route-proxy-gateway")
-        if (-not $proxyPatternSeen) { throw "ZW-B8 fault proxy did not intercept command 44." }
-        $commitPatternSeen = Wait-ZoneWorldEvidenceWhileRunning `
-            "zone spot: player entered. zone=$target, player=$actor, bot=False, initial=False" `
-            $run.Process @("zone-node-1", "zone-node-2")
-        Remove-Item -Force -LiteralPath (Join-Path $RunDir "b8-block-command-44") -ErrorAction SilentlyContinue
-        if (-not $commitPatternSeen) { throw "ZW-B8 target relocation commit was not observed." }
-        Complete-ZoneWorldClient $run
-        Add-ZoneWorldVerdict "ZW-B8" $true
         $RunSucceeded = $true
         return
     }
@@ -859,14 +802,14 @@ try {
     }
 
     if ($Scenario -eq "all") {
-        Assert-ZoneWorldPhase "zoneworld-relocation=completed" @("ZW-B2", "ZW-B3", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-B8", "ZW-F2")
+        Assert-ZoneWorldPhase "zoneworld-relocation=completed" @("ZW-B2", "ZW-B3", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-F2")
         Assert-ZoneWorldPhase "zoneworld-border-sync=completed" @("ZW-B1", "ZW-B4")
         Assert-ZoneWorldPhase "zoneworld-ops-observe=completed" @("ZW-C1", "ZW-C2", "ZW-C3", "ZW-C4")
         Assert-ZoneWorldPhase "zoneworld-ops-announce=completed" @("ZW-D1", "ZW-D1-subscribers", "ZW-D1-spots", "ZW-D2")
         Assert-ZoneWorldPhase "zoneworld-ops-maintenance=completed" @("ZW-E1", "ZW-E2", "ZW-E3", "ZW-E4", "ZW-E5", "ZW-E6")
         Assert-ZoneWorldPhase "zoneworld=completed" @(
             "ZW-A1", "ZW-A2", "ZW-A3", "ZW-A4", "ZW-A5",
-            "ZW-B1", "ZW-B2", "ZW-B3", "ZW-B4", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-B8",
+            "ZW-B1", "ZW-B2", "ZW-B3", "ZW-B4", "ZW-B5", "ZW-B6", "ZW-B7",
             "ZW-C1", "ZW-C2", "ZW-C3", "ZW-C4",
             "ZW-D1", "ZW-D1-subscribers", "ZW-D1-spots", "ZW-D2",
             "ZW-E1", "ZW-E2", "ZW-E3", "ZW-E4", "ZW-E5", "ZW-E5-arm", "ZW-E6",

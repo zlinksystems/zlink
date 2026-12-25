@@ -7,6 +7,7 @@ using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.Locations.Redis.Tests;
 
@@ -69,7 +70,7 @@ public sealed partial class ActorManagerProductionTests
             );
 
             store.FailClosing = false;
-            var accepted = actors.DestroyAsync(actor, ct).AsTask();
+            Assert.True(await actors.DestroyAsync(actor, ct));
             await store.DeleteStarted.Task.WaitAsync(ct);
             var afterClosing = await Record.ExceptionAsync(async () =>
                 await client.RequestToActor(actorId, probe).Async<ClosingProbe>(ct)
@@ -79,7 +80,10 @@ public sealed partial class ActorManagerProductionTests
                 ZLinkFrameworkErrorKind.NotFound,
                 Assert.IsType<ZLinkFrameworkException>(afterClosing).Kind
             );
-            Assert.True(await accepted);
+            await ActorDestroyTerminal.WaitAsync(runtime, actorId);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await repository.ReadAuthorityAsync(key, ct)
+            );
         }
         finally
         {

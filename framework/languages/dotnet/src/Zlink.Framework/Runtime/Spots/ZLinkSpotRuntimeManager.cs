@@ -185,7 +185,17 @@ internal sealed class ZLinkSpotRuntimeManager(
         try
         {
             var meshName = source.Registration.SpotNodeName;
-            var encoded = request.Encode(_frameworkRegistration.Codecs);
+            var encoded = request.EncodeOutbound(
+                runtime.Flow,
+                new ZLinkOutboundMessage(
+                    ZLinkDispatchErrorSurface.SpotRoute,
+                    ZLinkDispatchMessageKind.Request,
+                    MeshName: meshName,
+                    SpotId: requestedSpotId,
+                    MessageType: request.DeclaredType
+                ),
+                _frameworkRegistration.Codecs
+            );
             var applicationPayload = ZLinkApplicationPayloadEnvelopeCodec.Encode(
                 ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
                 encoded.ContentType,
@@ -197,7 +207,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                 ?? throw new ZLinkConfigurationException(
                     "User Spot creation requires the live MeshNode resolver."
                 );
-            var excluded = new HashSet<(RoutingId Rid, ulong Generation)>();
+            var excluded = new ZLinkPlacementExclusions();
             ZLinkMeshNodeDescriptor target;
             ZLinkLocationOwnerToken owner;
             ZLinkObjectReservation snapshot;
@@ -298,14 +308,14 @@ internal sealed class ZLinkSpotRuntimeManager(
                 }
                 if (reserved is ZLinkObjectReserveResult.TypeMismatch)
                     throw SpotTypeMismatch(requestedSpotId, stableType);
-                if (
-                    reserved
-                    is ZLinkObjectReserveResult.PlacementCapacityExhausted
-                        or ZLinkObjectReserveResult.Conflict
-                        (ZLinkAuthorityReadResult.Missing)
-                )
+                if (reserved is ZLinkObjectReserveResult.PlacementCapacityExhausted)
                 {
-                    excluded.Add((target.Rid, target.LifecycleGeneration));
+                    excluded.ExcludeNode(target);
+                    continue;
+                }
+                if (reserved is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Missing))
+                {
+                    excluded.ExcludeRecord(target);
                     continue;
                 }
                 if (

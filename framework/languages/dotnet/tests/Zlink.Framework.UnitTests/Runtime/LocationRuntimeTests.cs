@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
@@ -3455,6 +3454,15 @@ public sealed partial class LocationRuntimeTests
         internal Func<ValueTask>? AfterMembershipCommit;
         internal Func<ValueTask>? BeforeAuthorityRead;
         internal Func<ValueTask>? AfterAuthorityRead;
+        internal Func<
+            Func<ValueTask<ZLinkObjectReserveResult>>,
+            ValueTask<ZLinkObjectReserveResult>
+        >? OnReserve;
+        internal Func<
+            IReadOnlyList<ZLinkMeshNodeDescriptor>,
+            CancellationToken,
+            ValueTask
+        >? AfterMeshNodeRead;
         internal int DiscardedCleanupCalls;
 
         public override ValueTask<bool> CleanupDiscardedAuthorityAsync(
@@ -3528,14 +3536,19 @@ public sealed partial class LocationRuntimeTests
             CancellationToken cancellationToken = default
         ) => inner.RemoveMeshNodeAsync(key, owner, cancellationToken);
 
-        public override ValueTask<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> ListMeshNodesAsync(
+        public override async ValueTask<
+            ZLinkLocationPage<ZLinkMeshNodeDescriptor>
+        > ListMeshNodesAsync(
             string meshName,
             ZLinkPageRequest page,
             CancellationToken cancellationToken = default
         )
         {
             Interlocked.Increment(ref MeshListReads);
-            return inner.ListMeshNodesAsync(meshName, page, cancellationToken);
+            var result = await inner.ListMeshNodesAsync(meshName, page, cancellationToken);
+            if (AfterMeshNodeRead is { } afterRead)
+                await afterRead(result.Items, cancellationToken);
+            return result;
         }
 
         public override async ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
@@ -3626,7 +3639,10 @@ public sealed partial class LocationRuntimeTests
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
-        ) => inner.ReserveAsync(request, cancellationToken);
+        ) =>
+            OnReserve is { } onReserve
+                ? onReserve(() => inner.ReserveAsync(request, cancellationToken))
+                : inner.ReserveAsync(request, cancellationToken);
 
         public override ValueTask<ZLinkObjectCommitResult> CommitAsync(
             ZLinkObjectReservation reservation,
@@ -4492,13 +4508,7 @@ public sealed partial class LocationRuntimeTests
             kind == ZLinkPlacementObjectKind.Actor
                 ? new ZLinkCapacityVector(1, 0, null)
                 : new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(kind, stableType, 1))
-        )
-        {
-            ActivationRecovery =
-                kind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? new($"intent:{key}", SHA256.HashData(encoded), encoded.Length)
-                    : null,
-        };
+        );
     }
 
     private static async ValueTask CommitAuthorityAsync(

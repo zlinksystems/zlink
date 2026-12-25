@@ -11,11 +11,33 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
+import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkOwnedMessageSerializer;
 
 final class ZLinkPayloadEncodingOwnershipTest {
     private static final String CONTENT_TYPE = "application/x-owned-test";
+
+    @Test
+    void receivedBytesKeepTheirContentTypeAndLegacyMessagesUseTheConfiguredDefault() {
+        var codecs = new ZLinkCodecRegistration();
+        var serializer = codecs.serializerWithFallback(new ZLinkJsonMessageSerializer());
+        var bytes = ZLinkEncodedPayload.from(new byte[0]);
+        var received = ZLinkReceivedPayload.fromEncoded(bytes, serializer, CONTENT_TYPE);
+        var old = ZLinkMessage.fromEncoded(bytes, serializer);
+
+        var forwarded = ZLinkPayloadEncoding.encode(serializer, received);
+        try (var parts = forwarded.payload()) {
+            assertEquals(CONTENT_TYPE, forwarded.contentType());
+            assertEquals(0, parts.getFirst().size());
+        }
+        var legacy = ZLinkPayloadEncoding.encode(serializer, old);
+        try (var parts = legacy.payload()) {
+            assertEquals("application/json", legacy.contentType());
+            assertEquals(0, parts.getFirst().size());
+        }
+    }
 
     @Test
     void registeredCodecTransfersItsOutputWithoutEncodedPayloadCopies() {

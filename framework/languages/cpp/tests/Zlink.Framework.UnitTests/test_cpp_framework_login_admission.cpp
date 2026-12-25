@@ -15,6 +15,7 @@
 #include "runtime/streams/stream_host_service.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#include "runtime/channels/channel_runtime.hpp"
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>

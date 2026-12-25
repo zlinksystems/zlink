@@ -131,7 +131,7 @@ test('standalone Actor: source Preserve', async () => {
   const { sender, original, prepare, source, inventoryAccesses, readAuthority } = fixture;
   const attempt = await fixture.prepareAttempt();
   assert.equal(
-    await sender.settleSourceAuthority(attempt.envelope, original, prepare.target, () => true),
+    await sender.settleSourceAuthority(attempt.envelope, original, prepare.target, () => -Infinity),
     'source'
   );
   const aborted = await readAuthority();
@@ -378,6 +378,7 @@ async function standaloneActorFixture({
         return { handoffBacklog: [] };
       }
     },
+    spotManager: () => ({ executeActorTurn: (_mesh, _spotId, _actorId, operation) => operation() }),
     locationStore: () => repository,
     liveDescriptors: async () => [target]
   });

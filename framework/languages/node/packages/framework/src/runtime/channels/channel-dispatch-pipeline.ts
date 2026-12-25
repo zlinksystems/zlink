@@ -6,6 +6,7 @@ import {
   internalFrameworkErrorKind
 } from '../framework-errors-internal';
 import { isPromiseLike } from '../abort';
+import type { ZLinkBackendMessageLike as MessageLike } from '../backend/runtime-values';
 import type {
   ZLinkMessageContext,
   ZLinkHandlerFilter,
@@ -34,6 +35,7 @@ import {
   type ZLinkChannelPayloadDecoder
 } from './channel-envelope';
 import type { ZLinkMalformedChannelHeaderInfo } from './channel-envelope-inspection';
+import { whenReplySent, ZLinkWaitingReply } from './client-server-reply-queue';
 import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
@@ -72,6 +74,9 @@ export interface ZLinkOneWayDispatch<TContext extends ZLinkMessageContext> {
   readonly signal?: AbortSignal;
 }
 
+/** A waiting reply is not part of the handler's turn, so nothing here waits for it. */
+type ZLinkReplyWrite = void | Promise<void> | ZLinkWaitingReply | undefined;
+
 export interface ZLinkRequestDispatch<TContext extends ZLinkMessageContext> {
   readonly fields: ZLinkChannelDispatchFields;
   readonly envelope: ZLinkChannelEnvelope;
@@ -82,8 +87,10 @@ export interface ZLinkRequestDispatch<TContext extends ZLinkMessageContext> {
   readonly context: TContext;
   readonly signal?: AbortSignal;
   readonly missingHandlerMessage: string;
-  readonly writeReply: (reply: unknown) => void | Promise<void>;
-  readonly writeError: (error: unknown) => void | Promise<void>;
+  /** Encodes the reply without using the request's reply token. */
+  readonly encodeReply: (reply: unknown) => readonly MessageLike[];
+  readonly submitReply: (parts: readonly MessageLike[]) => ZLinkReplyWrite;
+  readonly writeError: (error: unknown) => ZLinkReplyWrite;
 }
 
 export class ZLinkChannelDispatchPipeline {
@@ -191,16 +198,18 @@ export class ZLinkChannelDispatchPipeline {
       ZLinkFrameworkInternalErrorKind.HandlerNotFound,
       dispatch.missingHandlerMessage
     );
+    const { fields } = dispatch;
     if (this.unhandled.request === ZLinkUnhandledDispatchAction.ReplyError) {
-      await dispatch.writeError(missing);
+      whenReplySent(await dispatch.writeError(missing), () =>
+        this.report(
+          fields,
+          ZLinkDispatchErrorReason.HandlerMissing,
+          ZLinkDispatchErrorAction.ReplyError
+        )
+      );
+      return;
     }
-    this.report(
-      dispatch.fields,
-      ZLinkDispatchErrorReason.HandlerMissing,
-      this.unhandled.request === ZLinkUnhandledDispatchAction.ReplyError
-        ? ZLinkDispatchErrorAction.ReplyError
-        : ZLinkDispatchErrorAction.Drop
-    );
+    this.report(fields, ZLinkDispatchErrorReason.HandlerMissing, ZLinkDispatchErrorAction.Drop);
     if (this.unhandled.request === ZLinkUnhandledDispatchAction.Throw) {
       throw missing;
     }
@@ -234,15 +243,26 @@ export class ZLinkChannelDispatchPipeline {
         dispatch
       );
     }
-    let written: void | Promise<void>;
+    let parts: readonly MessageLike[];
     try {
-      written = dispatch.writeReply(invocation);
+      parts = dispatch.encodeReply(invocation);
+    } catch (error) {
+      // Nothing was submitted, so the request still owns its reply token.
+      return this.failRequest(error, dispatch);
+    }
+    let written: ZLinkReplyWrite;
+    try {
+      written = dispatch.submitReply(parts);
     } catch (error) {
       this.replyPathMissing(dispatch.fields, error);
       return;
     }
     if (written === undefined) {
       this.trace(ZLinkMessageFlowOutcome.Replied, dispatch.fields);
+      return;
+    }
+    if (written instanceof ZLinkWaitingReply) {
+      this.traceWhenSent(written, dispatch.fields);
       return;
     }
     {
@@ -253,6 +273,11 @@ export class ZLinkChannelDispatchPipeline {
         (error: unknown) => pipeline.replyPathMissing(record.fields, error)
       );
     }
+  }
+
+  /** Keeps the fields only, so a waiting reply does not hold the request payload. */
+  private traceWhenSent(written: ZLinkWaitingReply, fields: ZLinkChannelDispatchFields): void {
+    whenReplySent(written, () => this.trace(ZLinkMessageFlowOutcome.Replied, fields));
   }
 
   private replyPathMissing(fields: ZLinkChannelDispatchFields, error: unknown): void {
@@ -270,17 +295,16 @@ export class ZLinkChannelDispatchPipeline {
     error: unknown,
     dispatch: ZLinkRequestDispatch<TContext>
   ): Promise<void> {
+    const { fields } = dispatch;
+    let written: ZLinkWaitingReply | void | undefined;
     try {
-      await dispatch.writeError(error);
+      written = await dispatch.writeError(error);
     } catch (replyError) {
-      this.replyPathMissing(dispatch.fields, replyError);
+      this.replyPathMissing(fields, replyError);
       return;
     }
-    this.report(
-      dispatch.fields,
-      this.failureReason(error),
-      ZLinkDispatchErrorAction.ReplyError,
-      error
+    whenReplySent(written, () =>
+      this.report(fields, this.failureReason(error), ZLinkDispatchErrorAction.ReplyError, error)
     );
   }
 
@@ -301,36 +325,42 @@ export class ZLinkChannelDispatchPipeline {
     /** The transport exposed a reply path (e.g. a request sequence). */
     readonly transportRequest: boolean;
     readonly sourceRid?: string;
-    readonly writeProtocolError?: (error: ZLinkFrameworkException) => Promise<void>;
+    readonly writeProtocolError?: (
+      error: ZLinkFrameworkException
+    ) => Promise<ZLinkWaitingReply | void | undefined>;
   }): Promise<void> {
     const { info } = input;
     const isRequest = input.transportRequest;
-    let replied = false;
+    let written: ZLinkWaitingReply | void | undefined;
+    let action = ZLinkDispatchErrorAction.Drop;
     if (isRequest && input.writeProtocolError !== undefined && info.correlationId !== undefined) {
       const protocolError = new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.ProtocolError,
         `Channel '${this.options.channelName}' received a malformed envelope.`
       );
       try {
-        await input.writeProtocolError(protocolError);
-        replied = true;
+        written = await input.writeProtocolError(protocolError);
+        action = ZLinkDispatchErrorAction.ReplyError;
       } catch {
         // The reply path failed; the record below downgrades to a drop.
       }
     }
-    this.options.dispatchErrors.report({
-      surface: this.options.surface,
-      messageKind: isRequest ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send,
-      reason: ZLinkDispatchErrorReason.InvalidFrame,
-      action: replied ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
-      packetName: info.messageName,
-      channelName: this.options.channelName,
-      sourceRid: input.sourceRid,
-      correlationId: info.correlationId,
-      flowId: info.flowId,
-      flowOrigin: info.flowOrigin,
-      error: input.error
-    });
+    const { sourceRid, error } = input;
+    whenReplySent(written, () =>
+      this.options.dispatchErrors.report({
+        surface: this.options.surface,
+        messageKind: isRequest ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send,
+        reason: ZLinkDispatchErrorReason.InvalidFrame,
+        action,
+        packetName: info.messageName,
+        channelName: this.options.channelName,
+        sourceRid,
+        correlationId: info.correlationId,
+        flowId: info.flowId,
+        flowOrigin: info.flowOrigin,
+        error
+      })
+    );
   }
 
   invoke<TContext extends ZLinkMessageContext, TResult>(

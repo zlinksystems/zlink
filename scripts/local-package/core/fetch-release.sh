@@ -414,6 +414,10 @@ if [[ "$platform" == linux-* ]]; then
   if [[ "$allow_version_mismatch" -eq 1 ]]; then
     verify_args+=(--allow-version-mismatch)
   fi
+  case "$platform $(uname -sm)" in
+    "linux-x64 Linux x86_64"|"linux-arm64 Linux aarch64") ;;
+    *) verify_args+=(--skip-consumer) ;;
+  esac
   PREFIX="$stage" bash "$script_dir/verify-package.sh" "${verify_args[@]}" >/dev/null
 fi
 

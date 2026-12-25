@@ -175,7 +175,7 @@ A `zlink.message_flow` reason follows its closed list above.
 |---|---|
 | `reply_error` | Sent an error reply to a request that had a reply delivery path. |
 | `fail_caller` | Ended the local call as a terminal failure. |
-| `drop` | Stopped processing a one-way operation with no reply. |
+| `drop` | Stopped processing a one-way operation with no reply, or discarded a [ClientServer reply waiting for room to send](../02-channel-transport/03-client-server-channel.en.md#reply-wait). |
 
 ### 3.2 Attribute Inclusion Conditions
 

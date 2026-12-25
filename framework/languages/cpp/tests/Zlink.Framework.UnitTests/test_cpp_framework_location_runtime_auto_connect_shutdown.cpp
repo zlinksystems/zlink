@@ -17,6 +17,7 @@
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/execution/serial_handler_participant.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -25,6 +26,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
+#include "runtime/host/hosted_service_lifecycle.hpp"
 #include <zlink/framework/contracts/configuration/detail/framework_options_validation.hpp>
 
 #include <zlink/framework/contracts/configuration/app.hpp>
@@ -35,6 +37,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <functional>
 #include <future>
 #include <latch>
 #include <stop_token>
@@ -422,6 +425,110 @@ TEST (AutoConnectSyncTest, DestructorDrainsPendingLoopAfterStopTimeout)
     destroying.get ();
     EXPECT_TRUE (finished.result ());
     EXPECT_TRUE (route.list_connections ().empty ());
+}
+
+namespace
+{
+// Records the Shutdown deadline and runs a step when the host stops this service.
+class stop_step_service_t final : public hosted_service_t, public hosted_service_lifecycle_t
+{
+  public:
+    explicit stop_step_service_t (
+      std::function<void (std::chrono::steady_clock::time_point)> on_stop) :
+        _on_stop (std::move (on_stop))
+    {
+    }
+
+    task_t<void> start (service_provider_t &) override
+    {
+        return task_t<void> (result_t<void>::success ());
+    }
+
+    bool wait_for_accepted_callbacks_until (
+      std::chrono::steady_clock::time_point deadline) noexcept override
+    {
+        _deadline = deadline;
+        return true;
+    }
+
+    void stop () noexcept override { _on_stop (_deadline); }
+
+  private:
+    std::function<void (std::chrono::steady_clock::time_point)> _on_stop;
+    std::chrono::steady_clock::time_point _deadline{};
+};
+
+// Stops a running host whose coordinator loop is still pending when the Shutdown deadline has
+// passed. The loop ends only when this function completes it with `loop_result`.
+void check_forced_shutdown_with_pending_loop (result_t<void> loop_result, int expected_exit)
+{
+    in_memory_location_repository_t store;
+    location_runtime_t runtime (store, {}, "forced-stop-owner");
+    detail::route_channel_runtime_t route ("l4-mesh");
+    handler_registry_t handlers;
+    serializer_registry_t serializers;
+    auto release = std::make_shared<task_completion_source_t<void>> ();
+    std::promise<void> deadline_passed;
+    std::promise<void> later_service_stopped;
+    auto passed = deadline_passed.get_future ();
+    auto later_stopped = later_service_stopped.get_future ();
+    int exit_code = -1;
+
+    auto app = app_t::create ();
+    // The host stops services in reverse order: the deadline step, the coordinator, the later step.
+    app.add_hosted_service (
+      std::make_unique<stop_step_service_t> ([&] (auto) { later_service_stopped.set_value (); }));
+    auto owned = std::make_unique<location_auto_connect_host_service_t> (
+      std::make_shared<runtime_failure_collector_t> (), app.advanced ().zlink ().message_bus (),
+      std::vector<channel_snapshot_t>{}, handlers, serializers,
+      [] { return framework_runtime_state_t::serving; });
+    auto &coordinator = *owned;
+    app.add_hosted_service (std::move (owned));
+    app.add_hosted_service (std::make_unique<stop_step_service_t> ([&] (auto deadline) {
+        std::this_thread::sleep_until (deadline);
+        deadline_passed.set_value ();
+    }));
+
+    std::thread host ([&] { exit_code = app.run (0, nullptr); });
+    const auto ready_deadline = std::chrono::steady_clock::now () + auto_connect_wait;
+    while (!app.is_ready () && std::chrono::steady_clock::now () < ready_deadline)
+        std::this_thread::yield ();
+    EXPECT_TRUE (app.is_ready ());
+    auto finished = start_timeout_probe (coordinator, runtime, route, release, 0);
+
+    auto shutdown = app.shutdown (std::chrono::milliseconds (100));
+    passed.wait ();
+    // The coordinator is the next service to stop, with no time left. The host may not go on to
+    // the later service, or return, while the loop can still use what they release.
+    EXPECT_EQ (std::future_status::timeout,
+               later_stopped.wait_for (std::chrono::milliseconds (200)));
+    EXPECT_FALSE (shutdown.result_for (std::chrono::milliseconds::zero ()));
+    EXPECT_FALSE (finished.result_for (std::chrono::milliseconds::zero ()));
+
+    release->complete (std::move (loop_result));
+    const auto terminal = shutdown.result_for (auto_connect_wait);
+    host.join ();
+    ASSERT_TRUE (terminal && *terminal);
+    EXPECT_EQ (termination_outcome_t::force_stopped, terminal->value ().outcome);
+    EXPECT_EQ (termination_reason_t::deadline_exceeded, terminal->value ().reason);
+    EXPECT_EQ (expected_exit, exit_code);
+    EXPECT_TRUE (finished.await_ready ());
+    EXPECT_TRUE (route.list_connections ().empty ());
+}
+} // namespace
+
+// #719: a Shutdown deadline that expired before the coordinator stopped is the forced result of
+// the host, not a failure that run() reports.
+TEST (AutoConnectSyncTest, ForcedShutdownWaitsForPendingLoopWithoutFailingRun)
+{
+    check_forced_shutdown_with_pending_loop (result_t<void>::success (), 0);
+}
+
+TEST (AutoConnectSyncTest, ForcedShutdownStillReportsLoopFailure)
+{
+    check_forced_shutdown_with_pending_loop (
+      result_t<void>::failure (framework_error_kind_t::internal_failure, "injected loop failure"),
+      1);
 }
 
 TEST (AutoConnectSyncDeathTest, MeshStopCompletesWithoutInfrastructureExecutor)

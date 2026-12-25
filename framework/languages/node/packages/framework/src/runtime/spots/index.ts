@@ -145,6 +145,7 @@ import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotPreparationCompletion } from './spot-serial-executor';
 import { ZLinkSpotActivationLifecycle, type ZLinkNativeSpotAuthority } from './spot-activation';
 import { reportActorJoinCallbackFailure, ZLinkSpotActorMembership } from './spot-actor-membership';
+import { reportSpotPacketFailure } from './spot-packet-terminal';
 
 import {
   ZLinkFormalRemoteActorAdmissionRegistry,
@@ -288,11 +289,6 @@ export interface ZLinkSpotManagerOptions {
     meshName: string,
     spotId: RoutingId
   ) => { readonly stableType: string; readonly objectGeneration: bigint } | undefined;
-  readonly instanceSpotApplicationQuiescenceProvider?: (
-    meshName: string,
-    spotId: RoutingId,
-    signal?: AbortSignal
-  ) => Promise<void>;
   // Backs each user Spot with a core-native Spot object (registered for join
   // routing by rid) so actor-join admission uses the same recv/reply round-trip
   // as the Entry Spot and .NET, for local and remote callers alike.
@@ -512,11 +508,14 @@ export class DefaultZLinkSpotManager {
         );
         const steadyReady = () =>
           !activation.executionBarrier.isSealed && !activation.serialExecutor.isPreparing;
+        let discarding = false;
         lifecycle?.trackExecution(
           activation.spot,
           steadyReady,
           (error) => {
-            if (!steadyReady()) return;
+            // A repeated call resumes a failed disposal.
+            if (!discarding && !steadyReady()) return;
+            discarding = true;
             activation.executionBarrier.discard();
             activation.serialExecutor.discardPendingApplication(error);
             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
@@ -548,6 +547,8 @@ export class DefaultZLinkSpotManager {
       releaseExecution: (activation) =>
         this.options.locationLifecycle?.forgetExecution(activation.spot),
       releaseLocation: (activation, meshName, spotId, reason) => {
+        // The relocation target owns the authority of a relocated Spot.
+        if (activation.isRelocated) return Promise.resolve();
         if (activation.domain.kind === 'user') {
           return this.locationClaim.release(
             meshName,
@@ -608,7 +609,7 @@ export class DefaultZLinkSpotManager {
     meshName: string,
     spotId: RoutingId
   ): ZLinkSpotActivation | undefined {
-    return this.activations.resolve(meshName, spotId);
+    return this.activations.resolveRelocated(meshName, spotId);
   }
 
   async prepareRelocationSpot(
@@ -662,15 +663,49 @@ export class DefaultZLinkSpotManager {
   }
 
   async abortRelocationSpot(activation: ZLinkSpotActivation): Promise<void> {
+    if (activation.serialExecutor.isPreparing) {
+      // Messages queued for the discarded staging never reach a handler.
+      activation.actorDispatch?.closeSubscriptions();
+      activation.serial.closeAdmission();
+      activation.serial.visitPendingApplication((record) => {
+        record.operation = () => undefined;
+      });
+    }
     await this.activationLifecycle.discardPreparation(activation);
     this.activations.detachRelocated(activation.meshName, activation.spotId);
     await activation.timers.dispose();
     await activation.nativeSpot?.dispose();
   }
 
-  async completeRelocationSource(activation: ZLinkSpotActivation): Promise<void> {
+  /**
+   * Host relocation §10.2: a source Spot ends once its authority moved, its last member left and
+   * the messages held for them were forwarded. The Spot's own relocation and each member departure
+   * call this; the call that finds the condition met closes the Spot.
+   */
+  completeRelocationSource(meshName: string, spotId: RoutingId): void {
+    const activation = this.activations.resolve(meshName, spotId);
+    if (activation === undefined || !activation.isRelocated || activation.hasMembers) return;
+    this.options.detachedTaskRunner.runDetached('Close relocated Spot source', async () => {
+      await this.options.actorHandoffRuntime?.whenMessageFollowSettled?.(activation.departedActors);
+      if (this.activations.resolve(meshName, spotId) === activation)
+        await this.closeRelocationSource(activation);
+    });
+  }
+
+  private closeRelocationSource(
+    activation: ZLinkSpotActivation,
+    deadline?: SpotClosingDeadline
+  ): Promise<void> {
     this.activations.detachRelocated(activation.meshName, activation.spotId);
-    await activation.nativeSpot?.dispose();
+    const disposal = activation.serial.executeControlLifecycleOperation(async () => {
+      await this.activationLifecycle.cleanupClosedActivation(
+        activation,
+        ZLinkSpotCloseReason.RelocationOut,
+        deadline
+      );
+    });
+    this.trackDiscardDisposal(activation.meshName, disposal);
+    return disposal;
   }
 
   async materializeInstance(
@@ -1266,13 +1301,15 @@ export class DefaultZLinkSpotManager {
           .activeActivations()
           .filter((activation) => activation.meshName === meshName)
           .map((activation) =>
-            this.closeWithReason(
-              meshName,
-              activation.spotId,
-              undefined,
-              ZLinkSpotCloseReason.HostShutdown,
-              deadline
-            )
+            activation.isRelocated
+              ? this.closeRelocationSource(activation, deadline)
+              : this.closeWithReason(
+                  meshName,
+                  activation.spotId,
+                  undefined,
+                  ZLinkSpotCloseReason.HostShutdown,
+                  deadline
+                )
           ),
         // A confirmed discard already left the active list; its disposal still uses the backend.
         // The detached task reports its failure, so the drain only waits for it.
@@ -1500,7 +1537,7 @@ export class DefaultZLinkSpotManager {
     deadline?: SpotClosingDeadline
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
-    const seal = await this.beginCloseAuthority(meshName, spotId, operation, signal);
+    const seal = await this.beginCloseAuthority(spotId, operation);
     if (seal === undefined) return false;
     if (seal !== true) {
       await this.activationLifecycle.sealForClose(operation.activation, seal, signal);
@@ -1610,14 +1647,9 @@ export class DefaultZLinkSpotManager {
   }
 
   private async beginCloseAuthority(
-    meshName: string,
     spotId: RoutingId,
-    operation: ZLinkTargetSpotCloseOperation,
-    signal?: AbortSignal
+    operation: ZLinkTargetSpotCloseOperation
   ): Promise<import('../execution').ZLinkExecutionBarrierSeal | true | undefined> {
-    // Spot messaging §4 step 12 with §7 step 1: a Close of any reason begins its
-    // Closing CAS only after the first terminal record of an activated message.
-    await this.options.instanceSpotApplicationQuiescenceProvider?.(meshName, spotId, signal);
     if (!operation.activation.canClose(operation.reason)) return undefined;
     if (operation.activation.executionBarrier.isSealed) {
       throw createInternalFrameworkException(
@@ -1775,7 +1807,11 @@ export class DefaultZLinkSpotManager {
     actor: ZLinkActor,
     signal?: AbortSignal
   ): Promise<void> {
-    await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+    try {
+      await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+    } finally {
+      this.completeRelocationSource(actor.context.meshName, spotId);
+    }
   }
 
   async prepareActorLeaveForTransfer(
@@ -1784,6 +1820,7 @@ export class DefaultZLinkSpotManager {
     signal?: AbortSignal
   ): Promise<void> {
     await this.actorMembership.prepareActorLeaveForTransfer(spotId, actor, signal);
+    this.completeRelocationSource(actor.context.meshName, spotId);
   }
 
   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
@@ -2005,24 +2042,32 @@ export class DefaultZLinkSpotManager {
       throw new ZLinkConfigurationException('MeshNode Spot record is missing the owner Spot RID.');
     }
     if (record.kind === ReceiveKind.SpotMulticast) {
-      const activation = this.activations.activationForClose(meshName, spotId);
-      if (activation?.actorDispatch === undefined) {
-        throw new ZLinkConfigurationException(
-          `MeshNode Spot multicast target '${String(spotId)}' is not active.`
-        );
+      try {
+        const activation = this.activations.activationForClose(meshName, spotId);
+        if (activation?.actorDispatch === undefined) {
+          throw new ZLinkConfigurationException(
+            `MeshNode Spot multicast target '${String(spotId)}' is not active.`
+          );
+        }
+        if (record.topic === null || record.topic.length === 0) {
+          throw new ZLinkConfigurationException(
+            'MeshNode Spot multicast record is missing its topic.'
+          );
+        }
+        const dispatch = () =>
+          activation.actorDispatch!.dispatchSubscriptionRecord(
+            record.topic!,
+            record.parts,
+            record.sourceNodeRid as unknown as RoutingId | null,
+            record.applicationMetadata,
+            record.spotTargetAdmission,
+            record.publishTurn
+          );
+        await (admit === undefined ? dispatch() : admit(dispatch));
+      } finally {
+        // A publish that ended without a handler turn is no longer the Spot's work.
+        record.publishTurn?.take();
       }
-      if (record.topic === null || record.topic.length === 0) {
-        throw new ZLinkConfigurationException(
-          'MeshNode Spot multicast record is missing its topic.'
-        );
-      }
-      const dispatch = () =>
-        activation.actorDispatch!.dispatchSubscriptionRecord(
-          record.topic!,
-          record.parts,
-          record.sourceNodeRid as unknown as RoutingId | null
-        );
-      await (admit === undefined ? dispatch() : admit(dispatch));
       return;
     }
     const tracer = this.options.dispatchErrors?.flow;
@@ -2071,8 +2116,9 @@ export class DefaultZLinkSpotManager {
     try {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
-          if (record.kind === ReceiveKind.SpotSend) {
+          if (relocationAdmission === undefined)
             await this.ensureInstanceApplicationActivation(meshName, spotId);
+          if (record.kind === ReceiveKind.SpotSend) {
             await this.routedSpotPackets.sendEncoded(spotId, packetName, decodePayload, context);
             return;
           }
@@ -2081,8 +2127,6 @@ export class DefaultZLinkSpotManager {
               `Unsupported MeshNode Spot record kind '${record.kind}'.`
             );
           }
-          if (relocationAdmission === undefined)
-            await this.ensureInstanceApplicationActivation(meshName, spotId);
           const response = await this.routedSpotPackets.requestEncoded(
             spotId,
             packetName,
@@ -2093,9 +2137,38 @@ export class DefaultZLinkSpotManager {
             record.reply(encodeChannelReplyParts(envelope.header, response, codecs))
           );
         });
-      await (admit === undefined ? dispatch() : admit(dispatch));
+      await (admit === undefined
+        ? dispatch()
+        : admit(
+            dispatch,
+            relocationAdmission !== undefined && record.kind === ReceiveKind.SpotSend
+              ? async (error) => {
+                  if (!(await relocationAdmission.confirmed)) return;
+                  reportSpotPacketFailure(
+                    this.options.dispatchErrors,
+                    {
+                      surface: ZLinkDispatchErrorSurface.SpotRoute,
+                      messageKind: ZLinkDispatchMessageKind.Send,
+                      action: ZLinkDispatchErrorAction.Drop,
+                      packetName,
+                      channelName: context.channelName,
+                      spotId: String(spotId),
+                      sourceRid: context.sourceRid,
+                      correlationId: context.correlationId,
+                      flowId: context.inboundFlow?.flowId,
+                      flowOrigin: context.inboundFlow?.flowOrigin
+                    },
+                    error
+                  );
+                }
+              : undefined
+          ));
     } catch (error) {
-      if (record.kind !== ReceiveKind.SpotRequest) throw error;
+      if (record.kind !== ReceiveKind.SpotRequest) {
+        // The confirmation or the serial turn already reported this send.
+        if (relocationAdmission !== undefined) return;
+        throw error;
+      }
       if (relocationAdmission !== undefined && !(await relocationAdmission.confirmed)) return;
       requireMeshSpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
     }
@@ -2964,6 +3037,22 @@ export class DefaultZLinkSpotManager {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const activation = spotId === null ? undefined : this.activations.resolve(meshName, spotId);
     if (activation?.domain.kind === 'user') {
+      const control = record.kindData;
+      if (
+        control?.kind === 'actorControl' &&
+        control.lifecycleKind === ActorLifecycleKind.Disconnected
+      ) {
+        const actorId = control.currentActor?.actorId;
+        if (actorId === undefined) return;
+        await activation.serial.executeDeparture(() => {
+          const actor =
+            activation.resolveJoinedActor(actorId) ??
+            this.options.actorLifecycleResolver?.(actorId) ??
+            this.options.actorResolver?.(actorId);
+          if (actor !== undefined) return activation.spot.onDisconnectActor?.(actor);
+        });
+        return;
+      }
       await activation.serial.executeLifecycleOperation(() =>
         this.dispatchMeshSpotControlCore(meshName, owner, record)
       );
@@ -3306,20 +3395,16 @@ export class DefaultZLinkSpotManager {
       );
     }
     if (!recovery.completionRequested) return;
+    // Command 28 carries a present reply, also an empty one, in one outer framework-multipart
+    // part. The accepted target admission still owns the inner typed content
+    // type, which the process-local completion keeps for application decode.
     const outerReplyContentType =
-      admittedReply.byteLength === 0
-        ? recovery.replyContentType
-        : SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE;
+      outcome.replyContentType === undefined ? undefined : SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE;
     if (recovery.replyContentType !== outerReplyContentType) {
       throw new Error(
         `Actor Join recovery '${recovery.request.handoffId}' changed its reply content type.`
       );
     }
-    // Command 28 carries a present reply in one outer framework-multipart
-    // part. The accepted target admission still owns the inner typed content
-    // type, which the process-local completion keeps for application decode.
-    const admittedContentType =
-      admittedReply.byteLength === 0 ? recovery.replyContentType : outcome.replyContentType;
     const transfer = this.options.actorTransferRuntime;
     if (transfer === undefined) {
       throw new Error('Canonical Actor Join recovery requires the Actor transfer runtime.');
@@ -3329,7 +3414,7 @@ export class DefaultZLinkSpotManager {
       recovery.operationId,
       admitted.actorRef,
       recovery.reply,
-      admittedContentType
+      outcome.replyContentType
     );
     this.formalRemoteActorAdmissions.attachDeferredJoinCompletion(
       recovery.request.handoffId,

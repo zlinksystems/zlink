@@ -65,7 +65,7 @@ node scripts/etcd/check-conformance-coverage.mjs cpp.json dotnet.json jvm.json n
 node scripts/etcd/check-conformance-coverage.mjs --language node node.json
 ```
 
-Golden fixtures fix namespace and Framework key bytes, metadata, clock, versions and corrupt records. Existing store-record fixture preimages are reused as opaque key input without interpreting their meaning. The conformance inventory registers 25 items from etcd section 12 and 10 common provider items from SPI section 10. Four Redis-only items record their source sections and reasons for exclusion. The inventory JSON is maintained manually; the generator produces only golden bytes. The validator compares `{ file, section }` and the original bullets and requires exactly one registration for each bullet. Use `validate-fixtures.mjs --etcd-spec PATH --spi-spec PATH` to check spec copies. Valid stored time is 0..9,223,372,036,854 ms; larger values and invalid clock lengths are corruption vectors. Test adapters must start a real management process for cases that require one. The harness does not create or update the clock key automatically.
+Golden fixtures fix namespace and Framework key bytes, metadata, clock, versions and corrupt records. Existing store-record fixture preimages are reused as opaque key input without interpreting their meaning. The conformance inventory registers 28 items from etcd section 12 and 10 common provider items from Location Store section 9. Three items that running a provider does not observe record their source sections and reasons for exclusion. The inventory JSON is maintained manually; the generator produces only golden bytes. The validator compares `{ file, section }` and the original bullets and requires exactly one registration for each bullet. Use `validate-fixtures.mjs --etcd-spec PATH --spi-spec PATH` to check spec copies. Valid stored time is 0..9,223,372,036,854 ms; larger values and invalid clock lengths are corruption vectors. Test adapters must start a real management process for cases that require one. The harness does not create or update the clock key automatically.
 
 Per-language results use the following JSON format. Every case ID must appear exactly once with `passed`; missing, skipped, failed, duplicate and unknown IDs fail validation. The default check requires all four languages.
 
@@ -95,7 +95,7 @@ node scripts/etcd/check-conformance-coverage.mjs --language node --allow-unverif
 node --test scripts/etcd/conformance-self-test.mjs
 ```
 
-The runner creates one Docker cluster, executes all cases and mutations sequentially, then cleans up. `conformance-cases.cjs` owns the judgments for 35 IDs. Missing registered functions and unknown IDs are checked before execution. `--cases ID,ID` limits the cases under investigation while preserving failure of full coverage. `--no-mutations` disables mutation execution. The default run also requires detection of six mutations per registered language.
+The runner creates one Docker cluster, executes all cases and mutations sequentially, then cleans up. `conformance-cases.cjs` owns the judgments for 38 IDs. Missing registered functions and unknown IDs are checked before execution. `--cases ID,ID` limits the cases under investigation while preserving failure of full coverage. `--no-mutations` disables mutation execution. The default run also requires detection of six mutations per registered language.
 
 Node dependencies are read from `framework/languages/node/node_modules`. Set `ZLINK_ETCD_NODE_MODULES` to another node_modules path when using a different installation. The runner passes that path through `NODE_PATH` to Node child processes. The baseline provider uses the package build output at `framework/languages/node/packages/framework-locations-etcd/dist`. Set `ZLINK_ETCD_PROVIDER_DIST` to use package build output from an isolated copy. If `index.js` or `admin.js` is missing, the runner reports the build command and fails before starting the cluster.
 
@@ -165,7 +165,7 @@ CMAKE_BUILD_PARALLEL_LEVEL=1 \
 
 The C++ target `zlink_location_store_provider_adapter` is created only with `WITH_ETCD=ON` and is not registered with ctest. For a separate adapter configuration, set `cpp.command` to the executable's absolute path and `cpp.env.ZLINK_ETCD_CPP_BUILD_DIR` to the absolute baseline CMake build directory. `build-cpp-provider.cjs` builds isolated provider source copies and adapters in separate directories. It reuses generated protobuf objects and common libraries from the baseline build; the control follows the same procedure. Target syntax mismatches and build failures are `not-built`; production provider code is unchanged.
 
-Each of the two cross-language IDs executes 16 writer x reader pairs. The existing runner owns pair namespaces and judgment and coverage rules for the 35 IDs. Recheck saved results with the following command.
+Each of the two cross-language IDs executes 16 writer x reader pairs. The existing runner owns pair namespaces and judgment and coverage rules for the 38 IDs. Recheck saved results with the following command.
 
 ```sh
 node scripts/etcd/check-conformance-coverage.mjs --allow-unverified \

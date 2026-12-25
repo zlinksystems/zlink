@@ -3,6 +3,7 @@ import { routingIdsEqual } from '../routing-id';
 import {
   type RoutingId,
   type SpotId,
+  type Type,
   type ZLinkActor,
   type ZLinkActorContext,
   type ZLinkActorJoinCompletion,
@@ -17,6 +18,7 @@ import {
 } from '../../contracts';
 
 import type { Message } from '../../contracts/Common/Message';
+import { createZLinkMessageFromEncoded } from '../../contracts/Common/ZLinkMessage';
 import {
   ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
   ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason,
@@ -34,7 +36,7 @@ import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
 } from '../framework-errors-internal';
-import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
+import { encodeFrameworkPayloadMessage, selectSerializer } from '../messaging/payload-codec';
 import { deferActorJoin } from './actor-join-deferred-scope';
 import {
   ZLINK_ACTOR_LIFECYCLE_SNAPSHOT,
@@ -158,7 +160,12 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     request: unknown,
     signal?: AbortSignal
   ): Promise<boolean> {
-    const requestMessage = encodeJoinRequest(request, this.messageSerializers);
+    const requestMessage = encodeJoinRequest(
+      this.state,
+      this.joinCoordinator,
+      request,
+      this.messageSerializers
+    );
     try {
       const result = await this.requireJoinCoordinator().joinEntrySpot(
         this.requireActor(),
@@ -227,7 +234,13 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
     this.deferred = true;
     const deadline = createDeferredJoinDeadline(this.timeoutMs);
     const sourceNodeRid = this.state.nativeActorRef?.nodeRid;
-    const requestMessage = encodeJoinRequest(this.request, this.messageSerializers);
+    const requestMessage = encodeJoinRequest(
+      this.state,
+      this.coordinator,
+      this.request,
+      this.messageSerializers,
+      this.spotId
+    );
     try {
       claimDeferredJoin(this.state);
     } catch (error) {
@@ -331,7 +344,13 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
             result.actor === undefined ||
             routingIdsEqual(sourceNodeRid, result.actor.nodeRid)
           ) {
-            await notifyJoinCompletion(this.actor, operationId, result, this.coordinator);
+            await notifyJoinCompletion(
+              this.actor,
+              operationId,
+              result,
+              this.coordinator,
+              this.messageSerializers
+            );
           } else {
             result.reply?.close();
           }
@@ -381,7 +400,12 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
     this.deferred = true;
     const deadline = createDeferredJoinDeadline(this.timeoutMs);
     const sourceNodeRid = this.state.nativeActorRef?.nodeRid;
-    const requestMessage = encodeJoinRequest(this.request, this.messageSerializers);
+    const requestMessage = encodeJoinRequest(
+      this.state,
+      this.coordinator,
+      this.request,
+      this.messageSerializers
+    );
     try {
       claimDeferredJoin(this.state);
     } catch (error) {
@@ -482,7 +506,13 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
             result.actor === undefined ||
             routingIdsEqual(sourceNodeRid, result.actor.nodeRid)
           ) {
-            await notifyJoinCompletion(this.actor, operationId, result, this.coordinator);
+            await notifyJoinCompletion(
+              this.actor,
+              operationId,
+              result,
+              this.coordinator,
+              this.messageSerializers
+            );
           } else {
             result.reply?.close();
           }
@@ -540,12 +570,25 @@ function unboundSessionFailure(): Error {
 }
 
 function encodeJoinRequest(
+  state: ZLinkActorRuntimeState,
+  coordinator: ZLinkActorJoinCoordinator | undefined,
   request: unknown,
-  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  spotId?: SpotId
 ): Message {
-  return request === undefined
-    ? RuntimeMessage.from(Buffer.alloc(0))
-    : encodeFrameworkPayloadMessage(request, serializers);
+  if (request === undefined) return RuntimeMessage.from(Buffer.alloc(0));
+  try {
+    return encodeFrameworkPayloadMessage(request, serializers);
+  } catch (error) {
+    coordinator?.dispatchErrors?.()?.reportEncodeFailure(error, request, undefined, {
+      surface: ZLinkDispatchErrorSurface.SpotActor,
+      messageKind: ZLinkDispatchMessageKind.ActorRequest,
+      actorId: state.actorId,
+      meshName: state.meshName,
+      spotId: spotId === undefined ? undefined : String(spotId)
+    });
+    throw error;
+  }
 }
 
 function validateJoinTimeout(timeoutMs: number): number {
@@ -613,13 +656,10 @@ async function notifyJoinCompletion(
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
   result: import('./actor-runtime-contracts').ZLinkActorJoinRuntimeResult<Message>,
-  coordinator: ZLinkActorJoinCoordinator
+  coordinator: ZLinkActorJoinCoordinator,
+  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
 ): Promise<void> {
-  // The completion preserves the encoded reply without exposing serializer selection.
-  const reply =
-    result.reply === undefined
-      ? undefined
-      : ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(result.reply.data()));
+  const reply = result.reply === undefined ? undefined : joinReply(result.reply, serializers);
   result.reply?.close();
   // `reply`는 계약상 선택 항목이라 없을 때는 key 자체를 만들지 않는다.
   const replyField = reply === undefined ? {} : { reply };
@@ -645,6 +685,24 @@ async function notifyJoinCompletion(
       throw error;
     coordinator.onAcceptedJoinCompletionFailure(actor, error);
   }
+}
+
+/**
+ * A reply from another node arrives without the content type its Spot encoded it with, so the class
+ * the application asks for selects the serializer, as the class of the reply did at the Spot.
+ */
+function joinReply(
+  reply: Message,
+  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+): ZLinkMessage {
+  const payload = ZLinkEncodedPayload.from(reply.data());
+  return createZLinkMessageFromEncoded(payload, <T>(type?: Type<T>) => {
+    const serializer =
+      type === undefined ? undefined : selectSerializer(undefined, serializers, type);
+    return serializer === undefined
+      ? ZLinkMessage.fromEncoded(payload).decode(type)
+      : serializer.deserialize(payload, type!);
+  });
 }
 
 async function completeRelayedJoin(

@@ -206,7 +206,7 @@ zlink::asio_engine_t::~asio_engine_t ()
     zlink_assert (!_connection_facade.plugged);
 
     if (_transport_adapter.transport) {
-        _transport_adapter.transport->close ();
+        _transport_adapter.transport->close (connection_close_t ());
     } else if (_transport_adapter.fd != retired_fd) {
 #ifdef ZLINK_HAVE_WINDOWS
         const int rc = closesocket (_transport_adapter.fd);
@@ -367,9 +367,13 @@ void zlink::asio_engine_t::unplug ()
         _has_handshake_timer = false;
     }
 
-    //  Cancel pending async operations by closing the transport
+    //  Cancel pending async operations by closing the transport.
+    //  Before the handshake is complete no message was sent that the peer
+    //  could lose.
     if (_transport_adapter.transport)
-        _transport_adapter.transport->close ();
+        _transport_adapter.transport->close (
+          _connection_facade.handshaking ? connection_close_t ()
+                                         : _connection_facade.session->take_connection_close ());
     if (_transport_adapter.timer)
         _transport_adapter.timer->cancel ();
 
@@ -1563,8 +1567,8 @@ bool zlink::asio_engine_t::restart_input ()
 {
     //  write_activated() can be delivered even when input flow is already
     //  running. In that case restart is a no-op.
-    if (unlikely (_input_stop_reason == input_running)) {
-        ENGINE_DBG ("restart_input: ignored (input not stopped)");
+    if (unlikely (_input_stop_reason == input_running || _input_stop_reason == input_ended)) {
+        ENGINE_DBG ("restart_input: ignored (input not stopped, or ended)");
         return true;
     }
 
@@ -1587,8 +1591,15 @@ zlink::asio_engine_t::drain_result_t zlink::asio_engine_t::classify_input_result
     if (rc_ == -1) {
         if (errno == ETERM) {
             // The pipe has already entered termination. There is no malformed
-            // wire frame to report. engine_error() releases the session's
-            // engine ownership before the pending pipe-term command arrives.
+            // wire frame to report. While messages accepted before that are
+            // still on their way out, only the input ends here, and the
+            // session ends the engine once they are written.
+            if (!_output_stopped || has_pending_output ()) {
+                _input_stop_reason = input_ended;
+                return drain_stopped;
+            }
+            // engine_error() releases the session's engine ownership before
+            // the pending pipe-term command arrives.
             error (connection_error);
             return drain_failed;
         }
@@ -1606,7 +1617,7 @@ zlink::asio_engine_t::drain_result_t zlink::asio_engine_t::retry_stopped_message
     if (_input_stop_reason == input_decoder_allocation_backpressure) {
         const int admission_rc = retry_decoder_allocation ();
         if (admission_rc == -1)
-            return errno == EAGAIN ? drain_stopped : drain_failed;
+            return classify_input_result (admission_rc);
         _input_stop_reason = input_running;
         if (admission_rc == 1)
             rc = (this->*_process_msg) (_decoder->msg ());
@@ -1684,14 +1695,7 @@ int zlink::asio_engine_t::retry_decoder_allocation ()
 {
     zmp_decoder_t *decoder = dynamic_cast<zmp_decoder_t *> (_decoder);
     zlink_assert (decoder);
-    const int rc = decoder->retry_frame_admission ();
-    if (rc == -1) {
-        if (errno == EAGAIN)
-            return -1;
-        classify_input_result (rc);
-        return -1;
-    }
-    return rc;
+    return decoder->retry_frame_admission ();
 }
 
 void zlink::asio_engine_t::stop_input_for_current_backpressure ()
@@ -1810,8 +1814,8 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
     session->connection_attempt_failed (normalized_error, stage, kind,
                                         static_cast<uint32_t> (disconnect_reason),
                                         _endpoint_uri_pair.connection_id);
-    emit_disconnected (disconnect_reason);
     session->flush ();
+    emit_disconnected (disconnect_reason);
     unplug ();
     session->engine_error (!_connection_facade.handshaking, reason_);
 
@@ -1822,6 +1826,8 @@ void zlink::asio_engine_t::emit_disconnected (uint64_t reason_)
 {
     if (!_connection_facade.session || _endpoint_uri_pair.connection_id == 0)
         return;
+    // Whoever receives the event must already find this connection closed to sends.
+    _connection_facade.session->clear_transport_connection_id ();
     zlink::blob_t routing_id;
     _connection_facade.session->snapshot_peer_routing_id (&routing_id);
     if (_connection_facade.session->try_claim_transport_disconnected_event (
@@ -1832,6 +1838,10 @@ void zlink::asio_engine_t::emit_disconnected (uint64_t reason_)
           _connection_facade.session->transport_pair_id (),
           _connection_facade.session->transport_pair_generation ());
     }
+#ifdef ZLINK_BUILD_TESTS
+    invoke_accepted_progress_test_hook (accepted_progress_test_disconnect_reported,
+                                        _connection_facade.socket);
+#endif
 }
 
 void zlink::asio_engine_t::destroy_after_callbacks ()

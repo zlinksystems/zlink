@@ -402,6 +402,9 @@ TEST (CppFrameworkOpaqueLocationStore, CursorFromAnotherStoreInstanceExpires)
 TEST (CppFrameworkOpaqueLocationStore, RepositoryReconcilesLostCommitReply)
 {
     post_commit_failure_location_store_t provider;
+    // The Store is prepared already, so the lost reply is the one of the claim.
+    ASSERT_TRUE (
+      provider_location_repository_t (provider.inner).ensure_store_format ({}).result ());
     provider_location_repository_t repository (provider);
 
     const auto result = repository.claim_owner_lease ("owner-a", 30s).result ().value ();

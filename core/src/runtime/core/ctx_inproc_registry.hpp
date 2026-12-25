@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/options.hpp"
+#include "core/pipe.hpp"
 #include "utils/mutex.hpp"
 
 namespace zlink
@@ -27,6 +28,18 @@ struct endpoint_t
     options_t options;
 };
 
+//  Sent by the bind side to the connecting socket after taking a pending
+//  inproc connection. `application` carries the lifetime reference retained
+//  under the registry lock; `completion` is NULL unless the peers use two
+//  lanes.
+struct inproc_accepted_t
+{
+    pipe_t *application;
+    pipe_t *completion;
+    unsigned char lane_count;
+    inproc_peer_t bind_peer;
+};
+
 class ctx_inproc_registry_t
 {
   public:
@@ -37,12 +50,13 @@ class ctx_inproc_registry_t
     void unregister_endpoints (const socket_base_t *socket_);
     endpoint_t find_endpoint (const char *addr_);
     bool pend_connection (const std::string &addr_, const endpoint_t &endpoint_, pipe_t **pipes_);
-    void connect_pending (const char *addr_, socket_base_t *bind_socket_);
-    bool has_pending_for_socket (const std::string &addr_, const socket_base_t *socket_) const;
-    size_t materialize_pending (const std::string &addr_,
-                                const socket_base_t *socket_,
-                                socket_base_t *bind_socket_);
-    void collect_pending_addresses (std::vector<std::string> *out_) const;
+    void connect_pending (const char *addr_,
+                          socket_base_t *bind_socket_,
+                          std::vector<socket_base_t *> *progress_peers_ = NULL);
+    //  Ends the connections of socket_ to addr_ that no binder has taken and
+    //  hands their bind-side pipes to the reaper. The caller owns socket_'s
+    //  turn.
+    void release_pending (const std::string &addr_, socket_base_t *socket_);
 
   private:
     struct pending_connection_t
@@ -66,11 +80,16 @@ class ctx_inproc_registry_t
     static void connect_inproc_sockets (socket_base_t *bind_socket_,
                                         const options_t &bind_options_,
                                         const pending_connection_t &pending_connection_,
-                                        side side_);
+                                        side side_,
+                                        std::vector<socket_base_t *> *progress_peers_ = NULL);
 
     typedef std::map<std::string, endpoint_t> endpoints_t;
     typedef std::multimap<std::string, pending_connection_t> pending_connections_t;
 
+    //  Taking a pending connection out of the registry and naming the thread
+    //  that ends its bind-side pipe are one step under _sync. The connector
+    //  enters the registry before it terminates its own half, so the commands
+    //  it then sends reach that thread.
     mutable recursive_mutex_t _sync;
     endpoints_t _endpoints;
     pending_connections_t _pending_connections;

@@ -6,11 +6,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 
+import java.time.Duration;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
@@ -24,7 +24,6 @@ final class ZLinkChannelRuntimeConfigurator {
     private final ZLinkChannelHandlerCatalog handlers;
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop;
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop;
-    private final BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop;
     private final BiConsumer<String, Throwable> onClientServerReceiveFailure;
     private final LongSupplier nanoTime;
 
@@ -37,7 +36,6 @@ final class ZLinkChannelRuntimeConfigurator {
             ZLinkChannelHandlerCatalog handlers,
             BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop,
             BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop,
-            BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop,
             BiConsumer<String, Throwable> onClientServerReceiveFailure,
             LongSupplier nanoTime) {
         this.backend = backend;
@@ -48,7 +46,6 @@ final class ZLinkChannelRuntimeConfigurator {
         this.handlers = handlers;
         this.startRequestLoop = startRequestLoop;
         this.startRouteLoop = startRouteLoop;
-        this.startSubscribeLoop = startSubscribeLoop;
         this.onClientServerReceiveFailure = onClientServerReceiveFailure;
         this.nanoTime = nanoTime;
     }
@@ -179,6 +176,8 @@ final class ZLinkChannelRuntimeConfigurator {
             ChannelRegistration channel, ZLinkBackendRouterSocket router) {
         var options = channel.serverSocketOptions();
         router.configureClientServerTcpLiveness();
+        // A reply without send space waits in ZLinkClientServerReplyQueue, not in its thread.
+        router.setSendTimeout(Duration.ZERO);
         if (options.maxMessageSize() > 0) {
             router.setMaxMessageSize(options.maxMessageSize());
         }

@@ -232,7 +232,8 @@ Provider instance의 등록 조건과 Framework root의 소유권은
 [Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)를 따른다.
 Framework가 instance 수명을 소유하는 구성에서는 Store를 사용하는 runtime과 background
 operation, Shutdown이 수명 보관자에게 인계한 provider 호출이 모두 끝난 뒤 정확히 한 번
-정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다.
+정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다. 여러 instance가 물리 connection을 공유할 때
+중복 정리를 막는 책임은 provider 구현에 있다.
 
 ## 8. Generation counter
 
@@ -276,7 +277,7 @@ decimal이다. 행이 없으면 다음 값은 `owner-counter`는 `1`, ID별 coun
 같다 — 그 ID의 record와 같은 batch에서 발급한다. Counter logical key는 `authority\0` 및 descriptor scan-preimage prefix
 밖에 둔다.
 
-Framework는 옛 판의 Store 형식을 읽거나 변환하지 않는다. 옛 판이 쓰던 저장소는 비우고 시작한다.
+Framework 0.36 이하가 쓰던 Store는 읽거나 변환하지 않는다. 비우고 시작한다([§8.2](#82-저장-형식)).
 
 ### 8.1 Store ID
 
@@ -287,12 +288,30 @@ Store ID는 Location Store의 namespace 하나를 가리키는 무작위 값이�
 |---|---|
 | `store-id` | 암호학적 난수 16 bytes. 만료를 걸지 않는다. |
 
-- **만들기:** 기억한 Store ID가 없는 process만 `Missing(store-id)` 조건으로 `Put`한다. 여러 host가 동시에 시작해도 하나만 성공하며,
+- **만들기:** [§8.2](#82-저장-형식)의 형식을 판정한 뒤에만 만든다. 기억한 Store ID가 없는 process만 `Missing(store-id)` 조건으로 `Put`한다. 여러 host가 동시에 시작해도 하나만 성공하며,
   실패한 host는 다시 읽어 그 값을 쓴다.
 - **바꾸지 않는다.** 한 번 만든 값을 고치거나 지우지 않는다. 길이가 16 bytes가 아니면 Store 데이터 손상이다.
 - **조건은 `Value`로 건다.** `Version`은 provider가 발급하므로, §3의 구성 요구를 지키지 않고 다시 만든 저장소가 같은 version을 낼 수 있다. Store가
   바뀐 것을 알아채는 이 조건은 그 요구에 기대지 않는다.
 - 옛 사본으로 되돌린 Store는 Store ID가 같으므로 이 값으로 알아챌 수 없다. §1의 후퇴 판정을 따른다.
+
+### 8.2 저장 형식
+
+Location Store 하나를 함께 쓰는 node는 모두 같은 저장 형식을 쓴다. Node는 Location Store를 쓰는 초기화를 시작하기 전에
+`zlink:v12:format` key를 읽고 그 값으로 정한다. 이 Store에 무엇이든 쓰는 일은 모두 이 판정 뒤에 한다.
+
+| 값 | 할 일 |
+|---|---|
+| `single-store` | 그대로 시작한다. |
+| 없음 | Store ID를 정한 뒤([§8.1](#81-store-id)) `single-store`를 Put하고 시작한다. 조건은 이 key의 `Missing`과 기억한 Store ID의 `Value`다. `Conflict`나 응답 유실이면 이 key와 Store ID를 다시 읽는다. Store ID가 기억한 것과 같으면 이 표로 정하고, 다르거나 없으면 [Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)의 Store가 바뀐 때를 따른다. |
+| `converted` | Framework 0.36 이하가 쓰던 Store다. 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
+| 그 밖의 값 | 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
+
+`converted`에서 멈출 때의 오류는 할 일을 말한다: `The Location Store was used by Framework 0.36 or earlier. Stop
+every server, empty the store, and start again.` 0.36이 쓰던 record에는 이 판이 읽지 않는 것이 있으므로
+([Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법)) 옮기지 않고 비우게 한다. 0.36 이하의 node도 `single-store`를 읽으면
+모르는 값으로 보고 멈춘다. 다만 빈 Store에서 두 판이 동시에 시작하면 0.36의 Java·Kotlin node는 이 key를 쓰는 데 지고도 값을 다시 확인하지
+않아 함께 실행될 수 있다. 그래서 0.36 이하의 node를 모두 멈춘 뒤에 이 판을 시작한다.
 
 ## 9. 검증 요구
 

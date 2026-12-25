@@ -25,6 +25,7 @@ import {
   ZlinkStreamSequenceCall,
   ZlinkStreamWaitCall
 } from '../Contracts';
+import { utf8Encode } from '@zlink-systems/stream-wire';
 import {
   ZlinkStreamRequestBuilder,
   ZlinkStreamSendBuilder,
@@ -45,7 +46,6 @@ import { normalizeOptions } from './ZlinkStreamConnectorOptions';
 import {
   connectorError,
   throwIfAborted,
-  utf8Encode,
   unwrapStreamError,
   currentRegistrations,
   registerHandler,
@@ -432,6 +432,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
           resolve(message);
         }
       };
+      const deadline = performance.now() + timeoutMs;
       timer = setTimeout(() => finish(), timeoutMs);
       signal?.addEventListener('abort', onAbort, { once: true });
       // Spec stream-connector 32 §7: a wait surface is not a registered
@@ -466,7 +467,11 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
               ZlinkStreamErrorCode.Disconnected,
               `The connection this wait for '${name}' observed has ended.`
             )
-          )
+          ),
+        () => {
+          if (performance.now() >= deadline) finish();
+          return done;
+        }
       );
     });
   }
@@ -476,7 +481,17 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
       return payload;
     }
     const codec = this.options.codec ?? zlinkStreamJsonCodec;
-    return codec.encode(payload, messageType);
+    try {
+      return codec.encode(payload, messageType);
+    } catch (cause) {
+      // A custom codec's failure stays as the application threw it.
+      if (codec !== zlinkStreamJsonCodec) throw cause;
+      throw connectorError(
+        ZlinkStreamErrorCode.ValidationFailed,
+        cause instanceof Error ? cause.message : String(cause),
+        cause
+      );
+    }
   }
 
   private decodePayload<TPayload>(

@@ -153,7 +153,7 @@ by the standard protobuf generator and the generated validator.
 | `0x01` | `ServiceRecord` | RouteMesh service-wire records. Not used on a ClientServer connection |
 | `0x02` | `ChannelHeader` (`channel-header-v1.proto`, [§1](#1-schema-and-generation-boundary)) | ClientServer application records |
 
-- **A record is one part.** A Core message with two or more parts, a message shorter than 5 bytes, a kind
+- **A record is one part.** Except for the connection probe described below, a Core message with two or more parts, a message shorter than 5 bytes, a kind
   not in the table above, or a head length that runs past the end of the message is a parse failure and a
   protocol error. A node that sends the layout from before this change (head and payload as separate
   frames) is rejected by this rule from its first record, `hello`.
@@ -202,6 +202,11 @@ does not recover its correlation by partial decoding. That record, and a record 
 correlation cannot be obtained, is discarded and the protocol error is observed; the caller may complete at its
 own deadline without a reply. One-way records receive no reply. A zero or guessed
 correlation is never used.
+
+If a message received before admission is not a request and consists of a single 0-byte part, treat it as the
+[probe](../../../../../../../core/doc/spec/core/socket/07-router.en.md) that Core sends when it sets up a connection, and discard it without observing
+a protocol error. An empty part that arrives as a request, two or more empty parts, and
+an empty part that arrives after admission are records that fail to parse.
 
 ### Decode Validation and Size Limits
 
@@ -413,6 +418,7 @@ applies only a record matching the retired identity. When the previous session i
 
 - Only `DescriptorRevision` has strictly increasing ordering within the same lifecycle.
 - An identical descriptor value at the same revision is idempotent; a different value at the same revision, or a lower revision, is a protocol error. Whether two values are identical is decided by comparing parsed values.
+- The same ordering applies to `hello`, `admit`, and `update`. A revision higher than the one already accepted is accepted whichever command carries it; it is not rejected for arriving in a `hello` or `admit`, because a sender that has raised its revision can send an `admit` before the `update`. Only the values that `update` can change may differ here as well.
 - `update` can only change the existing channel weight, runtime state, placement capacity, and maintenance wave.
 - RID, topology, security identity, capability, and application version only change by re-admitting the connection.
 
@@ -506,6 +512,7 @@ use a generic reservation to create the final object/owner generation and
 a `Creating` row.
 
 - A creation record preserves the object kind, global key, stable type, target descriptor, capacity delta, and provider-issued fence. An Actor or User Spot create also preserves the content reference/hash of a complete request envelope up to 1 MiB. An Instance activation has neither, because its first message isn't stored.
+- <a id="creation-request-envelope"></a>**The request envelope of an Actor or User Spot create:** The packet name is always `ZLinkFrameworkCreationRequest`, and the content type is that of the codec that encoded the request. The target selects the codec by this content type and decodes the request with it. The source doesn't replace the content type with a fixed value: if it differs from the real codec, the target selects the wrong codec or finds none.
 - The application code that actually creates the object is called the [Factory](../00-foundation/02-glossary.en.md#factory). Once Factory, initialize, and initial membership finish, the reservation commit and the `Ready` CAS run under the same fence.
 - Manager `Find` and ID-only messaging use only `Ready`.
 - Entry Spot is published after startup initialization, before the host becomes `Serving`, and is never created by a caller.
@@ -591,9 +598,9 @@ Both operations return their results in the command 20 reply envelope.
 ### Actor Join Request Envelope
 
 `actorJoin`(28) is sent as `[request]`, and its result returns only on the command 20
-reply — this request's `[reply]` leg. `actorJoin`(28)'s request body — correlation, the actor route fence, the `entry` bool field,
-and the target spot route fence — is the complete cross-language contract for this
-operation. No other field travels on the wire for it. In particular, per-transfer
+reply — this request's `[reply]` leg. `actorJoin`(28)'s request body has correlation, the actor route fence, the `entry` bool field,
+the target spot route fence, and, when there is an application request, `payload_descriptor`. It has no
+other field, and this is the complete cross-language contract for this operation. In particular, per-transfer
 bookkeeping identifiers a runtime uses internally to track an in-flight move (for
 example, a transfer id) are language-internal only and never appear in this body; a
 runtime that needs such an id generates and keeps it locally, not on the wire.
@@ -605,6 +612,14 @@ Receiver-side admission semantics — parking behind an existing preparation and
 later-attempt-wins rule described in
 [15. Spot and Actor Model §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node) —
 key on the actor identity carried in this body, not on any language-internal id.
+
+When the join has an application request, the source carries its bytes as the payload of this record and
+fills [`payload_descriptor`](#2-record-framing-and-decode). The packet name is always
+`ZLinkFrameworkActorJoinRequest`, and the content type is that of the codec that encoded the request. The
+target selects the codec by this content type and decodes the request with it. The source doesn't replace
+the content type with a fixed value: if it differs from the real codec, the target selects the wrong codec
+or finds none.
+When there is no application request, no payload is carried.
 
 When the join-accepted reply carries an application reply, the target wraps it in the
 [Framework multipart application profile](#framework-multipart-application-profile) on the
@@ -907,6 +922,7 @@ The generated-output comparison check and the golden-fixture results (parse, val
 - A record that fails to parse, or whose required fields, ranges and bounds, UTF-8, closed enum value, or topology direction break a validator rule, is rejected as a protocol error before application dispatch and never reaches the application.
 - A `Hello` with a different `wire_major` is rejected.
 - An `update` with a lower `DescriptorRevision` within the same lifecycle, or with a different value at the same revision, is rejected as a protocol error; resending the same revision with the same value leaves state unchanged (idempotent).
+- When an `admit` with a higher revision within the same lifecycle arrives before the `update` with that revision, the peer stays admitted, and the later `update` does not change state.
 - [Transport liveness §3](05-transport-liveness.en.md#3-routemesh-and-clientserver) owns how the peer deadline is refreshed.
 
 **Relocation Transfer and CAS**

@@ -954,6 +954,543 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     }
 
     @Test
+    void sourceCanReleaseTheActiveSealAfterARejectedResumeStep() throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        try (var host =
+                ZLinkFrameworkRuntimeTestAccess.start(
+                        options(locations, new InMemoryRelocationStore()))) {
+            host.spotManager()
+                    .getOrCreate(SPOT_ID, STABLE_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get();
+            var runtime = ZLinkFrameworkRuntimeTestAccess.spots(host);
+            var context = (DefaultSpotContext) LiveSpot.last.get().context();
+            var barrier = context.relocationBarrier(runtime.actorSessions());
+            var seal =
+                    barrier.sealForRelocation(
+                                    ignored -> true, () -> false, new CompletableFuture<>())
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .orElseThrow();
+            var rejection = new IllegalStateException("resume declined");
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    barrier.abortAsync(
+                                                    seal,
+                                                    () -> {
+                                                        throw rejection;
+                                                    })
+                                            .toCompletableFuture()
+                                            .join());
+            var resumed = barrier.abortAsync(seal).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            if (!resumed)
+                host.shutdown(Duration.ofSeconds(2)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertSame(rejection, failure.getCause());
+            assertTrue(resumed);
+        }
+    }
+
+    @Test
+    void nextPreparationClearsTheRecordOfAResumedSource() throws Exception {
+        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
+        InMemoryRelocationStore relocations = new InMemoryRelocationStore();
+        DefaultZLinkFrameworkOptions options = options(locations, relocations, true);
+        var registration = options.registration();
+        var nodeRegistration = registration.meshNodes().getFirst();
+        try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkSpotRuntime runtime =
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
+                            host);
+            ZLinkMeshNodeDescriptor source =
+                    repository
+                            .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                            .toCompletableFuture()
+                            .get()
+                            .items()
+                            .stream()
+                            .filter(value -> value.rid().equals(nodeRegistration.routingId()))
+                            .findFirst()
+                            .orElseThrow();
+            ZLinkLocationOwnerToken targetOwner =
+                    assertInstanceOf(
+                                    ZLinkOwnerLeaseClaimed.class,
+                                    repository
+                                            .claimOwnerLease("target-owner", Duration.ofSeconds(30))
+                                            .toCompletableFuture()
+                                            .get())
+                            .token();
+            host.spotManager()
+                    .getOrCreate(SPOT_ID, STABLE_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get();
+            repository
+                    .updateMeshNode(
+                            descriptor(TARGET_RID, 9, targetOwner, "inproc://retire-target"),
+                            ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .toCompletableFuture()
+                    .get();
+
+            ZLinkAggregateRelocationCoordinator coordinator =
+                    new ZLinkAggregateRelocationCoordinator(repository);
+            ZLinkUserSpotRetireSourceBuilder builder =
+                    new ZLinkUserSpotRetireSourceBuilder(
+                            MESH,
+                            nodeRegistration.routingId(),
+                            source.lifecycleGeneration(),
+                            repository,
+                            systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
+                                    .resolver(repository),
+                            coordinator,
+                            runtime.spotLifecycle(),
+                            runtime.actorSessions(),
+                            new ZLinkRelocationAdapterRegistry(
+                                    registration, ZLinkHandlerActivator.reflection()),
+                            nodeRegistration.relocatableSpotFactories(),
+                            nodeRegistration.relocatableActorFactories());
+
+            var spot = LiveSpot.last.get();
+            var context = (DefaultSpotContext) spot.context();
+            var captureFailure = new IllegalStateException("capture rejected");
+            var callbackFailure = new IllegalStateException("relocation completion rejected");
+            SnapshotAdapter.captureCheck.set(
+                    () -> {
+                        throw captureFailure;
+                    });
+            spot.readyCompletionFailure.set(callbackFailure);
+
+            var first =
+                    builder.prepare(
+                                    SPOT_ID,
+                                    rollingToVersionOne(),
+                                    NEVER,
+                                    new CompletableFuture<>())
+                            .toCompletableFuture();
+            context.enqueueDispatch(
+                            () -> {
+                                context.relocationReady().defer();
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> first.get(5, TimeUnit.SECONDS));
+            assertSame(captureFailure, failure.getCause());
+            assertEquals(List.of(callbackFailure), List.of(captureFailure.getSuppressed()));
+            assertEquals(1, builder.unresolvedPreparationCount());
+
+            String key =
+                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID);
+            var recorded =
+                    assertInstanceOf(
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkAuthoritySnapshot.class,
+                            repository.read(key, NEVER).toCompletableFuture().join());
+            org.junit.jupiter.api.Assertions.assertNotNull(recorded.relocation());
+
+            builder.prepare(SPOT_ID, rollingToVersionOne(), () -> true, new CompletableFuture<>())
+                    .handle((ignored, stopped) -> null)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(0, builder.unresolvedPreparationCount());
+            var recovered =
+                    assertInstanceOf(
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkAuthoritySnapshot.class,
+                            repository.read(key, NEVER).toCompletableFuture().join());
+            org.junit.jupiter.api.Assertions.assertNull(recovered.relocation());
+        }
+    }
+
+    @Test
+    void hostRelocationPlanPreflightsAndRecoversUnresolvedPreparation() throws Exception {
+        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
+        InMemoryRelocationStore relocations = new InMemoryRelocationStore();
+        DefaultZLinkFrameworkOptions options = options(locations, relocations, true);
+        var registration = options.registration();
+        var nodeRegistration = registration.meshNodes().getFirst();
+        try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkSpotRuntime runtime =
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
+                            host);
+            ZLinkMeshNodeDescriptor source =
+                    repository
+                            .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                            .toCompletableFuture()
+                            .get(30, TimeUnit.SECONDS)
+                            .items()
+                            .stream()
+                            .filter(value -> value.rid().equals(nodeRegistration.routingId()))
+                            .findFirst()
+                            .orElseThrow();
+            ZLinkLocationOwnerToken targetOwner =
+                    assertInstanceOf(
+                                    ZLinkOwnerLeaseClaimed.class,
+                                    repository
+                                            .claimOwnerLease("target-owner", Duration.ofSeconds(30))
+                                            .toCompletableFuture()
+                                            .get(30, TimeUnit.SECONDS))
+                            .token();
+            host.spotManager()
+                    .getOrCreate(SPOT_ID, STABLE_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(30, TimeUnit.SECONDS);
+            repository
+                    .updateMeshNode(
+                            descriptor(TARGET_RID, 9, targetOwner, "inproc://retire-target"),
+                            ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .toCompletableFuture()
+                    .get(30, TimeUnit.SECONDS);
+
+            ZLinkUserSpotRetireSourceBuilder builder =
+                    new ZLinkUserSpotRetireSourceBuilder(
+                            MESH,
+                            nodeRegistration.routingId(),
+                            source.lifecycleGeneration(),
+                            repository,
+                            systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
+                                    .resolver(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository),
+                            runtime.spotLifecycle(),
+                            runtime.actorSessions(),
+                            new ZLinkRelocationAdapterRegistry(
+                                    registration, ZLinkHandlerActivator.reflection()),
+                            nodeRegistration.relocatableSpotFactories(),
+                            nodeRegistration.relocatableActorFactories());
+
+            var spot = LiveSpot.last.get();
+            var context = (DefaultSpotContext) spot.context();
+            var captureFailure = new IllegalStateException("capture rejected");
+            var callbackFailure = new IllegalStateException("relocation completion rejected");
+            SnapshotAdapter.captureCheck.set(
+                    () -> {
+                        throw captureFailure;
+                    });
+            spot.readyCompletionFailure.set(callbackFailure);
+
+            var first =
+                    builder.prepare(
+                                    SPOT_ID,
+                                    rollingToVersionOne(),
+                                    NEVER,
+                                    new CompletableFuture<>())
+                            .toCompletableFuture();
+            context.enqueueDispatch(
+                            () -> {
+                                context.relocationReady().defer();
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .toCompletableFuture()
+                    .get(30, TimeUnit.SECONDS);
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> first.get(30, TimeUnit.SECONDS));
+            assertSame(captureFailure, failure.getCause());
+            assertEquals(1, builder.unresolvedPreparationCount());
+            String key =
+                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID);
+            var recorded =
+                    assertInstanceOf(
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkAuthoritySnapshot.class,
+                            repository.read(key, NEVER).toCompletableFuture().join());
+            assertNotNull(recorded.relocation());
+            var firstRelocationId = recorded.relocation().relocationId();
+
+            var unit =
+                    relocationUnit(runtime, nodeRegistration.relocatableSpotFactories(), SPOT_ID);
+            var prepared = new AtomicReference<ZLinkUserSpotRetireSourceBuilder.PreparedSource>();
+            var plan =
+                    new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
+                            List.of(), List.of(), List.of(SPOT_ID));
+            builder.preflight(unit, rollingToVersionOne(), NEVER)
+                    .thenCompose(
+                            passed ->
+                                    ZLinkUserSpotRetireRuntime.executePlan(
+                                            plan,
+                                            () -> false,
+                                            spotId -> {
+                                                var next =
+                                                        builder.prepare(
+                                                                        unit,
+                                                                        rollingToVersionOne(),
+                                                                        NEVER,
+                                                                        new CompletableFuture<>())
+                                                                .toCompletableFuture();
+                                                context.enqueueDispatch(
+                                                        () -> {
+                                                            context.relocationReady().defer();
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        });
+                                                return next.thenApply(
+                                                        value -> {
+                                                            prepared.set(value.orElseThrow());
+                                                            return true;
+                                                        });
+                                            },
+                                            ignored -> CompletableFuture.completedFuture(true),
+                                            () -> CompletableFuture.completedFuture(null)))
+                    .toCompletableFuture()
+                    .get(30, TimeUnit.SECONDS);
+            assertNotNull(prepared.get());
+            try {
+                assertEquals(0, builder.unresolvedPreparationCount());
+                var retried =
+                        assertInstanceOf(
+                                systems.zlink.framework.runtime.internal.locations
+                                        .ZLinkAuthoritySnapshot.class,
+                                repository.read(key, NEVER).toCompletableFuture().join());
+                assertNotNull(retried.relocation());
+                assertNotEquals(firstRelocationId, retried.relocation().relocationId());
+            } finally {
+                prepared.get().resumePreserved().toCompletableFuture().get(30, TimeUnit.SECONDS);
+            }
+            var afterResume =
+                    assertInstanceOf(
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkAuthoritySnapshot.class,
+                            repository.read(key, NEVER).toCompletableFuture().join());
+            assertNull(afterResume.relocation());
+        }
+    }
+
+    @Test
+    void concurrentSpotPreparationsRecoverEachEntryOnceIncludingLateEntries() throws Exception {
+        String secondSpotId = "room-b";
+        String firstKey =
+                systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID);
+        String secondKey =
+                systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(secondSpotId);
+        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkLocationRepository baseRepository = new ZLinkProviderLocationRepository(locations);
+        var pauseFirstRecovery = new AtomicBoolean();
+        var firstEntered = new CompletableFuture<Void>();
+        var firstRelease = new CompletableFuture<Void>();
+        var firstWrites = new AtomicInteger();
+        var secondWrites = new AtomicInteger();
+        ZLinkLocationRepository repository =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (pauseFirstRecovery.get()
+                                            && method.getName().equals("compareExchange")) {
+                                        if (firstKey.equals(args[0])) {
+                                            if (firstWrites.incrementAndGet() == 1) {
+                                                firstEntered.complete(null);
+                                                return firstRelease.thenCompose(
+                                                        ignored -> {
+                                                            try {
+                                                                return (CompletionStage<?>)
+                                                                        method.invoke(
+                                                                                baseRepository,
+                                                                                args);
+                                                            } catch (
+                                                                    ReflectiveOperationException
+                                                                            failure) {
+                                                                return CompletableFuture
+                                                                        .failedFuture(failure);
+                                                            }
+                                                        });
+                                            }
+                                        } else if (secondKey.equals(args[0])) {
+                                            secondWrites.incrementAndGet();
+                                        }
+                                    }
+                                    try {
+                                        return method.invoke(baseRepository, args);
+                                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        InMemoryRelocationStore relocations = new InMemoryRelocationStore();
+        DefaultZLinkFrameworkOptions options = options(locations, relocations, true);
+        var registration = options.registration();
+        var nodeRegistration = registration.meshNodes().getFirst();
+        try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkSpotRuntime runtime =
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
+                            host);
+            ZLinkMeshNodeDescriptor source =
+                    repository
+                            .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                            .toCompletableFuture()
+                            .get(30, TimeUnit.SECONDS)
+                            .items()
+                            .stream()
+                            .filter(value -> value.rid().equals(nodeRegistration.routingId()))
+                            .findFirst()
+                            .orElseThrow();
+            ZLinkLocationOwnerToken targetOwner =
+                    assertInstanceOf(
+                                    ZLinkOwnerLeaseClaimed.class,
+                                    repository
+                                            .claimOwnerLease("target-owner", Duration.ofSeconds(30))
+                                            .toCompletableFuture()
+                                            .get(30, TimeUnit.SECONDS))
+                            .token();
+            host.spotManager()
+                    .getOrCreate(SPOT_ID, STABLE_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(30, TimeUnit.SECONDS);
+            var spotA = LiveSpot.last.get();
+            host.spotManager()
+                    .getOrCreate(secondSpotId, STABLE_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(30, TimeUnit.SECONDS);
+            var spotB = LiveSpot.last.get();
+            repository
+                    .updateMeshNode(
+                            descriptor(TARGET_RID, 9, targetOwner, "inproc://retire-target"),
+                            ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .toCompletableFuture()
+                    .get(30, TimeUnit.SECONDS);
+
+            ZLinkUserSpotRetireSourceBuilder builder =
+                    new ZLinkUserSpotRetireSourceBuilder(
+                            MESH,
+                            nodeRegistration.routingId(),
+                            source.lifecycleGeneration(),
+                            repository,
+                            systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
+                                    .resolver(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository),
+                            runtime.spotLifecycle(),
+                            runtime.actorSessions(),
+                            new ZLinkRelocationAdapterRegistry(
+                                    registration, ZLinkHandlerActivator.reflection()),
+                            nodeRegistration.relocatableSpotFactories(),
+                            nodeRegistration.relocatableActorFactories());
+
+            // Both preparations pass the recovery check before either of them fails, so the entry
+            // of
+            // the second Spot appears while the first recovery runs.
+            var preparingA =
+                    builder.prepare(
+                                    SPOT_ID,
+                                    rollingToVersionOne(),
+                                    NEVER,
+                                    new CompletableFuture<>())
+                            .toCompletableFuture();
+            var preparingB =
+                    builder.prepare(
+                                    secondSpotId,
+                                    rollingToVersionOne(),
+                                    NEVER,
+                                    new CompletableFuture<>())
+                            .toCompletableFuture();
+            rejectCapture(spotA, preparingA);
+            assertEquals(1, builder.unresolvedPreparationCount());
+
+            var unitA =
+                    relocationUnit(runtime, nodeRegistration.relocatableSpotFactories(), SPOT_ID);
+            var unitB =
+                    relocationUnit(
+                            runtime, nodeRegistration.relocatableSpotFactories(), secondSpotId);
+            pauseFirstRecovery.set(true);
+            var first =
+                    builder.preflight(unitA, rollingToVersionOne(), NEVER).toCompletableFuture();
+            CompletableFuture<Void> sameSpot;
+            CompletableFuture<Void> second;
+            try {
+                firstEntered.get(30, TimeUnit.SECONDS);
+                // The record of the first Spot is still being removed, although the running
+                // recovery
+                // already took its entry.
+                sameSpot =
+                        builder.preflight(unitA, rollingToVersionOne(), NEVER)
+                                .toCompletableFuture();
+                assertEquals(0, builder.unresolvedPreparationCount());
+                rejectCapture(spotB, preparingB);
+                assertEquals(1, builder.unresolvedPreparationCount());
+                secondWrites.set(0);
+                second =
+                        builder.preflight(unitB, rollingToVersionOne(), NEVER)
+                                .toCompletableFuture();
+            } finally {
+                firstRelease.complete(null);
+            }
+            first.get(30, TimeUnit.SECONDS);
+            sameSpot.get(30, TimeUnit.SECONDS);
+            second.get(30, TimeUnit.SECONDS);
+            assertEquals(2, firstWrites.get());
+            assertEquals(2, secondWrites.get());
+            assertEquals(0, builder.unresolvedPreparationCount());
+            for (String key : List.of(firstKey, secondKey)) {
+                var recovered =
+                        assertInstanceOf(
+                                systems.zlink.framework.runtime.internal.locations
+                                        .ZLinkAuthoritySnapshot.class,
+                                baseRepository.read(key, NEVER).toCompletableFuture().join());
+                assertNull(recovered.relocation());
+            }
+        }
+    }
+
+    private static ZLinkSpotRelocationUnit relocationUnit(
+            ZLinkSpotRuntime runtime,
+            Map<
+                            String,
+                            systems.zlink.framework.runtime.internal.configuration
+                                            .ZLinkObjectFactoryRegistration.RelocatableSpotFactory<
+                                    ?>>
+                    spotFactories,
+            String spotId) {
+        var activation = runtime.spotLifecycle().spotActivationFor(spotId);
+        var factory =
+                spotFactories.values().stream()
+                        .filter(value -> value.spotType().equals(activation.spot().getClass()))
+                        .findFirst()
+                        .orElseThrow();
+        return new ZLinkSpotRelocationUnit(
+                spotId,
+                MESH,
+                ZLinkPlacementObjectKind.USER_SPOT,
+                factory.stableType(),
+                factory.spotType(),
+                factory.relocationPolicy(),
+                activation);
+    }
+
+    /** Ends a pending preparation at its capture, with a source that cannot resume at once. */
+    private static void rejectCapture(LiveSpot spot, CompletableFuture<?> preparation)
+            throws Exception {
+        var context = (DefaultSpotContext) spot.context();
+        var captureFailure = new IllegalStateException("capture rejected");
+        SnapshotAdapter.captureCheck.set(
+                () -> {
+                    throw captureFailure;
+                });
+        spot.readyCompletionFailure.set(
+                new IllegalStateException("relocation completion rejected"));
+        context.enqueueDispatch(
+                        () -> {
+                            context.relocationReady().defer();
+                            return CompletableFuture.completedFuture(null);
+                        })
+                .toCompletableFuture()
+                .get(30, TimeUnit.SECONDS);
+        var failure =
+                assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> preparation.get(30, TimeUnit.SECONDS));
+        assertSame(captureFailure, failure.getCause());
+    }
+
+    @Test
     void directPayloadPreparationDoesNotStageLocationStoreRoot() throws Exception {
         ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);

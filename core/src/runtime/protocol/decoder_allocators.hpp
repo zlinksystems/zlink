@@ -44,6 +44,12 @@ class shared_message_memory_allocator
     // created on this buffer.
     unsigned char *allocate ();
 
+    // Like allocate (), except that a block messages still hold stays the read
+    // buffer while the part after used_end_ is larger than needed_ bytes and
+    // has a content record for every message it can hold. Reading goes on at
+    // used_end_, behind everything those messages point to.
+    unsigned char *allocate_after (const unsigned char *used_end_, std::size_t needed_);
+
     // Allocate message storage without replacing the current transport input.
     // Both kinds of storage share the same single spare and lifetime callback.
     int allocate_message (msg_t *msg_, std::size_t size_);
@@ -71,7 +77,7 @@ class shared_message_memory_allocator
     // Adjust the visible decode window without changing allocation target.
     void resize (std::size_t new_size_);
 
-    // Update allocation target (used by stream/raw dynamic growth path).
+    // Update the target of the next allocate ().
     void set_allocation_size (std::size_t new_size_);
     std::size_t allocation_size () const { return _allocation_size; }
     std::size_t max_size () const { return _max_size; }

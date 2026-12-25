@@ -297,7 +297,8 @@ Instance Spot이 모두 없으면 옮길 것이 없으므로 target을 찾지 �
 이전할 unit이 있는데 요청한 version의 target이 없으면 source state와 admission을 유지한 채
 deadline까지 descriptor와 Core peer table의 수렴을 기다린다. 여러 Mesh를 가진 process는
 모든 Mesh에서 조건을 만족해야 한다. Deadline까지 target을 확보하지 못하면 tentative
-coordination을 정리하고 `Blocked/TargetUnavailable`을 반환한다.
+coordination을 정리하고 `Blocked/TargetUnavailable`을 반환한다. 기다리는 동안 이전할 unit이 모두 없어지면 더 기다리지 않고
+`Relocated/None`으로 끝낸다.
 
 ```mermaid
 sequenceDiagram
@@ -668,9 +669,22 @@ message를 임시 보관하는 구간을
 [Location runtime §7.3](01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)가 정의한다.
 같은 ActorId로 새로 만든 Actor는 application이 다시 bind해야 한다.
 
-Instance Spot의 `Close`와 relocation은 같은 authority commit에서 순서를 정한다. `Closing`이
-먼저면 close를 완료하고 이전하지 않으며, relocation 중인 host이므로 그 Close는 이 host에 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). Relocation이 먼저면 늦은 `Close`는 moving 결과이며
-자동 재제출하지 않는다.
+**Source seal보다 먼저 authority가 `Closing`이 된 object는 이전하지 않는다.** Actor, User Spot과 Instance Spot이
+모두 같다. 기준은 destroy나 `Close`를 호출한 때가 아니라 `Closing` CAS의 성공이다. Source runtime은 진행 중인
+`Closing` CAS의 결과가 정해지기 전에는 그 object를 seal하지 않는다. CAS의 응답을 받지 못했으면 authority를 다시
+읽어 정한다.
+
+| 상황 | 결과 |
+|---|---|
+| `Closing`이 먼저다. | Destroy나 `Close`를 계속하고 그 object의 unit은 이전하지 않는다. 이 unit은 실패가 아니다. 남은 target 선택과 [§13](#13-relocate-완료와-실패)의 host 결과는 이 unit을 빼고 정하며, 이미 commit한 unit은 바꾸지 않는다. Instance Spot의 `Close`는 relocation 중인 host에서 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). |
+| `Closing` CAS가 실패했다. | Object는 `Ready`로 남고 이전한다. |
+| Source seal이 걸려 있다. | Source는 새 destroy나 `Close`를 시작하지 않는다. 호출이 받는 결과는 [Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)과 [Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)이 정한다. Framework는 이 호출을 자동으로 다시 제출하지 않는다. |
+
+Member가 있는 User Spot의 `Close`는 `false`이므로, `SpotWide` aggregate를 이전하지 않는 것은 member가 없는 Spot이
+`Closing`이 됐을 때뿐이다.
+
+Host는 이전하지 않는 object의 남은 정리를 기다리지 않고 `Relocated`가 된다. 남은 정리는 이미 수락한 작업이며,
+그동안 `Shutdown`이 시작되면 [§14](#14-shutdown과-relocate의-경쟁)가 처리한다.
 
 ## 13. Relocate 완료와 실패
 
@@ -743,7 +757,8 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
 2. `Draining` descriptor를 게시해 새 selection과 placement에서 제외한다. 게시의 terminal
    (성공 또는 실패)만 기다리며, 게시 뒤 전파를 위한 시간 대기는 두지 않는다.
 3. 이미 수락한 handler, request completion, relocation unit과 session barrier를 deadline까지
-   처리한다. Target으로 수락한 relocation attempt 중 검증된 cutover 전인 것은
+   처리한다. 이 host가 보내 아직 결과를 받지 못한 request도 여기에 든다. 아직 나가지 못한 request는
+   종료를 늦추지 않는다. Target으로 수락한 relocation attempt 중 검증된 cutover 전인 것은
    [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)에 따라 이 seal로 끝난다.
 4. 새 object relocation은 시작하지 않는다. [Cancellation과 shutdown §5.1](../01-execution/03-cancellation-and-shutdown.ko.md#51-application-완료-소스를-기다리는-대기의-종료)을
    따른 뒤, Actor membership과 local instance가 유효한 상태에서 모든 Entry, User, Instance
@@ -753,6 +768,9 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
    transport를 순서대로 정리한다.
 6. Deadline 안에 끝나면 `Stopped/None`, 끝나지 않으면 bounded teardown 뒤
    `ForceStopped/DeadlineExceeded` 또는 `ForceStopped/TeardownFailed`로 끝난다.
+
+Host를 닫는 공개 API(Java와 Kotlin의 `close()`)를 `Shutdown` 없이 부르면 이 host가 보내 아직 결과를
+받지 못한 request의 답을 기다리지 않는다. 그 request는 `ShuttingDown`으로 끝난다.
 
 Store 정리는 Shutdown의 단일 절대 deadline 안에서 수행한다. 만료 뒤에는 새 Store 작업을
 시작하지 않는다. 만료 때 진행 중인 Store 호출에 취소를 요청한다. 그때까지 terminal을
@@ -883,7 +901,7 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
 
 ## 17. 구현 및 contract test 검증 요구
 
-공개 표면(`Relocate`·`Shutdown`의 옵션과 반환값, host status·observe stream, Location Store
+공개 표면(`Relocate`·`Shutdown`의 옵션과 반환값, destroy·`Close`의 반환값, host status·observe stream, Location Store
 record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 handoff mechanics 검증은
 [Actor와 Spot relocation 전체 흐름 §13](04-relocation-flow.ko.md#13-구현-및-contract-test-검증-요구)이
 소유하며, 이 절은 host 단위로만 관찰되는 항목을 다룬다. 각 항목은 test 하나로 이어진다.
@@ -915,6 +933,13 @@ record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 ha
 - Relocation 전용 unit 수, participant 수 또는 relay record 수 상한을 요구하지 않는다.
   In-flight payload 예산 도달은 seal 전 대기로만 나타나며, 이미 시작한 unit을 실패시키지
   않는다.
+
+- 앞 batch의 unit이 아직 끝나지 않은 동안 뒤 batch의 Entry Spot Actor를 destroy하거나, member가 없는 `SpotWide` User
+  Spot이나 Instance Spot을 `Close`해 `true`를 받으면 그 object는 target에 생기지 않는다. 나머지 unit을 모두 이전하면
+  `Relocated/None`이다.
+- Target을 기다리는 동안 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
+- 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
+  끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
 
 **SpotWide·PerActor handoff**
 

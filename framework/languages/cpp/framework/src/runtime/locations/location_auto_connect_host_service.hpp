@@ -17,6 +17,7 @@
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/transport/listener_identity.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/task_result.hpp"
 
 #include <zlink/framework/contracts/configuration/module.hpp>
 
@@ -270,11 +271,17 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
                   std::max (std::chrono::steady_clock::duration::zero (),
                             deadline - std::chrono::steady_clock::now ()));
-                const auto finished =
+                auto finished =
                   detail::observe_task_result_for (_loop_finished->task (), remaining, {});
-                if (!finished)
-                    throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                                 "Location coordinator stop timed out");
+                if (!finished) {
+                    if (!_shutdown_deadline)
+                        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                                     "Location coordinator stop timed out");
+                    // Host relocation §14: an expired Shutdown deadline forces the stop and is
+                    // not a failure of this service. The host still observes the cancelled loop
+                    // before it releases the resources that the loop borrows.
+                    finished.emplace (_loop_finished->task ().result ());
+                }
                 _runtime_failures->capture ([&] { finished->value (); });
             })) {
             // The loop still borrows its state and runtime pointers, but the

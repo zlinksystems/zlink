@@ -1,3 +1,4 @@
+import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
 import { creationPreparationError } from '../creation-preparation-error';
 import { dispatchActorPacketInMailbox } from './spot-actor-admission-coordinator';
 import { currentApplicationJobOrigin } from '../application-jobs/application-job-queue-scope';
@@ -258,14 +259,20 @@ export class ZLinkEntrySpotActivation {
   dispatchSubscriptionRecord(
     topic: string,
     parts: readonly Message[],
-    sourceRid: RoutingId | null
+    sourceRid: RoutingId | null,
+    applicationMetadata?: ServiceMetadataWire | null
   ): Promise<void> {
     if (this.actorDispatch === undefined) {
       throw new ZLinkConfigurationException(
         `Entry Spot '${this.options.spotNodeName}' subscription runtime is not configured.`
       );
     }
-    return this.actorDispatch.dispatchSubscriptionRecord(topic, parts, sourceRid);
+    return this.actorDispatch.dispatchSubscriptionRecord(
+      topic,
+      parts,
+      sourceRid,
+      applicationMetadata
+    );
   }
 
   dispatchPacket(
@@ -476,7 +483,8 @@ export class ZLinkEntrySpotActivation {
       dispatchErrors: this.options.dispatchErrors,
       detachedTaskRunner: this.options.detachedTaskRunner
     });
-    dispatch.configureSubscriptions(this.handlers.snapshot());
+    dispatch.configureHandlers(this.handlers.snapshot());
+    dispatch.openSubscriptions();
     dispatch.attach();
     this.actorDispatch = dispatch;
   }

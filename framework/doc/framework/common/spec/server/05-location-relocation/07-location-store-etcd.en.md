@@ -268,6 +268,9 @@ provider returns a Store failure for every operation. Recreating Store time woul
 smaller value than before and could change the meaning of expiry times already recorded, so the
 same namespace isn't initialized again.
 
+Errors and logs that the Location server prints don't contain passwords, certificate contents, or etcd response
+bodies.
+
 ## 5. Exact Read
 
 The provider reads the Store time key, the metadata key, and the payload key together in one
@@ -284,67 +287,87 @@ the Store time value `c`, the result is as follows.
 ## 6. Conditional Atomic Batch
 
 An etcd transaction can apply writes depending on comparison results but can't compute new values
-from what it read. So the provider first reads to decide the conditions and compute new expiry
-times, then sends a transaction that applies only if the condition keys' metadata is unchanged and
-the `Version`/`Value` condition records haven't expired yet.
+from what it read. So the provider first reads to decide the conditions and compute new values and
+expiry times, then sends a transaction that applies only if the metadata of the keys used in the decision
+is unchanged and the records that hadn't expired still haven't.
+
+A **decision key** is a key that a condition names or that an `Add`
+([SPI §4.1](02-location-store.en.md#41-capacity-counters)) changes. `Add` computes its new value from the
+current one, so even without a condition the provider compares that the key is unchanged.
 
 ```mermaid
 sequenceDiagram
     participant P as etcd provider
     participant E as etcd cluster
-    P->>E: Read Store time and the condition keys at once
+    P->>E: Read Store time and the decision keys at once
     E-->>P: Values at the same revision (Store time c)
     Note over P: Decide every condition at c. If any is false, end with Conflict(c)
-    P->>E: Transaction that compares unchanged condition keys and non-expiry of Version/Value records, and carries every write
+    P->>E: Transaction that compares unchanged decision keys and non-expiry of records, and carries every write
     alt All comparisons true
         E-->>P: Applied (revision r)
         Note over P: Return Applied(version, c)
     else Any comparison false
         E-->>P: Not applied
-        Note over P: Read again from the start
+        Note over P: Decide again with newly read values
     end
 ```
 
 1. **Read for the decision.** The provider reads the Store time key and the metadata key of every
-   condition key in one linearizable read-only transaction. Call the response's revision `R` and the
-   Store time value `c`. If any `Value` condition has metadata whose `payloadLength` equals the
-   expected byte length, it then reads those keys' payloads at revision `R`. The total of these
-   payloads equals the total of the expected bytes, so it doesn't exceed the SPI's encoded 4 MiB
-   request limit. If this read fails because of compaction, step 1 is performed again.
-2. **Condition decision.** If the `formatTag` in any metadata read in step 1 is unknown, or a payload read in step 1
-   is missing or its length or `mod_revision` differs from the metadata, end with a Store failure.
+   decision key in one linearizable read-only transaction. Call the response's revision `R` and the
+   Store time value `c`. The decision needs the payload of these two kinds of keys.
+   - A key of a `Value` condition that hasn't expired and whose `payloadLength` equals the expected byte length
+   - A key of `SumAtMost` or `Add` that hasn't expired and whose `payloadLength` is 19 or less. `2^63-1` has 19
+     digits, so a longer value isn't a counter and needn't be read.
+
+   The provider reads a payload in the same transaction as the metadata, or afterwards at revision `R`. Both
+   return values of the same revision, so the result is the same. A payload read together is requested before the
+   metadata is known, so one that isn't needed can arrive. The provider reads together only as many payloads as
+   keep a response of maximum-size values within the receive limit in §9.2, and uses a payload that isn't needed
+   neither for the decision nor for the damage check. If the read at `R` fails because of compaction, step 1 is
+   performed again.
+2. **Condition decision.** If the `formatTag` in any metadata read in step 1 is unknown, or a payload that step 1
+   needs for the decision is missing or its length or `mod_revision` differs from the metadata, end with a Store failure.
    Then decide by the definitions in [SPI §4](02-location-store.en.md#4-conditional-atomic-batch)
    at `c`.
    - `Missing` is true if there is no metadata or `expiresAtMs ≤ c`.
    - `Version` is true if not expired and the version built from the read metadata equals the
      expected value.
    - `Value` is true if not expired and the payload bytes equal the expected bytes. If
-     `payloadLength` differs from the expected byte length, it is false without reading the payload.
+     `payloadLength` differs from the expected byte length, it is false.
+   - `SumAtMost` and `Add` follow [SPI §4.1](02-location-store.en.md#41-capacity-counters). The value of a key
+     without metadata or that has expired is `0`, and a value whose `payloadLength` is over 19 isn't a canonical
+     decimal.
 
-   If any is false, return `Conflict(c)` and write nothing. A commit checks §3.1 damage only for keys
-   whose payload it read. Damage on other keys is surfaced as a Store failure by that key's exact
+   Conditions are decided in the order in which the request lists them, and the first of these results ends the decision.
+   If a condition is false, return `Conflict(c)`, and if a value that `SumAtMost` read isn't a valid counter, return
+   `Corrupt(c)`. Only when every condition is true is `Add` computed, and if the value read or
+   the result is outside the range of SPI §4.1, return `Corrupt(c)`. Neither result writes anything. A commit checks §3.1 damage only for keys
+   whose payload the decision needs. Damage on other keys is surfaced as a Store failure by that key's exact
    read.
 3. **Apply transaction.** The provider sends one transaction that carries all of the following
    comparisons.
    - The Store time key exists (`create_revision > 0`). If not, the comparison is false, and step 1,
      performed again, ends with a Store failure.
-   - If any `Version` or `Value` condition key has an expiry time, the Store time key's value is less
+   - If any decision key that hadn't expired in step 1 has an expiry time, the Store time key's value is less
      than the earliest of those expiry times written as 8-byte big-endian. Because it is fixed-length
      big-endian, etcd comparing the value byte by byte gives the same result as comparing the
      numbers. If there is no such key, Store time isn't compared.
-   - For each condition key, the metadata state is the same as in step 1. A key that didn't exist
+   - For each decision key, the metadata state is the same as in step 1. A key that didn't exist
      still doesn't (`create_revision = 0`), and a key that existed has the same `mod_revision`.
      Because the two keys always change together, the payload isn't compared separately.
 
    As the writes to run when every comparison is true, it carries the metadata and payload key
-   writes of each `Put` and the deletion of both keys for each `Delete`. A `Put`'s `expiresAtMs` is
+   writes of each `Put` and the deletion of both keys for each `Delete`. `Add` writes its computed value as a
+   `Put` without expiry. A `Put`'s `expiresAtMs` is
    `c` plus the retention rounded up to milliseconds, or no expiry if there is no retention.
 4. **Result.** If the transaction is applied, every write has the same revision `r`. Each `Put`'s version is `e1:<cluster id>:r`, and
    `Applied` returns those versions and `StoreNow = c`. If any comparison is false, nothing was
-   applied, so step 1 is performed again.
+   applied, so step 1 is performed again. The apply transaction can carry the reads of step 1 as the operations to
+   run when a comparison is false. That response is a linearizable read at one revision, so it serves as the result of
+   step 1, and only the payloads it didn't read are then read at that revision.
 
-**`Conflict` comes only from the decision in steps 1~2.** A step 3 comparison can be false not only
-because a condition key changed but also because a condition key expired in the meantime, so that
+**`Conflict` and `Corrupt` come only from the decision in steps 1~2.** A step 3 comparison can be false not only
+because a decision key changed but also because a decision key expired in the meantime, so that
 alone doesn't show that the caller's condition is false. Steps 1~2, performed again, decide.
 
 **The step 1 decision still holds at the time of application.** So the commit isn't performed again
@@ -353,8 +376,8 @@ Store time update interval.
 
 - A key for which `Missing` was true is, by the comparison, still absent or the same expired record,
   and an expired record stays expired as Store time increases.
-- A key for which `Version` or `Value` was true hasn't expired at the time of application, by the
-  Store time comparison.
+- A key for which `Version` or `Value` was true, and a counter key whose value was read, hasn't expired at the
+  time of application, by the Store time comparison.
 - The expiry time of a new `Put` is based on `c` at the read, so it is earlier than or equal to one
   based on Store time at the time of application. The `StoreNow = c` that `Applied` returns is the
   same observation as this calculation.
@@ -362,6 +385,34 @@ Store time update interval.
 If the operation timeout or cancellation is reached while performing it again, end with a Store
 failure. If the result of a sent transaction wasn't received, whether it committed is unknown, and
 [SPI §6](02-location-store.en.md#6-cancellation-result-loss-and-errors) applies.
+
+### 6.1 Sending Several Batches in One Transaction
+
+When batches that change the same counter are sent separately, only one applies, and the comparisons of the others are
+false, so they are performed again. A provider can therefore process several batches that overlap on one instance with
+one read and one apply transaction. **The result of each batch is the same as when the batches run one at a time in the
+chosen order.**
+
+- **Batches that can be combined.** A batch isn't combined with an earlier one if it decides on or changes a key that the
+  earlier one changes with `Put` or `Delete`. If the earlier batch changes a key with `Add`, the later one is combined
+  only if it uses that key only in `SumAtMost` and `Add`. The unique keys and the encoded size of the whole group don't
+  exceed the limits of a single batch (§9.1).
+- **Decision.** Step 2 is decided for each batch separately, and damage is checked only on the payloads that the decision
+  of that batch needs. A counter's value includes the `Add` of the batches accepted
+  before it. A `Conflict`, `Corrupt`, storage format damage or input error of one batch doesn't change the result of
+  another.
+- **`Add` on the same key.** The `Add` of each accepted batch is applied in order and checked against the range of SPI §4.1,
+  and the transaction writes only the last value, once per key. etcd rejects a transaction that writes the same key twice.
+- **When the result is returned.** A `Conflict` or `Corrupt` decided on a value that includes an earlier batch's `Add` is
+  returned after the apply transaction is applied. Every key used for that decision is also part of the step 3
+  comparisons. Otherwise another key could change in the meantime, and the `Conflict` returned would not have been correct
+  at any moment. If a comparison is false, the earlier batch wasn't applied either, so
+  every batch whose result hasn't been returned is decided again.
+- **Cancellation and timeout.** When one batch is cancelled or reaches its time limit, only that batch ends. Before the
+  apply transaction is sent, the batch leaves the group and the remaining ones are decided again. After it is sent,
+  whether that batch committed is unknown, and the transaction isn't cancelled, for the sake of the other batches.
+- **Result loss.** If the result of the apply transaction isn't received, every batch whose result depends on that
+  transaction ends with an unknown commit (§10).
 
 ## 7. Snapshot Scan
 
@@ -413,7 +464,8 @@ The provider doesn't lower the limits in [SPI §3~§5](02-location-store.en.md#3
 (1 MiB value, batch of 2,048 unique keys and encoded 4 MiB, page of 1,000 items and 4 MiB). In etcd
 requests, one Framework key appears in a metadata read and comparison, a metadata write, and a
 payload write. For the largest SPI batch, the read transaction for the decision has at most 2,049
-reads (1 Store time, 2,048 metadata), the following payload read has at most 2,048, and the apply
+metadata reads (1 Store time, 2,048 metadata) and no more than 4,096 reads including payloads read together. The
+following payload read has at most 2,048, and the apply
 transaction has at most 2,050 comparisons (2 for the Store time key's existence and value, 2,048
 metadata) and 4,096 writes, about 11 MiB encoded. These sizes are
 calculated and confirmed by the §12 tests.
@@ -533,6 +585,10 @@ provider.
 - If a key that hadn't expired at the read expires before the apply because of a Store time update, a `Version` condition on that key becomes `Conflict`.
 - If a condition key changes between the read and the apply, the result is `Applied` or `Conflict` according to the condition decided again, and if `Conflict`, the mutation is zero.
 - A batch of 2,048 unique keys and encoded 4 MiB applies as one commit with the §9.2 settings while three Location servers update normally, and meanwhile another provider's owner lease renewal finishes within 3 s.
+- When several providers concurrently submit more `SumAtMost`/`Add` batches on the same counter than its limit allows, the stored value equals the sum of the batches that received `Applied` and doesn't exceed the limit. The `Put`s of a batch that received `Conflict` aren't stored. This is checked in a run without result loss or timeout.
+- If one of several batches submitted concurrently to the same instance names a counter that isn't a canonical decimal, only that batch is `Corrupt`, and the batches that use other counters are `Applied`.
+- In a language whose public SPI can cancel one batch, cancelling one of several batches submitted concurrently to the same
+  instance doesn't cancel the others, and each ends with its own result.
 - Even if Store time is updated several times between the read and the apply, if the condition keys are unchanged and haven't expired, the commit is `Applied` and the returned `StoreNow` is the Store time at the read.
 
 **Failure**

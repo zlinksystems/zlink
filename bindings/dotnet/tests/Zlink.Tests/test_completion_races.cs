@@ -96,7 +96,7 @@ public sealed class CompletionRaceTests
                                                   zlink_recv_flags_t flags) {
             if (mode("inline-turn") && !flags) boundary();
             if (mode("batch-fault") && closed == 2) return ZLINK_RECV_INTERNAL_ERROR;
-            if (!mode("retry")) {
+            if (!mode("retry") && !mode("first")) {
                 int rc = ((__typeof__(&zlink_completion_recv))dlsym(RTLD_NEXT, "zlink_completion_recv"))
                     (s, c, flags);
                 if (rc == ZLINK_RECV_OK && mode("error")) {
@@ -120,15 +120,17 @@ public sealed class CompletionRaceTests
         static zlink_submit_result_t attempt(zlink_msg_t *parts, size_t n, void *ctx,
                                               zlink_completion_id_t *id, int request) {
             if (mode("nine") && n != 9) abort();
-            if (++calls > 2 || !ctx || !id) abort();
-            if (calls == 1) key = ctx;
-            else {
+            if (++calls > (mode("first") ? 1 : 2) || !ctx || !id) abort();
+            if (calls == 1) {
+                key = ctx;
+                if (mode("first")) boundary();
+            } else {
                 if (!no_data || closed != 1 || key != ctx) abort();
                 if (!mode("after")) boundary();
             }
             zlink_multipart_close(parts, n);
             *id = calls;
-            if (calls == 1 || mode("token") || mode("after")) {
+            if ((calls == 1 && !mode("first")) || mode("token") || mode("after")) {
                 queued = ZLINK_COMPLETION_WRITABLE;
                 if (calls == 2) boundary();
                 errno = EAGAIN;
@@ -145,14 +147,14 @@ public sealed class CompletionRaceTests
         }
         zlink_submit_result_t zlink_send(void *s, zlink_msg_t *parts, size_t count,
             zlink_send_flags_t flags, void *ctx, zlink_completion_id_t *id) {
-            if (mode("retry")) return attempt(parts, count, ctx, id, 0);
+            if (mode("retry") || mode("first")) return attempt(parts, count, ctx, id, 0);
             return ((__typeof__(&zlink_send))dlsym(RTLD_NEXT, "zlink_send"))
                 (s, parts, count, flags, ctx, id);
         }
         zlink_submit_result_t zlink_request(void *s, const zlink_routing_id_t *target,
             zlink_msg_t *parts, size_t count, zlink_send_flags_t flags, uint32_t timeout,
             void *ctx, zlink_completion_id_t *id) {
-            if (mode("retry")) return attempt(parts, count, ctx, id, 1);
+            if (mode("retry") || mode("first")) return attempt(parts, count, ctx, id, 1);
             return ((__typeof__(&zlink_request))dlsym(RTLD_NEXT, "zlink_request"))
                 (s, target, parts, count, flags, timeout, ctx, id);
         }
@@ -172,6 +174,8 @@ public sealed class CompletionRaceTests
     [InlineData("batch-fault")]
     [InlineData("parallel-add")]
     [InlineData("socket-close")]
+    [InlineData("first-send-ok")]
+    [InlineData("first-request-ok")]
     [InlineData("retry-request-nine-ok")]
     [InlineData("retry-send-nine-ok")]
     [InlineData("record-error")]
@@ -251,6 +255,12 @@ public sealed class CompletionRaceTests
                 using var other = context.CreateDealerSocket();
                 poller.Add(other, PollEventFlags.PollCompletion, 20);
                 await VerifyBatch(scenario, poller, router, dealer, other, entered, resume, closed);
+                return;
+            }
+            if (scenario.StartsWith("first-"))
+            {
+                await VerifyCancelledFirstAttempt(scenario.Contains("request"), poller, dealer,
+                    entered, resume, closed);
                 return;
             }
             if (scenario == "socket-close")
@@ -492,7 +502,12 @@ public sealed class CompletionRaceTests
                 }
                 else
                 {
-                    Assert.True(admitted.IsCanceled);
+                    // The attempt in progress decides. Core took the message
+                    // (ok) or refused it again (token).
+                    if (scenario.EndsWith("ok"))
+                        Assert.True(admitted.IsCompletedSuccessfully);
+                    else
+                        Assert.True(admitted.IsCanceled);
                     if (request) Assert.True(reply!.IsCanceled);
                     CompletionRegistrationAccess.Drain(owner, poller);
                     Assert.Equal(request || scenario.EndsWith("token") ? 2 : 1, closed());
@@ -511,6 +526,46 @@ public sealed class CompletionRaceTests
             GC.KeepAlive(pause);
             NativeLibrary.Free(shim);
         }
+    }
+
+    // The token is cancelled while Core accepts the first submit.
+    private static async Task VerifyCancelledFirstAttempt(bool request, IPoller poller,
+        IDealerSocket dealer, WaitHandle entered, EventWaitHandle resume, Count closed)
+    {
+        using var cancel = new CancellationTokenSource();
+        using var part = Message.From("payload");
+        var owner = Owner(dealer);
+        var submitting = Task.Run(() =>
+        {
+            if (!request)
+            {
+                var sent = dealer.Send().Message(part).Async(cancel.Token);
+                return (sent.Result, sent.Admitted, Reply: (Task?)null);
+            }
+            var asked = dealer.Request().Message(part).Timeout(Deadline).Async(cancel.Token);
+            return (asked.Result, asked.Admitted, Reply: (Task?)asked.Reply);
+        });
+        try
+        {
+            Assert.True(entered.WaitOne(Deadline));
+            cancel.Cancel();
+            Assert.False(submitting.IsCompleted);
+        }
+        finally
+        {
+            resume.Set();
+        }
+        var (result, admitted, reply) = await submitting.WaitAsync(Deadline);
+        Assert.Equal(SubmitResult.Ok, result);
+        Assert.True(admitted.IsCompletedSuccessfully);
+        if (request)
+        {
+            Assert.True(reply!.IsCanceled);
+            CompletionRegistrationAccess.Drain(owner, poller);
+            Assert.Equal(1, closed());
+            Assert.True(reply.IsCanceled);
+        }
+        Assert.Empty(Entries(owner));
     }
 
     private static Task<IReadOnlyList<Message>> Echo(IDealerSocket socket, IRouterSocket router,

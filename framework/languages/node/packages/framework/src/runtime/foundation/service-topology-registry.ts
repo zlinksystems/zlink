@@ -161,11 +161,11 @@ export class ServiceTopologyRegistry {
       if (
         descriptor.descriptorRevision < existing.descriptorRevision ||
         (descriptor.descriptorRevision === existing.descriptorRevision &&
-          !sameServiceNodeDescriptor(existing, descriptor)) ||
-        (descriptor.descriptorRevision > existing.descriptorRevision &&
-          command !== ServiceWireCommand.update)
+          !sameServiceNodeDescriptor(existing, descriptor))
       )
         return 'staleDescriptor';
+      // The response to a late HELLO carries the sender's current descriptor
+      // and can arrive before the UPDATE of the same revision.
       if (
         descriptor.descriptorRevision > existing.descriptorRevision &&
         !sameImmutableDescriptor(existing, descriptor)
@@ -405,7 +405,8 @@ export class ServiceTopologyRegistry {
     return descriptor?.objectRole === 'client';
   }
 
-  private knownPeerDescriptor(nodeRoutingId: string): ServiceNodeDescriptor | undefined {
+  /** The last descriptor received from this RID, borrowed for a synchronous read. */
+  knownPeerDescriptor(nodeRoutingId: string): ServiceNodeDescriptor | undefined {
     const admitted = this.peersByRid.get(nodeRoutingId)?.descriptor;
     return (
       admitted ??

@@ -284,9 +284,267 @@ fn request_completion_reservation_exhaustion_preserves_tokenless_backpressure() 
             test_support::poll_once(&mut future),
             Poll::Ready(Err(ZlinkError::Submit(error)))
                 if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ESHUTDOWN
+                    && error.internal_errno() == test_support::ESHUTDOWN
         ));
     }
+}
+
+/// `first` holds the only room of the DEALER, so the REQUEST returned with this
+/// fixture waits for WRITABLE.
+struct BlockedDealer {
+    first: PendingRequest,
+    poller: Poller,
+    dealer: zlink::DealerSocket,
+    router: zlink::RouterSocket,
+    _ctx: Context,
+}
+
+impl BlockedDealer {
+    fn new(endpoint: &str) -> (Self, zlink::RequestSubmission) {
+        let ctx = Context::new().unwrap();
+        ctx.options().set_auto_hwm_enabled(false).unwrap();
+        let router = ctx.create_router_socket().unwrap();
+        let dealer = ctx.create_dealer_socket().unwrap();
+        dealer
+            .common_options()
+            .set_send_high_water_mark(RECORD_HWM)
+            .unwrap();
+        router
+            .common_options()
+            .set_receive_high_water_mark(RECORD_HWM)
+            .unwrap();
+        router
+            .common_options()
+            .set_receive_timeout(Some(SOCKET_TIMEOUT))
+            .unwrap();
+        router.bind(endpoint).unwrap();
+        test_support::connect_dealer_router_and_confirm(&router, &dealer, || {
+            dealer.connect(endpoint).unwrap()
+        });
+        let poller = Poller::new().unwrap();
+        poller.add_socket(&dealer, POLLCOMPLETION, 0).unwrap();
+        let submit = |body| {
+            dealer
+                .request()
+                .message(large_filler(body))
+                .timeout(SOCKET_TIMEOUT)
+                .submit()
+                .unwrap()
+        };
+        let first = submit(b'a');
+        assert_eq!(first.result, SubmitResult::Ok);
+        let submission = submit(b'b');
+        assert_eq!(submission.result, SubmitResult::Backpressured);
+        let blocked = Self {
+            first: first.reply,
+            poller,
+            dealer,
+            router,
+            _ctx: ctx,
+        };
+        (blocked, submission)
+    }
+
+    fn answer(&self, expected: u8, reply: &[u8]) {
+        let mut received = Received::empty();
+        assert!(self.router.recv(&mut received, RecvFlags::NONE).unwrap());
+        assert_eq!(received.parts()[0].as_bytes()[0], expected);
+        received
+            .reply()
+            .message(Message::try_from(reply).unwrap())
+            .submit()
+            .unwrap();
+    }
+
+    fn wait_for_reply(&self, reply: &mut PendingRequest, expected: &[u8]) {
+        let mut events = [PollEvent::default()];
+        loop {
+            assert_eq!(self.poller.wait(&mut events, 5_000).unwrap(), 1);
+            if let Poll::Ready(result) = test_support::poll_once(reply) {
+                assert_eq!(result.unwrap()[0].as_bytes(), expected);
+                return;
+            }
+        }
+    }
+
+    /// Takes `first` out. Its reply follows the WRITABLE record, so both have
+    /// been pulled when this returns.
+    fn make_room(&mut self) {
+        self.answer(b'a', b"first-reply");
+        let mut first = std::mem::replace(&mut self.first, Box::pin(std::future::pending()));
+        self.wait_for_reply(&mut first, b"first-reply");
+    }
+
+    fn assert_peer_idle(&self) {
+        let mut received = Received::empty();
+        assert!(
+            !self
+                .router
+                .recv(&mut received, RecvFlags::DONT_WAIT)
+                .unwrap()
+        );
+    }
+}
+
+#[track_caller]
+fn assert_pending(reply: &mut PendingRequest) {
+    if let Poll::Ready(result) = test_support::poll_once(reply) {
+        panic!(
+            "reply ended before the peer answered: {:?}",
+            result.map(|parts| parts.len())
+        );
+    }
+}
+
+#[test]
+fn reply_continues_a_waiting_request_after_admission_is_dropped() {
+    for admission_polled in [false, true] {
+        let (mut blocked, submission) = BlockedDealer::new("inproc://rust-request-drop-admitted");
+        let (mut admitted, mut reply) = (submission.admitted, submission.reply);
+        if admission_polled {
+            assert!(test_support::poll_once(&mut admitted).is_pending());
+        }
+        drop(admitted);
+        assert_pending(&mut reply);
+
+        blocked.make_room();
+        blocked.assert_peer_idle();
+        assert_pending(&mut reply);
+        blocked.answer(b'b', b"retry-reply");
+        blocked.wait_for_reply(&mut reply, b"retry-reply");
+        blocked.assert_peer_idle();
+    }
+}
+
+#[test]
+fn reply_continues_when_writable_arrived_before_admission_was_dropped() {
+    for reply_polled in [false, true] {
+        let (mut blocked, submission) = BlockedDealer::new("inproc://rust-request-drop-writable");
+        let (mut admitted, mut reply) = (submission.admitted, submission.reply);
+        assert!(test_support::poll_once(&mut admitted).is_pending());
+        if reply_polled {
+            assert_pending(&mut reply);
+        }
+        // WRITABLE wakes the admission task, which never polls again.
+        blocked.make_room();
+        drop(admitted);
+
+        assert_pending(&mut reply);
+        blocked.answer(b'b', b"retry-reply");
+        blocked.wait_for_reply(&mut reply, b"retry-reply");
+        blocked.assert_peer_idle();
+    }
+}
+
+#[test]
+fn dropping_admission_wakes_a_parked_reply_that_then_waits_for_writable() {
+    struct CountWake(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for CountWake {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let wakes = std::sync::Arc::new(CountWake(Default::default()));
+    let count = || wakes.0.load(std::sync::atomic::Ordering::SeqCst);
+    let waker = std::task::Waker::from(wakes.clone());
+    let mut cx = std::task::Context::from_waker(&waker);
+
+    let (mut blocked, submission) = BlockedDealer::new("inproc://rust-request-handoff-wake");
+    let mut reply = submission.reply;
+    assert!(reply.as_mut().poll(&mut cx).is_pending());
+    drop(submission.admitted);
+    assert_eq!(count(), 1);
+    assert!(reply.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(count(), 1);
+    blocked.make_room();
+    assert_eq!(count(), 2);
+    assert!(reply.as_mut().poll(&mut cx).is_pending());
+    blocked.answer(b'b', b"retry-reply");
+    blocked.wait_for_reply(&mut reply, b"retry-reply");
+}
+
+#[test]
+fn admission_continues_after_reply_is_dropped() {
+    let (mut blocked, submission) = BlockedDealer::new("inproc://rust-request-drop-reply");
+    let mut admitted = submission.admitted;
+    drop(submission.reply);
+    assert!(test_support::poll_once(&mut admitted).is_pending());
+
+    blocked.make_room();
+    assert_eq!(test_support::poll_once(&mut admitted), Poll::Ready(Ok(())));
+    blocked.answer(b'b', b"unused-reply");
+    blocked.assert_peer_idle();
+}
+
+#[test]
+fn dropping_admission_and_reply_withdraws_a_waiting_request() {
+    for (admission_first, reply_polled) in [(true, false), (true, true), (false, false)] {
+        let (mut blocked, submission) = BlockedDealer::new("inproc://rust-request-drop-both");
+        let (admitted, mut reply) = (submission.admitted, submission.reply);
+        if admission_first {
+            drop(admitted);
+            if reply_polled {
+                assert_pending(&mut reply);
+            }
+            drop(reply);
+        } else {
+            drop(reply);
+            drop(admitted);
+        }
+
+        blocked.make_room();
+        blocked.assert_peer_idle();
+        blocked
+            .dealer
+            .send()
+            .message(Message::try_from(b"next").unwrap())
+            .submit_sync()
+            .unwrap();
+        let mut received = Received::empty();
+        assert!(blocked.router.recv(&mut received, RecvFlags::NONE).unwrap());
+        assert_eq!(received.parts()[0].as_bytes(), b"next");
+        blocked.assert_peer_idle();
+    }
+}
+
+#[test]
+fn closing_the_socket_fails_a_reply_that_continues_admission() {
+    for reply_polled in [false, true] {
+        let (mut blocked, submission) = BlockedDealer::new("inproc://rust-request-handoff-close");
+        let mut reply = submission.reply;
+        drop(submission.admitted);
+        if reply_polled {
+            assert_pending(&mut reply);
+        }
+        blocked.dealer.close().unwrap();
+        assert!(matches!(
+            test_support::poll_once(&mut reply),
+            Poll::Ready(Err(ZlinkError::Submit(error)))
+                if error.code() == SubmitResult::Terminated
+                    && error.internal_errno() == test_support::ESHUTDOWN
+        ));
+    }
+}
+
+#[test]
+fn a_failed_resubmission_is_the_result_of_the_reply_that_continues_admission() {
+    let (mut blocked, submission) = BlockedDealer::new("inproc://rust-request-handoff-ownerless");
+    let mut reply = submission.reply;
+    drop(submission.admitted);
+    assert_pending(&mut reply);
+    blocked.make_room();
+    // The resubmission needs a public POLLCOMPLETION owner.
+    drop(std::mem::replace(
+        &mut blocked.poller,
+        Poller::new().unwrap(),
+    ));
+    assert!(matches!(
+        test_support::poll_once(&mut reply),
+        Poll::Ready(Err(ZlinkError::Submit(error)))
+            if error.code() == SubmitResult::InvalidState
+                && error.internal_errno() == libc::EBUSY
+    ));
+    blocked.assert_peer_idle();
 }
 
 #[test]
@@ -1384,24 +1642,31 @@ fn removing_the_target_fails_a_parked_router_request_with_typed_error() {
 
     let filler = saturate(|| send_stage(router.send(&rid).message(large_filler(b't')).submit()));
     assert!(!filler.is_empty(), "test target did not reach HWM");
-    let mut request = request_stage(
+    let submit = || {
         router
             .request(&rid)
             .message(Message::try_from(b"never-admitted").unwrap())
             .timeout(Duration::from_secs(5))
-            .submit(),
-    );
+            .submit()
+    };
+    let mut request = request_stage(submit());
+    let submission = submit().unwrap();
+    drop(submission.admitted);
+    let mut reply_only = submission.reply;
     assert!(test_support::poll_once(&mut request).is_pending());
+    assert_pending(&mut reply_only);
 
     router.disconnect_rid(&rid).unwrap();
-    let error = match test_support::block_on(request) {
-        Ok(_) => panic!("removed request target must fail"),
-        Err(error) => error,
-    };
-    assert!(matches!(
-        error,
-        ZlinkError::Submit(submit)
-            if submit.code() == SubmitResult::NotFound
-    ));
+    for request in [request, reply_only] {
+        let error = match test_support::block_on(request) {
+            Ok(_) => panic!("removed request target must fail"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            ZlinkError::Submit(submit)
+                if submit.code() == SubmitResult::NotFound
+        ));
+    }
     drop(filler);
 }

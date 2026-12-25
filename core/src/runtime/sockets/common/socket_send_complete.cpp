@@ -201,6 +201,8 @@ void zlink::socket_base_t::request_correlation_released (pipe_t *pipe_)
 {
     if (has_send_correlation_wait_for_route (pipe_))
         publish_send_writable_correlation (pipe_);
+    if (options.type == ZLINK_CORE_SOCKET_DEALER)
+        notify_submit_progress ();
 }
 
 void zlink::socket_base_t::publish_send_writable_correlation (pipe_t *pipe_)
@@ -689,6 +691,57 @@ void zlink::socket_base_t::fail_blocking_send_waits_for_logical_endpoint (
         notify_submit_progress ();
 }
 
+void zlink::socket_base_t::withdraw_record_credit_wait (pipe_t *pipe_,
+                                                        uint64_t owner_id_)
+{
+    if (pipe_->withdraw_record_credit_wait (owner_id_))
+        write_activated (pipe_);
+}
+
+void zlink::socket_base_t::withdraw_record_credit_waits_in_scope (
+  uint64_t owner_id_)
+{
+    if (owner_id_ == 0)
+        return;
+    const int saved_errno = errno;
+    std::vector<pipe_t *> pipes;
+    snapshot_attached_pipes (&pipes);
+    for (size_t i = 0; i != pipes.size (); ++i) {
+        pipe_t *const pipe = pipes[i];
+        if (!pipe || pipe->get_transport_lane () != transport_lane_application)
+            continue;
+        withdraw_record_credit_wait (pipe, owner_id_);
+    }
+    errno = saved_errno;
+}
+
+void zlink::socket_base_t::withdraw_record_credit_waits (uint64_t owner_id_)
+{
+    if (owner_id_ == 0)
+        return;
+    const int saved_errno = errno;
+    socket_public_send_scope_t turn (lifecycle_coordinator (), true,
+                                     socket_send_admission_complete);
+    if (turn.acquired ())
+        withdraw_record_credit_waits_in_scope (owner_id_);
+    errno = saved_errno;
+}
+
+#ifdef ZLINK_BUILD_TESTS
+uint32_t
+zlink::socket_base_t::test_empty_target_blocking_send_waiter_count () const
+{
+    socket_blocking_send_runtime_t &wait_runtime =
+      const_cast<socket_base_t *> (this)->blocking_send_runtime ();
+    scoped_lock_t lock (wait_runtime.sync);
+    const routed_send_target_key_t empty_target;
+    const std::map<routed_send_target_key_t,
+                   blocking_send_wait_state_t>::const_iterator it =
+      wait_runtime.logical_waits.find (empty_target);
+    return it != wait_runtime.logical_waits.end () ? it->second.waiters : 0;
+}
+#endif
+
 // Close / context termination wakes synchronous SEND waiters.
 void zlink::socket_base_t::fail_all_blocking_send_waits (int terminal_errno_)
 {
@@ -700,3 +753,26 @@ void zlink::socket_base_t::fail_all_blocking_send_waits (int terminal_errno_)
          wait != wait_runtime.logical_waits.end (); ++wait)
         fail_blocking_send_wait_state (&wait->second, terminal_errno_);
 }
+
+#ifdef ZLINK_BUILD_TESTS
+size_t zlink::socket_base_t::test_record_credit_waiter_count () const
+{
+    socket_public_send_scope_t turn (
+      const_cast<socket_base_t *> (this)->lifecycle_coordinator (), true,
+      socket_send_admission_complete);
+    if (!turn.acquired ())
+        return 0;
+    std::vector<pipe_t *> pipes;
+    const_cast<socket_base_t *> (this)->snapshot_attached_pipes (&pipes);
+    size_t count = 0;
+    for (size_t i = 0; i != pipes.size (); ++i) {
+        pipe_t *const pipe = pipes[i];
+        if (!pipe || pipe->get_transport_lane () != transport_lane_application)
+            continue;
+        const size_t current = pipe->test_record_credit_waiter_count ();
+        if (current > count)
+            count = current;
+    }
+    return count;
+}
+#endif

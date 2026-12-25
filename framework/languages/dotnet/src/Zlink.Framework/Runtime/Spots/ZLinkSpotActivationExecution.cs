@@ -507,7 +507,7 @@ internal abstract partial class ZLinkSpotActivation
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 "A Spot cannot close itself from its lifecycle callback."
             );
-        if (_serial.IsPreparing)
+        if (_serial.IsLifecycleHeld)
             return ZLinkCompletionDispatcher.DeliverLifecycle(
                 _runtime.CloseCurrentSpotAsync(this, cancellationToken)
             );
@@ -698,6 +698,14 @@ internal abstract partial class ZLinkSpotActivation
                 try
                 {
                     state.Response = await activation.UserSpot.OnCreateAsync(state.Request, ct);
+                    if (state.DurableCreation)
+                        // A reply that cannot be encoded is a failure of this callback.
+                        state.Response = state.Response with
+                        {
+                            Reply = state.Response.Reply?.Snapshot(
+                                activation._runtime.Registration.Codecs
+                            ),
+                        };
                     if (!state.Response.Accepted)
                         return;
 
@@ -746,8 +754,7 @@ internal abstract partial class ZLinkSpotActivation
         Pb.MetadataFrame? metadata,
         bool request,
         CancellationToken cancellationToken,
-        InstanceSpotActivationOperation originalOperation,
-        Func<CancellationToken, ValueTask>? recordTerminal = null
+        InstanceSpotActivationOperation originalOperation
     )
     {
         var terminal = await AdmitDurableActivationAsync(
@@ -762,8 +769,7 @@ internal abstract partial class ZLinkSpotActivation
                 metadata,
                 request,
                 cancellationToken,
-                originalOperation,
-                recordTerminal
+                originalOperation
             )
             .ConfigureAwait(false);
         return await terminal.ConfigureAwait(false);
@@ -781,8 +787,7 @@ internal abstract partial class ZLinkSpotActivation
         Pb.MetadataFrame? metadata,
         bool request,
         CancellationToken cancellationToken,
-        InstanceSpotActivationOperation originalOperation,
-        Func<CancellationToken, ValueTask>? recordTerminal = null
+        InstanceSpotActivationOperation originalOperation
     )
     {
         if (
@@ -854,15 +859,6 @@ internal abstract partial class ZLinkSpotActivation
         Func<ReadOnlyMemory<byte>> acceptedJournalFactory = () =>
             ZLinkSpotAcceptedJournal.Encode(received, request ? originalOperation.ReplyRouteId : 0);
 
-        // The preparation item was admitted before initialization could request
-        // Close. Its terminal now includes the first durable message record.
-        var recorded = recordTerminal is null
-            ? null
-            : _serial.RecordActivationTerminalAsync(async token =>
-            {
-                await completion.Task.ConfigureAwait(false);
-                await recordTerminal(token).ConfigureAwait(false);
-            });
         // The record must be accepted in this call's synchronous prefix when no
         // other turn holds either lane, as the blocking turn did; contention now
         // suspends this call instead of blocking its thread. The ingress turn
@@ -921,20 +917,7 @@ internal abstract partial class ZLinkSpotActivation
         // Once admitted, caller cancellation no longer removes the accepted
         // queue record or prevents terminal publication. A refused admission
         // has already completed the terminal with its failure.
-        return CompleteAsync();
-
-        async Task<InstanceSpotActivationTerminal> CompleteAsync()
-        {
-            try
-            {
-                return await completion.Task.ConfigureAwait(false);
-            }
-            finally
-            {
-                if (recorded is not null)
-                    await recorded.ConfigureAwait(false);
-            }
-        }
+        return completion.Task;
     }
 
     private async ValueTask DispatchQueuedApplicationRouteAsync(

@@ -1,0 +1,78 @@
+"""Installs the @NAME@ files of the published ZLink Framework archive. It compiles nothing:
+the release has built and run the quickstart against this archive on every platform.
+Written by framework/languages/cpp/scripts/write-recipes.py for each release; do not edit."""
+
+import os
+import re
+import tarfile
+
+from conan import ConanFile
+from conan.errors import ConanInvalidConfiguration
+from conan.tools.files import copy, download
+
+required_conan_version = ">=2.1"
+
+ARCHIVES = {
+    ("Linux", "x86_64"): ("linux-x64", "@SHA256_LINUX_X64@"),
+    ("Linux", "armv8"): ("linux-arm64", "@SHA256_LINUX_ARM64@"),
+    ("Macos", "armv8"): ("macos-arm64", "@SHA256_MACOS_ARM64@"),
+    ("Windows", "x86_64"): ("windows-x64", "@SHA256_WINDOWS_X64@"),
+}
+FILES = re.compile("@FILES@|share/licenses/")
+
+
+class ZlinkPackage(ConanFile):
+    name = "@NAME@"
+    version = "@VERSION@"
+    description = "@DESCRIPTION@"
+    license = "@LICENSE@"
+    homepage = "https://github.com/zlinksystems/zlink"
+    package_type = "shared-library"
+    settings = "os", "arch", "compiler", "build_type"
+
+    def requirements(self):
+        # The versions the archive was built with.
+        for reference in "@CONAN_REQUIRES@".split():
+            self.requires(reference, transitive_headers=True, transitive_libs=True)
+
+    def package_id(self):
+        # One Release build serves every compiler, build type and dependency build that
+        # validate() lets through.
+        del self.info.settings.compiler
+        del self.info.settings.build_type
+        self.info.requires.clear()
+
+    def validate(self):
+        compiler = self.settings.compiler
+        if (str(self.settings.os), str(self.settings.arch)) not in ARCHIVES:
+            raise ConanInvalidConfiguration(
+                f"ZLink publishes no archive for {self.settings.os}/{self.settings.arch}")
+        if compiler == "gcc" and int(str(compiler.version).split(".")[0]) < 13:
+            raise ConanInvalidConfiguration("ZLink needs GCC 13 or later")
+        if compiler == "msvc" and (compiler.runtime != "dynamic" or compiler.runtime_type != "Release"):
+            raise ConanInvalidConfiguration("ZLink needs the dynamic Release runtime (/MD) of MSVC")
+
+    def build(self):
+        platform, sha256 = ARCHIVES[str(self.settings.os), str(self.settings.arch)]
+        root = f"zlink-framework-cpp-{self.version}-{platform}"
+        download(self, "https://github.com/zlinksystems/zlink/releases/download/"
+                       f"@RELEASE_TAG@/{root}.tar.gz",
+                 "archive.tar.gz", sha256=sha256)
+        # Most of the archive is third-party packages for users without a package manager.
+        options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+        with tarfile.open("archive.tar.gz") as archive:
+            for member in archive:
+                member.name = member.name.partition("/")[2]
+                if FILES.match(member.name) and not member.isdir():
+                    archive.extract(member, "files", **options)
+
+    def package(self):
+        files = os.path.join(self.build_folder, "files")
+        copy(self, "*", src=files, dst=self.package_folder, excludes="share/*")
+        copy(self, "*", src=os.path.join(files, "share", "licenses"),
+             dst=os.path.join(self.package_folder, "licenses"))
+
+    def package_info(self):
+        # The CMake configs of the archive are used as they are, below lib/cmake.
+        self.cpp_info.set_property("cmake_find_mode", "none")
+        self.cpp_info.builddirs = ["."]

@@ -1224,7 +1224,8 @@ final class ZLinkProviderAuthorityRepository {
                                                 mutations.add(
                                                         new ZLinkStorePut(
                                                                 key, encode(record), null));
-                                                if (request.instanceActivation() == null) {
+                                                if (request.objectKind()
+                                                        != ZLinkPlacementObjectKind.INSTANCE_SPOT) {
                                                     var requestKey =
                                                             creationRequestKey(reservationVersion);
                                                     conditions.add(
@@ -1623,9 +1624,7 @@ final class ZLinkProviderAuthorityRepository {
             return completed(List.of());
         }
         var spot = current.decodedAuthority().spot();
-        if (!discarded
-                && (spot.state() != ZLinkServiceAuthorityPayloadCodec.State.READY
-                        || spot.activationRecoveryState().isPresent())) {
+        if (!discarded && spot.state() != ZLinkServiceAuthorityPayloadCodec.State.READY) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.UNAVAILABLE, "Ended Spot authority is not reclaimable");
         }
@@ -3262,6 +3261,11 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreScanCursor cursor,
             List<ZLinkStoreScanItem> items,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        if (cancellation.isCancellationRequested()) {
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException(
+                            "Location Store conversion cancelled"));
+        }
         return provider.scan(
                         new ZLinkStoreScanRequest(
                                 AGGREGATE_PREFIX,
@@ -5376,7 +5380,9 @@ final class ZLinkProviderAuthorityRepository {
         if (value.pendingCreation().isPresent()) {
             root.set(
                     "pendingCreation",
-                    encodePendingCreation(value.pendingCreation().orElseThrow()));
+                    encodePendingCreation(
+                            value.pendingCreation().orElseThrow(),
+                            value.allocation().objectKind()));
         } else {
             root.putNull("pendingCreation");
         }
@@ -5431,9 +5437,11 @@ final class ZLinkProviderAuthorityRepository {
         return node;
     }
 
-    private static ObjectNode encodePendingCreation(ZLinkPendingObjectCreation pending) {
+    private static ObjectNode encodePendingCreation(
+            ZLinkPendingObjectCreation pending, ZLinkPlacementObjectKind kind) {
         ObjectNode node = CANONICAL_JSON.createObjectNode();
         node.put("reservationId", pending.reservationId());
+        if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT) return node;
         node.put("requestContentReference", pending.requestContentReference());
         node.put("requestSha256", HexFormat.of().formatHex(pending.requestSha256()));
         node.put("requestEncodedSize", pending.requestEncodedSize());
@@ -5637,7 +5645,8 @@ final class ZLinkProviderAuthorityRepository {
             Optional<ZLinkPendingObjectCreation> pending =
                     pendingNode.isMissingNode() || pendingNode.isNull()
                             ? Optional.empty()
-                            : Optional.of(decodePendingCreation(pendingNode));
+                            : Optional.of(
+                                    decodePendingCreation(pendingNode, allocation.objectKind()));
             JsonNode markerNode = root.path("aggregate");
             if (markerNode.isNull())
                 throw new IllegalStateException("Invalid null authority aggregate");
@@ -5693,7 +5702,14 @@ final class ZLinkProviderAuthorityRepository {
                 node.path("actors").asInt(), node.path("spots").asInt(), spotType);
     }
 
-    private static ZLinkPendingObjectCreation decodePendingCreation(JsonNode node) {
+    private static ZLinkPendingObjectCreation decodePendingCreation(
+            JsonNode node, ZLinkPlacementObjectKind kind) {
+        if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
+            if (node.size() != 1 || !node.path("reservationId").isTextual()) {
+                throw new IllegalStateException("Invalid Instance Spot pending creation");
+            }
+            return ZLinkPendingObjectCreation.instance(node.path("reservationId").textValue());
+        }
         return new ZLinkPendingObjectCreation(
                 node.path("reservationId").asText(),
                 node.path("requestContentReference").asText(),

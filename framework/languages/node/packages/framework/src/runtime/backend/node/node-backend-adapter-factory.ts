@@ -2,6 +2,7 @@ import type {
   Context,
   CoreHwmBudgetSnapshot,
   ReceiveFlowState,
+  RoutingId,
   TopicMessage
 } from '@zlink-systems/zlink';
 import type { ZLinkCoreHwmOptions } from '../../../contracts/Configuration';
@@ -21,9 +22,18 @@ import type {
   ZLinkMonitoringBackendAdapter,
   ZLinkStreamBackendAdapter
 } from '../contracts';
-import { closeBindingHandle, zlink, type ZLinkBindingModule } from './node-backend-adapter-support';
+import {
+  closeBindingHandle,
+  toNativeRoutingId,
+  zlink,
+  type ZLinkBindingModule
+} from './node-backend-adapter-support';
 import { wrapMonitorSocket } from './node-monitor-backend-adapter';
-import { nodeEventLoopPollerOf, wrapSocket } from './node-socket-backend-adapter';
+import {
+  disconnectSocketPeer,
+  nodeEventLoopPollerOf,
+  wrapSocket
+} from './node-socket-backend-adapter';
 import { ZLinkNodeMeshBackendAdapter } from './node-mesh-backend-adapter';
 
 export class ZLinkNodeBackendAdapterFactory implements ZLinkBackendAdapterFactory {
@@ -71,7 +81,15 @@ class ZLinkNodeChannelBackendAdapter implements ZLinkChannelBackendAdapter {
     adapter.setReceiveFlowState = (state: ReceiveFlowState): void => {
       socket.setReceiveFlowState(state);
     };
-    return adapter as unknown as ZLinkBackendRouterSocket;
+    const disconnectRoute = (routingId: unknown, routeGeneration: bigint | undefined): boolean => {
+      const target = toNativeRoutingId(routingId) as RoutingId;
+      // The snapshot clears route readiness, which only mesh ROUTERs watch.
+      const selected = socket.routesSnapshot().find((route) => route.routingId.equals(target));
+      if (selected === undefined || selected.routeGeneration !== routeGeneration) return false;
+      disconnectSocketPeer(socket as { disconnectRid(routingId: unknown): void }, target);
+      return true;
+    };
+    return Object.assign(adapter, { disconnectRoute }) as unknown as ZLinkBackendRouterSocket;
   }
 
   createPublisherSocket(context: ZLinkBackendContext): ZLinkBackendPublisherSocket {
