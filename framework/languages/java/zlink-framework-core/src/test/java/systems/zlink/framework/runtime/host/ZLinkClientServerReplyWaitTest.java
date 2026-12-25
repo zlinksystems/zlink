@@ -24,6 +24,7 @@ import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
+import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkSmallSendSpaceBackend;
@@ -86,13 +87,20 @@ final class ZLinkClientServerReplyWaitTest {
 
     private final Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
     private final List<String> dropped = new CopyOnWriteArrayList<>();
+    private final List<String> replied = new CopyOnWriteArrayList<>();
     private Level previousLevel;
     private final Handler records =
             new Handler() {
                 @Override
                 public void publish(LogRecord record) {
                     String text = record.getMessage();
-                    if (text.contains("event_id=zlink.dispatch_error")) dropped.add(text);
+                    if (text.contains("event_id=zlink.dispatch_error")) {
+                        dropped.add(text);
+                    } else if (text.contains("event_id=zlink.message_flow")
+                            && text.contains("phase=replied")
+                            && text.contains("surface=channel")) {
+                        replied.add(text);
+                    }
                 }
 
                 @Override
@@ -254,13 +262,14 @@ final class ZLinkClientServerReplyWaitTest {
             var gone = new Client(server.endpoint(), "same-id");
             gone.requestBurst(null);
             await(() -> server.handled.get() == BURST, "the handlers did not run");
-            long waiting = server.waitingReplies();
-            assertTrue(waiting > 0);
+            assertTrue(server.waitingReplies() > 0);
             gone.close();
 
             await(() -> server.jobs().jobMemoryBytes() == 0L, "job memory was not returned");
+            awaitEveryReplyEnded();
             List<String> drops = recorded();
-            assertEquals(waiting, drops.size());
+            assertFalse(drops.isEmpty());
+            assertEquals(BURST, drops.size() + repliedCount());
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=stale_target")));
             assertTrue(drops.stream().allMatch(text -> text.contains("action=drop")));
 
@@ -438,8 +447,7 @@ final class ZLinkClientServerReplyWaitTest {
                 var slow = new Client(server.endpoint(), "slow")) {
             slow.requestBurst(null);
             await(() -> server.handled.get() == BURST, "the handlers did not run");
-            long waiting = server.waitingReplies();
-            assertTrue(waiting > 0);
+            assertTrue(server.waitingReplies() > 0);
 
             server.runtime
                     .shutdown(Duration.ofSeconds(1))
@@ -447,8 +455,10 @@ final class ZLinkClientServerReplyWaitTest {
                     .handle((result, failure) -> null)
                     .get(20, TimeUnit.SECONDS);
 
+            awaitEveryReplyEnded();
             List<String> drops = recorded();
-            assertEquals(waiting, drops.size());
+            assertFalse(drops.isEmpty());
+            assertEquals(BURST, drops.size() + repliedCount());
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=shutdown")));
             assertEquals(0L, server.jobs().jobMemoryBytes());
         }
@@ -460,15 +470,16 @@ final class ZLinkClientServerReplyWaitTest {
                 var slow = new Client(server.endpoint(), "slow")) {
             slow.requestBurst(null);
             await(() -> server.handled.get() == BURST, "the handlers did not run");
-            long waiting = server.waitingReplies();
-            assertTrue(waiting > 0);
+            assertTrue(server.waitingReplies() > 0);
 
             // The first step of a forced stop.
             ZLinkFrameworkRuntimeTestAccess.channels(server.runtime).releaseClientServerWaits();
 
             assertEquals(0L, server.jobs().jobMemoryBytes());
+            awaitEveryReplyEnded();
             List<String> drops = recorded();
-            assertEquals(waiting, drops.size());
+            assertFalse(drops.isEmpty());
+            assertEquals(BURST, drops.size() + repliedCount());
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=shutdown")));
         }
     }
@@ -480,8 +491,7 @@ final class ZLinkClientServerReplyWaitTest {
             slow.requestBurst(null);
             slow.request("held", null);
             await(() -> server.handled.get() == BURST + 1, "the handlers did not run");
-            long waiting = server.waitingReplies();
-            assertTrue(waiting > 0);
+            assertTrue(server.waitingReplies() > 0);
 
             // Its deadline passes while a handler still runs.
             ZLinkFrameworkRuntimeTestAccess.channels(server.runtime)
@@ -490,14 +500,19 @@ final class ZLinkClientServerReplyWaitTest {
                     .toCompletableFuture()
                     .get(20, TimeUnit.SECONDS);
             assertEquals(0L, server.jobs().jobMemoryBytes());
-            assertEquals(waiting, recorded().size());
+            awaitEveryReplyEnded();
+            List<String> drops = recorded();
+            assertFalse(drops.isEmpty());
+            assertEquals(BURST, drops.size() + repliedCount());
 
             server.held.complete(null);
-            await(() -> dropped.size() == waiting + 1, "the late reply was not dropped");
+            await(() -> dropped.size() == drops.size() + 1, "the late reply was not dropped");
             assertEquals(0L, server.jobs().jobMemoryBytes());
+            List<String> afterHeld = recorded();
+            assertEquals(BURST + 1, afterHeld.size() + repliedCount());
             assertTrue(
-                    recorded().stream().allMatch(text -> text.contains("reason=shutdown")),
-                    recorded().getLast());
+                    afterHeld.stream().allMatch(text -> text.contains("reason=shutdown")),
+                    afterHeld.getLast());
         }
     }
 
@@ -570,6 +585,18 @@ final class ZLinkClientServerReplyWaitTest {
         return List.copyOf(dropped);
     }
 
+    /** The memory of a reply is returned just before its end is recorded. */
+    private void awaitEveryReplyEnded() {
+        await(
+                () -> recorded().size() + repliedCount() >= BURST,
+                "a reply was neither sent nor dropped");
+    }
+
+    private int repliedCount() {
+        ZLinkTelemetryTestFence.awaitIdle();
+        return replied.size();
+    }
+
     private static void await(BooleanSupplier condition, String message) {
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (!condition.getAsBoolean()) {
@@ -606,6 +633,7 @@ final class ZLinkClientServerReplyWaitTest {
         /** A peer port makes this host a Client of the Server on that port too. */
         Server(long memoryLimit, int port, int peerPort, boolean gated) {
             if (!gated) gate.complete(null);
+            options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             options.useHandlerExecutor(handlers);
             channel = peerPort == 0 || peerPort == port ? CHANNEL : CHANNEL + port;
             var server = options.addClientServerChannel(channel).server().setBindHost("127.0.0.1");
