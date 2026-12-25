@@ -165,12 +165,8 @@ public final class ZLinkActorCreationCoordinator
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return actors.locations
                 .settleEndedCreation(actorId)
-                .thenCompose(ignored -> locations.readCreationTerminal(operation, OPEN))
                 .thenCompose(
-                        read -> {
-                            if (read instanceof ZLinkCreationTerminalFound found) {
-                                return completedResult(found.terminalEnvelope(), actorId);
-                            }
+                        ignored -> {
                             if (System.currentTimeMillis() >= deadline) {
                                 return CompletableFuture.failedFuture(
                                         ZLinkObjectCreationDeadline.exceeded(null));
@@ -1173,21 +1169,6 @@ public final class ZLinkActorCreationCoordinator
                         Math.addExact(
                                 deadlineUnixMs,
                                 ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION.toMillis())));
-    }
-
-    private CompletionStage<ZLinkActorCreateResult> completedResult(
-            byte[] envelope, String actorId) {
-        return locations
-                .read(ZLinkAuthorityKeyCodec.actor(actorId), OPEN)
-                .thenCompose(
-                        read -> {
-                            if (read instanceof ZLinkAuthoritySnapshot snapshot) {
-                                var descriptor = snapshot.allocation().descriptor();
-                                return completedResult(
-                                        envelope, descriptor.meshName(), descriptor.rid());
-                            }
-                            return completedResult(envelope, meshName, node.status().routingId());
-                        });
     }
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(

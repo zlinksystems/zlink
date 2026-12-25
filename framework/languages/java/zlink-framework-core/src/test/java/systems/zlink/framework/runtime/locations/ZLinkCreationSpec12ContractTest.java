@@ -243,7 +243,7 @@ final class ZLinkCreationSpec12ContractTest {
             var storedResultReads = new AtomicInteger();
             source.calls =
                     (method, args, call) -> {
-                        if (stored.isDone() && method.equals("readCreationTerminal"))
+                        if (method.equals("readCreationTerminal"))
                             storedResultReads.incrementAndGet();
                         return call.get();
                     };
@@ -285,10 +285,17 @@ final class ZLinkCreationSpec12ContractTest {
         var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
         var name = "full-" + (actor ? "actor" : "spot");
         var full = new AtomicReference<FixtureHost>();
+        var storedResultReads = new AtomicInteger();
         try (var source = new FixtureHost(name + "-src", 0, null, backing, null);
                 var target1 = new FixtureHost(name + "-t1", 100, source.endpoint(), backing, null);
                 var target2 =
                         new FixtureHost(name + "-t2", 100, source.endpoint(), backing, null)) {
+            source.calls =
+                    (method, args, call) -> {
+                        if (method.equals("readCreationTerminal"))
+                            storedResultReads.incrementAndGet();
+                        return call.get();
+                    };
             for (var target : List.of(target1, target2)) {
                 target.calls =
                         (method, args, call) ->
@@ -314,6 +321,7 @@ final class ZLinkCreationSpec12ContractTest {
             assertEquals(other.rid(), createdOn);
             assertEquals(0, full.get().state.actorFactories.get());
             assertEquals(0, full.get().state.spotCreates.get());
+            assertEquals(0, storedResultReads.get());
         }
     }
 

@@ -75,10 +75,6 @@ record ActorPlacementFixture(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, arguments) -> {
-                                    if (method.getName().equals("readCreationTerminal"))
-                                        return CompletableFuture.completedFuture(
-                                                new systems.zlink.framework.runtime.internal
-                                                        .locations.ZLinkCreationTerminalMissing());
                                     if (method.getName().equals("read"))
                                         return CompletableFuture.completedFuture(
                                                 new systems.zlink.framework.runtime.internal
