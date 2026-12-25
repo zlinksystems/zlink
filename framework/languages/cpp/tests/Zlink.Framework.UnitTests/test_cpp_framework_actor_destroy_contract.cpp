@@ -2,17 +2,22 @@
 
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/actor_destroy_end.hpp"
+#include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/cpp_source_root.hpp"
+#include "../support/host_lifecycle_wait.hpp"
 #include "../support/locked_value.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -56,7 +61,9 @@ enum class authority_put_hold_t
     none,
     before_write,
     after_write,
-    fail_after_write
+    fail_after_write,
+    after_write_then_fail,
+    before_write_then_fail_after_write
 };
 
 class actor_destroy_store_t final : public fw::location_store_t
@@ -108,7 +115,8 @@ class actor_destroy_store_t final : public fw::location_store_t
                                       })
             ? hold_next_authority_put.exchange (authority_put_hold_t::none)
             : authority_put_hold_t::none;
-        if (hold == authority_put_hold_t::before_write)
+        if (hold == authority_put_hold_t::before_write
+            || hold == authority_put_hold_t::before_write_then_fail_after_write)
             co_await authority_put_gate.hold ();
         if (authority_put && reject_next_authority_put.exchange (false))
             co_return fw::store_write_corrupt_t{};
@@ -143,9 +151,12 @@ class actor_destroy_store_t final : public fw::location_store_t
             }
         }
         auto written = co_await inner->write (std::move (request));
-        if (hold == authority_put_hold_t::after_write)
+        if (hold == authority_put_hold_t::after_write
+            || hold == authority_put_hold_t::after_write_then_fail)
             co_await authority_put_gate.hold ();
-        if (hold == authority_put_hold_t::fail_after_write)
+        if (hold == authority_put_hold_t::fail_after_write
+            || hold == authority_put_hold_t::after_write_then_fail
+            || hold == authority_put_hold_t::before_write_then_fail_after_write)
             co_return fw::store_write_corrupt_t{};
         co_return written;
     }
@@ -177,13 +188,27 @@ class actor_destroy_store_t final : public fw::location_store_t
     fw::task_completion_source_t<void> owner_renewing;
 };
 
+using dispatch_errors_t = fw::test::telemetry_observations_t<fw::message_dispatch_error_event_t>;
+
 class ActorDestroyContract : public testing::Test
 {
   protected:
     void SetUp () override
     {
-        configure (owner, std::make_shared<observations_t> (), first_rid, store,
+        configure (owner, observations, first_rid, store,
                    std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        auto &dispatch = owner.app.add_zlink_framework ().configure_dispatch ();
+        fw::detail::dispatch_options_access_t::set_observer_for_tests (
+          dispatch, [relayed = disconnect_relayed] (const fw::message_flow_event_t &event) {
+              if (event.packet_name == fw::runtime::protocol::session_disconnected_packet_name
+                  && event.detail_stage == "relay_actor_packet.enter")
+                  relayed->complete (fw::result_t<void>::success ());
+          });
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          dispatch, [errors = disconnect_errors] (const fw::message_dispatch_error_event_t &event) {
+              if (event.packet_name == fw::runtime::protocol::session_disconnected_packet_name)
+                  errors->record (event);
+          });
         owner.start ();
         ASSERT_TRUE (ready (owner));
         services = owner.app.advanced ().services ().build_provider ();
@@ -247,6 +272,79 @@ class ActorDestroyContract : public testing::Test
         return fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ())
           .front ()
           ->spot_state;
+    }
+
+    // The notification that the node of a closed session sends to its Actor.
+    fw::task_t<void> notify_session_disconnected (fw::service_provider_t &session_node,
+                                                  std::string target_actor = actor_id)
+    {
+        const auto &target = before_destroy.allocation.target;
+        const auto node_generation = static_cast<std::uint64_t> (target.node_lifecycle_generation);
+        const fw::runtime::stateful::stream_binding_t binding{
+          .connection = {.connection_id = "closed-session",
+                         .connection_generation = 1,
+                         .owner_node_rid = zlink::routing_id_t::from (first_rid),
+                         .owner_node_generation = node_generation},
+          .binding_generation = 7,
+          .actor = {.key = std::move (target_actor),
+                    .object_generation = before_destroy.object_generation,
+                    .authority_owner_generation = before_destroy.authority_owner_generation,
+                    .mesh_name = mesh_name,
+                    .node_id = first_rid},
+          .target_node_generation = node_generation,
+          .owner_lease_generation =
+            static_cast<std::uint64_t> (before_destroy.owner.lease_generation)};
+        const auto gateway =
+          session_node.get_required<fw::detail::actor_gateway_runtime_t> ().weak_state ().lock ();
+        co_await gateway->disconnect_dispatcher (actor (), binding);
+    }
+
+    // While the authority is Ready, only the Actor's queue refuses a request with this message. It
+    // runs the request after the notification, so the reply shows that the notification has found
+    // the pending destroy and has given its turn back.
+    void expect_disconnect_held (const fw::task_t<void> &notified)
+    {
+        const auto relayed = disconnect_relayed->task ().result_for (wait_budget);
+        ASSERT_TRUE (relayed) << failure_of (notified);
+        ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::ready);
+        const auto during = services->get_required<fw::actor_client_t> ()
+                              .request (actor ().actor_id (), probe_t{29})
+                              .async<probe_t> ()
+                              .result_for (wait_budget);
+        ASSERT_TRUE (during);
+        ASSERT_FALSE (*during);
+        EXPECT_EQ (during->error_kind (), fw::framework_error_kind_t::unavailable);
+        ASSERT_NE (during->error (), nullptr);
+        EXPECT_STREQ (during->error ()->what (), "actor destruction is pending");
+        EXPECT_FALSE (notified.await_ready ())
+          << "The notification did not wait for the CAS. " << failure_of (notified);
+        EXPECT_EQ (disconnect_callbacks (), 0);
+    }
+
+    static std::string failure_of (const fw::task_t<void> &notified)
+    {
+        if (!notified.await_ready ())
+            return "The notification is pending";
+        const auto &result = notified.result ();
+        return result ? "The notification succeeded"
+                      : "Notification Failure: "
+                          + std::string (result.error () ? result.error ()->what () : "");
+    }
+
+    int disconnect_callbacks ()
+    {
+        std::lock_guard lock (observations->mutex);
+        return observations->disconnect_callbacks;
+    }
+
+    void expect_disconnect_dropped (const fw::task_t<void> &notified)
+    {
+        const auto result = notified.result_for (wait_budget);
+        ASSERT_TRUE (result) << "The notification did not end";
+        EXPECT_TRUE (*result) << failure_of (notified);
+        fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget);
+        EXPECT_TRUE (disconnect_errors->snapshot ().empty ());
+        EXPECT_EQ (disconnect_callbacks (), 0);
     }
 
     // A node that only calls. A route to the owner is admitted unless descriptors are hidden.
@@ -344,6 +442,80 @@ class ActorDestroyContract : public testing::Test
         EXPECT_FALSE (creating.await_ready ());
     }
 
+    // The first destroy fails although the Store keeps its Closing, and the Actor stays alive.
+    void store_closing_but_report_failure ()
+    {
+        store->pass_authority_deletes = true;
+        store->hold_next_authority_put = authority_put_hold_t::fail_after_write;
+        const auto failed = manager.destroy (actor ()).result_for (wait_budget);
+        ASSERT_TRUE (failed && !*failed);
+        ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
+        const auto node = owner_node ();
+        ASSERT_TRUE (node->lane.run_sync ([&] { return node->destroying_actors.empty (); }));
+        ASSERT_TRUE (fw::detail::spot_node_runtime_t (node).actor_spot (actor ()));
+    }
+
+    // The first call's Closing is stored and its reply is held. The second call reads that Closing,
+    // joins from the Actor's turn, and keeps the turn while it waits.
+    void join_before_the_first_cas_reply (authority_put_hold_t hold,
+                                          std::optional<fw::result_t<bool>> &first,
+                                          std::optional<fw::result_t<bool>> &second)
+    {
+        const auto node = owner_node ();
+        const auto entered = fw::detail::make_task_completion_source<void> ();
+        const auto call = fw::detail::make_task_completion_source<void> ();
+        release_gate_t release_call{*call};
+        release_gate_t release_put{store->authority_put_gate.released};
+        const auto turn = fw::detail::spot_node_runtime_t (node).run_actor_turn (
+          actor (),
+          [manager = manager, ref = actor (), entered,
+           call] (fw::actor_t &, std::stop_token) mutable -> fw::task_t<fw::result_t<bool>> {
+              entered->complete (fw::result_t<void>::success ());
+              co_await call->task ();
+              co_return co_await fw::runtime::await_result (manager.destroy (ref));
+          });
+        ASSERT_TRUE (entered->task ().result_for (wait_budget));
+
+        store->pass_authority_deletes = true;
+        store->hold_next_authority_put = hold;
+        const auto destroying = manager.destroy (actor ());
+        ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
+        ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
+        call->complete (fw::result_t<void>::success ());
+        ASSERT_TRUE (fw::test::host_lifecycle::wait_until (
+          [&] {
+              return node->lane.run_sync ([&] {
+                  const auto operation = node->actor_destroy (
+                    std::string (actor_type) + ":" + actor_id, actor ().object_generation ());
+                  return operation && !operation->accepted_turns.empty ();
+              });
+          },
+          wait_budget))
+          << "The second destroy did not join the first";
+        EXPECT_FALSE (turn.result_for (50ms)) << "The second destroy did not wait for the reply";
+        EXPECT_FALSE (destroying.await_ready ());
+
+        store->authority_put_gate.release ();
+        first = destroying.result_for (wait_budget);
+        ASSERT_TRUE (first);
+        const auto joined = turn.result_for (wait_budget);
+        ASSERT_TRUE (joined && *joined);
+        second = joined->value ();
+    }
+
+    void expect_ended_and_replaceable ()
+    {
+        ASSERT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+        EXPECT_FALSE (fw::detail::spot_node_runtime_t (owner_node ()).actor_spot (actor ()));
+        ASSERT_NO_FATAL_FAILURE (expect_authority_missing_in_store ());
+        const auto created =
+          manager.create (actor ().actor_id (), actor_type).async ().result_for (wait_budget);
+        ASSERT_TRUE (created && *created);
+        const auto *replacement = std::get_if<fw::actor_create_created_t> (&created->value ());
+        ASSERT_NE (replacement, nullptr);
+        EXPECT_GT (replacement->actor.object_generation (), actor ().object_generation ());
+    }
+
     void expect_authority_missing_in_store ()
     {
         const auto key = store->authority_key.load ();
@@ -358,6 +530,11 @@ class ActorDestroyContract : public testing::Test
     }
 
     std::shared_ptr<actor_destroy_store_t> store = std::make_shared<actor_destroy_store_t> ();
+    const std::shared_ptr<observations_t> observations = std::make_shared<observations_t> ();
+    const std::shared_ptr<fw::task_completion_source_t<void>> disconnect_relayed =
+      fw::detail::make_task_completion_source<void> ();
+    const std::shared_ptr<dispatch_errors_t> disconnect_errors =
+      std::make_shared<dispatch_errors_t> ();
     host_t owner;
     std::optional<fw::service_provider_t> services;
     fw::actor_manager_t manager;
@@ -566,6 +743,95 @@ TEST_F (ActorDestroyContract, RequestDuringClosingCasIsUnavailableAndServedAfter
     EXPECT_EQ (after->value ().value, 31);
 }
 
+TEST_F (ActorDestroyContract, DisconnectDuringClosingCasIsDeliveredOnceAfterCasFailure)
+{
+    release_gate_t release{store->authority_delete_gate.released};
+    release_gate_t release_put{store->authority_put_gate.released};
+    store->hold_next_authority_put = authority_put_hold_t::before_write;
+    store->reject_next_authority_put = true;
+    const auto destroying = manager.destroy (actor ());
+    ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
+    const auto notified = notify_session_disconnected (*services);
+    ASSERT_NO_FATAL_FAILURE (expect_disconnect_held (notified));
+
+    store->authority_put_gate.release ();
+    const auto failed = destroying.result_for (wait_budget);
+    ASSERT_TRUE (failed && !*failed);
+    const auto delivered = notified.result_for (wait_budget);
+    EXPECT_TRUE (delivered && *delivered) << failure_of (notified);
+    const auto after = services->get_required<fw::actor_client_t> ()
+                         .request (actor ().actor_id (), probe_t{31})
+                         .async<probe_t> ()
+                         .result_for (wait_budget);
+    ASSERT_TRUE (after && *after);
+    EXPECT_EQ (after->value ().value, 31);
+    EXPECT_EQ (disconnect_callbacks (), 1);
+}
+
+TEST_F (ActorDestroyContract, DisconnectDuringClosingCasIsDeliveredWhenTheStoredCasReportsFailure)
+{
+    release_gate_t release{store->authority_delete_gate.released};
+    release_gate_t release_put{store->authority_put_gate.released};
+    store->hold_next_authority_put = authority_put_hold_t::before_write_then_fail_after_write;
+    const auto destroying = manager.destroy (actor ());
+    ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
+    const auto notified = notify_session_disconnected (*services);
+    ASSERT_NO_FATAL_FAILURE (expect_disconnect_held (notified));
+
+    store->authority_put_gate.release ();
+    const auto failed = destroying.result_for (wait_budget);
+    ASSERT_TRUE (failed && !*failed);
+    ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
+    const auto delivered = notified.result_for (wait_budget);
+    EXPECT_TRUE (delivered && *delivered) << failure_of (notified);
+    EXPECT_EQ (disconnect_callbacks (), 1);
+}
+
+TEST_F (ActorDestroyContract, DisconnectDuringClosingCasIsDroppedAfterCasSuccess)
+{
+    release_gate_t release{store->authority_delete_gate.released};
+    release_gate_t release_put{store->authority_put_gate.released};
+    store->hold_next_authority_put = authority_put_hold_t::before_write;
+    const auto destroying = manager.destroy (actor ());
+    ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
+    const auto notified = notify_session_disconnected (*services);
+    ASSERT_NO_FATAL_FAILURE (expect_disconnect_held (notified));
+
+    store->authority_put_gate.release ();
+    const auto accepted = destroying.result_for (wait_budget);
+    ASSERT_TRUE (accepted && *accepted && accepted->value ());
+    store->authority_delete_gate.release ();
+    EXPECT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+    expect_disconnect_dropped (notified);
+}
+
+TEST_F (ActorDestroyContract, RemoteDisconnectAfterAcceptanceIsDropped)
+{
+    caller_t caller;
+    ASSERT_NO_FATAL_FAILURE (start_caller (caller));
+    release_gate_t release{store->authority_delete_gate.released};
+    const auto accepted = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (accepted && *accepted && accepted->value ());
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
+    expect_disconnect_dropped (notify_session_disconnected (*caller.services));
+
+    store->authority_delete_gate.release ();
+    ASSERT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+    expect_disconnect_dropped (notify_session_disconnected (*caller.services));
+}
+
+TEST_F (ActorDestroyContract, RemoteDisconnectForAnActorThatNeverCameIsNotFound)
+{
+    caller_t caller;
+    ASSERT_NO_FATAL_FAILURE (start_caller (caller));
+    const auto notified = notify_session_disconnected (*caller.services, "never-came");
+    const auto result = notified.result_for (wait_budget);
+    ASSERT_TRUE (result);
+    ASSERT_FALSE (*result) << "The notification of an unknown Actor was dropped";
+    EXPECT_EQ (result->error_kind (), fw::framework_error_kind_t::not_found);
+    EXPECT_EQ (disconnect_callbacks (), 0);
+}
+
 TEST_F (ActorDestroyContract, OwnerDestroyJoinsAcceptance)
 {
     release_gate_t release{store->authority_delete_gate.released};
@@ -580,57 +846,64 @@ TEST_F (ActorDestroyContract, OwnerDestroyJoinsAcceptance)
     expect_authority_missing_in_store ();
 }
 
-TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingReturnsBeforeTheFirstCasReply)
+TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingSharesTheFirstSuccess)
 {
-    release_gate_t release_delete{store->authority_delete_gate.released};
-    release_gate_t release_put{store->authority_put_gate.released};
-    release_gate_t release_read{store->authority_reread_gate.released};
-    store->hold_next_authority_put = authority_put_hold_t::after_write;
-    const auto first = manager.destroy (actor ());
-    ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
-    ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
-
-    store->hold_authority_reread = true;
-    store->authority_reads = 0;
-    const auto second = manager.destroy (actor ());
-    ASSERT_TRUE (store->authority_reread_gate.reached.task ().result_for (wait_budget));
-    store->authority_reread_gate.release ();
-    const auto accepted = second.result_for (wait_budget);
-    ASSERT_TRUE (accepted.has_value ()) << "The second destroy waited for the first CAS reply";
-    ASSERT_TRUE (*accepted);
-    EXPECT_TRUE (accepted->value ());
-    EXPECT_FALSE (first.await_ready ());
-
-    store->authority_put_gate.release ();
-    const auto first_result = first.result_for (wait_budget);
-    ASSERT_TRUE (first_result && *first_result && first_result->value ());
-    store->authority_delete_gate.release ();
-    EXPECT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+    std::optional<fw::result_t<bool>> first;
+    std::optional<fw::result_t<bool>> second;
+    ASSERT_NO_FATAL_FAILURE (
+      join_before_the_first_cas_reply (authority_put_hold_t::after_write, first, second));
+    ASSERT_TRUE (*first && *second);
+    EXPECT_TRUE (first->value ());
+    EXPECT_TRUE (second->value ());
+    expect_ended_and_replaceable ();
 }
 
-TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingDoesNotStartAnotherDestroy)
+TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingSharesTheFirstFailure)
 {
-    const auto node = owner_node ();
-    ASSERT_TRUE (node);
-    store->hold_next_authority_put = authority_put_hold_t::fail_after_write;
-    const auto first = manager.destroy (actor ()).result_for (wait_budget);
-    ASSERT_TRUE (first && !*first);
+    std::optional<fw::result_t<bool>> first;
+    std::optional<fw::result_t<bool>> second;
+    ASSERT_NO_FATAL_FAILURE (
+      join_before_the_first_cas_reply (authority_put_hold_t::after_write_then_fail, first, second));
+    ASSERT_FALSE (*first);
+    ASSERT_FALSE (*second) << "The joined destroy did not receive the failure of the first step";
+    EXPECT_EQ (first->error_kind (), second->error_kind ());
+    ASSERT_TRUE (first->error () && second->error ());
+    EXPECT_STREQ (first->error ()->what (), second->error ()->what ());
     ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
-    ASSERT_TRUE (node->lane.run_sync ([&] { return node->destroying_actors.empty (); }));
 
-    // Retain any unexpected new destroy until the second call has returned.
-    release_gate_t release{store->authority_put_gate.released};
-    node->lane.run_sync ([&] {
-        node->close_actor_authority = [store = store] (fw::actor_ref_t,
-                                                       std::string) -> fw::task_t<void> {
-            co_await store->authority_put_gate.hold ();
-            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
-                                             "Actor authority is already Closing");
-        };
-    });
+    const auto next = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (next && *next && next->value ());
+    expect_ended_and_replaceable ();
+}
+
+TEST_F (ActorDestroyContract, OwnerDestroyAfterAStoredCasReportedFailureEndsTheActor)
+{
+    ASSERT_NO_FATAL_FAILURE (store_closing_but_report_failure ());
     const auto second = manager.destroy (actor ()).result_for (wait_budget);
     ASSERT_TRUE (second && *second && second->value ());
-    EXPECT_TRUE (node->lane.run_sync ([&] { return node->destroying_actors.empty (); }));
+    expect_ended_and_replaceable ();
+}
+
+TEST_F (ActorDestroyContract, EntrySpotDestroyAfterAStoredCasReportedFailureEndsTheActor)
+{
+    ASSERT_NO_FATAL_FAILURE (store_closing_but_report_failure ());
+    {
+        const auto node = owner_node ();
+        const auto entry_id = fw::detail::spot_node_runtime_t (node).resolve_entry_spot_id ();
+        ASSERT_TRUE (entry_id);
+        const auto [entry, member] = node->lane.run_sync ([&] {
+            const auto context = fw::detail::spot_context_access_t::state (
+              node->spot_contexts_by_id.at (std::string (*entry_id)));
+            return std::pair{std::static_pointer_cast<entry_t> (context->spot_instance),
+                             std::static_pointer_cast<actor_t> (node->actor_instances.at (
+                               std::string (actor_type) + ":" + actor_id))};
+        });
+        ASSERT_TRUE (entry && member);
+        const auto second = entry->context ().destroy_actor (*member).result_for (wait_budget);
+        ASSERT_TRUE (second);
+        ASSERT_TRUE (*second) << second->error ()->what ();
+    }
+    expect_ended_and_replaceable ();
 }
 
 TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingIsAcceptedWhenTheDestroyEnds)

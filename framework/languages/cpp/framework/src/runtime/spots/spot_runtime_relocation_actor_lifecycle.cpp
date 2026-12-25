@@ -291,23 +291,31 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
   actor_ref_t actor, std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation)
 {
     const auto state = _state;
-    auto [native, services, remove_authority] = co_await state->lane.run_task ([state] {
-        return std::tuple{state->native_node.lock (), state->root_services,
-                          state->delete_actor_authority};
-    });
-    const auto cleaned =
-      co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
-    cleaned.value ();
-    co_await release_actor_location_async (state, actor);
-    co_await state->lane.run_task ([state, &actor] {
-        spot_node_runtime_t (state).erase_local_actor_on_lane (actor,
-                                                               framework_error_kind_t::not_found);
-    });
-    if (remove_authority)
-        co_await remove_authority (actor);
+    std::exception_ptr failure;
+    try {
+        auto [native, services, remove_authority] = co_await state->lane.run_task ([state] {
+            return std::tuple{state->native_node.lock (), state->root_services,
+                              state->delete_actor_authority};
+        });
+        const auto cleaned =
+          co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
+        cleaned.value ();
+        co_await release_actor_location_async (state, actor);
+        co_await state->lane.run_task ([state, &actor] {
+            spot_node_runtime_t (state).erase_local_actor_on_lane (
+              actor, framework_error_kind_t::not_found);
+        });
+        if (remove_authority)
+            co_await remove_authority (actor);
+    }
+    catch (...) {
+        failure = std::current_exception ();
+    }
     co_await state->lane.run_task ([state, &actor, &operation] {
         erase_actor_destroy_unlocked (*state, actor_key (actor), operation);
     });
+    if (failure)
+        std::rethrow_exception (failure);
 }
 
 bool spot_node_builder_state_t::actor_destroy_t::join (const std::shared_ptr<serial_turn_t> &turn)
@@ -389,7 +397,8 @@ task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
 spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
                                          std::shared_ptr<serial_turn_t> turn,
                                          std::optional<std::string> entry_spot,
-                                         std::string expected_store_version)
+                                         std::string expected_store_version,
+                                         bool authority_closing)
 {
     const auto state = _state;
     const auto key = actor_key (actor);
@@ -411,9 +420,10 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
             return result_t<selection_t>::success (
               {pending->second, pending->second->join (turn), {}, {}});
         const auto local = spot_node_runtime_t (state).validate_local_actor_release_on_lane (actor);
-        if (!local)
+        // A closing incarnation that this node no longer holds has ended, whatever replaced it.
+        if (!local && !authority_closing)
             return detail::propagate_failure<selection_t> (local, "Actor destroy was rejected");
-        if (!local.value ())
+        if (!local || !local.value ())
             return result_t<selection_t>::success ({});
         if (blocked)
             return result_t<selection_t>::failure (framework_error_kind_t::unavailable,
@@ -447,6 +457,17 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
     if (selection.executor) {
         const auto end = [state, actor,
                           operation = selection.operation] (const result_t<void> &result) {
+            try {
+                const auto key = actor_key (actor);
+                if (state->lane.is_on_lane ())
+                    erase_actor_destroy_unlocked (*state, key, operation);
+                else
+                    (void) state->lane.run ([state, key, operation] {
+                        erase_actor_destroy_unlocked (*state, key, operation);
+                    });
+            }
+            catch (...) {
+            }
             if (operation->terminal.complete (result))
                 report_actor_control_terminal (state, result, {},
                                                std::string (actor.actor_id ().value ()));
@@ -499,21 +520,10 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
     co_return result_t<std::shared_ptr<operation_t>>::success (selection.operation);
 }
 
-task_t<void> spot_node_runtime_t::join_actor_destroy (actor_ref_t actor)
-{
-    const auto state = _state;
-    const auto turn = detail::capture_current_serial_turn ();
-    co_await state->lane.run_task ([state, key = actor_key (actor),
-                                    generation = actor.object_generation (), turn] {
-        const auto pending = state->destroying_actors.find (key);
-        if (pending != state->destroying_actors.end () && pending->second->generation == generation)
-            pending->second->join (turn);
-    });
-}
-
 task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
                                                            std::optional<std::string> entry_spot,
-                                                           std::string expected_store_version)
+                                                           std::string expected_store_version,
+                                                           bool authority_closing)
 {
     auto opening = [&] {
         // The owner carries the destroy even after the calling turn and its
@@ -524,14 +534,14 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
         detail::serial_turn_scope_t owner_turn (nullptr);
         const auto ambient = detail::enter_ambient_context (context, false);
         return open_actor_destroy (std::move (actor), std::move (turn), std::move (entry_spot),
-                                   std::move (expected_store_version));
+                                   std::move (expected_store_version), authority_closing);
     }();
     const auto opened = co_await opening;
     if (!opened)
         co_return detail::propagate_failure<bool> (opened, "Actor destroy was rejected");
     const auto &operation = opened.value ();
     if (!operation)
-        co_return result_t<bool>::success (false);
+        co_return result_t<bool>::success (authority_closing);
     co_return co_await runtime::await_result (operation->accepted.task ());
 }
 

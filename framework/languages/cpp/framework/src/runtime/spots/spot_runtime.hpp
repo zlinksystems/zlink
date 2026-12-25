@@ -270,6 +270,12 @@ class spot_node_builder_state_t
     };
     std::map<std::string, actor_cleanup_t> actor_cleanups;
     bool actor_disposed (const std::string &key) const;
+    /* The destroy of this incarnation that has not left the node, if any. Lane only. */
+    std::shared_ptr<actor_destroy_t> actor_destroy (const std::string &key,
+                                                    std::uint64_t generation) const;
+    /* Whether this incarnation is gone for good: its Closing CAS succeeded, or this node has
+     * already erased it as not found. Lane only. */
+    bool actor_ended (const std::string &key, std::uint64_t generation) const;
     // A request id is reserved before dispatch and receives one terminal
     // reply. The table owns both states so replay and retry use the same
     // exactly-once transition.
@@ -1322,10 +1328,12 @@ class spot_node_runtime_t
     run_actor_turn (actor_ref_t actor_ref,
                     std::function<task_t<result_t<bool>> (actor_t &, std::stop_token)> work,
                     std::stop_token cancellation = {});
-    task_t<void> join_actor_destroy (actor_ref_t actor);
+    /* `authority_closing`: the caller read Closing for this incarnation, so an incarnation that
+     * has left this node was destroyed and the call returns true instead of false. */
     task_t<result_t<bool>> destroy_actor (actor_ref_t actor_ref,
                                           std::optional<std::string> entry_spot = std::nullopt,
-                                          std::string expected_store_version = {});
+                                          std::string expected_store_version = {},
+                                          bool authority_closing = false);
     /* Spec 04-actor-model 6.5: whether the current turn destroyed this Actor
      * and that destroy has not ended. Waits at most for its Closing CAS. */
     task_t<bool> destroy_accepted_in_current_turn (std::string stable_type,
@@ -1863,7 +1871,8 @@ class spot_node_runtime_t
     open_actor_destroy (actor_ref_t actor,
                         std::shared_ptr<serial_turn_t> turn,
                         std::optional<std::string> entry_spot,
-                        std::string expected_store_version);
+                        std::string expected_store_version,
+                        bool authority_closing);
     task_t<void> publish_actor_closing (actor_ref_t actor, std::string expected_store_version);
     task_t<void>
     accept_actor_destroy (actor_ref_t actor,

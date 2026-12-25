@@ -123,14 +123,17 @@ task_t<void> mesh_node_host_service_t::update_actor_destroy_authority (
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor destroy authority belongs to another owner");
     auto payload = read_actor_authority_payload (snapshot->payload, actor.actor_id ().value ());
-    const auto expected =
-      closing ? actor_authority_state_t::ready : actor_authority_state_t::closing;
-    if (payload.state != expected || payload.has_relocation_state || snapshot->aggregate
+    const bool closed = payload.state == actor_authority_state_t::closing;
+    const bool can_close = closing && payload.state == actor_authority_state_t::ready;
+    if ((!closed && !can_close) || payload.has_relocation_state || snapshot->aggregate
         || snapshot->allocation.state != placement_allocation_state_t::active)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor authority cannot advance destroy");
 
     if (closing) {
+        // An earlier destroy can have stored Closing and still have received a failure.
+        if (closed)
+            co_return;
         payload.state = actor_authority_state_t::closing;
         const auto changed = co_await _location_store->compare_exchange_authority (
           key, snapshot->store_version, authority_put_t{encode_actor_authority_payload (payload)});
@@ -209,15 +212,13 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
               _location_store->release_ended_reservation (key, snapshot->store_version));
             if (!released)
                 _runtime_failures->report_diagnostic (released.exception ());
-            // The owner node joins its own operation only to record the calling turn.
-            if (node && !(released && released.value ()))
-                (void) co_await await_result (
-                  node->join_application_actor_destroy (local_actor ()));
-            co_return true;
+            if (!node || (released && released.value ()))
+                co_return true;
         }
         if (node)
-            co_return co_await node->destroy_application_actor (local_actor (),
-                                                                snapshot->store_version);
+            co_return co_await node->destroy_application_actor (
+              local_actor (), snapshot->store_version,
+              payload.state == actor_authority_state_t::closing);
         if (!co_await live_location_reader_t (*_location_store).owner_available (snapshot->owner))
             co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
                                                "Actor owner lease is not valid");

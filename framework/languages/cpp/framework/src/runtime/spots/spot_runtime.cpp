@@ -780,6 +780,24 @@ bool spot_node_builder_state_t::actor_disposed (const std::string &key) const
     return found != actor_cleanups.end () && found->second.disposal.has_value ();
 }
 
+std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>
+spot_node_builder_state_t::actor_destroy (const std::string &key, std::uint64_t generation) const
+{
+    const auto found = destroying_actors.find (key);
+    return found != destroying_actors.end () && found->second->generation == generation
+             ? found->second
+             : nullptr;
+}
+
+bool spot_node_builder_state_t::actor_ended (const std::string &key, std::uint64_t generation) const
+{
+    if (const auto destroy = actor_destroy (key, generation))
+        return destroy->accepted.task ().await_ready ();
+    const auto cleanup = actor_cleanups.find (key);
+    return cleanup != actor_cleanups.end () && cleanup->second.generation == generation
+           && cleanup->second.disposal == framework_error_kind_t::not_found;
+}
+
 std::optional<framework_error_kind_t>
 spot_node_builder_state_t::actor_destroy_rejection (const std::string &key) const
 {
