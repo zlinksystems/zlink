@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -274,19 +275,19 @@ public final class ZLinkLocationStoreOutageTest {
             f.replaceLease();
             assertEquals(1, cleaned.get(), "the incarnation ends without another turn");
             assertTrue(queued.isDone(), "accepted queue entries are disposed with it");
+            assertNotFound(queued::join);
             release.complete(null);
             active.join();
-            assertThrows(RuntimeException.class, () -> turn(timer, calls).join());
-            assertThrows(RuntimeException.class, () -> turn(queue, calls).join());
+            assertNotFound(() -> turn(timer, calls).join());
+            assertNotFound(() -> turn(queue, calls).join());
 
             // The new lease is open, and neither another renewal nor another lease revives it.
             assertTrue(f.runtime.isOwnerAdmissionOpen());
             f.recover();
-            assertThrows(RuntimeException.class, () -> turn(queue, calls).join());
+            assertNotFound(() -> turn(queue, calls).join());
             f.replaceLease();
-            assertThrows(RuntimeException.class, () -> turn(queue, calls).join());
-            assertThrows(
-                    RuntimeException.class,
+            assertNotFound(() -> turn(queue, calls).join());
+            assertNotFound(
                     () ->
                             queue.enqueueLifecycleBarrier(
                                             () -> {
@@ -391,6 +392,16 @@ public final class ZLinkLocationStoreOutageTest {
             assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, closed.kind());
             assertTrue(ZLinkLocationRuntime.isExecutionPaused(closed));
         }
+    }
+
+    /** §5.1: work for a discarded incarnation ends with {@code NOT_FOUND}. */
+    private static void assertNotFound(Executable work) {
+        Throwable failure = assertThrows(RuntimeException.class, work);
+        while (failure instanceof CompletionException && failure.getCause() != null)
+            failure = failure.getCause();
+        assertEquals(
+                ZLinkFrameworkErrorKind.NOT_FOUND,
+                assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
     }
 
     private static ZLinkSerialExecutionQueue spotQueue() {

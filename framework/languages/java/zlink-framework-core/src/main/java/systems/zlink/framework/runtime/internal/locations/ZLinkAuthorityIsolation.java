@@ -240,20 +240,26 @@ final class ZLinkAuthorityIsolation {
         }
     }
 
-    /** The lease commit is fenced by the revision after missing acknowledgments are written. */
+    /**
+     * The lease commit is fenced by the revision after missing acknowledgments are written.
+     *
+     * @param discard closes the admission of every isolated ID and answers with the IDs whose
+     *     local cleanup has not ended (null when there is none). Only their acknowledgment is left
+     *     to a later heartbeat; the lease is written now (§3.5 item 3).
+     */
     CompletionStage<ZLinkStoreWriteResult> writeLease(
             ZLinkStoreWriteRequest request,
             ZLinkLocationOwnerToken token,
-            Function<Set<String>, CompletionStage<Void>> discard,
+            Function<Set<String>, CompletionStage<Set<String>>> discard,
             ZLinkStoreCancellation cancellation) {
         return snapshot(cancellation)
                 .thenCompose(
                         snapshot ->
                                 discard.apply(snapshot.keys())
                                         .thenCompose(
-                                                ignored ->
+                                                putOff ->
                                                         missingAcknowledgments(
-                                                                        snapshot.markers(),
+                                                                        due(snapshot, putOff),
                                                                         token,
                                                                         cancellation)
                                                                 .thenCompose(
@@ -263,6 +269,14 @@ final class ZLinkAuthorityIsolation {
                                                                                         request,
                                                                                         acknowledgments,
                                                                                         cancellation))));
+    }
+
+    /** The markers that this lease acknowledges now. */
+    private static List<Marker> due(Snapshot snapshot, Set<String> putOff) {
+        if (putOff == null || putOff.isEmpty()) return snapshot.markers();
+        return snapshot.markers().stream()
+                .filter(marker -> !putOff.contains(marker.authority()))
+                .toList();
     }
 
     private CompletionStage<List<ZLinkStoreMutation>> missingAcknowledgments(
@@ -377,16 +391,16 @@ final class ZLinkAuthorityIsolation {
             ZLinkStoreKey key,
             ZLinkStoreVersion version,
             ZLinkLocationOwnerToken token,
-            Function<Set<String>, CompletionStage<Void>> discard,
+            Function<Set<String>, CompletionStage<Set<String>>> discard,
             ZLinkStoreCancellation cancellation) {
         return snapshot(cancellation)
                 .thenCompose(
                         snapshot ->
                                 discard.apply(snapshot.keys())
                                         .thenCompose(
-                                                ignored ->
+                                                putOff ->
                                                         missingAcknowledgments(
-                                                                        snapshot.markers(),
+                                                                        due(snapshot, putOff),
                                                                         token,
                                                                         cancellation)
                                                                 .thenCompose(
@@ -484,19 +498,24 @@ final class ZLinkAuthorityIsolation {
                                                             : end(
                                                                     marker,
                                                                     found.value().version(),
+                                                                    wait,
                                                                     cancellation,
                                                                     cleanup));
                         });
     }
 
     /**
-     * Every lease generation without an acknowledgment ends by the largest { ExpiresAt} of this
-     * scan, because a later claim or renewal must leave one.
+     * The last lease scan that decides the wait. A generation that put its acknowledgment off can
+     * renew, so every scan that shows a live lease without an acknowledgment replaces this one.
      *
      * @param scanned the first page of the lease scan
      * @param lifetime from the Store time of that page until the last such lease ends
+     * @param unacknowledged whether the scan showed a live lease without an acknowledgment
      */
-    private record Holders(ZLinkOwnerLeaseWaitTracker.Observation scanned, Duration lifetime) {}
+    private record Holders(
+            ZLinkOwnerLeaseWaitTracker.Observation scanned,
+            Duration lifetime,
+            boolean unacknowledged) {}
 
     private CompletionStage<Holders> holders(
             Marker marker, ZLinkOwnerLeaseWaitTracker wait, ZLinkStoreCancellation cancellation) {
@@ -507,16 +526,34 @@ final class ZLinkAuthorityIsolation {
                         acknowledged ->
                                 acknowledged == null
                                         ? CompletableFuture.completedFuture(null)
-                                        : scanHolders(marker, acknowledged, wait, cancellation));
+                                        : scanHolders(
+                                                        marker,
+                                                        acknowledged,
+                                                        wait,
+                                                        token -> true,
+                                                        cancellation)
+                                                .thenApply(
+                                                        found -> {
+                                                            if (found != null)
+                                                                holders.put(marker, found);
+                                                            return found;
+                                                        }));
     }
 
+    /**
+     * Null when the scan is incomplete or older than the isolation.
+     *
+     * @param holder receives each lease that left an acknowledgment and ends the scan with false
+     */
     private CompletionStage<Holders> scanHolders(
             Marker marker,
             Map<ZLinkLocationOwnerToken, ZLinkStoreCondition> acknowledged,
             ZLinkOwnerLeaseWaitTracker wait,
+            java.util.function.Predicate<ZLinkLocationOwnerToken> holder,
             ZLinkStoreCancellation cancellation) {
         var scanned = new AtomicReference<ZLinkOwnerLeaseWaitTracker.Observation>();
         var lastExpiry = new AtomicReference<Instant>();
+        var unacknowledged = new java.util.concurrent.atomic.AtomicBoolean();
         return scanRows(
                         LEASES,
                         null,
@@ -527,13 +564,12 @@ final class ZLinkAuthorityIsolation {
                         item -> {
                             var token = leaseToken(item);
                             if (token == null) return false;
-                            if (!acknowledged.containsKey(token)) {
-                                var expiresAt = item.value().expiresAt();
-                                if (expiresAt == null) throw malformedLease();
-                                lastExpiry.accumulateAndGet(
-                                        expiresAt,
-                                        (left, right) -> left.isAfter(right) ? left : right);
-                            }
+                            if (acknowledged.containsKey(token)) return holder.test(token);
+                            var expiresAt = item.value().expiresAt();
+                            if (expiresAt == null) throw malformedLease();
+                            unacknowledged.set(true);
+                            lastExpiry.accumulateAndGet(
+                                    expiresAt, (left, right) -> left.isAfter(right) ? left : right);
                             return true;
                         },
                         cancellation)
@@ -542,13 +578,10 @@ final class ZLinkAuthorityIsolation {
                             // A Store that went back shows leases from before the isolation.
                             if (!complete || scanned.get().storeNow().isBefore(marker.isolatedAt()))
                                 return null;
-                            var found =
-                                    new Holders(
-                                            scanned.get(),
-                                            Duration.between(
-                                                    scanned.get().storeNow(), lastExpiry.get()));
-                            holders.put(marker, found);
-                            return found;
+                            return new Holders(
+                                    scanned.get(),
+                                    Duration.between(scanned.get().storeNow(), lastExpiry.get()),
+                                    unacknowledged.get());
                         });
     }
 
@@ -556,6 +589,7 @@ final class ZLinkAuthorityIsolation {
     private CompletionStage<Boolean> end(
             Marker marker,
             ZLinkStoreVersion markerVersion,
+            ZLinkOwnerLeaseWaitTracker wait,
             ZLinkStoreCancellation cancellation,
             Function<ZLinkStoreValue, CompletionStage<Cleanup>> cleanup) {
         ZLinkAuthoritySnapshot.reportUnreadable(marker.authority(), null);
@@ -572,6 +606,7 @@ final class ZLinkAuthorityIsolation {
                                                             marker,
                                                             markerVersion,
                                                             plan,
+                                                            wait,
                                                             cancellation));
                         });
     }
@@ -596,6 +631,7 @@ final class ZLinkAuthorityIsolation {
             Marker marker,
             ZLinkStoreVersion markerVersion,
             Cleanup plan,
+            ZLinkOwnerLeaseWaitTracker wait,
             ZLinkStoreCancellation cancellation) {
         if (plan == null) return CompletableFuture.completedFuture(false);
         var row = ZLinkAuthorityKeyCodec.storeKey(marker.authority());
@@ -608,7 +644,7 @@ final class ZLinkAuthorityIsolation {
         mutations.add(new ZLinkStoreDelete(row));
         mutations.add(new ZLinkStoreDelete(key));
         mutations.add(revision.advance());
-        return guardHolders(marker, conditions, mutations, cancellation)
+        return guardHolders(marker, conditions, mutations, wait, cancellation)
                 .thenCompose(
                         eligible -> {
                             if (!eligible) return CompletableFuture.completedFuture(false);
@@ -632,6 +668,7 @@ final class ZLinkAuthorityIsolation {
             Marker marker,
             List<ZLinkStoreCondition> conditions,
             List<ZLinkStoreMutation> mutations,
+            ZLinkOwnerLeaseWaitTracker wait,
             ZLinkStoreCancellation cancellation) {
         return acknowledgments(marker, cancellation)
                 .thenCompose(
@@ -643,21 +680,29 @@ final class ZLinkAuthorityIsolation {
                                 for (var key : condition.keys())
                                     mutations.add(new ZLinkStoreDelete(key));
                             }
-                            return scanRows(
-                                    LEASES,
-                                    null,
-                                    ignored -> {},
-                                    item -> {
-                                        var token = leaseToken(item);
-                                        if (token == null || !acknowledged.containsKey(token))
-                                            return false;
-                                        conditions.add(
-                                                ZLinkOwnerLeaseRecordCodec.valueCondition(
-                                                        token.ownerId(), token.leaseGeneration()));
-                                        return conditions.size()
-                                                <= ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
-                                    },
-                                    cancellation);
+                            return scanHolders(
+                                            marker,
+                                            acknowledged,
+                                            wait,
+                                            token -> {
+                                                conditions.add(
+                                                        ZLinkOwnerLeaseRecordCodec.valueCondition(
+                                                                token.ownerId(),
+                                                                token.leaseGeneration()));
+                                                return conditions.size()
+                                                        <= ZLinkLocationStoreLimits
+                                                                .MAXIMUM_BATCH_KEYS;
+                                            },
+                                            cancellation)
+                                    .thenApply(
+                                            found -> {
+                                                if (found == null) return false;
+                                                if (!found.unacknowledged()) return true;
+                                                // The wait counts again from this scan (§3.5 item
+                                                // 4).
+                                                holders.put(marker, found);
+                                                return false;
+                                            });
                         });
     }
 

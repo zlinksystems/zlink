@@ -16,6 +16,8 @@ import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -43,6 +45,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -87,7 +90,7 @@ final class ZLinkUnansweredReadyTest {
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
             var first = askInstance(host, "first");
-            assertThrows(CompletionException.class, () -> await(first));
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(first));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("instance")));
 
@@ -132,7 +135,7 @@ final class ZLinkUnansweredReadyTest {
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
             var first = host.spotManager().getOrCreate("room", "room").submit();
-            assertThrows(CompletionException.class, () -> await(first));
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(first));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("room")));
 
@@ -152,7 +155,7 @@ final class ZLinkUnansweredReadyTest {
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
             var first = host.actorManager().getOrCreate("player", "player").submit();
-            assertThrows(CompletionException.class, () -> await(first));
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(first));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.actor("player")));
 
@@ -171,16 +174,17 @@ final class ZLinkUnansweredReadyTest {
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
             var room = host.spotManager().getOrCreate("room", "room").submit();
-            assertThrows(CompletionException.class, () -> await(room));
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(room));
             // While the Store is silent the host cannot tell, so it names no object either.
-            assertThrows(CompletionException.class, () -> await(host.spotManager().find("room")));
+            var found = host.spotManager().find("room");
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(found));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("room")));
             assertEquals(Optional.empty(), await(host.spotManager().find("room")));
 
             beforeReady = () -> stopBehindTheNextWrite(store);
             var player = host.actorManager().getOrCreate("player", "player").submit();
-            assertThrows(CompletionException.class, () -> await(player));
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(player));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.actor("player")));
             assertEquals(Optional.empty(), await(host.actorManager().find("player")));
@@ -265,6 +269,14 @@ final class ZLinkUnansweredReadyTest {
 
     private static <T> T await(CompletionStage<T> stage) {
         return stage.toCompletableFuture().copy().orTimeout(30, TimeUnit.SECONDS).join();
+    }
+
+    /** The kind of the failure that ended the call. A call that has not ended fails the test. */
+    private static ZLinkFrameworkErrorKind failureOf(CompletionStage<?> stage) {
+        Throwable failure = assertThrows(CompletionException.class, () -> await(stage));
+        while ((failure instanceof CompletionException || failure instanceof ExecutionException)
+                && failure.getCause() != null) failure = failure.getCause();
+        return assertInstanceOf(ZLinkFrameworkException.class, failure).kind();
     }
 
     private static CompletionStage<Void> created() {

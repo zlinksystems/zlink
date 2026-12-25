@@ -34,7 +34,9 @@ final class ZLinkExecutionRightTest {
     private static final Duration RENEW_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration TTL = Duration.ofSeconds(30);
     private static final Duration ISOLATION = Duration.ofSeconds(60);
+    // The unit of a Store time, and that of the clock of this host.
     private static final Duration MILLI = Duration.ofMillis(1);
+    private static final Duration NANO = Duration.ofNanos(1);
     private static final Instant STORE_START = Instant.parse("2026-12-25T00:00:00Z");
     private static final ZLinkStoreId STORE = new ZLinkStoreId(1, 2);
     private static final ZLinkStoreId OTHER_STORE = new ZLinkStoreId(1, 3);
@@ -240,7 +242,7 @@ final class ZLinkExecutionRightTest {
         openWithCompanion();
         advance(INTERVAL);
         unresolved(true);
-        advance(INTERVAL.plus(MILLI));
+        advance(INTERVAL.plus(NANO));
         unresolved(true);
 
         // The renewal at five seconds still counts: 30 + 5 + 3.
@@ -358,11 +360,11 @@ final class ZLinkExecutionRightTest {
     @Test
     void aLoneHostClosesAtTheIsolationTimeoutAndDiscardsFifteenSecondsLater() {
         open();
-        loseStoreUntil(ISOLATION.minus(MILLI));
+        loseStoreUntil(ISOLATION.minus(NANO));
         assertEquals(Admission.ALLOWED, right.check(0));
         loseStoreUntil(ISOLATION);
         assertEquals(Admission.PAUSED, right.check(0));
-        loseStoreUntil(ISOLATION.plusSeconds(15).minus(MILLI));
+        loseStoreUntil(ISOLATION.plusSeconds(15).minus(NANO));
         assertEquals(Admission.PAUSED, right.check(0));
         loseStoreUntil(ISOLATION.plusSeconds(15));
         assertEquals(Admission.DISCARDED, right.check(0));
@@ -372,6 +374,23 @@ final class ZLinkExecutionRightTest {
         assertEquals(State.CLOSED, right.decision().state());
     }
 
+    /** An exact read can find the lease of an earlier claim; rule 3 counts from its write. */
+    @Test
+    void aLeaseThatWasWrittenEarlierCountsTheIsolationTimeoutFromItsWrite() {
+        Duration age = Duration.ofSeconds(20);
+        right.storeIdentified(STORE);
+        right.leaseClaimed(
+                right.startAttempt(), TOKEN, STORE_START.plus(TTL.minus(age)), STORE_START, age);
+        right.descriptorPublished(TOKEN);
+        assertEquals(Admission.ALLOWED, right.check(right.decision().term()));
+        assertEquals(TTL.minus(age), right.leaseTimeLeft(TOKEN).orElseThrow());
+
+        loseStoreUntil(ISOLATION.minus(age).minus(NANO));
+        assertEquals(Admission.ALLOWED, right.check(0));
+        loseStoreUntil(ISOLATION.minus(age));
+        assertEquals(Admission.PAUSED, right.check(0));
+    }
+
     @Test
     void aCompanionLostAfterTheIsolationTimeoutClosesAtOnceAndGetsTheFullFifteenSeconds() {
         openWithCompanion();
@@ -379,8 +398,10 @@ final class ZLinkExecutionRightTest {
         assertEquals(Admission.ALLOWED, right.check(0));
         right.peerClosed(PEER);
         assertEquals(Admission.PAUSED, right.check(0));
-        loseStoreFor(Duration.ofSeconds(15).minus(MILLI));
+        loseStoreFor(Duration.ofSeconds(15).minus(NANO));
         assertEquals(Admission.PAUSED, right.check(0));
+        loseStoreFor(NANO);
+        assertEquals(Admission.DISCARDED, right.check(0));
     }
 
     @Test
@@ -388,7 +409,7 @@ final class ZLinkExecutionRightTest {
         openWithCompanion();
         loseStoreUntil(Duration.ofMinutes(5));
         right.peerClosed(PEER);
-        loseStoreFor(Duration.ofSeconds(15).minus(MILLI));
+        loseStoreFor(Duration.ofSeconds(15).minus(NANO));
 
         var reconnected = connection("peer", "2");
         right.peerReady(reconnected);
@@ -547,9 +568,9 @@ final class ZLinkExecutionRightTest {
     void theConfirmationEndsAfterFifteenSeconds() {
         openWithCompanion();
         stall();
-        loseStoreFor(Duration.ofSeconds(15).minus(MILLI));
+        loseStoreFor(Duration.ofSeconds(15).minus(NANO));
         assertEquals(Admission.PAUSED, right.check(0));
-        advance(MILLI);
+        advance(NANO);
         assertEquals(Admission.ALLOWED, right.check(0));
     }
 
@@ -567,9 +588,9 @@ final class ZLinkExecutionRightTest {
         right.attemptUnresolved(right.startAttempt());
         right.probeAcknowledged(PEER, first, at(STORE_START));
         assertEquals(Admission.PAUSED, right.check(0), "the answer to the first number is old");
-        advance(Duration.ofSeconds(6).minus(MILLI));
+        advance(Duration.ofSeconds(6).minus(NANO));
         assertEquals(Admission.PAUSED, right.check(0));
-        advance(MILLI);
+        advance(NANO);
         assertEquals(Admission.ALLOWED, right.check(0), "fifteen seconds after the first close");
     }
 
@@ -664,6 +685,20 @@ final class ZLinkExecutionRightTest {
         renew(TOKEN, STORE_START.plusSeconds(14));
         assertEquals(Admission.ALLOWED, right.check(0));
         assertEquals(0, right.decision().term());
+    }
+
+    /** The fifteen seconds of rule 3 count from the close, not from the time the jump showed. */
+    @Test
+    void aHostThatStaysAloneAfterAWallClockJumpDiscardsFifteenSecondsAfterItClosed() {
+        open();
+        clock.moveWallClock(Duration.ofDays(1));
+        assertEquals(Admission.PAUSED, right.check(0));
+        loseStoreFor(Duration.ofSeconds(15).minus(NANO));
+        assertEquals(Admission.PAUSED, right.check(0));
+        assertEquals(0, right.decision().term());
+        loseStoreFor(NANO);
+        assertEquals(Admission.DISCARDED, right.check(0));
+        assertEquals(1, right.decision().term());
     }
 
     @Test

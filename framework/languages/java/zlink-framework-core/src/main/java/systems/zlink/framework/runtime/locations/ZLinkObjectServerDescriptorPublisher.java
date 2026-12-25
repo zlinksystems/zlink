@@ -206,15 +206,15 @@ public final class ZLinkObjectServerDescriptorPublisher {
             if (current != null && current.everConfirmed()) continue;
             ZLinkInternalMeshNode node = nodes.get(configured.meshName());
             if (node != null) {
+                // Part of this publication: it ends within the renew timeout like the writes.
                 removals.add(
-                        CompletableFuture.completedFuture(null)
-                                .thenCompose(
-                                        ignored ->
-                                                store.removeMeshNode(
-                                                        new ZLinkMeshNodeDescriptorKey(
-                                                                configured.meshName(),
-                                                                node.status().routingId()),
-                                                        previousOwner)));
+                        runtime.writeDescriptor(
+                                () ->
+                                        store.removeMeshNode(
+                                                new ZLinkMeshNodeDescriptorKey(
+                                                        configured.meshName(),
+                                                        node.status().routingId()),
+                                                previousOwner)));
             }
         }
         return requirePublicationResults(removals)

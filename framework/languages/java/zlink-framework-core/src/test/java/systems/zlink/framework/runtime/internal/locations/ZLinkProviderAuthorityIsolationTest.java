@@ -328,8 +328,47 @@ final class ZLinkProviderAuthorityIsolationTest {
 
         assertFalse(host.cleanup(key));
         assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
-        host.advance(Duration.ofMinutes(1));
+        // That scan showed the lease, so the wait counts again from the end of the lease.
+        host.advance(Duration.ofMinutes(1).plus(RELEASE_WAIT).minusMillis(1));
+        assertFalse(host.cleanup(key));
+        host.advance(Duration.ofMillis(1));
         assertTrue(host.cleanup(key));
+    }
+
+    @Test
+    void anAcknowledgmentThatIsPutOffDoesNotHoldTheLeaseBack() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("put-off");
+        isolate(fixture, key, new byte[] {'{'});
+        var before =
+                assertInstanceOf(
+                        ZLinkOwnerLeaseFound.class,
+                        fixture.repository
+                                .readOwnerLease(fixture.owner.ownerId())
+                                .toCompletableFuture()
+                                .join());
+        fixture.clock.advance(Duration.ofSeconds(1));
+        assertInstanceOf(
+                ZLinkOwnerLeaseRenewed.class,
+                fixture.repository
+                        .renewOwnerLease(
+                                fixture.owner,
+                                Duration.ofHours(2),
+                                isolated -> CompletableFuture.completedFuture(isolated))
+                        .toCompletableFuture()
+                        .join());
+        var renewed =
+                assertInstanceOf(
+                        ZLinkOwnerLeaseFound.class,
+                        fixture.repository
+                                .readOwnerLease(fixture.owner.ownerId())
+                                .toCompletableFuture()
+                                .join());
+        assertTrue(renewed.leaseExpiresAt().isAfter(before.leaseExpiresAt()));
+        assertEquals(0, snapshot(fixture.provider, "authority-isolation-ack\0").size());
+
+        acknowledge(fixture);
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation-ack\0").size());
     }
 
     @Test

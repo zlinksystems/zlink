@@ -103,12 +103,12 @@ public interface ZLinkLocationRepository {
             String ownerId,
             Duration leaseTtl,
             ZLinkStoreId storeId,
-            Function<Set<String>, CompletionStage<Void>> discard) {
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
         return claimOwnerLease(ownerId, leaseTtl);
     }
 
     default CompletionStage<ZLinkOwnerLeaseReadResult> confirmOwnerLease(
-            String ownerId, Function<Set<String>, CompletionStage<Void>> discard) {
+            String ownerId, Function<Set<String>, CompletionStage<Set<String>>> discard) {
         return readOwnerLease(ownerId);
     }
 
@@ -129,7 +129,7 @@ public interface ZLinkLocationRepository {
     default CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
             ZLinkLocationOwnerToken token,
             Duration leaseTtl,
-            Function<Set<String>, CompletionStage<Void>> discard) {
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
         return renewOwnerLease(token, leaseTtl);
     }
 

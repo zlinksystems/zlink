@@ -52,7 +52,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                         Objects.requireNonNull(provider, "provider"), lifetime, observation);
         this.ownerLeaseWait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos, releaseWait);
         this.storeIds = new ZLinkStoreIdRecord(this.provider);
-        this.owners = new ZLinkProviderOwnerLeaseRepository(this.provider);
+        this.owners = new ZLinkProviderOwnerLeaseRepository(this.provider, observation);
         this.descriptors =
                 new ZLinkProviderDescriptorRepository(this.provider, this.ownerLeaseWait);
         this.authority =
@@ -329,7 +329,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
             String ownerId,
             Duration leaseTtl,
             ZLinkStoreId storeId,
-            Function<Set<String>, CompletionStage<Void>> discard) {
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
                 () ->
@@ -339,7 +339,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
 
     @Override
     public CompletionStage<ZLinkOwnerLeaseReadResult> confirmOwnerLease(
-            String ownerId, Function<Set<String>, CompletionStage<Void>> discard) {
+            String ownerId, Function<Set<String>, CompletionStage<Set<String>>> discard) {
         return observeStore(
                 LocationOperation.READ,
                 () ->
@@ -380,7 +380,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
             ZLinkLocationOwnerToken token,
             Duration leaseTtl,
-            Function<Set<String>, CompletionStage<Void>> discard) {
+            Function<Set<String>, CompletionStage<Set<String>>> discard) {
         return observeStore(
                 LocationOperation.LEASE_RENEW, () -> owners.renew(token, leaseTtl, discard));
     }

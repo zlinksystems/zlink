@@ -28,7 +28,9 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteInte
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimStoreChanged;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
@@ -88,6 +90,30 @@ final class ZLinkStoreRejoinTest {
             assertNotEquals(original.ownerId(), published.ownerId());
             assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
         }
+    }
+
+    /** A counter that went back issues its generations again, so that claim takes no lease. */
+    @Test
+    void aClaimThatSeesTheStoreGoBackWritesNoLease() {
+        var store = new ZLinkReplaceableStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        await(repository.readOrCreateStoreId(() -> false));
+        assertInstanceOf(
+                ZLinkOwnerLeaseClaimed.class,
+                await(repository.claimOwnerLease("first", Duration.ofHours(1))));
+        var counter =
+                new ZLinkStorePut(
+                        new ZLinkStoreKey("zlink:v11:owner-counter"),
+                        "1".getBytes(StandardCharsets.UTF_8),
+                        null);
+        await(store.write(new ZLinkStoreWriteRequest(List.of(), List.of(counter)), () -> false));
+
+        assertInstanceOf(
+                ZLinkOwnerLeaseClaimStoreChanged.class,
+                await(repository.claimOwnerLease("second", Duration.ofHours(1))));
+        assertInstanceOf(
+                ZLinkOwnerLeaseMissing.class,
+                await(new ZLinkProviderLocationRepository(store).readOwnerLease("second")));
     }
 
     /** An automatic RID is not worth a wait, so the host does not take over an ended node. */

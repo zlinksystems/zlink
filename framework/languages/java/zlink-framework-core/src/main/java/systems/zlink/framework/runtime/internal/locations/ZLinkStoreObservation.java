@@ -56,6 +56,16 @@ final class ZLinkStoreObservation {
         current = null;
     }
 
+    /** The Store as this host knows it now, or {@code null} before it is identified. */
+    Object known() {
+        return current;
+    }
+
+    /** True if the Store that {@code known} stands for went back or was replaced since. */
+    boolean left(Object known) {
+        return known != null && known != current;
+    }
+
     /** Called before the read starts. */
     Consumer<ZLinkStoreReadResult> read(ZLinkStoreKey key) {
         Namespace asked = current;

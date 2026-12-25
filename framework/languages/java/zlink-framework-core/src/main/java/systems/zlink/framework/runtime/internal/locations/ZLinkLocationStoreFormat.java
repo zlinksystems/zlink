@@ -21,7 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
-/** Converts the Location Store before the first owner claim, as required by Store §8.1. */
+/** Decides the Store format and converts a v11 Store before any other write (Store §8.2). */
 final class ZLinkLocationStoreFormat {
     static final ZLinkStoreKey FLOOR = new ZLinkStoreKey("zlink:v12:generation-floor");
     static final ZLinkStoreKey LEGACY_OBJECT_COUNTER =
@@ -30,7 +30,8 @@ final class ZLinkLocationStoreFormat {
             new ZLinkStoreKey("zlink:v11:authority-owner-counter");
 
     private static final ZLinkStoreKey FORMAT = new ZLinkStoreKey("zlink:v12:format");
-    private static final byte[] CONVERTED = "converted".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] SINGLE_STORE = "single-store".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] EARLIER_VERSION = "converted".getBytes(StandardCharsets.UTF_8);
     private static final int PAGE_SIZE = 1000;
 
     private final ZLinkLocationStore provider;
@@ -64,17 +65,34 @@ final class ZLinkLocationStoreFormat {
                         });
     }
 
+    /**
+     * The table of Store §8.2, the only place that reads the format value. True for the current
+     * format and false when the Store has none yet. Any other value stops the startup before this
+     * host writes anything.
+     */
+    private static boolean current(ZLinkStoreReadResult format) {
+        if (!(format instanceof ZLinkStoreReadFound found)) return false;
+        byte[] value = found.value().bytes();
+        if (Arrays.equals(SINGLE_STORE, value)) return true;
+        if (Arrays.equals(EARLIER_VERSION, value))
+            throw new ZLinkConfigurationException(
+                    "The Location Store was used by Framework 0.36 or earlier. Stop every server,"
+                            + " empty the store, and start again.");
+        throw new ZLinkConfigurationException("Unrecognized Location Store format");
+    }
+
+    /** A Store ID is created only in a Store that this version may write (Store §8.1). */
+    static CompletionStage<Void> requireWritable(
+            ZLinkLocationStore provider, ZLinkStoreCancellation cancellation) {
+        return provider.read(FORMAT, cancellation).thenAccept(ZLinkLocationStoreFormat::current);
+    }
+
     private CompletionStage<Void> prepare() {
         return CompletableFuture.completedFuture(FORMAT)
                 .thenCompose(this::read)
                 .thenCompose(
                         format -> {
-                            if (format instanceof ZLinkStoreReadFound found) {
-                                if (!Arrays.equals(CONVERTED, found.value().bytes()))
-                                    throw new ZLinkConfigurationException(
-                                            "Unrecognized Location Store format");
-                                return CompletableFuture.completedFuture(null);
-                            }
+                            if (current(format)) return CompletableFuture.completedFuture(null);
                             return authority
                                     .settleLegacyAggregates(this::write, cancellation)
                                     .exceptionallyCompose(
@@ -123,7 +141,7 @@ final class ZLinkLocationStoreFormat {
                             if (cursor == null
                                     && page.items().isEmpty()
                                     && page.nextCursor() == null) {
-                                return putMissing(FORMAT, CONVERTED);
+                                return putFormat();
                             }
                             CompletionStage<Void> moved = CompletableFuture.completedFuture(null);
                             for (var item : page.items()) {
@@ -274,6 +292,38 @@ final class ZLinkLocationStoreFormat {
                                             },
                                             ZLinkExecutionSubmission.infrastructureExecutor());
                         });
+    }
+
+    /**
+     * Another node may have written the key first, and a reply can be lost after the commit. The
+     * stored value then decides as at the start: an earlier version that wrote its own value
+     * meanwhile stops this startup.
+     */
+    private CompletionStage<Void> putFormat() {
+        var request =
+                new ZLinkStoreWriteRequest(
+                        List.of(new ZLinkStoreMissingCondition(FORMAT)),
+                        List.of(new ZLinkStorePut(FORMAT, SINGLE_STORE, null)));
+        return write(request)
+                .<CompletionStage<Void>>handle(
+                        (result, failure) -> {
+                            if (failure != null) {
+                                if (!(unwrap(failure) instanceof ZLinkLocationStoreFailure))
+                                    return CompletableFuture.<Void>failedFuture(unwrap(failure));
+                            } else if (result instanceof ZLinkStoreWriteApplied) {
+                                return CompletableFuture.<Void>completedFuture(null);
+                            } else if (!(result instanceof ZLinkStoreWriteConflict)) {
+                                return CompletableFuture.<Void>failedFuture(
+                                        new ZLinkConfigurationException(
+                                                "Location Store rejected conversion key "
+                                                        + FORMAT.value()));
+                            }
+                            return CompletableFuture.completedFuture(null)
+                                    .thenComposeAsync(
+                                            ignored -> prepare(),
+                                            ZLinkExecutionSubmission.infrastructureExecutor());
+                        })
+                .thenCompose(stage -> stage);
     }
 
     private CompletionStage<Void> putMissing(ZLinkStoreKey key, byte[] bytes) {

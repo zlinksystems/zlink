@@ -5890,9 +5890,21 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     ignored -> {
                                         ZLinkInstanceSpotActivation activation =
                                                 instanceSpotActivations.get(context.spotId());
-                                        if (activation != null && activation.context == context)
-                                            return discardInstanceSpotActivation(activation);
-                                        return context.closeResourcesAsync();
+                                        CompletionStage<Void> closed =
+                                                activation != null && activation.context == context
+                                                        ? discardInstanceSpotActivation(activation)
+                                                        : context.closeResourcesAsync();
+                                        // The resources close at once. The object has ended only
+                                        // when the handler that already runs has ended as well.
+                                        return ZLinkHandlerStages.completeAll(
+                                                List.of(
+                                                        () -> closed,
+                                                        () ->
+                                                                context.ownerQueue()
+                                                                        .awaitQuiescence(
+                                                                                ZLinkSerialExecutionQueue
+                                                                                        .Quiescence
+                                                                                        .APPLICATION)));
                                     });
                 });
     }

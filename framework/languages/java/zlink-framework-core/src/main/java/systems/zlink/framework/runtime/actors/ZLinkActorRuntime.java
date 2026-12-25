@@ -2204,6 +2204,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         var lane = dispatches.relocationLaneAsync(actorId);
         var discarded = lane.thenCompose(ZLinkSerialExecutionQueue::discardApplications);
         var retired = lane.thenCompose(ignored -> dispatches.removeAsync(actorId));
+        // The Actor has ended only when the handler that already runs has ended as well.
+        var ended =
+                discarded.thenCompose(
+                        ignored ->
+                                lane.thenCompose(
+                                        queue ->
+                                                queue.awaitQuiescence(
+                                                        ZLinkSerialExecutionQueue.Quiescence
+                                                                .APPLICATION)));
         CompletionStage<Void> disconnected =
                 ZLinkHandlerStages.fromStageSupplier(context::disconnectBoundSessionForDestroy);
         // Detach local state before waiting for transport or Session completion.
@@ -2223,8 +2232,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                 : spotNode.destroyActor(
                                                         actorRef, defaultRequestTimeout),
                                 () -> disconnected));
-        return CompletableFuture.allOf(
-                discarded.toCompletableFuture(), detached.toCompletableFuture());
+        return CompletableFuture.allOf(ended.toCompletableFuture(), detached.toCompletableFuture());
     }
 
     public CompletionStage<Void> discardLocalMembers(ZLinkSpot<?> spot) {

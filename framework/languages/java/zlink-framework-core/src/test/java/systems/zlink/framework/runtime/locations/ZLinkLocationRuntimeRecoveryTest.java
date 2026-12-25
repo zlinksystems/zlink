@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -630,6 +631,43 @@ final class ZLinkLocationRuntimeRecoveryTest {
                 new ZLinkOwnerLeaseGenerationExhausted(), "owner lease generation is exhausted");
     }
 
+    /** A class that the provider cannot load is no Store outage, so the start fails. */
+    @Test
+    void aLinkageErrorOfTheInitialClaimFailsStartup() {
+        var missing = new NoClassDefFoundError("provider/Removed");
+        var store =
+                new ZLinkLocationStoreTestAdapter() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+                            String ownerId, Duration ttl) {
+                        return CompletableFuture.failedFuture(missing);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(
+                            String ownerId) {
+                        return CompletableFuture.failedFuture(missing);
+                    }
+                };
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        "owner-a",
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(1))) {
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.CompletionException.class,
+                            () ->
+                                    runtime.start(RoutingId.from("node-a"))
+                                            .toCompletableFuture()
+                                            .join());
+            assertSame(missing, failure.getCause());
+            assertFalse(runtime.ownerLeaseHealthy());
+        }
+    }
+
     @Test
     void completedClaimRejectionSurvivesExpiredConfirmationDeadline() {
         for (var result :
@@ -1218,7 +1256,8 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             ZLinkLocationOwnerToken current,
                             Duration ttl,
                             java.util.function.Function<
-                                            java.util.Set<String>, CompletionStage<Void>>
+                                            java.util.Set<String>,
+                                            CompletionStage<java.util.Set<String>>>
                                     discard) {
                         return discard.apply(markers.get())
                                 .thenApply(
@@ -1319,7 +1358,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
 
     @ParameterizedTest
     @CsvSource({"false,false", "true,true", "true,false"})
-    void pendingLocalCompletionFailsThisRenewalAndTheNextRenewalProceedsWhenItCompletes(
+    void pendingLocalCompletionPutsOnlyTheAcknowledgmentOffUntilItCompletes(
             boolean failed, boolean peerEndsMarker) throws Exception {
         var token = new ZLinkLocationOwnerToken("owner-a", 1);
         var now = Instant.ofEpochMilli(100_000);
@@ -1328,6 +1367,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         java.util.Set.of("actor\0isolated"));
         var acceptedRenewals = new AtomicInteger();
         var renewSubmissions = new AtomicInteger();
+        var putOff = new java.util.concurrent.CopyOnWriteArrayList<java.util.Set<String>>();
         var cleanupStarted = new CountDownLatch(1);
         var localCompletion = new CompletableFuture<Void>();
         var attempts = new AtomicInteger();
@@ -1345,12 +1385,14 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             ZLinkLocationOwnerToken current,
                             Duration ttl,
                             java.util.function.Function<
-                                            java.util.Set<String>, CompletionStage<Void>>
+                                            java.util.Set<String>,
+                                            CompletionStage<java.util.Set<String>>>
                                     discard) {
                         renewSubmissions.incrementAndGet();
                         return discard.apply(markers.get())
                                 .thenApply(
-                                        ignored -> {
+                                        unfinished -> {
+                                            putOff.add(unfinished);
                                             int generation = acceptedRenewals.incrementAndGet();
                                             Instant storeNow = now.plusSeconds(generation);
                                             return new ZLinkOwnerLeaseRenewed(
@@ -1405,12 +1447,18 @@ final class ZLinkLocationRuntimeRecoveryTest {
                     .toCompletableFuture()
                     .join();
 
-            assertFalse(
-                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(1, TimeUnit.SECONDS));
+            // The lease is renewed while the cleanup runs; the ID is named as put off (§3.5).
+            // The call itself ends only after that cleanup.
+            var withCleanup = runtime.renewOwnerLeaseOnce().toCompletableFuture();
             assertTrue(cleanupStarted.await(1, TimeUnit.SECONDS));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            while (!runtime.ownerLeaseRenewedAt().isAfter(previousRenewedAt)) {
+                assertTrue(System.nanoTime() < until, "the lease was not renewed");
+                Thread.sleep(1);
+            }
             assertFalse(localCompletion.isDone());
-            assertEquals(0, acceptedRenewals.get());
-            assertEquals(previousRenewedAt, runtime.ownerLeaseRenewedAt());
+            assertEquals(1, acceptedRenewals.get());
+            assertEquals(List.of(java.util.Set.of("actor\0isolated")), putOff);
             if (failed) {
                 localCompletion.completeExceptionally(
                         new IllegalStateException("local completion failed"));
@@ -1418,11 +1466,13 @@ final class ZLinkLocationRuntimeRecoveryTest {
             } else {
                 localCompletion.complete(null);
             }
+            withCleanup.handle((renewed, failure) -> renewed).get(1, TimeUnit.SECONDS);
             assertTrue(
                     runtime.renewOwnerLeaseOnce().toCompletableFuture().get(1, TimeUnit.SECONDS));
             assertEquals(failed && !peerEndsMarker ? 2 : 1, attempts.get());
-            assertEquals(1, acceptedRenewals.get());
+            assertEquals(2, acceptedRenewals.get());
             assertEquals(2, renewSubmissions.get());
+            assertEquals(java.util.Set.of(), putOff.get(1));
             assertTrue(runtime.ownerLeaseRenewedAt().isAfter(previousRenewedAt));
         }
     }

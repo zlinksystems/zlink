@@ -129,7 +129,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private final ZLinkStateLane ownerAdmissionNotificationLane = new ZLinkStateLane();
     private final CopyOnWriteArrayList<Consumer<Boolean>> ownerAdmissionListeners =
             new CopyOnWriteArrayList<>();
-    private final Map<Object, Execution> executions = new HashMap<>();
+    // Changed on the state lane only. settleEndedCreation looks up one key from any thread.
+    private final Map<Object, Execution> executions = new ConcurrentHashMap<>();
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
     // Reservations of ended creations, until a renewal has removed them from the Store.
     private final Set<ZLinkObjectReservation> endedReservations = ConcurrentHashMap.newKeySet();
@@ -398,7 +399,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     String parentKey = execution.parent.get();
                                     Execution parent =
                                             parentKey == null ? null : executions.get(parentKey);
-                                    return parent == null || parent.settled();
+                                    return parent == null
+                                            || parent.discarded()
+                                            || parent.settled();
                                 })
                         .distinct()
                         .toList();
@@ -507,50 +510,43 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 "The owner lease under which the object was created has ended.");
     }
 
-    /** A lease can acknowledge an ID only when every matching local discard has completed. */
-    private CompletionStage<Void> discardIsolated(Set<String> isolated) {
-        return stateLane
-                .runAsync(
-                        () -> {
-                            if (!started)
-                                throw new CancellationException("Owner lease lifecycle ended");
-                            var previous = isolatedAuthorities;
-                            isolatedAuthorities =
-                                    isolated.isEmpty()
-                                            ? Set.of()
-                                            : new java.util.HashSet<>(isolated);
-                            if (!previous.isEmpty()) {
-                                for (Execution execution : List.copyOf(executions.values())) {
-                                    if (execution.key != null
-                                            && previous.contains(execution.key)
-                                            && !isolated.contains(execution.key)
-                                            && execution.discarded()
-                                            && execution.confirmed == null) {
-                                        executions.remove(execution, execution);
-                                        executions.remove(execution.key, execution);
-                                    }
-                                }
+    /**
+     * Closes the admission of every isolated ID before the lease is written. Answers with the IDs
+     * whose handler still runs or whose local cleanup has not ended: the lease is written without
+     * their acknowledgment, which a later heartbeat adds (§3.5 item 3).
+     */
+    private CompletionStage<Set<String>> discardIsolated(Set<String> isolated) {
+        return stateLane.runAsync(
+                () -> {
+                    if (!started) throw new CancellationException("Owner lease lifecycle ended");
+                    var previous = isolatedAuthorities;
+                    isolatedAuthorities =
+                            isolated.isEmpty() ? Set.of() : new java.util.HashSet<>(isolated);
+                    if (!previous.isEmpty()) {
+                        for (Execution execution : List.copyOf(executions.values())) {
+                            if (execution.key != null
+                                    && previous.contains(execution.key)
+                                    && !isolated.contains(execution.key)
+                                    && execution.discarded()
+                                    && execution.confirmed == null) {
+                                executions.remove(execution, execution);
+                                executions.remove(execution.key, execution);
                             }
-                            if (isolated.isEmpty())
-                                return CompletableFuture.<Void>completedFuture(null);
-                            var pending = new ArrayList<CompletableFuture<Void>>();
-                            for (var execution : List.copyOf(executions.values())) {
-                                if (execution.key == null || !isolated.contains(execution.key))
-                                    continue;
-                                // Only the isolation repository may release this raw version.
-                                // Normal incarnation cleanup requires a readable authority.
-                                execution.confirmed = null;
-                                pending.add(execution.discardIsolatedCore());
-                            }
-                            // Cancel only this lease write. Pending local disposal is not a Store
-                            // outage.
-                            if (pending.stream().anyMatch(completion -> !completion.isDone()))
-                                throw new CancellationException(
-                                        "Owner lease write cancelled during isolation disposal");
-                            return CompletableFuture.allOf(
-                                    pending.toArray(CompletableFuture[]::new));
-                        })
-                .thenCompose(completion -> completion);
+                        }
+                    }
+                    var unfinished = new java.util.HashSet<String>();
+                    for (var execution : List.copyOf(executions.values())) {
+                        if (execution.key == null || !isolated.contains(execution.key)) continue;
+                        // Only the isolation repository may release this raw version.
+                        // Normal incarnation cleanup requires a readable authority.
+                        execution.confirmed = null;
+                        // A failed cleanup is repeated here by the next heartbeat.
+                        var disposal = execution.discardIsolatedCore();
+                        if (!disposal.isDone() || disposal.isCompletedExceptionally())
+                            unfinished.add(execution.key);
+                    }
+                    return Set.copyOf(unfinished);
+                });
     }
 
     /** Runs one incarnation under the right this host had when the incarnation was created. */
@@ -618,7 +614,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         }
                         confirmed = key == null ? null : committed;
                         tracked = true;
-                        executions.put(discarded() ? this : trackingKey(), this);
+                        trackCore();
                         if (lost) {
                             discardCore();
                             throw rightLost();
@@ -719,8 +715,23 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         /** The Store cleanup of an ended object continues from {@link #executions}. */
         private void recordDiscardCore() {
-            executions.remove(trackingKey(), this);
-            executions.put(this, this);
+            trackCore();
+        }
+
+        /**
+         * An object is listed under its key, also after its discard: until its record is cleaned
+         * up, {@link #settleEndedCreation} finds it there. Only a running incarnation of the same
+         * ID takes that place, and the ended one is then listed under itself.
+         */
+        private void trackCore() {
+            Execution holder = executions.get(trackingKey());
+            if (holder == this) return;
+            if (holder != null && discarded() && !holder.discarded()) {
+                executions.put(this, this);
+                return;
+            }
+            executions.put(trackingKey(), this);
+            if (holder != null) executions.put(holder, holder);
         }
 
         private void onStateLane(Runnable work) {
@@ -1116,6 +1127,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
                 @Override
                 public void storeWentBack() {
+                    // Recorded where it is seen: no turn starts between this and the turn below.
+                    right.storeReplaced();
                     stateLane.runAsync(
                             () -> {
                                 if (started) {
@@ -1776,32 +1789,44 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     /**
-     * Settles what an ended creation of this host left under {@code authorityKey}, before this host
-     * reads the record. A Ready whose write got no answer can stand there although its object has
-     * already ended here, and its reference must not be handed out (§7, §10).
+     * Settles what an object that ended on this host left under {@code authorityKey}, before this
+     * host reads the record. A Ready whose write got no answer can stand there although its object
+     * has already ended here, and so does the record of a discarded object until its cleanup has
+     * removed it. Neither reference may be handed out, and the object is not started again from
+     * such a record (§5.1, §7, §10). An ended object that still runs here answers at once: the
+     * caller can be its own handler.
      */
     public CompletionStage<Void> settleEndedCreation(String authorityKey) {
-        if (endedReservations.isEmpty()) return CompletableFuture.completedFuture(null);
+        Execution listed = executions.get(authorityKey);
+        Execution discarded = listed != null && listed.discarded() ? listed : null;
         var left =
-                endedReservations.stream()
-                        .filter(reservation -> reservation.authorityKey().equals(authorityKey))
-                        .toList();
-        if (left.isEmpty()) return CompletableFuture.completedFuture(null);
+                endedReservations.isEmpty()
+                        ? List.<ZLinkObjectReservation>of()
+                        : endedReservations.stream()
+                                .filter(
+                                        reservation ->
+                                                reservation.authorityKey().equals(authorityKey))
+                                .toList();
+        if (left.isEmpty() && discarded == null) return CompletableFuture.completedFuture(null);
         ZLinkLocationOwnerToken owner = ownerToken;
         if (owner == null) return CompletableFuture.failedFuture(ownerLeaseAdmissionClosed());
-        return CompletableFuture.allOf(
-                        left.stream()
-                                .map(
-                                        reservation ->
-                                                cleanupReservation(reservation, owner)
-                                                        .toCompletableFuture())
-                                .toArray(CompletableFuture[]::new))
+        var cleanups = new ArrayList<CompletableFuture<?>>();
+        for (ZLinkObjectReservation reservation : left)
+            cleanups.add(cleanupReservation(reservation, owner).toCompletableFuture());
+        if (discarded != null && discarded.localCompletion.get().isDone())
+            cleanups.add(
+                    cleanupExecution(discarded, owner)
+                            .handle((done, failure) -> null)
+                            .toCompletableFuture());
+        return CompletableFuture.allOf(cleanups.toArray(CompletableFuture[]::new))
                 .thenAccept(
                         ignored -> {
-                            if (left.stream().anyMatch(endedReservations::contains))
+                            if (left.stream().anyMatch(endedReservations::contains)
+                                    || discarded != null
+                                            && executions.get(authorityKey) == discarded)
                                 throw new ZLinkFrameworkException(
                                         ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                        "An ended creation of this object is still in the Store.");
+                                        "An ended object of this ID is still in the Store.");
                         });
     }
 
@@ -1921,7 +1946,16 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private void installOwnerLeaseCore(Attempt attempt, ZLinkOwnerLeaseClaimed claimed) {
-        right.leaseClaimed(attempt, claimed.token(), claimed.leaseExpiresAt(), claimed.storeNow());
+        // A lease that an exact read found has already used up a part of its TTL (§10).
+        Duration age =
+                ownerLeaseTtl.minus(
+                        Duration.between(claimed.storeNow(), claimed.leaseExpiresAt()));
+        right.leaseClaimed(
+                attempt,
+                claimed.token(),
+                claimed.leaseExpiresAt(),
+                claimed.storeNow(),
+                age.isNegative() ? Duration.ZERO : age);
         if (!right.holdsLease(claimed.token())) {
             followRightCore();
             throw new IllegalStateException("The claimed owner lease has already ended.");
@@ -2223,8 +2257,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
         if (cause != null) {
             recordFailureCore(failureMessage(cause));
+            // A class that the provider cannot load does not appear at the next attempt.
             if (cause instanceof OwnerLeaseClaimRejectedException
                     || cause instanceof ZLinkConfigurationException
+                    || cause instanceof LinkageError
                     || cause instanceof ZLinkFrameworkException error
                             && error.kind() == ZLinkFrameworkErrorKind.DATA_LOST) {
                 started = false;

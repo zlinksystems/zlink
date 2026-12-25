@@ -128,7 +128,8 @@ public final class ZLinkStoreLifetime {
         void start() {
             try {
                 operation.apply(this::cancelled).whenComplete(this::complete);
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | Error failure) {
+                // An Error ends the call as well, or the close would wait for it.
                 complete(null, failure);
                 throw failure;
             }

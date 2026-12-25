@@ -49,6 +49,116 @@ final class ZLinkLocationStoreFormatStartupTest {
     private static final ZLinkStoreKey FORMAT = new ZLinkStoreKey("zlink:v12:format");
     private static final ZLinkStoreKey FLOOR = new ZLinkStoreKey("zlink:v12:generation-floor");
     private static final String LEGACY_PREFIX = "zlink:v11:capacity:";
+    private static final String CURRENT_FORMAT = "single-store";
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "emptyStore",
+                "currentFormat",
+                "earlierVersion",
+                "unknownFormat",
+                "earlierVersionStartsMeanwhile"
+            })
+    void decidesTheStoreFormatAccordingToSharedFixture(String name) throws Exception {
+        var scenario = ZLinkLocationContentionFixture.scenario("storeFormatCases");
+        assertEquals(FORMAT.value(), scenario.required("key").asText());
+        assertEquals(CURRENT_FORMAT, scenario.required("value").asText());
+        var example = scenario.required("cases").required(name);
+        var inner = new ZLinkInMemoryProviderLocationStore();
+        for (var row : example.required("rows")) {
+            put(
+                    inner,
+                    new ZLinkStoreKey(row.required("key").asText()),
+                    row.required("value").asText());
+        }
+        var seeded = snapshot(inner);
+        var meanwhile = example.get("writtenBeforeMarker");
+        ZLinkLocationStore store =
+                meanwhile == null
+                        ? inner
+                        : new WrittenBeforeMarkerStore(
+                                inner,
+                                new ZLinkStoreKey(meanwhile.required("key").asText()),
+                                meanwhile.required("value").asText());
+
+        var expected = example.required("expected");
+        String format = expected.required("format").asText();
+        switch (expected.required("startup").asText()) {
+            case "started" -> {
+                try (var host = start(store)) {
+                    startup(host);
+                }
+                assertNotNull(value(inner, STORE_ID));
+            }
+            case "configurationError" -> {
+                try (var host = start(store)) {
+                    var failure =
+                            assertInstanceOf(
+                                    ZLinkConfigurationException.class, startupFailure(host));
+                    if (format.equals("converted"))
+                        assertEquals(
+                                scenario.required("earlierVersionError").asText(),
+                                failure.getMessage());
+                }
+                if (meanwhile == null) {
+                    // The host found the marker before its first write.
+                    var kept = snapshot(inner);
+                    assertEquals(seeded.size(), kept.size());
+                    for (int i = 0; i < seeded.size(); i++) {
+                        assertEquals(seeded.get(i).key(), kept.get(i).key());
+                        assertArrayEquals(
+                                seeded.get(i).value().bytes(), kept.get(i).value().bytes());
+                    }
+                    assertNull(value(inner, STORE_ID));
+                }
+            }
+            default -> fail("Unknown fixture outcome: " + expected);
+        }
+        assertEquals(format, value(inner, FORMAT));
+    }
+
+    /** Another node writes its marker after this host read none and before it writes its own. */
+    private static final class WrittenBeforeMarkerStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore inner;
+        private final ZLinkStoreKey key;
+        private final String value;
+        private boolean written;
+
+        WrittenBeforeMarkerStore(ZLinkLocationStore inner, ZLinkStoreKey key, String value) {
+            this.inner = inner;
+            this.key = key;
+            this.value = value;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            return inner.read(key, cancellation);
+        }
+
+        @Override
+        public synchronized CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            boolean marker =
+                    request.mutations().stream()
+                            .anyMatch(
+                                    mutation ->
+                                            mutation instanceof ZLinkStorePut put
+                                                    && put.key().equals(key));
+            if (marker && !written) {
+                written = true;
+                put(inner, key, value);
+            }
+            return inner.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return inner.scan(request, cancellation);
+        }
+    }
 
     @Test
     void threeHostsConvertTheSameStoreBeforeOtherWrites() throws Exception {
@@ -105,7 +215,7 @@ final class ZLinkLocationStoreFormatStartupTest {
             hosts.forEach(ZLinkFrameworkRuntime::close);
         }
 
-        assertEquals(expected.required("format").asText(), value(store.inner, FORMAT));
+        assertEquals(CURRENT_FORMAT, value(store.inner, FORMAT));
         assertEquals(expected.required("generationFloor").asText(), value(store.inner, FLOOR));
         for (var record : records) {
             String hex = record.required("expectedRoutingIdHex").asText();
@@ -158,7 +268,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         try (var host = start(store)) {
             startup(host);
         }
-        assertEquals("converted", value(store.inner, FORMAT));
+        assertEquals(CURRENT_FORMAT, value(store.inner, FORMAT));
         assertEquals("1", value(store.inner, FLOOR));
         assertEquals("2", value(store.inner, capacity("61", "actors", "active")));
         assertEquals("3", value(store.inner, capacity("62", "actors", "active")));
@@ -209,7 +319,7 @@ final class ZLinkLocationStoreFormatStartupTest {
                 try (var host = start(store, mesh)) {
                     startup(host);
                 }
-                assertEquals("converted", value(store, FORMAT));
+                assertEquals(CURRENT_FORMAT, value(store, FORMAT));
                 for (var row : rows) {
                     assertNull(value(store, new ZLinkStoreKey(row.required("key").asText())));
                 }
@@ -247,7 +357,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         assertNull(value(store, legacy("a")));
         assertEquals("2", value(store, capacity("61", "actors", "active")));
         assertNull(value(store, capacity("61", "actors", "pending")));
-        assertEquals("converted", value(store, FORMAT));
+        assertEquals(CURRENT_FORMAT, value(store, FORMAT));
     }
 
     @ParameterizedTest
@@ -405,7 +515,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         try (var host = start(fit)) {
             startup(host);
         }
-        assertEquals("converted", value(fit.inner, FORMAT));
+        assertEquals(CURRENT_FORMAT, value(fit.inner, FORMAT));
         assertEquals(
                 "1", value(fit.inner, capacity("61", "spot-type\0userSpot\0type2044", "active")));
         assertNull(value(fit.inner, capacity("61", "spot-type\0userSpot\0type0", "pending")));
@@ -453,7 +563,7 @@ final class ZLinkLocationStoreFormatStartupTest {
             startup(host);
         }
         assertNull(value(store.inner, legacy("a")));
-        assertEquals("converted", value(store.inner, FORMAT));
+        assertEquals(CURRENT_FORMAT, value(store.inner, FORMAT));
     }
 
     @Test
@@ -466,7 +576,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         }
         assertNull(value(store.inner, legacy("a")));
         assertNull(value(store.inner, capacity("61", "actors", "active")));
-        assertEquals("converted", value(store.inner, FORMAT));
+        assertEquals(CURRENT_FORMAT, value(store.inner, FORMAT));
     }
 
     @Test

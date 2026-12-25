@@ -364,7 +364,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             RetainedHost.awaitCondition(
                     () -> "the lost object stayed: " + f.describe(id), () -> !f.isLocal(id));
             f.assertRecordRemoved(id);
-            Reply next = get(f.start(id));
+            Reply next = f.awaitReplacement(id, ZLinkFrameworkErrorKind.UNAVAILABLE);
             assertEquals(1, next.handled());
             assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
         }
@@ -468,6 +468,74 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    /**
+     * §3.5 step 3: while a handler of an isolated object runs, each renewal writes the lease and
+     * leaves the acknowledgment of that ID to a renewal after the handler has ended.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
+    void aRunningHandlerOfAnIsolatedObjectPutsOnlyItsAcknowledgmentOff(String id) throws Exception {
+        var storeTime = new MutableClock();
+        storeTime.now = Instant.now();
+        var backing = new ZLinkInMemoryLocationStore(storeTime);
+        try (var f = new RetainedHost("source", null, backing)) {
+            f.create(id);
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(id, CompletableFuture.completedFuture(null));
+            get(handling.started());
+            String key = RetainedHost.key(id);
+            get(
+                    backing.write(
+                            new systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest(
+                                    java.util.List.of(),
+                                    java.util.List.of(
+                                            new systems.zlink.framework.locationprovider
+                                                    .ZLinkStorePut(
+                                                    ZLinkAuthorityKeyCodec.storeKey(key),
+                                                    new byte[] {'{'},
+                                                    null))),
+                            () -> false));
+            assertThrows(ExecutionException.class, () -> get(f.provider.read(key, () -> false)));
+
+            var withCleanup = new CompletableFuture<Void>();
+            for (int renewal = 0; renewal < 3; renewal++) {
+                var renewedAt = f.locations.ownerLeaseRenewedAt();
+                storeTime.now = storeTime.now.plusSeconds(1);
+                f.now.incrementAndGet();
+                // The first of these calls also waits for the cleanup, a heartbeat does not.
+                var ended = f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null);
+                if (renewal == 0) ended.thenRun(() -> withCleanup.complete(null));
+                else get(ended);
+                RetainedHost.awaitCondition(
+                        () -> "the lease was not renewed: " + f.locations.lastError(),
+                        () -> !renewedAt.equals(f.locations.ownerLeaseRenewedAt()));
+                assertEquals(0, isolationAcknowledgments(backing), "the handler still runs");
+            }
+
+            handling.release().complete(null);
+            get(running.handle((reply, failure) -> null));
+            get(withCleanup);
+            storeTime.now = storeTime.now.plusSeconds(1);
+            f.now.incrementAndGet();
+            get(f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null));
+            assertEquals(1, isolationAcknowledgments(backing), f.locations::lastError);
+        }
+    }
+
+    private static int isolationAcknowledgments(ZLinkInMemoryLocationStore store) throws Exception {
+        return assertInstanceOf(
+                        systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult.class,
+                        get(
+                                store.scan(
+                                        new systems.zlink.framework.locationprovider
+                                                .ZLinkStoreScanRequest(
+                                                "authority-isolation-ack\0", null, 8),
+                                        () -> false)))
+                .value()
+                .items()
+                .size();
+    }
+
     /** §5.1: the record names an object that no longer runs, whatever its disposal reported. */
     @ParameterizedTest
     @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
@@ -567,6 +635,68 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             assertNotFound(created);
             Reply next = f.awaitReplacement(id);
             assertEquals(1, next.handled());
+            assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
+        }
+    }
+
+    /**
+     * §5.1: a discarded object is not opened again. The lease that ended for this host is renewed
+     * with the same token, and until the record of the ended Instance Spot is removed its ID starts
+     * no object.
+     */
+    @Test
+    void anEndedInstanceSpotKeepsItsIdUntilItsRecordIsRemoved() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        var storeTime = new MutableClock();
+        storeTime.now = Instant.now();
+        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+            assertEquals(1, get(f.start(id)).handled());
+            var ready = f.authorityOf(id);
+            var token = f.locations.currentOwnerToken();
+            var cleanups = new AtomicInteger();
+            var removalAsked = new CompletableFuture<Void>();
+            var removal = new CompletableFuture<Void>();
+            // The cleanup that the renewal starts gets no answer, so the next one is still to come.
+            f.calls =
+                    (host, method, arguments, call) -> {
+                        if (!method.equals("cleanupDiscarded")) return call.get();
+                        if (cleanups.getAndIncrement() == 0)
+                            return CompletableFuture.failedFuture(
+                                    new IllegalStateException("Store unavailable"));
+                        removalAsked.complete(null);
+                        return removal.thenCompose(ignored -> call.get());
+                    };
+
+            // The Store holds a renewal whose answer this host did not get.
+            storeTime.now = storeTime.now.plusSeconds(20);
+            assertInstanceOf(
+                    ZLinkOwnerLeaseRenewed.class, get(f.provider.renewOwnerLease(token, TTL)));
+            f.failRenewal();
+            storeTime.now = storeTime.now.plusSeconds(25);
+            f.authorityOf(id);
+            ZLinkTimerAdmissionTestRuntime.latch(f.locations);
+            assertFalse(f.locations.isOwnerAdmissionOpen(), "the known lease did not expire");
+
+            f.store.renew = null;
+            f.now.incrementAndGet();
+            get(f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null));
+            assertEquals(1, cleanups.get());
+            assertTrue(f.locations.isOwnerAdmissionOpen(), f.locations::lastError);
+            assertEquals(token, f.locations.currentOwnerToken());
+
+            var again = f.start(id);
+            var outcome =
+                    again.handle(
+                            (reply, failure) ->
+                                    failure == null
+                                            ? "handled " + reply.handled()
+                                            : String.valueOf(failure));
+            get(CompletableFuture.anyOf(removalAsked, outcome));
+            assertFalse(again.isDone(), () -> "the ID of the ended Spot answered: " + outcome.join());
+            assertEquals(ready.objectGeneration(), f.authorityOf(id).objectGeneration());
+
+            removal.complete(null);
+            assertEquals(1, get(again).handled());
             assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
         }
     }
@@ -991,11 +1121,16 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
          * while that is still ending fails with it, but the ID must become usable.
          */
         Reply awaitReplacement(String id) throws Exception {
+            return awaitReplacement(id, ZLinkFrameworkErrorKind.NOT_FOUND);
+        }
+
+        /** While the ended object is disposed, its ID answers {@code ending}. */
+        Reply awaitReplacement(String id, ZLinkFrameworkErrorKind ending) throws Exception {
             long until = System.nanoTime() + WAIT.toNanos();
             while (true) {
                 var started = start(id);
                 if (get(started.handle((reply, failure) -> failure == null))) return started.join();
-                assertNotFound(started);
+                assertFails(ending, started);
                 assertTrue(System.nanoTime() < until, "the lost Spot kept its ID");
                 Thread.sleep(5);
             }
@@ -2010,6 +2145,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
                 ZLinkLocationOwnerToken token, Duration ttl) {
             return renew == null ? backing.renewOwnerLease(token, ttl) : renew;
+        }
+
+        public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                ZLinkLocationOwnerToken token,
+                Duration ttl,
+                java.util.function.Function<
+                                java.util.Set<String>, CompletionStage<java.util.Set<String>>>
+                        discard) {
+            return renew == null ? backing.renewOwnerLease(token, ttl, discard) : renew;
         }
 
         public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String id) {

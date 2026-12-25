@@ -258,6 +258,21 @@ public final class ZLinkExecutionRight {
     /** The Store granted the lease. It stays closed until its descriptor is published. */
     public void leaseClaimed(
             Attempt attempt, ZLinkLocationOwnerToken token, Instant expiresAt, Instant storeNow) {
+        leaseClaimed(attempt, token, expiresAt, storeNow, Duration.ZERO);
+    }
+
+    /**
+     * @param age how long before {@code storeNow} the Store wrote this lease. An exact read can
+     *     find the lease of an earlier claim (Location runtime §10), and rule 3 counts from the
+     *     time that lease was written.
+     */
+    public void leaseClaimed(
+            Attempt attempt,
+            ZLinkLocationOwnerToken token,
+            Instant expiresAt,
+            Instant storeNow,
+            Duration age) {
+        Objects.requireNonNull(age, "age");
         apply(
                 now -> {
                     endAttempt(attempt);
@@ -266,7 +281,7 @@ public final class ZLinkExecutionRight {
                         loseLease();
                         lease = new Lease(token);
                     }
-                    renewLease(attempt, expiresAt, storeNow);
+                    renewLease(attempt, expiresAt, storeNow, age);
                 });
     }
 
@@ -277,7 +292,7 @@ public final class ZLinkExecutionRight {
                 now -> {
                     endAttempt(attempt);
                     if (!isOutdated(attempt) && holds(token))
-                        renewLease(attempt, expiresAt, storeNow);
+                        renewLease(attempt, expiresAt, storeNow, Duration.ZERO);
                 });
     }
 
@@ -483,12 +498,12 @@ public final class ZLinkExecutionRight {
         return attempt.number <= lastAnsweredAttempt;
     }
 
-    private void renewLease(Attempt attempt, Instant expiresAt, Instant storeNow) {
+    private void renewLease(Attempt attempt, Instant expiresAt, Instant storeNow, Duration age) {
         if (storeId != null) receiveDirect(new StoreNews(storeId, storeNow));
         lastAnsweredAttempt = attempt.number;
-        lease.renewedFrom = attempt.startedAt;
+        lease.renewedFrom = attempt.startedAt.plus(age.negated());
         lease.expiresAt = expiresAt;
-        lease.length = Duration.between(storeNow, expiresAt);
+        lease.length = Duration.between(storeNow, expiresAt).plus(age);
         lease.expired = false;
         lease.unresolvedFrom = null;
         if (attempt.number < attempts) lease.postponeExpiry(lastAttemptAt);

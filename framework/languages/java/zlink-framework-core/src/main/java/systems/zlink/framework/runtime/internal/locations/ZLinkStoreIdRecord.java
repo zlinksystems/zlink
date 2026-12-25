@@ -43,14 +43,19 @@ final class ZLinkStoreIdRecord {
                                         : Optional.empty());
     }
 
-    /** Only a process that remembers no Store ID may call this (Location runtime §5.1). */
+    /**
+     * Only a process that remembers no Store ID may call this (Location runtime §5.1). A new Store
+     * ID is the first write of a host, so the Store format is decided before it.
+     */
     CompletionStage<ZLinkStoreId> readOrCreate(ZLinkStoreCancellation cancellation) {
         return read(cancellation)
                 .thenCompose(
                         known ->
                                 known.isPresent()
                                         ? CompletableFuture.completedFuture(known.get())
-                                        : create(cancellation));
+                                        : ZLinkLocationStoreFormat.requireWritable(
+                                                        provider, cancellation)
+                                                .thenCompose(ignored -> create(cancellation)));
     }
 
     /** False when the namespace holds another Store ID or none. */
