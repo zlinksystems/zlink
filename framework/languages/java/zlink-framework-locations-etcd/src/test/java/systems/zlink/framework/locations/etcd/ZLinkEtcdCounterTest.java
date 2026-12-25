@@ -1522,6 +1522,45 @@ class ZLinkEtcdCounterTest {
     }
 
     @Test
+    void writeStoppedWhileItsSiblingStartsIsNotInTheSharedRequest() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            backend.record(KEY.value(), decimal("0"), null);
+            var gate = holdFirstTxn(backend, true);
+            var first = store.write(add(new ZLinkStoreKey("gate"), 1), NEVER);
+            assertTrue(gate.entered.await(2, TimeUnit.SECONDS));
+
+            var stopA = new AtomicBoolean();
+            var a = store.write(add(KEY, 1), stopA::get);
+            // A has already started when this token stops it, and B starts next.
+            ZLinkStoreCancellation stopSiblingOnStart =
+                    () -> {
+                        if (startsOperation() && stopA.compareAndSet(false, true))
+                            a.toCompletableFuture().handle((ignored, error) -> null).join();
+                        return false;
+                    };
+            var b = store.write(reserve(KEY, 1), stopSiblingOnStart);
+            gate.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first));
+            assertFailure(IOException.class, () -> await(a));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(b));
+            assertArrayEquals(decimal("1"), found(store, KEY.value()).value().bytes());
+        }
+    }
+
+    private static boolean startsOperation() {
+        return StackWalker.getInstance()
+                .walk(
+                        frames ->
+                                frames.anyMatch(
+                                        frame ->
+                                                frame.getClassName()
+                                                                .endsWith("EtcdClient$Operation")
+                                                        && frame.getMethodName().equals("start")));
+    }
+
+    @Test
     void applyAuthRetryReevaluatesWithoutCancelledSiblingAndRetriesOnce() throws Exception {
         try (var backend = new EtcdTestServer();
                 var store =

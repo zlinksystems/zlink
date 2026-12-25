@@ -459,17 +459,16 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             sharedWrites.failEntriesAsync(List.of(entry), false);
         }
 
-        boolean detachStopped(
+        void detachStopped(
                 EtcdSharedWrites.Entry entry, List<EtcdSharedWrites.Entry.Delivery> deliveries) {
             boolean removed;
             synchronized (this) {
-                if (finished) return false;
+                if (finished) return;
                 removed = live.remove(entry);
                 if (removed) entry.detach();
             }
             if (removed)
                 deliveries.addAll(sharedWrites.claimAndReleaseStopped(List.of(entry), false));
-            return removed;
         }
 
         List<EtcdSharedWrites.Entry> snapshotLive(
@@ -809,24 +808,20 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 }
                 if (!group.ownsSharedOp) break;
                 List<EtcdSharedWrites.Entry> next = group.snapshotLive(deliveries);
-                Set<EtcdSharedWrites.Entry> continuing = new HashSet<>(next);
-                if (hasDroppedAccepted(evaluation, continuing)) {
+                if (hasDroppedAccepted(evaluation, new HashSet<>(next))) {
                     current = next;
                     continue;
                 }
-                List<EtcdSharedWrites.Entry> started = new ArrayList<>(next.size());
-                continuing.clear();
                 for (var entry : next) {
                     try {
                         entry.operation.start();
-                        started.add(entry);
-                        continuing.add(entry);
                     } catch (RuntimeException failed) {
                         group.detachStopped(entry, deliveries);
                     }
                 }
-                current = started;
-                if (!hasDroppedAccepted(evaluation, continuing)) break;
+                // The request is fixed by this snapshot; a write stopped earlier is not in it.
+                current = group.snapshotLive(deliveries);
+                if (!hasDroppedAccepted(evaluation, new HashSet<>(current))) break;
             }
             List<EtcdSharedWrites.Entry> appliedEntries = current;
             Evaluation appliedEval = evaluation;
