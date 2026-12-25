@@ -651,7 +651,7 @@ declared payload descriptor로 사용한다. 실제 instance의 runtime type으�
 
 **MessagePack codec은 값의 어디에 있든, Stream Connector의 Protobuf codec은 최상위가 아닌 자리(필드, 목록, map 또는 더 깊은
 곳)에 있는 Protobuf message를 encode하거나 decode하지 않고 실패하며, 그 값을 보내거나 넘기지 않는다.** C++는 그 코드가
-compile에 실패한다. Node.js의 두 codec은 아직 거부하지 않는다. JSON codec의 규칙은
+compile에 실패한다. JSON codec의 규칙은
 [메시지 계약 §5](05-message-model.ko.md#5-framework-json-v1-typed-payload-profile)가 정한다.
 
 Codec은 업무 객체와 payload bytes 사이의 변환만 담당한다. Packet name, routing, correlation과 handler
@@ -838,11 +838,10 @@ Ready incarnation을 `Existing`으로 반환한다. Creating
 [attempt](02-glossary.ko.md#creation-attempt)가 있으면 authority 변경을 deadline까지 기다린다.
 다른 object kind나 stable type은 type-mismatch 오류다.
 
-Reservation CAS에서 패배한 caller는 별도 factory를
+같은 ID의 다른 생성이 먼저 자리를 확보했으면 별도 factory를
 시작하거나 다른 owner를 선택하지 않는다.
 
-Creation request는 reservation 전에 immutable content reference와
-hash로 저장한다.
+Creation request는 target에 보내며 Location Store에 저장하지 않는다.
 
 Factory는 logical key, 같은 ID의 서로 다른 logical incarnation을 구분하는 번호인
 [ObjectGeneration](02-glossary.ko.md#objectgeneration)과 attempt를 기준으로 at-least-once
@@ -863,7 +862,7 @@ Creating을 기다린 서로 다른 operation은 Ready가 되면 `Existing`을
 
 같은 source Node RID·lifecycle
 generation·`OperationId`의 재전송만 retained terminal을 읽는다. Terminal record에는
-request correlation과 reply route가 없는 `creation-operation-terminal-v1` semantic
+request correlation과 reply route가 없는 `creation-operation-terminal-v2` semantic
 envelope를 저장하고, 재전송 reply는 현재 correlation과 reply route로 새로 encode한다.
 
 `Rejected`와 `Failed`에서는 Ready authority와 active capacity를 만들지 않고 reserved

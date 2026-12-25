@@ -10,6 +10,7 @@
 #include "../support/allocation_counter.hpp"
 #include "../support/locked_value.hpp"
 
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "metric_test_reader.hpp"
 #include <set>

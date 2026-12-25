@@ -71,6 +71,7 @@ for (const { casCommits, path } of [
       }),
       meshNode: () => ({
         status: () => ({ routingId: 'source', lifecycleGeneration: 1n }),
+        freezeSpotRelocationIngress: async () => [],
         sealSpotMessageFollowIngress() {
           events.push('message-follow:seal');
           enteredSeal();

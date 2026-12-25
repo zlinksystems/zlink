@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -49,20 +50,23 @@ result_t<zlink::message_t> completion_sink_t::take_frame (operation_terminal_t &
     return std::move (payload).take_frame ();
 }
 
+// The failure an admission waiter observes when its operation ends first.
+static std::exception_ptr admission_failure (operation_terminal_t terminal)
+{
+    if (terminal == operation_terminal_t::cancelled)
+        return detail::make_cancellation_exception ("request was cancelled");
+    return std::make_exception_ptr (detail::make_boundary_exception (
+      terminal == operation_terminal_t::timed_out  ? detail::boundary_error_t::timed_out
+      : terminal == operation_terminal_t::shutdown ? detail::boundary_error_t::shutdown
+                                                   : detail::boundary_error_t::disconnected,
+      "request ended before admission"));
+}
+
 void completion_sink_t::operator() (operation_terminal_t terminal,
                                     completion_payload_t payload) const
 {
-    if (_admitted && terminal != operation_terminal_t::completed) {
-        if (terminal == operation_terminal_t::cancelled)
-            _admitted->complete (detail::result_access_t::failure<void> (
-              detail::make_cancellation_exception ("request was cancelled")));
-        else
-            _admitted->complete (detail::boundary_failure<void> (
-              terminal == operation_terminal_t::timed_out  ? detail::boundary_error_t::timed_out
-              : terminal == operation_terminal_t::shutdown ? detail::boundary_error_t::shutdown
-                                                           : detail::boundary_error_t::disconnected,
-              "request ended before admission"));
-    }
+    if (_admitted && terminal != operation_terminal_t::completed)
+        _admitted->complete (detail::result_access_t::failure<void> (admission_failure (terminal)));
     if (const auto *frame = std::get_if<frame_callback_t> (&_complete)) {
         auto result = take_frame (terminal, std::move (payload));
         (*frame) (terminal, std::move (result));
@@ -71,7 +75,6 @@ void completion_sink_t::operator() (operation_terminal_t terminal,
     }
 }
 
-struct operation_completion_item_t;
 struct completion_item_delete_t
 {
     void operator() (operation_completion_item_t *item) const noexcept;
@@ -101,13 +104,16 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     bool register_operation (call_id_t id,
                              clock_t::time_point deadline,
                              callback_t &&callback,
-                             std::vector<std::uint8_t> target_routing_id = {},
-                             mesh_request_metric_t request_metric = {},
-                             std::optional<request_identity_t> request = {},
-                             std::stop_token cancellation = {});
+                             std::vector<std::uint8_t> target_routing_id,
+                             mesh_request_metric_t request_metric,
+                             std::optional<request_identity_t> request,
+                             std::stop_token cancellation,
+                             operation_submission_t *submission);
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
-                             std::vector<std::uint8_t> target_routing_id);
+                             std::vector<std::uint8_t> target_routing_id,
+                             operation_submission_t *submission);
+    operation_submission_t begin_submission (const call_id_t &id);
     std::optional<clock_t::time_point> deadline (const call_id_t &id) const;
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
@@ -259,17 +265,32 @@ struct operation_completion_item_t
     operation_registry_state_t::callback_t callback;
     std::shared_ptr<operation_registry_drain_state_t> drain_state;
     operation_terminal_t terminal = operation_terminal_t::transport_failed;
+    // Set under C1's mutex while the entry is pending. The first of the submission's
+    // end and the taken terminal clears it; the other one then finishes this item.
+    std::atomic_bool submitting{false};
+    // Present once the terminal is decided.
     std::optional<completion_payload_t> payload;
     completion_item_ptr_t next;
     mesh_request_metric_t request_metric;
+    std::unique_ptr<waiting_submission_t> waiting;
 };
 
 static_assert (sizeof (operation_completion_item_t)
                <= detail::request_capture_storage_t::completion_storage_size);
 static_assert (alignof (operation_completion_item_t) <= alignof (std::max_align_t));
 
+// The registry is done with the item. True when a submission is still open, which
+// then owns the item.
+static bool leave_to_submission (operation_completion_item_t &item) noexcept
+{
+    return item.submitting.load (std::memory_order_acquire)
+           && item.submitting.exchange (false, std::memory_order_acq_rel);
+}
+
 void completion_item_delete_t::operator() (operation_completion_item_t *item) const noexcept
 {
+    if (leave_to_submission (*item))
+        return;
     if (auto owner = std::move (item->storage_owner))
         std::destroy_at (item);
     else
@@ -303,6 +324,32 @@ struct operation_completion_chain_t
 namespace
 {
 
+void post_completion (completion_item_ptr_t completion) noexcept
+{
+    // A submission still waiting for admission is withdrawn first, so no
+    // caller observes a failure while its request can still go out.
+    if (const auto waiting = std::move (completion->waiting);
+        waiting && completion->terminal != operation_terminal_t::completed)
+        waiting->withdraw (admission_failure (completion->terminal));
+    const auto *owner = completion->drain_state.get ();
+    // The existing reservation owns the callback and drain lifetime.
+    // Capture one raw pointer; the independent turn immediately reclaims it.
+    detail::dispatch_completion (
+      [item = completion.get ()] {
+          // Keep the TLS drain identity valid through callback-capture destruction.
+          const auto drain_lifetime = item->drain_state;
+          const completion_item_ptr_t completion (item);
+          try {
+              completion->callback (completion->terminal, std::move (*completion->payload));
+          }
+          catch (...) {
+              // A consumer failure must still release its drain reservation.
+          }
+      },
+      false, owner, std::move (completion->dispatcher));
+    (void) completion.release ();
+}
+
 void post_completions (operation_completion_chain_t completions) noexcept
 {
     // Stop subscriptions before any callback can release the registry owner.
@@ -312,27 +359,35 @@ void post_completions (operation_completion_chain_t completions) noexcept
     while (completions.head) {
         auto completion = std::move (completions.head);
         completions.head = std::move (completion->next);
-        const auto *owner = completion->drain_state.get ();
-        // The existing reservation owns the callback and drain lifetime.
-        // Capture one raw pointer; the independent turn immediately reclaims it.
-        detail::dispatch_completion (
-          [item = completion.get ()] {
-              // Keep the TLS drain identity valid through callback-capture destruction.
-              const auto drain_lifetime = item->drain_state;
-              const completion_item_ptr_t completion (item);
-              try {
-                  completion->callback (completion->terminal, std::move (*completion->payload));
-              }
-              catch (...) {
-                  // A consumer failure must still release its drain reservation.
-              }
-          },
-          false, owner, std::move (completion->dispatcher));
-        (void) completion.release ();
+        if (leave_to_submission (*completion))
+            (void) completion.release ();
+        else
+            post_completion (std::move (completion));
     }
 }
 
 } // namespace
+
+void operation_submission_t::begin (operation_completion_item_t &item) noexcept
+{
+    assert (!_item && !item.submitting.load (std::memory_order_relaxed));
+    item.submitting.store (true, std::memory_order_relaxed);
+    _item = &item;
+}
+
+void operation_submission_t::end (std::unique_ptr<waiting_submission_t> waiting) noexcept
+{
+    auto *item = std::exchange (_item, nullptr);
+    if (!item)
+        return;
+    if (waiting)
+        item->waiting = std::move (waiting);
+    if (item->submitting.exchange (false, std::memory_order_acq_rel))
+        return;
+    completion_item_ptr_t completion (item);
+    if (completion->payload)
+        post_completion (std::move (completion));
+}
 
 void operation_registry_state_t::reserve_deadline_visit (
   std::weak_ptr<operation_registry_state_t> self)
@@ -422,7 +477,8 @@ bool operation_registry_state_t::register_operation (call_id_t id,
                                                      std::vector<std::uint8_t> target_routing_id,
                                                      mesh_request_metric_t request_metric,
                                                      std::optional<request_identity_t> request,
-                                                     std::stop_token cancellation)
+                                                     std::stop_token cancellation,
+                                                     operation_submission_t *submission)
 {
     if (!callback) {
         throw std::invalid_argument ("operation callback is required");
@@ -496,8 +552,11 @@ bool operation_registry_state_t::register_operation (call_id_t id,
         }
         // C1 publication transfers delivery ownership before any later
         // deadline reservation or cancellation can throw or deliver.
-        if (accepted)
+        if (accepted) {
             entry->completion->callback = std::move (callback);
+            if (submission)
+                submission->begin (*entry->completion);
+        }
     }
     if (publication_error)
         std::rethrow_exception (publication_error);
@@ -693,7 +752,8 @@ bool operation_registry_state_t::unregister (const call_id_t &id)
 
 bool operation_registry_state_t::continue_operation (call_id_t id,
                                                      callback_t &&callback,
-                                                     std::vector<std::uint8_t> target_routing_id)
+                                                     std::vector<std::uint8_t> target_routing_id,
+                                                     operation_submission_t *submission)
 {
     callback_t previous;
     completion_item_ptr_t expired;
@@ -705,6 +765,8 @@ bool operation_registry_state_t::continue_operation (call_id_t id,
         if (entry->second.deadline > _now ()) {
             previous = std::exchange (entry->second.completion->callback, std::move (callback));
             entry->second.target_routing_id = std::move (target_routing_id);
+            if (submission)
+                submission->begin (*entry->second.completion);
         } else
             expired = take_completion (entry->second);
     }
@@ -714,6 +776,16 @@ bool operation_registry_state_t::continue_operation (call_id_t id,
     notify (std::move (expired), operation_terminal_t::timed_out,
             result_t<zlink::message_t>::success ({}));
     return false;
+}
+
+operation_submission_t operation_registry_state_t::begin_submission (const call_id_t &id)
+{
+    operation_submission_t submission;
+    std::lock_guard lock (_mutex);
+    const auto entry = find_pending (_entries, id);
+    if (entry != _entries.end ())
+        submission.begin (*entry->second.completion);
+    return submission;
 }
 
 std::optional<operation_registry_state_t::clock_t::time_point>
@@ -942,18 +1014,26 @@ bool operation_registry_t::register_operation (call_id_t id,
                                                std::vector<std::uint8_t> target_routing_id,
                                                mesh_request_metric_t request_metric,
                                                std::optional<request_identity_t> request,
-                                               std::stop_token cancellation)
+                                               std::stop_token cancellation,
+                                               operation_submission_t *submission)
 {
     return _state->register_operation (std::move (id), std::move (deadline), std::move (callback),
                                        std::move (target_routing_id), std::move (request_metric),
-                                       std::move (request), std::move (cancellation));
+                                       std::move (request), std::move (cancellation), submission);
 }
 
 bool operation_registry_t::continue_operation (call_id_t id,
                                                callback_t &&callback,
-                                               std::vector<std::uint8_t> target_routing_id)
+                                               std::vector<std::uint8_t> target_routing_id,
+                                               operation_submission_t *submission)
 {
-    return _state->continue_operation (id, std::move (callback), std::move (target_routing_id));
+    return _state->continue_operation (id, std::move (callback), std::move (target_routing_id),
+                                       submission);
+}
+
+operation_submission_t operation_registry_t::begin_submission (const call_id_t &id)
+{
+    return _state->begin_submission (id);
 }
 
 std::optional<operation_registry_t::clock_t::time_point>

@@ -320,7 +320,7 @@ public sealed class InstanceSpotReadyFollowTests
                 caller.Runtime,
                 handle,
                 new(marker),
-                instanceIntent: scenario != "follow-without-intent"
+                instanceSpotType: scenario != "follow-without-intent" ? string.Empty : null
             ).Async();
         }
 

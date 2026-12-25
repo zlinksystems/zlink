@@ -68,8 +68,10 @@ A Context's lifecycle proceeds in the order **create → use → shutdown signal
 - **Resource release** — `zlink_ctx_term` destroys the Context. This call
   may block until every socket created within the Context has closed. A socket registered in a poller
   keeps its lifetime pin after close until it is removed from the poller or the poller is destroyed
-  ([Polling §5](05-polling.en.md#5-source-lifetime-and-serialization)), so term waits for that socket. Each
-  Context must be terminated exactly once.
+  ([Polling §5](05-polling.en.md#5-source-lifetime-and-serialization)), so term waits for that socket.
+  When a peer does not close its connection, term can take longer by the time that
+  [`zlink_close`](socket/README.en.md#zlink_close) defines.
+  Each Context must be terminated exactly once.
 
 If multiple threads are using sockets concurrently, call shutdown before
 term to avoid deadlock — calling term alone, without shutdown, can stall

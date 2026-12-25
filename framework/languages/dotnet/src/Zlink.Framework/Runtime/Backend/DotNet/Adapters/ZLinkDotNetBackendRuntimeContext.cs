@@ -156,6 +156,8 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
         );
     }
 
+    public void Shutdown() => _context.Shutdown();
+
     public ValueTask DisposeAsync() =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(

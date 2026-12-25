@@ -28,18 +28,18 @@ function descriptor(nodeRoutingId, notRequired) {
 
 for (const notRequired of [false, true]) {
   const cases = [
-    ['higher HELLO', 'hello', { descriptorRevision: 3n, placementWeight: 50 }, 'staleDescriptor'],
-    ['higher ADMIT', 'admit', { descriptorRevision: 3n, placementWeight: 50 }, 'staleDescriptor'],
+    ['higher HELLO', 'hello', { descriptorRevision: 3n, placementWeight: 50 }, undefined],
+    ['higher ADMIT', 'admit', { descriptorRevision: 3n, placementWeight: 50 }, undefined],
     ['higher UPDATE', 'update', { descriptorRevision: 3n, placementWeight: 50 }, undefined],
     ['identical HELLO', 'hello', {}, undefined],
     ['lower UPDATE', 'update', { descriptorRevision: 1n }, 'staleDescriptor'],
     ['conflicting revision', 'update', { placementWeight: 50 }, 'staleDescriptor'],
-    [
-      'immutable endpoint',
-      'update',
+    ...['hello', 'admit', 'update'].map((command) => [
+      `immutable endpoint in ${command}`,
+      command,
       { descriptorRevision: 3n, advertisedEndpoint: 'inproc://changed' },
       'invalidDescriptor'
-    ]
+    ])
   ];
   for (const [name, command, change, rejected] of cases) {
     test(`admission integrity ${name} (notRequired=${notRequired})`, () => {

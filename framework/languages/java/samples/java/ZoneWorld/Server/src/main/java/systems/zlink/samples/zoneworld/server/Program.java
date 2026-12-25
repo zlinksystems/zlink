@@ -128,8 +128,7 @@ public final class Program {
 
     @Bean
     ZLinkFrameworkConfigurer zoneWorldFramework(
-            SampleTopology topology,
-            ZLinkEtcdLocationStore locations) {
+            SampleTopology topology, ZLinkEtcdLocationStore locations) {
         topology.validateServer();
         return options -> {
             options.configureLocations();

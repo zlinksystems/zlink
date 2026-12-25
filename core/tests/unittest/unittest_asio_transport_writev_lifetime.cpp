@@ -147,7 +147,7 @@ void assert_immediate_writev_releases_completion (Transport &transport_,
     io_context.poll ();
     TEST_ASSERT_EQUAL_INT (1, completion_count);
 
-    transport_.close ();
+    transport_.close (zlink::connection_close_t ());
     TEST_ASSERT_EQUAL_INT (0, close (connection_.reader));
 }
 
@@ -183,7 +183,7 @@ void assert_pending_writev_releases_completion (Transport &transport_,
     TEST_ASSERT_EQUAL_INT (0, completion_count);
     TEST_ASSERT_FALSE (weak_lifetime.expired ());
 
-    transport_.close ();
+    transport_.close (zlink::connection_close_t ());
     io_context.run ();
 
     TEST_ASSERT_EQUAL_INT (1, completion_count);

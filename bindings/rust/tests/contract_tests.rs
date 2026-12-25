@@ -35,7 +35,9 @@ fn packaged_core_version() -> (i32, i32, i32) {
 
 #[test]
 fn direct_common_header_version_matches_packaged_core() {
-    let mut child = Command::new("cc")
+    // MinGW has no `cc`.
+    let compiler = if cfg!(windows) { "gcc" } else { "cc" };
+    let mut child = Command::new(compiler)
         .args([
             "-E",
             &format!("-I{}/include", env!("CARGO_MANIFEST_DIR")),

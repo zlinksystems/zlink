@@ -3,6 +3,7 @@ const relocationControlIngress = require('./helpers/relocation-control-ingress')
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { replyFixture } = require('./helpers/relocation-reply');
+const { frozenUserSpotRecord, multipartApplication } = require('./helpers/frozen-user-spot-record');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const {
   ReceiveKind
@@ -29,14 +30,7 @@ const {
   encodeChannelEnvelopeParts,
   decodeChannelReply
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
-const {
-  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const {
-  encodeMultipartPayload,
-  decodeMultipartParts
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { decodeMultipartParts } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
 const {
   ApplicationIngressRecordOwner
@@ -50,7 +44,7 @@ const {
   computeBoundaryChecksum
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
-const key = encodeAuthorityKey('instance_spot', 'room');
+const authorityKey = (kind) => encodeAuthorityKey(kind, 'room');
 const source = {
   nodeRid: 'source',
   nodeGeneration: 7n,
@@ -98,6 +92,17 @@ function frozenRecord(
   }, application, metadata);
 }
 
+// Node targets receive User Spot sends and requests from the other languages.
+function userSpotRecord(request, { application, operation, replyRouteId }) {
+  return frozenUserSpotRecord({
+    source,
+    route,
+    application,
+    metadata,
+    request: request ? { operation, replyRouteId } : undefined
+  });
+}
+
 function assertFrozen(record, request) {
   assert.ok(record.wire.body.case_14);
   assert.equal(record.operationKind, request ? 12 : 0);
@@ -122,7 +127,15 @@ test('reads v2 Instance Spot frozen send and request records', () => {
 
 const relocation = { high: 1n, low: 2n };
 const relocationId = '00000000-0000-0001-0000-000000000002';
-const object = { kind: 'instanceSpot', stableType: 'Room', spotId: 'room', objectGeneration: 17n };
+const objects = {
+  instance_spot: { kind: 'instanceSpot', stableType: 'Room', spotId: 'room', objectGeneration: 17n },
+  user_spot: {
+    kind: 'userSpot',
+    spotId: 'room',
+    objectGeneration: 17n,
+    expectedAuthorityOwnerGeneration: 19n
+  }
+};
 const coordinator = {
   ownerId: route.ownerId,
   leaseGeneration: route.leaseGeneration,
@@ -138,22 +151,19 @@ const target = {
 };
 
 function application(label, request) {
-  return {
-    packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-    contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
-    payload: encodeMultipartPayload(
-      encodeChannelEnvelopeParts(
-        request ? 1 : 3,
-        'mesh',
-        'RoomPacket',
-        { label },
-        request ? 10_000 : undefined
-      ).map((part) => ZLinkBufferMessage.from(part).data())
+  return multipartApplication(
+    encodeChannelEnvelopeParts(
+      request ? 1 : 3,
+      'mesh',
+      'RoomPacket',
+      { label },
+      request ? 10_000 : undefined
     )
-  };
+  );
 }
 
-async function targetFixture(queuedMessages, seen, sendReply) {
+async function targetFixture(kind, queuedMessages, seen, sendReply) {
+  const key = authorityKey(kind);
   const jobs = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n));
   let permitsAcquired = 0;
   class Room {}
@@ -196,7 +206,7 @@ async function targetFixture(queuedMessages, seen, sendReply) {
       applicationVersion: 1n
     },
     allocation: {
-      objectKind: 'instance_spot',
+      objectKind: kind,
       stableType: 'Room',
       descriptor: { rid: target.nodeRid },
       descriptorLifecycleGeneration: target.nodeGeneration
@@ -208,7 +218,7 @@ async function targetFixture(queuedMessages, seen, sendReply) {
         [
           'mesh',
           {
-            instanceSpotFactoryRegistrations: {
+            [kind === 'user_spot' ? 'spotFactoryRegistrations' : 'instanceSpotFactoryRegistrations']: {
               Room: { implementation: Room, relocation: { kind: 'recreate' } }
             }
           }
@@ -216,9 +226,12 @@ async function targetFixture(queuedMessages, seen, sendReply) {
       ])
     },
     spotManager: () => spotManager,
-    acquireSpotReplayPermit(signal) {
+    acquireSpotReplayPermit(payloadBytes) {
       permitsAcquired += 1;
-      return jobs.acquire(signal, 'remote');
+      assert.ok(payloadBytes > 0);
+      const permit = jobs.takeResident('remote');
+      permit.markApplicationQueued(payloadBytes);
+      return permit;
     },
     currentOwner: () => ({ ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration }),
     locationStore: () => ({
@@ -260,7 +273,7 @@ async function targetFixture(queuedMessages, seen, sendReply) {
       {
         participantId: 1n,
         key: key.value,
-        objectKind: 'instance_spot',
+        objectKind: kind,
         stableType: 'Room',
         objectGeneration: 17n,
         authorityOwnerGeneration: 19n,
@@ -280,7 +293,7 @@ async function targetFixture(queuedMessages, seen, sendReply) {
     offer: {
       prepare: {
         target,
-        object,
+        object: objects[kind],
         coordinator,
         relocation,
         targetAttemptGeneration: target.nodeGeneration
@@ -331,12 +344,21 @@ function receiveControl(runtime, sender, frames) {
   }));
 }
 
-for (const relay of [false, true]) {
+for (const [kind, relay] of [
+  ['instance_spot', false],
+  ['instance_spot', true],
+  ['user_spot', false],
+  ['user_spot', true]
+]) {
+  const name = kind === 'user_spot' ? 'User' : 'Instance';
+  const freeze = kind === 'user_spot' ? userSpotRecord : frozenRecord;
   test(
     relay
-      ? 'cutover replays command 31 Instance Spot send and request after saved work'
-      : 'saved work replays Instance Spot send and request on the restored handler',
+      ? `cutover replays command 31 ${name} Spot send and request after saved work`
+      : `saved work replays ${name} Spot send and request on the restored handler`,
     async () => {
+      const key = authorityKey(kind);
+      const object = objects[kind];
       const seen = [];
       let originalRequest;
       const requester = new ServiceStatefulRuntime(
@@ -354,8 +376,8 @@ for (const relay of [false, true]) {
       const pending = requester.requestToInstanceSpot(route, application('request', true), 10_000);
       const reply = pending.promise;
       void reply.catch(() => {});
-      const savedSend = frozenRecord(false, { application: application('saved-send', false) });
-      const request = frozenRecord(true, {
+      const savedSend = freeze(false, { application: application('saved-send', false) });
+      const request = freeze(true, {
         application: application('request', true),
         operation: originalRequest.operation,
         replyRouteId: originalRequest.replyRouteId
@@ -394,7 +416,7 @@ for (const relay of [false, true]) {
         })
       });
       let replyFrames;
-      const stage = await targetFixture(saved, seen, async (rid, frames) => {
+      const stage = await targetFixture(kind, saved, seen, async (rid, frames) => {
         assert.equal(rid, source.nodeRid);
         replyFrames = frames;
         await receiveControl(caller, target, frames);
@@ -404,7 +426,7 @@ for (const relay of [false, true]) {
       stage.runtime.targetStages.set(stagingId, stage);
       try {
         const encoded = encodeServiceRelocationEnvelope(stage.staging.envelope, 0n);
-        const decoded = readRelocationStream(encoded, 1n, 'instanceSpot');
+        const decoded = readRelocationStream(encoded, 1n, object.kind);
         assert.deepEqual(
           decoded.participants[0].queuedMessages.map(({ sequence, payload }) => [
             sequence, encodeSavedWork(payload.wire, payload.rawPayload)
@@ -422,7 +444,7 @@ for (const relay of [false, true]) {
           object
         };
         const records = relay
-          ? [frozenRecord(false, { application: application('relay-send', false) }), request]
+          ? [freeze(false, { application: application('relay-send', false) }), request]
           : [];
         const recordBytes = [];
         for (const frozenRecord of records) {
@@ -490,6 +512,42 @@ for (const relay of [false, true]) {
   );
 }
 
+for (const [reason, change] of [
+  ['names another Spot', { route: { ...route, targetSpotId: 'other-room' } }],
+  ['names another owner', { route: { ...route, authorityOwnerGeneration: 18n } }],
+  ['has no Framework payload', { application: payload }],
+  [
+    'has a truncated payload',
+    { application: { ...application('truncated', false), payload: Buffer.from([0, 0, 0, 2]) } }
+  ]
+]) {
+  test(`a User Spot target refuses a record that ${reason} before the commit`, async () => {
+    const record = frozenUserSpotRecord({
+      source,
+      route,
+      application: application('refused', false),
+      ...change
+    });
+    const seen = [];
+    const saved = await targetFixture('user_spot', [{ sequence: 1n, payload: record }], seen);
+    const relayed = await targetFixture('user_spot', [], seen);
+    relayed.runtime.options.locationStore = () => assert.fail('the target reached its commit');
+    relayed.cutoverReceived = true;
+    relayed.boundaryRelay.push({ object: objects.user_spot, frozenRecord: record });
+    try {
+      await assert.rejects(saved.owner.restoreSavedWork(saved.staging));
+      await assert.rejects(
+        relayed.runtime.commitTargetReservation(relayed, relayed.offer.reservation),
+        (error) => error.code !== 'ERR_ASSERTION'
+      );
+      assert.deepEqual(seen, []);
+    } finally {
+      await saved.owner.abort(saved.staging);
+      await relayed.owner.abort(relayed.staging);
+    }
+  });
+}
+
 test('source holds Ready Instance Spot ingress and freezes the original send and request IDs', async () => {
   const admitted = [];
   const runtime = new ServiceStatefulRuntime(
@@ -541,7 +599,8 @@ test('source holds Ready Instance Spot ingress and freezes the original send and
       const applicationJobOwner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),
-        { close() {} }
+        { close() {} },
+        0
       );
       try {
         await runtime.handleIngress(

@@ -589,20 +589,15 @@ test('reservation batch writes the exact creation request key with Missing and P
   );
 });
 
-test('Instance Spot cold activation keeps its Relocation Store reference', async (t) => {
+test('Instance Spot reservation stores no request', async (t) => {
   const provider = new ZLinkInMemoryProviderLocationStore();
   const store = repositoryOver(provider);
   const target = await creationTarget(store, 'instance_spot');
   const base = userSpotReserveRequest('cold-activating-spot', target);
-  const receipt = {
-    requestContentReference: 'relocation:activation-recovery',
-    requestSha256: createHash('sha256').update('activation-recovery').digest(),
-    requestEncodedSize: BigInt(Buffer.byteLength('activation-recovery'))
-  };
   const request = {
     ...base,
     key: { ...base.key, kind: 'instance_spot' },
-    intent: { stableType: base.intent.stableType, ...receipt },
+    intent: { stableType: base.intent.stableType },
     creatingPayload: encodeServiceInstanceAuthorityPayload({
       state: 'coldActivating',
       stableType: base.intent.stableType,
@@ -621,10 +616,7 @@ test('Instance Spot cold activation keeps its Relocation Store reference', async
   const write = t.mock.method(provider, 'write');
   const reserved = await store.reserve(request);
   assert.equal(reserved.kind, 'reserved');
-  assert.deepEqual(reserved.creating.pendingCreation, {
-    reservationId: reserved.reservationId,
-    ...receipt
-  });
+  assert.deepEqual(reserved.creating.pendingCreation, { reservationId: reserved.reservationId });
   await assertNoCreationRequests(store, reserved, provider);
   assert.equal((await store.abort(transition(request, reserved))).kind, 'aborted');
   for (const call of write.mock.calls) {

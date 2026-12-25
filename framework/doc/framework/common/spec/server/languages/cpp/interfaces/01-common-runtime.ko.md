@@ -509,6 +509,11 @@ worker를 제출하거나 turn을 반환하지 않고 `invalid_operation`으로 
 - 취소와 shutdown의 완료 의미는 [Framework 오류 모델 §5](../../../00-foundation/07-framework-error-model.ko.md#5-request-완료와-실패)와
   [Cancellation과 shutdown](../../../01-execution/03-cancellation-and-shutdown.ko.md)을 따른다. C++는 공통 계약의
   cancellation을 `std::system_error`(`std::errc::operation_canceled`)로 전달한다.
+- Request의 답을 기다리던 실행 문맥을 runtime이 먼저 끝내면(강제 종료, Spot이나 timer의 닫힘, owner lease 상실) 그
+  request는 `shutting_down`으로 끝난다. C++ server call에는 cancellation 인자가 없으므로 이 경우를
+  `operation_canceled`로 전달하지 않는다. 대상에서 그 request가 실행되지 않았다는 뜻은 아니다. Request
+  metric의 `outcome`은 [Runtime metrics](../../../06-observability/02-runtime-metrics.ko.md)의 규칙대로 runtime 종료가 끝냈으면
+  `shutdown`이고, 살아 있는 host에서 끝났으면 `failed`다.
 
 `result_t`는 실패의 원래 예외 하나를 보관한다. `exception()`은 실패면 그 예외를, 성공이면 빈 pointer를
 반환한다. `error()`는 그 예외가 `framework_exception_t`일 때만 그것을 가리키고, 성공이나 취소에서는

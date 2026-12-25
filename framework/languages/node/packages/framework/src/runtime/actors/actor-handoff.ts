@@ -123,7 +123,8 @@ export interface ZLinkActorHandoffPreparedReplayAdmission {
 
 export type ZLinkActorHandoffReplayPreparation = (
   signal: AbortSignal,
-  origin: ApplicationJobOrigin
+  origin: ApplicationJobOrigin,
+  payloadBytes: number
 ) => Promise<ZLinkActorHandoffPreparedReplayAdmission>;
 
 export interface ZLinkActorHandoffPrefixAdmission {
@@ -157,6 +158,7 @@ interface PendingPacket {
   readonly origin: ApplicationJobOrigin;
   packet: ZLinkActorHandoffPacket;
   confirmation?: Promise<void>;
+  readonly targetIngress?: boolean;
   readonly resolve?: (value: unknown) => void;
   readonly reject?: (reason: unknown) => void;
 }
@@ -683,7 +685,11 @@ export class ZLinkActorHandoffCoordinator {
             if (pending.confirmation !== undefined)
               await waitForHandoffReplayStart(pending.confirmation, signal);
             if (release.preparation !== undefined) {
-              const next = await release.preparation(signal, pending.origin);
+              const next = await release.preparation(
+                signal,
+                pending.origin,
+                packetBytes(pending.packet)
+              );
               if (signal.aborted) {
                 next.cancel();
                 throw signal.reason;
@@ -829,11 +835,14 @@ export class ZLinkActorHandoffCoordinator {
     replay: ZLinkActorHandoffDispatch,
     admission?: ZLinkActorHandoffReplayAdmission
   ): Promise<void> {
+    const dispatch = { entered: false };
     const results = await replayActorHandoffBacklog(
       [pending.packet],
       (parts, returnResponse, remoteBoundSessionTarget, fallbackActorRef) => {
-        const operation = () =>
-          replay(parts, returnResponse, remoteBoundSessionTarget, fallbackActorRef);
+        const operation = () => {
+          dispatch.entered = true;
+          return replay(parts, returnResponse, remoteBoundSessionTarget, fallbackActorRef);
+        };
         return admission === undefined ? operation() : admission(operation);
       }
     );
@@ -845,7 +854,12 @@ export class ZLinkActorHandoffCoordinator {
     }
     const error = handoffError(result, 'Actor provisional packet replay failed.');
     if (pending.reject !== undefined) {
-      pending.reject(error);
+      // A confirmed target send already reported its own failure once dispatch started.
+      if (pending.targetIngress !== true || pending.packet.returnResponse || !dispatch.entered) {
+        pending.reject(error);
+      } else {
+        pending.resolve?.(undefined);
+      }
       return;
     }
     throw error;
@@ -975,7 +989,7 @@ export class ZLinkActorHandoffCoordinator {
       if (returnResponse) {
         this.reportRequestFrame(actorId, packet);
       }
-      if (!returnResponse) {
+      if (!returnResponse && confirmTarget === undefined) {
         handoff.pending.push({ packet, origin });
         // The durable handoff now owns this record. Return the ingress permit
         // before waiting for a later replay, which must acquire its own fresh
@@ -993,7 +1007,7 @@ export class ZLinkActorHandoffCoordinator {
       }
       const result = new Promise((resolve, reject) => {
         if (confirmTarget !== undefined) {
-          const pending: PendingPacket = { packet, origin, resolve, reject };
+          const pending: PendingPacket = { packet, origin, targetIngress: true, resolve, reject };
           handoff.pending.push(pending);
           // The pending slot already owns its position. Store and request-source
           // I/O run outside the Actor FIFO, even if activation is still sealed.
@@ -1001,7 +1015,7 @@ export class ZLinkActorHandoffCoordinator {
             .then(confirmTarget)
             .then(() => {
               const source = originalHandoffRequestSource(messageFollowOrigin);
-              if (source !== undefined) Object.assign(pending.packet, { source });
+              if (returnResponse && source !== undefined) Object.assign(pending.packet, { source });
               onAdmitted?.();
               pending.confirmation = undefined;
             });
@@ -2011,7 +2025,7 @@ export async function replayActorHandoffBacklog(
   return results;
 }
 
-function handoffFailure(index: number, error: unknown): ZLinkActorHandoffResult {
+export function handoffFailure(index: number, error: unknown): ZLinkActorHandoffResult {
   return {
     index,
     ok: false,

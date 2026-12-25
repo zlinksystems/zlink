@@ -44,13 +44,15 @@ zlink_location_remove_by_id() {
     "${container_id}" >/dev/null 2>&1
 }
 
+# Finds a container whose ID is unknown by the label of this attempt. A container
+# that only has the same name belongs to another run and stays.
 zlink_location_remove_attempt() {
   local container_id="$1"
-  local name="$2"
+  local attempt="$2"
 
   if [[ ! "${container_id}" =~ ^[0-9a-f]{12,64}$ ]]; then
-    container_id="$(timeout -k 2s 5s docker inspect --type container \
-      -f '{{.Id}}' "${name}" 2>/dev/null || true)"
+    container_id="$(timeout -k 2s 5s docker ps --all --quiet --no-trunc \
+      --filter "label=zlink.runner.attempt=${attempt}" 2>/dev/null || true)"
   fi
   if [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]]; then
     zlink_location_remove_by_id "${container_id}" || true
@@ -94,7 +96,7 @@ zlink_location_start_scoped() {
   local start_port=$((location_min_port + RANDOM % pool_size))
 
   local image server_config
-  local offset port name create_output create_status container_id
+  local offset port name attempt create_output create_status container_id
   local start_output start_status running host_port
 
   read -r image <"${ZLINK_LOCATION_IMAGE_FILE}" || [[ -n "${image}" ]] || return 1
@@ -112,10 +114,12 @@ zlink_location_start_scoped() {
     fi
 
     name="${scope}-$$-${BASHPID}-${RANDOM}-${port}"
+    attempt="${name}-$(date +%s%N)"
     printf 'location_start name=%s image=%s started_at=%s\n' "${name}" "${image}" "$(date -Is)" >&2
     # /data stays in the container: it survives stop/start and goes away with the container.
     if create_output="$(timeout -k 2s "${docker_timeout_seconds}s" docker create \
       --name "${name}" \
+      --label "zlink.runner.attempt=${attempt}" \
       -p "127.0.0.1:${port}:2379" \
       "${image}" 2>&1)"; then
       create_status=0
@@ -125,7 +129,7 @@ zlink_location_start_scoped() {
 
     container_id="$(printf '%s\n' "${create_output}" | awk '/^[0-9a-f]{12,64}$/ { print; exit }')"
     if [[ "${create_status}" != "0" || -z "${container_id}" ]]; then
-      zlink_location_remove_attempt "${container_id}" "${name}"
+      zlink_location_remove_attempt "${container_id}" "${attempt}"
       if zlink_location_is_bind_conflict "${create_output}"; then
         continue
       fi
@@ -136,14 +140,15 @@ zlink_location_start_scoped() {
 
     # Replaces the default configuration of the image, which its health check reads too.
     # The port is published on 127.0.0.1 only, so the server may listen without TLS.
-    server_config="$(mktemp)" || return 1
-    printf '{"data":"/data/store","namespace":"%s","listen":"0.0.0.0:2379","allowPlaintext":true}\n' \
-      "${namespace}" >"${server_config}"
-    chmod 644 "${server_config}"
-    if ! timeout -k 2s "${docker_timeout_seconds}s" docker cp \
-      "${server_config}" "${container_id}:/etc/zlink-location/location.json" >/dev/null; then
-      rm -f "${server_config}"
-      zlink_location_remove_attempt "${container_id}" "${name}"
+    server_config=""
+    if ! server_config="$(mktemp)" ||
+       ! printf '{"data":"/data/store","namespace":"%s","listen":"0.0.0.0:2379","allowPlaintext":true}\n' \
+         "${namespace}" >"${server_config}" ||
+       ! chmod 644 "${server_config}" ||
+       ! timeout -k 2s "${docker_timeout_seconds}s" docker cp \
+         "${server_config}" "${container_id}:/etc/zlink-location/location.json" >/dev/null; then
+      [[ -z "${server_config}" ]] || rm -f "${server_config}"
+      zlink_location_remove_attempt "${container_id}" "${attempt}"
       printf 'Failed to configure Location server container %s\n' "${name}" >&2
       return 1
     fi
@@ -156,7 +161,7 @@ zlink_location_start_scoped() {
       start_status=$?
     fi
     if [[ "${start_status}" != "0" ]]; then
-      zlink_location_remove_attempt "${container_id}" "${name}"
+      zlink_location_remove_attempt "${container_id}" "${attempt}"
       if zlink_location_is_bind_conflict "${start_output}"; then
         continue
       fi
@@ -166,7 +171,7 @@ zlink_location_start_scoped() {
     fi
 
     if ! zlink_location_wait_ready "${container_id}"; then
-      zlink_location_remove_attempt "${container_id}" "${name}"
+      zlink_location_remove_attempt "${container_id}" "${attempt}"
       return 1
     fi
 
@@ -176,7 +181,7 @@ zlink_location_start_scoped() {
       -f '{{(index (index .NetworkSettings.Ports "2379/tcp") 0).HostPort}}' \
       "${container_id}" 2>/dev/null || true)"
     if [[ "${running}" != "true" || "${host_port}" != "${port}" ]]; then
-      zlink_location_remove_attempt "${container_id}" "${name}"
+      zlink_location_remove_attempt "${container_id}" "${attempt}"
       printf 'Location server container %s did not bind the selected host port %s.\n' \
         "${name}" "${port}" >&2
       return 1

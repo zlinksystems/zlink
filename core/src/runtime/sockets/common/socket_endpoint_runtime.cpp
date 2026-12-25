@@ -138,6 +138,17 @@ bool zlink::socket_inprocs_t::has_endpoint (const std::string &endpoint_) const
     return _inprocs.find (endpoint_) != _inprocs.end ();
 }
 
+bool zlink::socket_inprocs_t::has_other_endpoint (
+  const std::string &endpoint_) const
+{
+    for (map_t::const_iterator it = _inprocs.begin (), end = _inprocs.end ();
+         it != end; ++it) {
+        if (it->first != endpoint_)
+            return true;
+    }
+    return false;
+}
+
 std::shared_ptr<zlink::connection_attempt_result_t>
 zlink::socket_inprocs_t::attempt_for_pipe (const pipe_t *pipe_) const
 {
@@ -174,7 +185,7 @@ int zlink::socket_inprocs_t::erase_pipes (const std::string &endpoint_uri_str_,
     for (map_t::iterator it = range.first; it != range.second; ++it)
         if (it->second.pipe && it->second.pipe->retain_lifetime_ref ())
             pipes.push_back (it->second.pipe);
-    // Remove connect intent before materialization can observe peer termination
+    // Remove connect intent before the release can observe peer termination
     // and queue a reconnect. Retain the pipes across that command progress.
     for (auto it = range.first; it != range.second; ++it)
         if (it->second.connection_attempt)
@@ -182,8 +193,8 @@ int zlink::socket_inprocs_t::erase_pipes (const std::string &endpoint_uri_str_,
     _inprocs.erase (range.first, range.second);
 
     // Pending peers have no binder to complete their termination handshake.
-    // The context's existing helper gives them an owner before we terminate.
-    (void) owner_->get_ctx ()->materialize_pending_inproc (endpoint_uri_str_, owner_);
+    // Release gives them an owner before we terminate our halves.
+    owner_->get_ctx ()->release_pending_inproc (endpoint_uri_str_, owner_);
     for (size_t i = 0; i != pipes.size (); ++i) {
         owner_->begin_inproc_pipe_termination (pipes[i], progress_peers_);
         terminating_pipes_->push_back (pipes[i]);

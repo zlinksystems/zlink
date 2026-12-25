@@ -79,7 +79,7 @@ std::vector<std::byte> bytes (const json &input)
     return output;
 }
 
-std::chrono::milliseconds decimal (const json &input)
+std::int64_t integer_decimal (const json &input)
 {
     const auto text = input.get<std::string> ();
     const auto digits = std::string_view (text).substr (!text.empty () && text[0] == '-' ? 1 : 0);
@@ -87,8 +87,13 @@ std::chrono::milliseconds decimal (const json &input)
     const auto parsed = std::from_chars (text.data (), text.data () + text.size (), value);
     if (digits.empty () || (digits.size () > 1 && digits[0] == '0') || parsed.ec != std::errc ()
         || parsed.ptr != text.data () + text.size ())
-        throw std::runtime_error ("expected integer decimal milliseconds");
-    return std::chrono::milliseconds (value);
+        throw std::runtime_error ("expected integer decimal");
+    return value;
+}
+
+std::chrono::milliseconds decimal (const json &input)
+{
+    return std::chrono::milliseconds (integer_decimal (input));
 }
 
 std::string milliseconds (std::chrono::system_clock::time_point time)
@@ -126,7 +131,8 @@ json result (const store_write_result_t &input)
     }
     if (const auto *conflict = std::get_if<store_write_conflict_t> (&input))
         return {{"kind", "conflict"}, {"storeNowMs", milliseconds (conflict->store_now)}};
-    throw std::logic_error ("Unexpected Corrupt result for adapter write");
+    const auto &corrupt = std::get<store_write_corrupt_t> (input);
+    return {{"kind", "corrupt"}, {"storeNowMs", milliseconds (corrupt.store_now)}};
 }
 
 json result (const store_scan_result_t &input)
@@ -175,17 +181,25 @@ store_write_request_t write_request (const json &input)
 {
     store_write_request_t output;
     for (const auto &condition : input.at ("conditions")) {
-        const store_key_t key{condition.at ("key").get<std::string> ()};
         const auto kind = condition.at ("kind").get<std::string> ();
         if (kind == "missing")
-            output.conditions.emplace_back (store_missing_condition_t{key});
+            output.conditions.emplace_back (
+              store_missing_condition_t{{condition.at ("key").get<std::string> ()}});
         else if (kind == "version")
             output.conditions.emplace_back (
-              store_version_condition_t{key, {condition.at ("version").get<std::string> ()}});
+              store_version_condition_t{{condition.at ("key").get<std::string> ()},
+                                        {condition.at ("version").get<std::string> ()}});
         else if (kind == "value")
-            output.conditions.emplace_back (
-              store_value_condition_t{key, bytes (condition.at ("bytesBase64"))});
-        else
+            output.conditions.emplace_back (store_value_condition_t{
+              {condition.at ("key").get<std::string> ()}, bytes (condition.at ("bytesBase64"))});
+        else if (kind == "sumAtMost") {
+            std::vector<store_key_t> keys;
+            for (const auto &item : condition.at ("keys"))
+                keys.push_back ({item.get<std::string> ()});
+            output.conditions.emplace_back (store_sum_at_most_condition_t{
+              std::move (keys), integer_decimal (condition.at ("delta")),
+              integer_decimal (condition.at ("limit"))});
+        } else
             throw std::runtime_error ("unknown condition kind");
     }
     for (const auto &mutation : input.at ("mutations")) {
@@ -193,6 +207,9 @@ store_write_request_t write_request (const json &input)
         const auto kind = mutation.at ("kind").get<std::string> ();
         if (kind == "delete")
             output.mutations.emplace_back (store_delete_t{key});
+        else if (kind == "add")
+            output.mutations.emplace_back (
+              store_add_t{key, integer_decimal (mutation.at ("delta"))});
         else if (kind == "put") {
             store_put_t put{key, bytes (mutation.at ("bytesBase64")), {}};
             if (mutation.contains ("retentionMs"))

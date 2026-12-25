@@ -54,7 +54,13 @@ function actorReplyMutation(request) {
   return undefined;
 }
 
-async function startCapturedActorRequestRelocation(t, locations, independentRequester) {
+/** `replies` adds one Actor request handler per packet name; each entry makes the reply. */
+async function startCapturedActorRequestRelocation(
+  t,
+  locations,
+  independentRequester,
+  replies = {}
+) {
   await telemetry.observed();
   const captureStarted = deferred();
   const releaseCapture = deferred();
@@ -135,6 +141,18 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
     actor: () => Player,
     packetName: 'Join'
   })(RelocatedJoinHandler);
+  const replyHandlers = Object.entries(replies).map(([packetName, reply]) => {
+    class ReplyHandler {
+      handle() {
+        return reply();
+      }
+    }
+    Injectable()(ReplyHandler);
+    nest.zlinkSpotActorRequestHandler({ spot: () => Room, actor: () => Player, packetName })(
+      ReplyHandler
+    );
+    return ReplyHandler;
+  });
 
   const hostClock = fixedRidHostClock(t);
   async function start(rid, peer) {
@@ -172,7 +190,15 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
     class App {}
     Module({
       imports: [nest.ZLinkModule.forRoot(builder.build())],
-      providers: [Factory, PlayerState, Entry, Room, JoinHandler, RelocatedJoinHandler]
+      providers: [
+        Factory,
+        PlayerState,
+        Entry,
+        Room,
+        JoinHandler,
+        RelocatedJoinHandler,
+        ...replyHandlers
+      ]
     })(App);
     const app = await NestFactory.createApplicationContext(App, {
       logger: false,

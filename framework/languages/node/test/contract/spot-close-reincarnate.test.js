@@ -44,8 +44,7 @@ async function authorityFixture(productionStore) {
     spotId: 'close-room', ownerId: 'owner', ownerLeaseGeneration: 1n,
     ownerMeshName: 'mesh', ownerNodeRid: 'node', ownerNodeGeneration: 1n });
   const reserved = await store.reserve({ key: { kind: 'instance_spot', globalId: 'close-room' },
-    intent: { stableType: 'room', requestContentReference: 'inline-v1:' + Buffer.from('close-node:test').toString('base64url'),
-      requestSha256: Buffer.alloc(32, 1), requestEncodedSize: 1n }, target,
+    intent: { stableType: 'room' }, target,
     creatingPayload: payload('coldActivating'), capacity: { actors: 0, spots: 1 } });
   assert.equal(reserved.kind, 'reserved');
   return { store, key, target, payload, reserved, expire: () => { live = false; } };
@@ -185,7 +184,7 @@ test('Foundation preserves Missing ingress during Active cold initialization wit
   const target = { targetSpotId: 'close-room', stableType: 'room', targetNodeRid: 'node', targetNodeGeneration: 1n, targetMeshName: 'mesh', descriptorVersion: '1' };
   const operation = { high: 1n, low: 9n };
   const deadline = BigInt(Date.now() + 10_000);
-  const applicationJobOwner = ApplicationIngressRecordOwner.create(queue, await queue.acquire(undefined, 'remote'), { close() {} });
+  const applicationJobOwner = ApplicationIngressRecordOwner.create(queue, await queue.acquire(undefined, 'remote'), { close() {} }, 0);
   const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
   const payload = { packetName: 'Fixture', contentType: 'application/octet-stream', payload: Buffer.from('payload') };
   const parts = [wire.encodeInstanceSpotActivationHeader(target, 1n, 'node', undefined,
@@ -446,7 +445,7 @@ for (const { initializationFails, queuedBeforeClose, readyCommitFails, send, rea
     const scopePermits = permits.map((permit, index) => ({
       get origin() { return permit.origin; },
       get detachedForHandlerTurn() { return permit.detachedForHandlerTurn; },
-      markApplicationQueued() { permit.markApplicationQueued(); },
+      markApplicationQueued(bytes) { permit.markApplicationQueued(bytes); },
       detachForHandlerTurn() { permit.detachForHandlerTurn(); },
       releaseBeforeHandler() { beforeHandler[index]++; permit.releaseBeforeHandler(); },
       releaseAfterInternalProcessing() { permit.releaseAfterInternalProcessing(); }

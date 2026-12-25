@@ -707,64 +707,33 @@ void test_s1_ordinary_hwm_fallback_and_none_endpoint_pinning ()
     TEST_ASSERT_GREATER_THAN_INT (0, ra_received);
 
     //  Now RB is HWM-full (inactive) while RA is completely empty and writable.
-    //  Run enough blocking NONE sends to select RB (weight 300 > 100); the one
-    //  that selects RB must block pinned to RB rather than switching to RA.
-    //  Because RA's running_value was decreased during fallback, RB has the
-    //  largest running_value and is selected immediately by the very next
-    //  select_connected_pipe!
-    const uint64_t s1_admit_before =
-      dealer_core->test_admit_send_parts_scoped_count ();
-    std::atomic<int> pinned_rc (-1);
-    std::thread pinned_sender ([&] {
+    //  A blocking NONE send on DEALER uses the whole candidate set, so it
+    //  falls back to RA and completes instead of pinning to RB.
+    std::atomic<int> fallback_rc (-1);
+    std::thread fallback_sender ([&] {
         zlink_msg_t msg;
-        init_msg_str (&msg, "pinned-to-rb");
-        pinned_rc.store (
+        init_msg_str (&msg, "fallback-to-ra");
+        fallback_rc.store (
           zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL),
           std::memory_order_release);
     });
+    fallback_sender.join ();
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                           fallback_rc.load (std::memory_order_acquire));
 
-    TEST_ASSERT_TRUE (wait_until_condition (
-      [&] () {
-          return dealer_core->test_admit_send_parts_scoped_count ()
-                   > s1_admit_before
-                 || pinned_rc.load (std::memory_order_acquire) != -1;
-      },
-      test_condition_timeout_ms));
-    TEST_ASSERT_EQUAL_INT (-1, pinned_rc.load (std::memory_order_acquire));
-    TEST_ASSERT_EQUAL_UINT64 (0, router_a_pipe->get_rcv_pending_msgs_approx ());
-    //  RA must NOT receive "pinned-to-rb" while RB is full.
     {
         const zlink_routing_id_t *src = NULL;
         zlink_reply_token_t tok = 0;
         zlink_msg_t rparts[2];
         size_t rcount = 0;
         TEST_ASSERT_EQUAL_INT (
-          ZLINK_RECV_NO_DATA,
-          zlink_router_recv (router_a, &src, &tok, rparts, 2, &rcount,
-                             ZLINK_RECV_FLAGS_DONTWAIT));
-    }
-
-    //  Drain RB until "pinned-to-rb" arrives on RB.
-    bool got_pinned_on_rb = false;
-    for (int i = 0; i < rb_queued + 4; ++i) {
-        const zlink_routing_id_t *src = NULL;
-        zlink_reply_token_t tok = 0;
-        zlink_msg_t rparts[2];
-        size_t rcount = 0;
-        TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
-          zlink_router_recv (router_b, &src, &tok, rparts, 2, &rcount,
+          zlink_router_recv (router_a, &src, &tok, rparts, 2, &rcount,
                              ZLINK_RECV_FLAGS_NONE));
-        if (rcount == 1 && msg_equals (&rparts[0], "pinned-to-rb"))
-            got_pinned_on_rb = true;
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "fallback-to-ra"));
         zlink_multipart_close (rparts, rcount);
-        if (got_pinned_on_rb)
-            break;
     }
-    pinned_sender.join ();
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
-                           pinned_rc.load (std::memory_order_acquire));
-    TEST_ASSERT_TRUE (got_pinned_on_rb);
 
     dealer_core->test_release_pipe (dealer_ra_pipe);
     dealer_core->test_release_pipe (dealer_rb_pipe);

@@ -178,25 +178,14 @@ public class DeferredJoinPublicIntegrationTest {
                             .setKeyPrefix(e.getRequiredProperty("repro.prefix") + "locations:"));
         }
 
-        @Bean(destroyMethod = "close")
-        ZLinkRedisRelocationStore relocations(Environment e) {
-            return new ZLinkRedisRelocationStore(
-                    new ZLinkRedisRelocationOptions()
-                            .setConnectionString(ZLinkTestRedis.endpoint())
-                            .setKeyPrefix(e.getRequiredProperty("repro.prefix") + "relocation:"));
-        }
-
         @Bean
-        ZLinkFrameworkConfigurer framework(
-                Environment e, ZLinkRedisLocationStore l, ZLinkRedisRelocationStore r) {
+        ZLinkFrameworkConfigurer framework(Environment e, ZLinkRedisLocationStore l) {
             return o -> {
-                // Fixed-RID hosts wait 3·margin before the first claim (MeshNode §3.3). This
-                // case checks Deferred Join, not that wait. The claim ends on the next renewal.
-                o.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+                // A fixed-RID claim that has to wait (MeshNode §3.3) ends on a later renewal.
+                // This case checks Deferred Join, not that wait, so renewals are frequent.
                 o.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMillis(100));
                 o.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 o.addLocationStore(l);
-                o.addRelocationStore(r);
                 String role = e.getRequiredProperty("repro.role");
                 var server =
                         o.addRouteMesh("game")

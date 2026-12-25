@@ -191,6 +191,8 @@ class WorkflowTest(unittest.TestCase):
                 ("framework-release", "publish-node",
                  ["check-mirror-access", "test-node", "build-node", "check-node-native",
                   "examples-node"]),
+                ("framework-release", "publish-java",
+                 ["check-mirror-access", "test-java", "build-java", "check-java-native", "examples-java"]),
                 ("release-dotnet", "publish-framework-dotnet", ["check-mirror-access", *DOTNET_BUILD]),
                 # The binding has no examples repository to write to.
                 ("release-dotnet", "publish-dotnet-binding", BINDING_BUILD)):
@@ -247,6 +249,7 @@ class WorkflowTest(unittest.TestCase):
                 "Add the Node binding of this commit to the examples packages": False,
                 "Materialize the published Java binding": True,
                 "Build the Java binding of this commit": False,
+                "Add the Java binding of this commit to the packages": False,
             },
             "release-dotnet": {
                 "Download the published .NET binding": True,
@@ -272,6 +275,11 @@ class WorkflowTest(unittest.TestCase):
                     # The steps of one platform in a job of every platform name it first.
                     self.assertEqual(condition.removeprefix("runner.os == 'Windows' && "),
                                      f"{value} {'==' if published else '!='} 'true'")
+
+    def test_only_the_job_that_publishes_the_location_server_may_write_packages(self):
+        bodies = self.job_bodies("location-server-release")
+        self.assertEqual(["publish"], [job for job, body in bodies.items() if "packages: write" in body])
+        self.assertIn("    if: inputs.publish_registry\n    needs: [resolve, test]\n", bodies["publish"])
 
     def test_a_given_ref_decides_which_examples_run(self):
         # The daily build calls this workflow with a commit, and the event is then "schedule" too.

@@ -81,7 +81,8 @@ export function admittedRouteMesh(
       const owner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),
-        record
+        record,
+        0
       );
       try {
         return await runtime.processReceived(record, performance.now(), owner);

@@ -323,8 +323,9 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     ? actor_join_completion_t (actor_join_accepted_t{completion.operation_high,
                                                                      completion.operation_low,
                                                                      actor, std::move (reply)})
-                    : actor_join_completion_t (actor_join_failed_t{
-                        completion.operation_high, completion.operation_low, joined.error_kind ()});
+                    : actor_join_completion_t (actor_join_failed_t{completion.operation_high,
+                                                                   completion.operation_low,
+                                                                   detail::failure_kind (joined)});
                 runtime.deliver_actor_join_completion_async (
                   actor, std::move (outcome),
                   [node, completion_record, joined = std::move (joined), fail_commit,

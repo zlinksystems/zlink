@@ -72,15 +72,7 @@ interface ZLinkSessionContextRuntime {
   createTextMessage(payload: string): Message;
   createBinaryMessage(payload: Uint8Array): Message;
   createJsonSendFrame: ZLinkStreamFrameMessageFactory['createJsonSendFrame'];
-  createJsonFrameMessage(
-    kind: ZLinkStreamMessageKind,
-    packetName: string,
-    metadata: ReadonlyMap<string, string>,
-    compressed: boolean,
-    requestSeq: bigint | undefined,
-    payload: unknown,
-    correlationId?: string
-  ): Message;
+  createJsonFrameMessage: ZLinkStreamFrameMessageFactory['createJsonFrameMessage'];
   submitReply(
     context: DefaultZLinkSessionContext,
     requestHeader: ZLinkStreamFrameHeader,
@@ -298,7 +290,7 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   }
 
   createJsonSendFrame(packetName: string, metadata: ReadonlyMap<string, string>, payload: unknown) {
-    return this.runtime.createJsonSendFrame(packetName, metadata, payload);
+    return this.runtime.createJsonSendFrame(packetName, metadata, payload, this.sessionId);
   }
 
   createJsonFrameMessage(
@@ -317,7 +309,9 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
       compressed,
       requestSeq,
       payload,
-      correlationId
+      correlationId,
+      undefined,
+      this.sessionId
     );
   }
 

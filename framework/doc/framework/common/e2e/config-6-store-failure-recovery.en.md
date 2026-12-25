@@ -348,6 +348,8 @@ is waiting on the response gate?
 
 ### Track F — Verify Public Results Of Relocation And Owner Recovery
 
+SF-F3 is a retired number. It is not used again for another scenario.
+
 #### SF-F1 Interpret Cross-Language Object Location And State
 
 Priority: `P0`
@@ -385,34 +387,6 @@ succeed after a failed variant?
 - Verification: The first operation succeeds, preserving state. The failed operation keeps its source
   location and state, and only the new operation ID's call completes at the target.
 - Detailed behavior: verifies [The Complete Actor And Spot Relocation Flow](../spec/server/05-location-relocation/04-relocation-flow.en.md).
-
-#### SF-F3 No New Relocation Starts During A Store Outage, And The Source Keeps Processing
-
-Priority: `P1`
-
-The state-handoff payload is transferred directly from source to target, but changing the owner
-requires a write to the Location Store. While the Store cannot be reached, the Framework does not
-start a new relocation, and the object that was to be moved keeps running on the source. The reply of
-a request that finishes after relocation is sent only after its result is recorded in the Location
-Store.
-
-**Verification question:** Does Relocate during a Store outage end in `Blocked/StoreUnavailable` while
-the source keeps processing, and does a new Relocate after recovery move the same state?
-
-- Starting condition: A stateful object is ready on the source, and the consumer has already sent a
-  request to this object successfully. In a separate variant, an application gate can hold the handler
-  of a request that entered the queue before relocation and runs on the target.
-- Procedure: The Location Store is stopped, and public Relocate is called. After the terminal, a source
-  request is sent. The Store is started again, a new Relocate is called, and a target request is sent.
-  In the separate variant, relocation finishes while the request is held, the Store is stopped, and the
-  gate is released. The Store is then started again.
-- Verification: Relocate during the outage ends once in `Blocked/StoreUnavailable`, and the source
-  request succeeds. Recovery alone does not resume the earlier relocation, and the target request after
-  the new Relocate succeeds with the same state. The separate variant's caller receives no reply while
-  the Store is stopped, and receives exactly one terminal across the whole run.
-- Detailed behavior: verifies [Host Relocation Flow](../spec/server/05-location-relocation/05-host-relocation-flow.en.md),
-  [The Execution Right During A Store Outage](../spec/server/05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage),
-  and [A Request That Finished After The Source Changed](../spec/server/05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed).
 
 #### SF-F4 Distinguish ObjectGeneration And Owner Replacement Through The Public Ref
 
@@ -543,8 +517,10 @@ operation get exactly one terminal?
 - Starting condition: A stateful object's handler holds each request's reply on a per-request
   application signal.
 - Procedure: Many requests with distinct IDs are accepted, then Relocate is started, and the signals
-  are released. After completion, a follow-up request is sent.
-- Verification: Each accepted request ends exactly once, in reply, timeout, or relocation failure.
+  are released. The signals of some requests are released only after the caller has received the successful
+  Relocate terminal. After those requests end too, a follow-up request is sent.
+- Verification: Each accepted request ends exactly once, in reply, timeout, or relocation failure. The same
+  holds for a request that completes after Relocate ended.
   The Relocate terminal is also single, and the follow-up is processed once at the current target.
 - Detailed behavior: verifies [Host Maintenance §7](../spec/server/05-location-relocation/05-host-relocation-flow.en.md).
 
@@ -567,6 +543,35 @@ a new relocation restore only its own payload checksum at the target?
   bytes. Each operation has exactly one terminal.
 - Detailed behavior: verifies the payload identity binding and failure rules in
   [The Complete Actor And Spot Relocation Flow](../spec/server/05-location-relocation/04-relocation-flow.en.md).
+
+#### SF-F12 No New Relocation Starts During A Store Outage, And The Source Keeps Processing
+
+Priority: `P1`
+
+The state-handoff payload is transferred directly from source to target, but changing the owner
+requires a write to the Location Store. While the Store cannot be reached, the Framework does not
+start a new relocation, and the object that was to be moved keeps running on the source. The reply of
+a request that finishes after relocation is sent only after its result is recorded in the Location
+Store.
+
+**Verification question:** Does Relocate during a Store outage end in `Blocked/StoreUnavailable` while
+the source keeps processing, and does a new Relocate after recovery move the same state?
+
+- Starting condition: A stateful object is ready on the source, and the consumer has already sent a
+  request to this object successfully. Only the Store is stopped and the hosts keep reaching each other,
+  so that the source keeps its execution right until the follow-up request ends. In a separate variant, an application gate can hold the handler
+  of a request that entered the queue before relocation and runs on the target.
+- Procedure: The Location Store is stopped, and public Relocate is called. After the terminal, a source
+  request is sent. The Store is started again, a new Relocate is called, and a target request is sent.
+  In the separate variant, relocation finishes while the request is held, the Store is stopped, and the
+  gate is released. The Store is then started again.
+- Verification: Relocate during the outage ends once in `Blocked/StoreUnavailable`, and the source
+  request succeeds. Recovery alone does not resume the earlier relocation, and the target request after
+  the new Relocate succeeds with the same state. The separate variant's caller receives no reply while
+  the Store is stopped, and receives exactly one terminal across the whole run.
+- Detailed behavior: verifies [Host Relocation Flow](../spec/server/05-location-relocation/05-host-relocation-flow.en.md),
+  [The Execution Right During A Store Outage](../spec/server/05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage),
+  and [A Request That Finished After The Source Changed](../spec/server/05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed).
 
 ### Track G — Verify Capacity Results Through Public Create/Relocation
 

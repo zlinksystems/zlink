@@ -191,6 +191,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_stream_concurrent_pull_send
   ${INTEGRATION_TEST_ROOT}/test_stream_send_blocking_wakeup
   ${INTEGRATION_TEST_ROOT}/test_stream_rx_backpressure
+  ${INTEGRATION_TEST_ROOT}/test_graceful_close
   ${INTEGRATION_TEST_ROOT}/test_stream_fastpath
   ${INTEGRATION_TEST_ROOT}/test_stream_unreliable_queue
   ${INTEGRATION_TEST_ROOT}/test_transport_matrix
@@ -216,7 +217,7 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/${ROUTER_ROUTER_ZLINK_CONNECT_TEST}.cpp")
   list(APPEND tests ${ROUTER_ROUTER_ZLINK_CONNECT_TEST})
 endif()
 
-# Its frame proxy drives POSIX sockets directly.
+# Their frame proxy drives POSIX sockets directly.
 if(NOT WIN32)
   list(APPEND tests ${INTEGRATION_TEST_ROOT}/test_reply_pair_bound_contract)
 endif()
@@ -499,6 +500,17 @@ target_link_libraries(
 add_test(NAME test_pub_monitor_close_full_mask COMMAND test_pub_monitor_close_full_mask)
 set_tests_properties(test_pub_monitor_close_full_mask PROPERTIES TIMEOUT 10 SKIP_RETURN_CODE 77)
 
+# The program loads the library itself, after registering an exit handler, so
+# it must not link to it.
+if(UNIX AND TARGET libzlink)
+  add_executable(test_process_exit ${INTEGRATION_TEST_ROOT}/test_process_exit.cpp)
+  target_link_libraries(test_process_exit ${CMAKE_DL_LIBS} ${CMAKE_THREAD_LIBS_INIT})
+  add_dependencies(test_process_exit libzlink)
+  add_test(NAME test_process_exit
+           COMMAND test_process_exit $<TARGET_FILE:libzlink> 200)
+  set_tests_properties(test_process_exit PROPERTIES TIMEOUT 60)
+endif()
+
 if(TARGET test_scenario_stream_client)
   target_sources(
     test_scenario_stream_client
@@ -667,6 +679,9 @@ if(TARGET test_stream_unreliable_queue)
 endif()
 if(TARGET test_stream_rx_backpressure)
   set_tests_properties(test_stream_rx_backpressure PROPERTIES TIMEOUT 180)
+endif()
+if(TARGET test_graceful_close)
+  set_tests_properties(test_graceful_close PROPERTIES TIMEOUT 60)
 endif()
 if(TARGET test_stream_concurrent_pull_send)
   set_tests_properties(test_stream_concurrent_pull_send PROPERTIES TIMEOUT 180)
@@ -1218,6 +1233,19 @@ else()
   target_link_libraries(test_two_poller_wake PRIVATE ${TESTUTIL_LIB})
 endif()
 
+# Observes retired connect starts through test-core while driving the frame proxy.
+if(NOT WIN32)
+  add_executable(
+    test_router_lane_reconnect
+    ${INTEGRATION_TEST_ROOT}/test_router_lane_reconnect.cpp)
+  target_compile_definitions(test_router_lane_reconnect PRIVATE ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  target_compile_options(test_router_lane_reconnect PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  target_include_directories(test_router_lane_reconnect PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_router_lane_reconnect PRIVATE testutil-common test-core)
+  add_test(NAME test_router_lane_reconnect COMMAND test_router_lane_reconnect)
+  set_tests_properties(test_router_lane_reconnect PROPERTIES LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
+endif()
+
 # Regression: closing a SUB (linger 0) while its engine is still receiving a
 # frame payload must not release the decoder frame reservation through the
 # already-freed session (engine destruction is deferred past the session).
@@ -1240,6 +1268,24 @@ if(TARGET test_pubsub_churn_dist)
       LABELS "regression"
       TIMEOUT 180)
 endif()
+
+add_executable(
+  test_dealer_disconnect_rid_registration
+  ${INTEGRATION_TEST_ROOT}/test_dealer_disconnect_rid_registration.cpp)
+if(TARGET test-core)
+  target_compile_definitions(test_dealer_disconnect_rid_registration PRIVATE ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  if(MSVC)
+    target_compile_options(test_dealer_disconnect_rid_registration PRIVATE "/FI${CMAKE_BINARY_DIR}/platform.hpp")
+  else()
+    target_compile_options(test_dealer_disconnect_rid_registration PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  endif()
+  target_include_directories(test_dealer_disconnect_rid_registration PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_dealer_disconnect_rid_registration PRIVATE testutil-common test-core)
+else()
+  target_link_libraries(test_dealer_disconnect_rid_registration PRIVATE ${TESTUTIL_LIB})
+endif()
+add_test(NAME test_dealer_disconnect_rid_registration COMMAND test_dealer_disconnect_rid_registration)
+set_tests_properties(test_dealer_disconnect_rid_registration PROPERTIES LABELS "integration;parallel-safe" TIMEOUT 30)
 
 add_test(NAME test_wake_invariants COMMAND test_wake_invariants)
 add_test(NAME test_two_poller_wake COMMAND test_two_poller_wake)

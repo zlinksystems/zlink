@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static systems.zlink.framework.runtime.spots.ZLinkRemoteSpotRequestFixture.intercept;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
@@ -25,10 +27,11 @@ import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
@@ -66,15 +69,21 @@ import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 final class ZLinkActorDestroyContractTest {
     static final String ACTOR_ID = "destroy-player";
@@ -313,6 +322,97 @@ final class ZLinkActorDestroyContractTest {
                 owner.close();
             }
         }
+    }
+
+    /** A Closing record is an accepted destroy, whatever happens to its release (§6.8). */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void destroyOfAClosingRecordSucceedsWhenItsReleaseFails(boolean atDeadline) throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var releaseFailure =
+                atDeadline
+                        ? new CancellationException("release cancelled")
+                        : new IllegalStateException("injected release failure");
+        var callerRepository =
+                failRelease(
+                        new ZLinkProviderLocationRepository(locations), atDeadline, releaseFailure);
+        var callerOptions = new DefaultZLinkFrameworkOptions();
+        if (atDeadline) callerOptions.setDefaultRequestTimeout(Duration.ofSeconds(1));
+        var warnings = new CopyOnWriteArrayList<LogRecord>();
+        var logger = Logger.getLogger(ZLinkActorRuntime.class.getPackageName());
+        var handler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getMessage().contains("Closing record release failed"))
+                            warnings.add(record);
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.addHandler(handler);
+        var ownerTurn = new CompletableFuture<Void>();
+        try (var owner = start(locations)) {
+            try {
+                var actor = create(owner);
+                // The owner keeps the Closing record while this turn of the Actor runs.
+                ZLinkFrameworkRuntimeTestAccess.spots(owner)
+                        .actorSessions()
+                        .runtime()
+                        .submitActorDispatch(ACTOR_ID, () -> ownerTurn);
+                assertTrue(await(owner.actorManager().destroy(actor)));
+                var endpoint = owner.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+                try (var caller =
+                        start(
+                                locations,
+                                "destroy-caller",
+                                endpoint,
+                                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                        .locationStores(
+                                                ZLinkRegisteredLocationStores.fromUnified(
+                                                        callerRepository)),
+                                new ZLinkJavaBackendAdapterFactory(),
+                                callerOptions)) {
+                    assertTrue(await(caller.actorManager().destroy(actor)));
+                }
+            } finally {
+                ownerTurn.complete(null);
+            }
+            ZLinkTelemetryTestFence.awaitIdle();
+            assertEquals(1, warnings.size());
+            assertEquals(Level.WARNING, warnings.getFirst().getLevel());
+            assertSame(releaseFailure, warnings.getFirst().getThrown());
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
+    /** Fails each release of an ended record, at once or when the call's deadline has passed. */
+    private static ZLinkLocationRepository failRelease(
+            ZLinkLocationRepository delegate, boolean atDeadline, RuntimeException failure) {
+        return (ZLinkLocationRepository)
+                Proxy.newProxyInstance(
+                        ZLinkLocationRepository.class.getClassLoader(),
+                        new Class<?>[] {ZLinkLocationRepository.class},
+                        (proxy, method, arguments) -> {
+                            if (method.getName().equals("releaseEndedReservation")) {
+                                var cancellation = (ZLinkStoreCancellation) arguments[2];
+                                if (!atDeadline) throw failure;
+                                while (!cancellation.isCancellationRequested()) {
+                                    Thread.sleep(10);
+                                }
+                                return CompletableFuture.failedFuture(failure);
+                            }
+                            try {
+                                return method.invoke(delegate, arguments);
+                            } catch (InvocationTargetException invocationFailure) {
+                                throw invocationFailure.getCause();
+                            }
+                        });
     }
 
     @Test
@@ -734,9 +834,7 @@ final class ZLinkActorDestroyContractTest {
             ZLinkBackendAdapterProvider backend,
             DefaultZLinkFrameworkOptions options)
             throws Exception {
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
-        options.addRelocationStore(new InMemoryRelocationStore());
         var node = options.addRouteMesh(MESH).setActorCapacity(1);
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));
         if (peerEndpoint == null) {

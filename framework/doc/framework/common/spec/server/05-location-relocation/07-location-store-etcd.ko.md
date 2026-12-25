@@ -231,6 +231,8 @@ Location 서버는 기록하지 않고 오류를 보고하며, provider는 모�
 반환한다. Store 시각을 다시 만들면 이전보다 작은 값에서 시작해 이미 기록된 만료 시각의 의미가 바뀔 수
 있으므로 같은 namespace에서 다시 초기화하지 않는다.
 
+Location 서버가 출력하는 오류와 log에는 비밀번호, 인증서 내용과 etcd 응답 본문을 담지 않는다.
+
 ## 5. Exact read
 
 Provider는 linearizable read-only transaction 하나에서 Store 시각 key, metadata key와 payload key를
@@ -246,58 +248,73 @@ Provider는 linearizable read-only transaction 하나에서 Store 시각 key, me
 ## 6. Conditional atomic batch
 
 etcd transaction은 비교 결과에 따라 쓰기를 적용할 수 있지만, 읽은 값으로 새 값을 계산하지는 못한다.
-그래서 provider는 먼저 읽어서 condition을 판정하고 새 만료 시각을 계산한 뒤, condition key의 metadata가
-그대로이고 `Version`·`Value` 조건 record가 아직 만료되지 않았을 때만 적용하는 transaction을 보낸다.
+그래서 provider는 먼저 읽어서 condition을 판정하고 새 값과 만료 시각을 계산한 뒤, 판정에 쓴 key의 metadata가
+그대로이고 만료되지 않았던 record가 아직 만료되지 않았을 때만 적용하는 transaction을 보낸다.
+
+**판정 key**는 condition이 가리키는 key와 `Add`([SPI §4.1](02-location-store.ko.md#41-수용-공간-counter))가 바꾸는
+key다. `Add`는 지금 값을 읽어 새 값을 계산하므로 조건이 없어도 그 key가 그대로인지 비교한다.
 
 ```mermaid
 sequenceDiagram
     participant P as etcd provider
     participant E as etcd cluster
-    P->>E: Store 시각과 condition key를 한 번에 읽는다
+    P->>E: Store 시각과 판정 key를 한 번에 읽는다
     E-->>P: 같은 revision의 값 (Store 시각 c)
     Note over P: c 기준으로 모든 condition을 판정한다. 하나라도 거짓이면 Conflict(c)로 끝낸다
-    P->>E: condition key 상태 유지와 Version·Value record 미만료를 비교하고 모든 쓰기를 담은 transaction
+    P->>E: 판정 key 상태 유지와 record 미만료를 비교하고 모든 쓰기를 담은 transaction
     alt 비교가 모두 참
         E-->>P: 적용됨 (revision r)
         Note over P: Applied(version, c)를 반환한다
     else 비교가 하나라도 거짓
         E-->>P: 적용 안 됨
-        Note over P: 처음부터 다시 읽는다
+        Note over P: 새로 읽은 값으로 다시 판정한다
     end
 ```
 
 1. **판정을 위한 읽기.** Provider는 linearizable read-only transaction 하나로 Store 시각 key와 모든
-   condition key의 metadata key를 읽는다. 그 응답의 revision을 `R`, Store 시각 값을 `c`라 한다. `Value`
-   조건 중 metadata가 있고 `payloadLength`가 기대 bytes 길이와 같은 key가 있으면, 그 key들의 payload를
-   revision `R`로 이어서 읽는다. 이 payload의 합계는 기대 bytes의 합계이므로 SPI의 encoded 4 MiB 요청
-   한도를 넘지 않는다. 이 읽기가 compaction으로 실패하면 1단계부터 다시 수행한다.
-2. **Condition 판정.** 읽은 metadata의 `formatTag`가 알 수 없는 값이거나, 1단계에서 읽은 payload가 없거나
-   길이·`mod_revision`이 metadata와 다르면 Store failure로 끝낸다. 그다음
+   판정 key의 metadata key를 읽는다. 그 응답의 revision을 `R`, Store 시각 값을 `c`라 한다. 판정에 payload가
+   필요한 key는 다음 둘이다.
+   - `Value` 조건의 key 중 만료되지 않았고 `payloadLength`가 기대 bytes 길이와 같은 key
+   - `SumAtMost`·`Add`의 key 중 만료되지 않았고 `payloadLength`가 19 이하인 key. `2^63-1`이 19자리이므로
+     더 긴 값은 읽지 않아도 counter가 아니다.
+
+   Payload는 metadata와 같은 transaction에서 함께 읽거나 revision `R`로 이어서 읽는다. 둘은 같은 revision의
+   값이므로 결과가 같다. 함께 읽을 때는 metadata를 보기 전이라 필요 없는 payload도 올 수 있다. 응답이 최대
+   크기여도 §9.2의 수신 한도를 넘지 않는 만큼만 함께 읽고, 필요 없는 payload는 판정과 손상 확인에 쓰지 않는다.
+   이어서 읽는 읽기가 compaction으로 실패하면 1단계부터 다시 수행한다.
+2. **Condition 판정.** 읽은 metadata의 `formatTag`가 알 수 없는 값이거나, 1단계에서 판정에 필요하다고 정한
+   payload가 없거나 그 길이·`mod_revision`이 metadata와 다르면 Store failure로 끝낸다. 그다음
    [SPI §4](02-location-store.ko.md#4-conditional-atomic-batch)의 정의를 `c` 기준으로 판정한다.
    - `Missing`은 metadata가 없거나 `expiresAtMs ≤ c`일 때 참이다.
    - `Version`은 만료되지 않았고 읽은 metadata로 만든 version이 기대값과 같을 때 참이다.
    - `Value`는 만료되지 않았고 payload bytes가 기대 bytes와 같을 때 참이다. `payloadLength`가 기대
-     bytes 길이와 다르면 payload를 읽지 않고 거짓이다.
+     bytes 길이와 다르면 거짓이다.
+   - `SumAtMost`와 `Add`는 [SPI §4.1](02-location-store.ko.md#41-수용-공간-counter)을 따른다. Metadata가 없거나
+     만료된 key의 값은 `0`이고, `payloadLength`가 19보다 크면 canonical decimal이 아닌 값이다.
 
-   하나라도 거짓이면 `Conflict(c)`를 반환하고 아무것도 쓰지 않는다. Commit은 payload를 읽은 key에 대해서만
+   Condition은 요청에 적힌 순서로 판정하고, 처음 만난 결과로 끝낸다. Condition이 거짓이면 `Conflict(c)`를, `SumAtMost`가
+   읽은 값이 올바른 counter가 아니면 `Corrupt(c)`를 반환한다. 모든 condition이 참일 때만 `Add`를 계산하고, 읽은 값이나 결과가 SPI §4.1의 범위를 벗어나면
+   `Corrupt(c)`를 반환한다. 두 결과 모두 아무것도 쓰지 않는다. Commit은 판정에 payload가 필요한 key에 대해서만
    §3.1의 손상을 확인한다. 나머지 key의 손상은 그 key의 exact read가 Store failure로 드러낸다.
 3. **적용 transaction.** Provider는 다음 비교를 모두 담은 transaction 하나를 보낸다.
    - Store 시각 key가 있다(`create_revision > 0`). 없으면 비교가 거짓이 되고, 다시 수행한 1단계가 Store
      failure로 끝낸다.
-   - `Version`·`Value` 조건 key 중 만료 시각이 있는 key가 있으면, Store 시각 key의 value가 그 만료 시각 중
+   - 1단계에서 만료되지 않았던 판정 key 중 만료 시각이 있는 key가 있으면, Store 시각 key의 value가 그 만료 시각 중
      가장 이른 값을 8-byte big-endian으로 쓴 값보다 작다. 길이가 고정된 big-endian이므로 etcd가 value를
      bytes 순서로 비교한 결과가 숫자 크기 비교와 같다. 그런 key가 없으면 Store 시각은 비교하지 않는다.
-   - Condition key마다 metadata 상태가 1단계와 같다. 없던 key는 여전히 없고(`create_revision = 0`),
+   - 판정 key마다 metadata 상태가 1단계와 같다. 없던 key는 여전히 없고(`create_revision = 0`),
      있던 key는 `mod_revision`이 같다. 두 key는 항상 함께 바뀌므로 payload는 따로 비교하지 않는다.
 
    비교가 모두 참일 때 실행할 쓰기로 각 `Put`의 metadata·payload key 기록과 각 `Delete`의 두 key
-   삭제를 담는다. `Put`의 `expiresAtMs`는 `c`에 retention을 밀리초 단위로 올림해 더한 값이며,
+   삭제를 담는다. `Add`는 계산한 값을 만료 없는 `Put`으로 기록한다. `Put`의 `expiresAtMs`는 `c`에 retention을 밀리초 단위로 올림해 더한 값이며,
    retention이 없으면 만료 없음이다.
 4. **결과.** Transaction이 적용되면 모든 쓰기가 같은 revision `r`을 가진다. 각 `Put`의 version은 `e1:<cluster id>:r`이며 `Applied`는 그 version들과 `StoreNow = c`를
-   반환한다. 비교가 하나라도 거짓이면 아무것도 적용되지 않았으므로 1단계부터 다시 수행한다.
+   반환한다. 비교가 하나라도 거짓이면 아무것도 적용되지 않았으므로 1단계부터 다시 수행한다. 적용 transaction은
+   비교가 거짓일 때 실행할 읽기로 1단계의 읽기를 담을 수 있다. 그 응답은 한 revision의 linearizable read이므로
+   1단계의 결과로 쓰고, 읽지 못한 payload만 그 revision으로 이어서 읽는다.
 
-**`Conflict`는 1~2단계의 판정에서만 나온다.** 3단계 비교가 거짓인 이유는 condition key의 변경뿐 아니라
-그 사이 condition key가 만료된 것일 수도 있으므로, 그것만으로는 caller의 condition이 거짓이라고 말할 수
+**`Conflict`와 `Corrupt`는 1~2단계의 판정에서만 나온다.** 3단계 비교가 거짓인 이유는 판정 key의 변경뿐 아니라
+그 사이 판정 key가 만료된 것일 수도 있으므로, 그것만으로는 caller의 condition이 거짓이라고 말할 수
 없다. 다시 수행한 1~2단계가 판정한다.
 
 **적용 시점에도 1단계의 판정이 그대로 성립한다.** 그래서 Store 시각이 그 사이 갱신돼도 다시 수행하지
@@ -305,13 +322,35 @@ sequenceDiagram
 
 - `Missing`이 참이던 key는 비교로 여전히 없거나 같은 만료 record이며, 만료된 record는 Store 시각이 늘어도
   만료 상태다.
-- `Version`·`Value`가 참이던 key는 Store 시각 비교로 적용 시점에도 만료되지 않았다.
+- `Version`·`Value`가 참이던 key와 값을 읽은 counter key는 Store 시각 비교로 적용 시점에도 만료되지 않았다.
 - 새 `Put`의 만료 시각은 읽을 때의 `c`를 기준으로 하므로, 적용 시점의 Store 시각을 기준으로 할 때보다
   이르거나 같다. `Applied`가 반환하는 `StoreNow = c`도 이 계산과 같은 관측이다.
 
 다시 수행하는 동안 operation timeout이나 cancellation에 도달하면 Store failure로 끝낸다. 보낸
 transaction의 결과를 받지 못한 경우에는 commit 여부가 불명확하며
 [SPI §6](02-location-store.ko.md#6-cancellation-결과-유실과-오류)을 따른다.
+
+### 6.1 여러 batch를 한 transaction으로 보내기
+
+같은 counter를 바꾸는 batch들을 따로 보내면 하나만 적용되고 나머지는 비교가 거짓이 되어 다시 수행한다.
+그래서 provider는 한 instance에 겹쳐 들어온 batch 여러 개를 읽기 하나와 적용 transaction 하나로 처리할 수 있다.
+**각 batch의 결과는 정한 순서대로 하나씩 수행했을 때와 같다.**
+
+- **묶을 수 있는 batch.** 앞 batch가 `Put`이나 `Delete`로 바꾸는 key를 뒤 batch가 판정하거나 바꾸면 함께 묶지
+  않는다. 앞 batch가 `Add`로 바꾸는 key는 뒤 batch가 `SumAtMost`와 `Add`로만 쓸 때 함께 묶는다. 묶음 전체의 unique
+  key와 encoded 크기는 batch 하나의 한도(§9.1)를 넘지 않는다.
+- **판정.** Batch마다 2단계를 따로 판정하고, 손상도 그 batch의 판정에 필요한 payload만 확인한다. Counter 값은 앞에서 받아들인 batch의 `Add`를 더한 값을 쓴다. 한
+  batch의 `Conflict`, `Corrupt`, 저장 형식 손상이나 입력 오류는 다른 batch의 결과를 바꾸지 않는다.
+- **같은 key의 `Add`.** 받아들인 batch마다 순서대로 더하면서 SPI §4.1의 범위를 검사하고, transaction에는 마지막 값만 key마다
+  한 번 쓴다. etcd는 한 transaction에서 같은 key를 두 번 쓰는 것을 거절한다.
+- **결과를 반환하는 때.** 앞 batch의 `Add`를 더한 값으로 정한 `Conflict`와 `Corrupt`는 적용 transaction이 적용된 뒤에
+  반환한다. 그 판정에 쓴 key도 모두 3단계의 비교에 넣는다. 넣지 않으면 그 사이 다른 key가 바뀌어, 어느 시점에도 맞지
+  않는 `Conflict`를 반환할 수 있다. 비교가 거짓이면 앞 batch도 적용되지 않았으므로, 아직 결과를 반환하지 않은 batch를 모두 다시 판정한다.
+- **취소와 제한 시간.** 한 batch가 취소되거나 제한 시간에 닿으면 그 batch만 끝난다. 적용 transaction을 보내기
+  전이면 묶음에서 빼고 남은 batch를 다시 판정한다. 보낸 뒤면 그 batch의 commit 여부는 불명이고, 다른 batch를 위해
+  transaction을 취소하지 않는다.
+- **결과 유실.** 적용 transaction의 결과를 받지 못하면 그 transaction에 결과가 달린 모든 batch가 commit 여부 불명으로
+  끝난다(§10).
 
 ## 7. Snapshot scan
 
@@ -353,8 +392,8 @@ metadata key와 payload key를 revision `R`로 읽고, `StoreNow = c0`를 반환
 Provider는 [SPI §3~§5](02-location-store.ko.md#3-key-value-version과-clock)의 한도(value 1 MiB,
 batch 2,048 unique key·encoded 4 MiB, page 1,000 item·4 MiB)를 낮추지 않는다. etcd 요청에서는 Framework
 key 하나가 metadata 읽기·비교, metadata 쓰기와 payload 쓰기에 나온다. 가장 큰 SPI batch에서 판정을 위한
-읽기 transaction은 읽기 최대 2,049개(Store 시각 1개, metadata 2,048개), 이어지는 payload 읽기는 최대
-2,048개, 적용 transaction은 비교 최대 2,050개(Store 시각 존재·값 2개, metadata 2,048개)와 쓰기 최대 4,096개이며 encoded 약 11 MiB다. 이 크기는
+읽기 transaction은 metadata 읽기만으로 최대 2,049개(Store 시각 1개, metadata 2,048개)이고, payload를 함께 읽어도
+4,096개를 넘지 않는다. 이어지는 payload 읽기는 최대 2,048개, 적용 transaction은 비교 최대 2,050개(Store 시각 존재·값 2개, metadata 2,048개)와 쓰기 최대 4,096개이며 encoded 약 11 MiB다. 이 크기는
 계산값이며 §12의 시험으로 확인한다.
 
 ### 9.2 etcd와 client 설정의 하한
@@ -464,6 +503,10 @@ bytes와 Location 서버의 실행·중지 — 만으로 다음을 확인한다.
 - 읽기 때는 만료되지 않았던 key가 적용 전에 Store 시각 갱신으로 만료되면, 그 key에 건 `Version` 조건은 `Conflict`가 된다.
 - Condition key가 읽기와 적용 사이에 바뀌면 결과는 다시 판정한 condition에 따라 `Applied` 또는 `Conflict`이며, `Conflict`이면 mutation은 0이다.
 - 2,048 unique key와 encoded 4 MiB인 batch가 §9.2 설정과 Location 서버 세 대가 정상 갱신하는 상태에서 하나의 commit으로 적용되고, 그동안 다른 provider의 owner lease 갱신이 3초 안에 끝난다.
+- Provider 여러 개가 같은 counter에 상한보다 많은 `SumAtMost`·`Add` batch를 동시에 걸면, 저장된 값은 `Applied`를 받은 batch의 합과 같고 상한을 넘지 않는다. `Conflict`를 받은 batch의 `Put`은 저장되지 않는다. 결과 유실과 제한 시간이 없는 실행에서 확인한다.
+- 같은 instance에 동시에 들어온 batch 중 하나가 canonical decimal이 아닌 counter를 가리키면 그 batch만 `Corrupt`이고, 다른 counter를 쓰는 batch는 `Applied`다.
+- 공개 SPI로 batch 하나를 취소할 수 있는 언어에서는, 같은 instance에 동시에 들어온 batch 중 하나를 취소해도 나머지는
+  취소되지 않고 각자의 결과로 끝난다.
 - 읽기와 적용 사이에 Store 시각이 여러 번 갱신돼도, condition key가 그대로이고 만료되지 않았으면 commit은 `Applied`이며 반환된 `StoreNow`는 읽기 때의 Store 시각이다.
 
 **장애**

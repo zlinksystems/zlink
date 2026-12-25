@@ -118,6 +118,7 @@ public sealed partial class SpotCloseConformanceTests
                     .ShutdownAsync()
                     .AsTask();
         };
+        await LifecycleLaneIsFreeAsync((ZLinkSpotActivation)current!);
         // Run the context call on its application gate so host termination
         // does not race an unrelated remote trigger request's reply.
         await ((ZLinkSpotActivation)current!)._serial.ExecuteAsync(

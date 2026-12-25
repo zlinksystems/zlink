@@ -31,37 +31,41 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 // The Core UDP issuer ships inside this JAR (native/<platform>/) so connect token
-// verification works without ZLINK_UDP_NATIVE_DIR. Release builds pass the built libraries with
-// -Pzlink.udpIssuerLinuxX64Dir / -Pzlink.udpIssuerWinX64Dir and -Pzlink.requireUdpIssuer=true;
+// verification works without ZLINK_UDP_NATIVE_DIR. Release builds pass the folder that holds the
+// built libraries as <platform>/<file> with -Pzlink.udpIssuerDir and -Pzlink.requireUdpIssuer=true;
 // local and test builds without the properties simply skip the resources.
-val udpIssuerLinuxX64Dir = providers.gradleProperty("zlink.udpIssuerLinuxX64Dir")
-val udpIssuerWinX64Dir = providers.gradleProperty("zlink.udpIssuerWinX64Dir")
+// ZLinkUdpConnectTokenOpener looks for the same platforms.
+val udpIssuerFiles = listOf(
+    "linux-x64/libzlink_udp_issuer.so",
+    "linux-arm64/libzlink_udp_issuer.so",
+    "macos-arm64/libzlink_udp_issuer.dylib",
+    "win-x64/zlink_udp_issuer.dll",
+)
+val udpIssuerDir = layout.projectDirectory.dir(providers.gradleProperty("zlink.udpIssuerDir"))
 val requireUdpIssuer = providers.gradleProperty("zlink.requireUdpIssuer").map { it == "true" }.orElse(false)
-val prepareUdpIssuerResources by tasks.registering(Sync::class) {
-    description = "Stages the Core UDP issuer libraries as JAR resources."
-    into(layout.buildDirectory.dir("generated/udp-issuer-resources"))
-    val platforms = listOf(
-        Triple("linux-x64", "libzlink_udp_issuer.so", udpIssuerLinuxX64Dir),
-        Triple("win-x64", "zlink_udp_issuer.dll", udpIssuerWinX64Dir),
-    )
+// A task of its own, because Gradle skips a Sync task that has no source files.
+val checkUdpIssuerFiles by tasks.registering {
+    description = "Fails when zlink.requireUdpIssuer=true and a Core UDP issuer library is missing."
+    val files = udpIssuerFiles
+    val dir = udpIssuerDir
     val required = requireUdpIssuer
-    inputs.property("requireUdpIssuer", required)
-    doFirst {
-        if (required.get()) {
-            platforms.forEach { (platform, file, dir) ->
-                val source = dir.orNull?.let { File(it, file) }
-                check(source != null && source.isFile) {
-                    "zlink.requireUdpIssuer=true needs $file for $platform; set " +
-                        "-Pzlink.udpIssuerLinuxX64Dir / -Pzlink.udpIssuerWinX64Dir to the build output"
-                }
-            }
+    onlyIf { required.get() }
+    doLast {
+        val root = dir.orNull?.asFile
+        val missing = files.filterNot { root != null && File(root, it).isFile }
+        check(missing.isEmpty()) {
+            "zlink.requireUdpIssuer=true needs ${missing.joinToString()} under " +
+                (root ?: "the folder given with -Pzlink.udpIssuerDir")
         }
     }
-    platforms.forEach { (platform, file, dir) ->
-        from(dir.map { File(it) }.orElse(layout.buildDirectory.dir("udp-issuer-unset").map { it.asFile })) {
-            include(file)
-            into("native/$platform")
-        }
+}
+val prepareUdpIssuerResources by tasks.registering(Sync::class) {
+    description = "Stages the Core UDP issuer libraries as JAR resources."
+    dependsOn(checkUdpIssuerFiles)
+    into(layout.buildDirectory.dir("generated/udp-issuer-resources"))
+    from(udpIssuerDir.map { listOf(it) }.orElse(emptyList())) {
+        include(udpIssuerFiles)
+        into("native")
     }
 }
 
@@ -259,6 +263,7 @@ dependencies {
     testImplementation(project(":zlink-framework-codec-protobuf"))
     testImplementation(project(":zlink-framework-locations-redis"))
     testImplementation(project(":zlink-framework-locations-etcd"))
+    testImplementation(testFixtures(project(":zlink-framework-locations-etcd")))
     testImplementation(project(":zlink-framework-locations-postgresql"))
     testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")

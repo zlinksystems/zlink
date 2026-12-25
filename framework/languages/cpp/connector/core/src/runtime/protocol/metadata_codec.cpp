@@ -10,13 +10,13 @@ namespace zlink::stream_connector::detail
 namespace
 {
 
-void write_u16 (std::vector<std::uint8_t> &bytes, std::uint16_t value)
+void write_metadata_u16 (std::vector<std::uint8_t> &bytes, std::uint16_t value)
 {
     bytes.push_back (static_cast<std::uint8_t> ((value >> 8) & 0xff));
     bytes.push_back (static_cast<std::uint8_t> (value & 0xff));
 }
 
-std::uint16_t read_u16 (const std::vector<std::uint8_t> &bytes, std::size_t &offset)
+std::uint16_t read_metadata_u16 (const std::vector<std::uint8_t> &bytes, std::size_t &offset)
 {
     const auto value = static_cast<std::uint16_t> ((bytes[offset] << 8) | bytes[offset + 1]);
     offset += 2;
@@ -65,7 +65,7 @@ result_t<std::vector<std::uint8_t>> metadata_codec_t::encode (const metadata_t &
         }
         bytes.push_back (static_cast<std::uint8_t> (key.size ()));
         bytes.insert (bytes.end (), key.begin (), key.end ());
-        write_u16 (bytes, static_cast<std::uint16_t> (value.size ()));
+        write_metadata_u16 (bytes, static_cast<std::uint16_t> (value.size ()));
         bytes.insert (bytes.end (), value.begin (), value.end ());
     }
     return result_t<std::vector<std::uint8_t>>::success (std::move (bytes));
@@ -101,7 +101,7 @@ result_t<metadata_t> metadata_codec_t::decode (const std::vector<std::uint8_t> &
             return result_t<metadata_t>::failure (error_code_t::frame_decode_failed,
                                                   "Metadata value length is missing.");
         }
-        const auto value_size = read_u16 (bytes, offset);
+        const auto value_size = read_metadata_u16 (bytes, offset);
         if (bytes.size () - offset < value_size) {
             return result_t<metadata_t>::failure (error_code_t::frame_decode_failed,
                                                   "Metadata value is invalid.");

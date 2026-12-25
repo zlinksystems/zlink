@@ -458,8 +458,7 @@ id는 Framework가 만든다. 첫 응답에 따옴표가 없는 것은 ticket과
 
 Kotlin 쪽에서 알아 둘 것은 다음과 같다.
 
-- **Spot 하나를 등록하는 순간 Location Store와 Relocation Store가 모두 필요하다.** 등록
-  자체가 조건이라 relocation을 꺼도 Relocation Store를 요구한다.
+- **Spot 하나를 등록하는 순간 Location Store가 필요하다.**
 - **방을 만드는 쪽에는 Kotlin 표면이 있고, 방을 부르는 쪽에는 없다.**
   `ZLinkSpotManager.kotlin()`은 `.await()`로 끝나지만, `sendToSpot`·`requestToSpot`은 Java
   표면을 그대로 쓰고 `kotlinx.coroutines.future.await`로 기다린다.

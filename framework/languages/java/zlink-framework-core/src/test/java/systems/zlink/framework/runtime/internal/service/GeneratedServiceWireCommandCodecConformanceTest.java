@@ -68,8 +68,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                 canonicalCount += fixture.required("canonical").size();
                 rejectCount += rejects.size();
                 if (name.equals("protobuf-operation-boundaries-v2.json")) {
-                    assertEquals(13, fixture.required("canonical").size());
-                    assertEquals(19, rejects.size());
+                    assertEquals(14, fixture.required("canonical").size());
+                    assertEquals(22, rejects.size());
                 }
                 for (var row : fixture.required("canonical")) {
                     tests.add(
@@ -86,8 +86,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             }
         }
         assertEquals(21, filesChecked);
-        assertEquals(70, canonicalCount);
-        assertEquals(92, rejectCount);
+        assertEquals(71, canonicalCount);
+        assertEquals(95, rejectCount);
         addMetadataAndUtf8Tests(tests);
         return tests.stream();
     }

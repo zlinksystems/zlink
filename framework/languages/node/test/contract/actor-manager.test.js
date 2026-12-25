@@ -3333,7 +3333,7 @@ test('precommit abort reopens source admission and replays backlog before one-wa
     }),
     async prepareApplicationJob(signal) {
       const permit = await applicationQueue.acquire(undefined, 'remote');
-      permit.markApplicationQueued();
+      permit.markApplicationQueued(0);
       replayAdmissions += 1;
       let ready = true;
       const abort = () => {
@@ -3380,7 +3380,7 @@ test('precommit abort reopens source admission and replays backlog before one-wa
         assert.equal(route.route.action, 'abort');
         events.push('session-abort');
         const permit = await applicationQueue.acquire(undefined, 'remote');
-        permit.markApplicationQueued();
+        permit.markApplicationQueued(0);
         events.push('tail-permit-acquired');
         const parts = [zlink.Message.from('header:Q'), zlink.Message.from('Q')];
         try {

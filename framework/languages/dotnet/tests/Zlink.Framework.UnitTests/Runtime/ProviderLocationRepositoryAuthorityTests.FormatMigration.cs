@@ -204,7 +204,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             await FrameworkHostedService(host).StartAsync(CancellationToken.None);
         }
 
-        Assert.Equal("converted", await ReadCounterAsync(inner, new("zlink:v12:format")));
+        Assert.Equal("single-store", await ReadCounterAsync(inner, new("zlink:v12:format")));
         Assert.Empty(await ScanKeysAsync(inner, V11AggregatePrefix));
         Assert.DoesNotContain(
             await ScanKeysAsync(inner, V11AggregateRoot),
@@ -395,7 +395,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         Assert.False(provider.ThrowAfterNextWrite);
         Assert.Empty(await ScanKeysAsync(inner, V11AggregatePrefix));
-        Assert.Equal("converted", await ReadCounterAsync(inner, new("zlink:v12:format")));
+        Assert.Equal("single-store", await ReadCounterAsync(inner, new("zlink:v12:format")));
         var rawAuthority = Assert.IsType<ZLinkStoreReadResult.Found>(
             await inner.ReadAsync(new(V11ActorRow))
         );
@@ -534,7 +534,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             CancellationToken.None
         );
         Assert.Empty(await ScanKeysAsync(inner, V11AggregatePrefix));
-        Assert.Equal("converted", await ReadCounterAsync(inner, new("zlink:v12:format")));
+        Assert.Equal("single-store", await ReadCounterAsync(inner, new("zlink:v12:format")));
     }
 
     [Fact]
@@ -568,7 +568,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var repository = new ZLinkProviderLocationRepository(inner);
         await repository.EnsureStoreFormatAsync(CancellationToken.None);
 
-        Assert.Equal("converted", await ReadCounterAsync(inner, new("zlink:v12:format")));
+        Assert.Equal("single-store", await ReadCounterAsync(inner, new("zlink:v12:format")));
         Assert.Empty(await ScanKeysAsync(inner, V11AggregatePrefix));
         Assert.IsType<ZLinkStoreReadResult.Missing>(await inner.ReadAsync(targetCapacity));
         var authority = Assert.IsType<ZLinkStoreReadResult.Found>(

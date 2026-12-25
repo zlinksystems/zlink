@@ -328,7 +328,8 @@ If there's a unit to move but no target of the requested version exists, source 
 and admission are kept while waiting up to the deadline for the descriptor and Core peer
 table to converge. A process with multiple Meshes must satisfy the condition on every
 Mesh. If no target is secured by the deadline, tentative coordination is cleaned up and
-`Blocked/TargetUnavailable` is returned.
+`Blocked/TargetUnavailable` is returned. If every unit to move is gone while waiting, the wait
+stops and it ends with `Relocated/None`.
 
 ```mermaid
 sequenceDiagram
@@ -738,8 +739,22 @@ at a previous owner are defined by
 [Location runtime §7.3](01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner).
 The application must rebind an Actor newly created under the same ActorId.
 
-An Instance Spot's `Close` and relocation are ordered within the same authority commit.
-If `Closing` comes first, close finishes and it isn't moved; because the host is relocating, that Close creates no new generation on this host (step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). If relocation comes first, a late `Close` is a moving result and isn't automatically resubmitted.
+**An object whose authority became `Closing` before the source seal isn't moved.** This holds for an Actor, a User Spot,
+and an Instance Spot alike. What counts is the success of the `Closing` CAS, not the moment destroy or `Close` was called.
+The source runtime doesn't seal an object until the result of its `Closing` CAS in progress is settled. If the CAS
+response isn't received, the runtime reads the authority again to settle it.
+
+| Situation | Result |
+|---|---|
+| `Closing` came first. | The destroy or `Close` continues, and the object's unit isn't moved. This unit isn't a failure. The remaining target selection and the host result in [§13](#13-relocate-completion-and-failure) are decided without it, and a unit that already committed doesn't change. An Instance Spot's `Close` creates no new generation on a relocating host (step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). |
+| The `Closing` CAS failed. | The object stays `Ready` and is moved. |
+| The source seal is in place. | The source starts no new destroy or `Close`. [Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy) and [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary) define the result the call receives. The Framework doesn't resubmit the call automatically. |
+
+`Close` of a User Spot that has members returns `false`, so a Spot without members becoming `Closing` is the only case in
+which a `SpotWide` aggregate isn't moved.
+
+The host becomes `Relocated` without waiting for the remaining cleanup of an object it doesn't move. That cleanup is work
+already accepted, and [§14](#14-the-race-between-shutdown-and-relocate) handles it if `Shutdown` starts meanwhile.
 
 ## 13. Relocate Completion and Failure
 
@@ -823,8 +838,10 @@ completes within a fixed time, in this order.
    the publication's terminal (success or failure) is awaited; there is no timed wait for
    propagation after publishing.
 3. Processes already-accepted handlers, request completions, relocation units, and
-   session barriers up to the deadline. A relocation attempt accepted as target that is
-   still before a verified cutover ends with this seal, per
+   session barriers up to the deadline. This includes requests this host has sent and not yet
+   received a result for. A request that hasn't been sent yet doesn't delay the shutdown. A
+   relocation attempt accepted as target that is still before a verified cutover ends with this
+   seal, per
    [Common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
 4. Doesn't start new object relocation. After following [Cancellation and shutdown §5.1](../01-execution/03-cancellation-and-shutdown.en.md#51-ending-waits-on-an-application-completion-source),
    delivers a `HostShutdown` closing context to every Entry, User, and Instance Spot while Actor
@@ -834,6 +851,10 @@ completes within a fixed time, in this order.
 6. If finished within the deadline, ends with `Stopped/None`; if not, ends with
    `ForceStopped/DeadlineExceeded` or `ForceStopped/TeardownFailed` after bounded
    teardown.
+
+Calling the public API that closes the host (`close()` in Java and Kotlin) without `Shutdown`
+doesn't wait for replies to the requests this host has sent and not yet received a result for.
+Those requests end with `ShuttingDown`.
 
 Store cleanup uses the single absolute Shutdown deadline. No new Store operation starts
 after it expires. At expiry the runtime requests cancellation of in-flight Store calls. A
@@ -989,7 +1010,7 @@ failure doesn't block operation progress. The full observability contract is own
 ## 17. Implementation and Contract-Test Verification Requirements
 
 The following is confirmed using only the public surface (`Relocate`/`Shutdown`'s
-options and return values, host status/observe stream, Location Store record lookup,
+options and return values, the return values of destroy and `Close`, host status/observe stream, Location Store record lookup,
 metrics/events). Verification of one unit's handoff mechanics is owned by
 [Complete Actor And Spot Relocation Flow
 §13](04-relocation-flow.en.md#13-implementation-and-contract-test-verification-requirements);
@@ -1025,6 +1046,13 @@ this section covers only items observable at the host level. Each item maps to o
 - No relocation-specific cap on unit count, participant count, or relay record count is
   required. Reaching the in-flight payload budget appears only as waiting before the
   seal, and doesn't fail a unit that already started.
+- While a unit of an earlier batch is still in progress, a destroy of an Entry Spot Actor of a later batch, or a `Close` of
+  a `SpotWide` User Spot without members or of an Instance Spot, that returns `true` creates no such object on the target.
+  Moving every other unit gives `Relocated/None`.
+- Destroying or closing the last object while waiting for a target ends with `Relocated/None` without waiting for the
+  deadline.
+- While `Capture` runs for an Actor or a Spot that preserves its state, a destroy or `Close` called on the owner node ends
+  with `Unavailable`. When the move then succeeds, the object is on the target.
 
 **SpotWide/PerActor handoff**
 

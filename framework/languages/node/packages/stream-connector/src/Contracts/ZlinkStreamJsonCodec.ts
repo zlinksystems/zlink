@@ -6,6 +6,7 @@ import {
   rejectProtobufDecode,
   isPrototypeKey
 } from '@zlink-systems/stream-wire/internal/json';
+import { PlatformTextDecoder, utf8Encode } from '@zlink-systems/stream-wire';
 import { ZlinkStreamCodec } from './ZlinkStreamEnums';
 import type { ZlinkStreamPayloadCodec } from './ZlinkStreamConnectorOptions';
 import type { ZlinkStreamEncodedPayload } from './ZlinkStreamModels';
@@ -17,8 +18,7 @@ export interface ZlinkStreamJsonCodecOptions {
   readonly reviver?: (this: unknown, key: string, value: unknown) => unknown;
 }
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const decoder = new PlatformTextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 let codecOptions: ZlinkStreamJsonCodecOptions = {};
 
@@ -42,7 +42,7 @@ export function toJson<T>(value: T, messageType?: Function): ZlinkStreamEncodedP
   const type = messageType ?? inferMessageType(value);
   return {
     codec: ZlinkStreamCodec.Json,
-    payload: encoder.encode(
+    payload: utf8Encode(
       stringifyFrameworkJsonV1(
         value,
         type === undefined ? undefined : readFrameworkPacketJsonContract(type)?.payload,

@@ -26,6 +26,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResu
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -138,7 +139,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         this.relocationReplies = Objects.requireNonNull(relocationReplies, "relocationReplies");
     }
 
-    CompletionStage<PreparedSource> prepare(
+    CompletionStage<Optional<PreparedSource>> prepare(
             String actorId,
             ZLinkRelocationTargetPolicy targetPolicy,
             ZLinkStoreCancellation cancellation) {
@@ -146,12 +147,29 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         Objects.requireNonNull(cancellation, "cancellation");
         ZLinkActor actor = activeActor(actorId, cancellation);
         if (actor == null) {
-            return cancellation.isCancellationRequested()
-                    ? cancelled()
-                    : failed(new IllegalStateException("Actor is not active locally: " + actorId));
+            if (cancellation.isCancellationRequested()) {
+                return cancelled();
+            }
+            return settleCloseRace(
+                    actorId,
+                    0,
+                    cancellation,
+                    () ->
+                            failed(
+                                    new IllegalStateException(
+                                            "Actor is not active locally: " + actorId)));
         }
-        return admit(actorId, targetPolicy, cancellation, true)
-                .thenCompose(admission -> sealAndCapture(actor, admission, null, cancellation));
+        long expectedGeneration = actors.actorRef(actorId).generation();
+        return settleCloseRace(
+                actorId,
+                expectedGeneration,
+                cancellation,
+                () ->
+                        admit(actorId, targetPolicy, cancellation, true)
+                                .thenCompose(
+                                        admission ->
+                                                sealAndCapture(
+                                                        actor, admission, null, cancellation)));
     }
 
     CompletionStage<PreparedSource> prepareDirectJoin(
@@ -202,22 +220,81 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         Objects.requireNonNull(cancellation, "cancellation");
         ZLinkActor actor = activeActor(actorId, cancellation);
         if (actor == null) {
-            return cancellation.isCancellationRequested()
-                    ? cancelled()
-                    : failed(new IllegalStateException("Actor is not active locally: " + actorId));
+            if (cancellation.isCancellationRequested()) {
+                return cancelled();
+            }
+            return settleCloseRace(
+                            actorId,
+                            0,
+                            cancellation,
+                            () ->
+                                    failed(
+                                            new IllegalStateException(
+                                                    "Actor is not active locally: " + actorId)))
+                    .thenApply(ignored -> null);
         }
-        return admit(actorId, targetPolicy, cancellation, false)
-                .thenApply(
-                        admission -> {
-                            if (admission.sessionRoute().isPresent() && sessionSealer == null) {
-                                throw new ZLinkUserSpotRetireRuntime.RelocationBlockedException(
-                                        systems.zlink.framework.runtime.host
-                                                .ZLinkFrameworkRelocationReason.STATE_INCOMPATIBLE,
-                                        "Bound-Session relocation requires command 42/43 "
-                                                + "seal support");
-                            }
-                            return null;
-                        });
+        long expectedGeneration = actors.actorRef(actorId).generation();
+        return settleCloseRace(
+                        actorId,
+                        expectedGeneration,
+                        cancellation,
+                        () ->
+                                admit(actorId, targetPolicy, cancellation, false)
+                                        .thenApply(
+                                                admission -> {
+                                                    if (admission.sessionRoute().isPresent()
+                                                            && sessionSealer == null) {
+                                                        throw new ZLinkUserSpotRetireRuntime
+                                                                .RelocationBlockedException(
+                                                                systems.zlink.framework.runtime.host
+                                                                        .ZLinkFrameworkRelocationReason
+                                                                        .STATE_INCOMPATIBLE,
+                                                                "Bound-Session relocation requires command 42/43 "
+                                                                        + "seal support");
+                                                    }
+                                                    return null;
+                                                }))
+                .thenApply(ignored -> null);
+    }
+
+    private <T> CompletionStage<Optional<T>> settleCloseRace(
+            String actorId,
+            long expectedGeneration,
+            ZLinkStoreCancellation cancellation,
+            Supplier<CompletionStage<T>> operation) {
+        return ZLinkRelocationClosingRace.settle(
+                () -> actors.destroyClosingDecision(actorId),
+                () -> locations.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation),
+                current ->
+                        expectedGeneration == 0
+                                ? current instanceof ZLinkAuthorityMissing
+                                        || (current instanceof ZLinkAuthoritySnapshot snapshot
+                                                && snapshot.allocation().objectKind()
+                                                        == ZLinkPlacementObjectKind.ACTOR
+                                                && snapshot.allocation()
+                                                        .descriptor()
+                                                        .meshName()
+                                                        .equals(meshName)
+                                                && snapshot.allocation()
+                                                        .descriptor()
+                                                        .rid()
+                                                        .equals(localNodeRid)
+                                                && snapshot.allocation()
+                                                                .descriptorLifecycleGeneration()
+                                                        == localNodeGeneration
+                                                && snapshot.actorClosing())
+                                : ZLinkRelocationClosingRace.isClosingOrMissing(
+                                        ZLinkPlacementObjectKind.ACTOR,
+                                        actorId,
+                                        expectedGeneration,
+                                        meshName,
+                                        localNodeRid,
+                                        localNodeGeneration,
+                                        false,
+                                        snapshot -> true,
+                                        current),
+                cancellation,
+                operation);
     }
 
     private ZLinkActor activeActor(String actorId, ZLinkStoreCancellation cancellation) {
@@ -477,7 +554,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                 // and
                                                 //  travels directly with the stage request; nothing
                                                 // is
-                                                //  written to a relocation store (spec 28 §4.2).
+                                                //  written to a store.
                                                 long advertisedReceiveChunkLimitBytes =
                                                         directJoin == null
                                                                 ? 0L

@@ -47,8 +47,8 @@ metadata를 reply matching key로 사용하지 않는다. Reply는 성공 payloa
 
 Object creation request는 일반 Send·Request와 다른 manager operation 입력이다.
 
-Framework는 typed codec으로 encode한 최대 1 MiB payload의 immutable content reference와 hash를
-placement reservation 전에 durable creation intent에 기록한다.
+Framework는 typed codec으로 encode한 최대 1 MiB payload를 생성 command에 실어 target에 보내며 Location Store에
+저장하지 않는다.
 
 Factory는 logical key, ObjectGeneration과 creation attempt를 함께 받아 같은 attempt의
 at-least-once 실행에도 같은 결과로 수렴해야 한다.
@@ -57,8 +57,7 @@ at-least-once 실행에도 같은 결과로 수렴해야 한다.
 [Spot](02-glossary.ko.md#spot)의 생성과 초기화가 끝나 application message를 받을 수 있는
 상태를 [Ready](02-glossary.ko.md#ready)라고 한다.
 
-CAS loser는 creation request를 일반 message로 보내지 않는다. Ready commit 또는 fenced failure
-cleanup이 끝날 때까지 content reference를 유지한다.
+생성 권한을 얻지 못한 creation request를 일반 message로 바꾸어 보내지 않는다.
 
 [ObjectGeneration](02-glossary.ko.md#objectgeneration), 같은 object incarnation에서 authority
 owner가 바뀐 순서를 나타내는 [AuthorityOwnerGeneration](02-glossary.ko.md#authorityownergeneration),

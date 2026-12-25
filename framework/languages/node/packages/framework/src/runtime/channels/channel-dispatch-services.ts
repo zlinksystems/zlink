@@ -15,7 +15,7 @@ import type {
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import type { ZLinkFrameworkRegistration } from '../configuration';
 import {
-  ZLinkMessageFlowTracer,
+  type ZLinkMessageFlowTracer,
   ZLinkRuntimeMetrics,
   createDiagnosticsContext,
   createMessageFlowModeCell,
@@ -67,7 +67,7 @@ export class ZLinkChannelDispatchServices {
   private messageFlowModeCellValue?: ZLinkMessageFlowModeCell;
   private diagnosticsContextValue?: ZLinkDiagnosticsContext;
   private handlerFiltersValue?: readonly ZLinkHandlerFilter[];
-  private outboundFlowValue?: ZLinkMessageFlowTracer;
+  private outboundDispatchErrorsValue?: ZLinkDispatchErrorReporter;
   private readonly metricsValue: ZLinkRuntimeMetrics;
 
   constructor(
@@ -95,6 +95,15 @@ export class ZLinkChannelDispatchServices {
     const reporter = new ZLinkDispatchErrorReporter(this.diagnosticsContext(), this.metricsValue);
     this.dispatchErrorReporters.set(errorSink, reporter);
     return reporter;
+  }
+
+  /** The reporter of calls this process starts. Its flow also traces them. */
+  outboundDispatchErrors(): ZLinkDispatchErrorReporter {
+    this.outboundDispatchErrorsValue ??= new ZLinkDispatchErrorReporter(
+      this.diagnosticsContext(),
+      this.metricsValue
+    );
+    return this.outboundDispatchErrorsValue;
   }
 
   handlerFilters(): readonly ZLinkHandlerFilter[] {
@@ -293,7 +302,6 @@ export class ZLinkChannelDispatchServices {
   }
 
   private outboundFlow(): ZLinkMessageFlowTracer {
-    this.outboundFlowValue ??= new ZLinkMessageFlowTracer(this.diagnosticsContext());
-    return this.outboundFlowValue;
+    return this.outboundDispatchErrors().flow;
   }
 }

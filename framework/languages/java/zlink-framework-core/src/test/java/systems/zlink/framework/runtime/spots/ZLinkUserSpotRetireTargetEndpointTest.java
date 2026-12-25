@@ -301,12 +301,17 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         authorityStore,
                         actorStaging,
                         null,
-                        (req, generations) -> {
-                            assertEquals(java.util.Set.of(actorId), generations.keySet());
-                            operations.add("install-target-binding");
-                            bindingRestoreEntered.complete(null);
-                            return bindingRestore;
-                        });
+                        req ->
+                                new ZLinkMovingSessions(null, req) {
+                                    @Override
+                                    CompletionStage<Void> install(Map<String, Long> generations) {
+                                        assertEquals(
+                                                java.util.Set.of(actorId), generations.keySet());
+                                        operations.add("install-target-binding");
+                                        bindingRestoreEntered.complete(null);
+                                        return bindingRestore;
+                                    }
+                                });
         var request =
                 new ZLinkSpotRetireControl.StageRequest(
                         new ZLinkSpotRetireControl.Fence(relocationId, 1),
@@ -850,7 +855,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         authorityStore,
                         null,
                         null,
-                        recoveredBackend::restoreBoundSession);
+                        recoveredBackend::movingSessions);
         try {
             recoveredEndpoint
                     .stage(

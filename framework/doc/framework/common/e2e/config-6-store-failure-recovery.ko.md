@@ -316,6 +316,8 @@ Store I/O가 느리다는 이유로 같은 process의 event loop나 application 
 
 ### Track F — Relocation과 owner recovery의 public 결과를 확인
 
+SF-F3은 폐기한 번호다. 다른 scenario에 다시 쓰지 않는다.
+
 #### SF-F1 Cross-language object 위치와 state를 해석한다
 
 우선순위: `P0`
@@ -347,29 +349,6 @@ Capture·restore가 오래 걸려도 current relocation operation의 absolute de
 - 검증: 첫 operation은 state를 보존하여 성공한다. Failed operation은 source location과 state를 유지하고
   새 operation ID의 call만 target에서 완료한다.
 - 세부 동작: [Actor와 Spot relocation 전체 흐름](../spec/server/05-location-relocation/04-relocation-flow.ko.md)을 검증한다.
-
-#### SF-F3 Store 장애 중에는 새 relocation을 시작하지 않고 source가 계속 처리한다
-
-우선순위: `P1`
-
-State handoff payload는 source에서 target으로 직접 전송되지만, owner를 바꾸려면 Location Store에 기록해야 한다.
-Store에 닿지 못하는 동안 Framework는 새 relocation을 시작하지 않으며, 옮기려던 object는 source에서 계속
-실행된다. Relocation 뒤에 끝난 request의 reply는 그 결과를 Location Store에 기록한 다음에 보낸다.
-
-**검증 질문:** Store 장애 중 Relocate가 `Blocked/StoreUnavailable`로 끝나고 source가 계속 처리하며, 복구 뒤 새
-Relocate가 같은 state를 옮기는가.
-
-- 시작 조건: Stateful object가 source에 ready이고, consumer가 이 object에 request를 보내 성공한 적이 있다. 별도
-  variant에서는 relocation 전에 queue에 들어가 target에서 실행되는 request의 handler를 application gate로 보류할 수 있다.
-- 절차: Location Store를 중지하고 public Relocate를 호출한다. Terminal 뒤 source request를 보낸다. Store를 다시
-  시작하고 새 Relocate를 호출한 뒤 target request를 보낸다. 별도 variant에서는 request를 보류한 채 relocation을
-  끝내고, Store를 중지한 다음 gate를 해제한다. 이어서 Store를 다시 시작한다.
-- 검증: 장애 중 Relocate는 `Blocked/StoreUnavailable`로 한 번 끝나고 source request는 성공한다. 복구만으로 앞의
-  relocation이 재개되지 않으며, 새 Relocate 뒤 target request는 같은 state로 성공한다. 별도 variant의 caller는
-  Store가 멈춘 동안 reply를 받지 않고, 전체 실행에서 terminal 하나만 받는다.
-- 세부 동작: [Host relocation 흐름](../spec/server/05-location-relocation/05-host-relocation-flow.ko.md),
-  [Store 장애 중 실행권](../spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)과
-  [Source가 바뀐 뒤 끝난 request](../spec/server/05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)를 검증한다.
 
 #### SF-F4 ObjectGeneration과 owner replacement를 public ref로 구분한다
 
@@ -485,10 +464,10 @@ Accepted request가 많은 object를 이동해도 각 request의 reply와 reloca
 받는가.
 
 - 시작 조건: Stateful object의 handler가 request별 application signal에서 reply를 보류한다.
-- 절차: 서로 다른 IDs의 requests를 많이 수락시킨 뒤 Relocate를 시작하고 signals를 해제한다. Completion
-  뒤 follow-up request를 보낸다.
-- 검증: 각 accepted request는 reply, timeout 또는 relocation failure 중 하나로 한 번 끝난다. Relocate
-  terminal도 하나이며 follow-up은 current target에서 한 번 처리된다.
+- 절차: 서로 다른 IDs의 requests를 많이 수락시킨 뒤 Relocate를 시작하고 signals를 해제한다. 일부 request의 signal은 caller가
+  Relocate의 성공 terminal을 받은 뒤에 해제한다. 그 request들도 끝난 뒤 follow-up request를 보낸다.
+- 검증: 각 accepted request는 reply, timeout 또는 relocation failure 중 하나로 한 번 끝난다. Relocate가 끝난 뒤에 완료된 request도
+  같다. Relocate terminal도 하나이며 follow-up은 current target에서 한 번 처리된다.
 - 세부 동작: [Host maintenance §7](../spec/server/05-location-relocation/05-host-relocation-flow.ko.md)을
   검증한다.
 
@@ -511,6 +490,30 @@ target에 복원하는가.
   하나를 가진다.
 - 세부 동작: [Actor와 Spot relocation 전체 흐름](../spec/server/05-location-relocation/04-relocation-flow.ko.md)의 payload
   identity 결합과 실패 규칙을 검증한다.
+
+#### SF-F12 Store 장애 중에는 새 relocation을 시작하지 않고 source가 계속 처리한다
+
+우선순위: `P1`
+
+State handoff payload는 source에서 target으로 직접 전송되지만, owner를 바꾸려면 Location Store에 기록해야 한다.
+Store에 닿지 못하는 동안 Framework는 새 relocation을 시작하지 않으며, 옮기려던 object는 source에서 계속
+실행된다. Relocation 뒤에 끝난 request의 reply는 그 결과를 Location Store에 기록한 다음에 보낸다.
+
+**검증 질문:** Store 장애 중 Relocate가 `Blocked/StoreUnavailable`로 끝나고 source가 계속 처리하며, 복구 뒤 새
+Relocate가 같은 state를 옮기는가.
+
+- 시작 조건: Stateful object가 source에 ready이고, consumer가 이 object에 request를 보내 성공한 적이 있다. Store만
+  중지하고 host 사이의 통신은 유지해, 후속 request가 끝날 때까지 source가 실행권을 잃지 않게 한다. 별도
+  variant에서는 relocation 전에 queue에 들어가 target에서 실행되는 request의 handler를 application gate로 보류할 수 있다.
+- 절차: Location Store를 중지하고 public Relocate를 호출한다. Terminal 뒤 source request를 보낸다. Store를 다시
+  시작하고 새 Relocate를 호출한 뒤 target request를 보낸다. 별도 variant에서는 request를 보류한 채 relocation을
+  끝내고, Store를 중지한 다음 gate를 해제한다. 이어서 Store를 다시 시작한다.
+- 검증: 장애 중 Relocate는 `Blocked/StoreUnavailable`로 한 번 끝나고 source request는 성공한다. 복구만으로 앞의
+  relocation이 재개되지 않으며, 새 Relocate 뒤 target request는 같은 state로 성공한다. 별도 variant의 caller는
+  Store가 멈춘 동안 reply를 받지 않고, 전체 실행에서 terminal 하나만 받는다.
+- 세부 동작: [Host relocation 흐름](../spec/server/05-location-relocation/05-host-relocation-flow.ko.md),
+  [Store 장애 중 실행권](../spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)과
+  [Source가 바뀐 뒤 끝난 request](../spec/server/05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)를 검증한다.
 
 ### Track G — Capacity 결과를 public create·relocation으로 검증
 

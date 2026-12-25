@@ -13,8 +13,43 @@ export interface ServiceLivenessTick {
 export const DEFAULT_SERVICE_PROBE_INTERVAL_MS = 5_000;
 export const DEFAULT_SERVICE_PEER_TIMEOUT_MS = 15_000;
 
+/**
+ * Counts only the time a source is being read. While the reader waits for a
+ * host permit the peer's data can sit unread, so its timeout must not advance.
+ */
+export class ServiceReadClock {
+  private stoppedMs = 0;
+  private stoppedAtMs?: number;
+
+  get stopped(): boolean {
+    return this.stoppedAtMs !== undefined;
+  }
+
+  readTimeMs(nowMs: number): number {
+    return (this.stoppedAtMs ?? nowMs) - this.stoppedMs;
+  }
+
+  /** The monotonic time at which `readTimeMs` is reached; never when a stop came before it. */
+  monotonicMs(readTimeMs: number): number {
+    const reachedMs = readTimeMs + this.stoppedMs;
+    return this.stoppedAtMs === undefined || reachedMs <= this.stoppedAtMs
+      ? reachedMs
+      : Number.POSITIVE_INFINITY;
+  }
+
+  stop(nowMs: number): void {
+    this.stoppedAtMs ??= nowMs;
+  }
+
+  /** Call when the source is read again. */
+  start(nowMs: number): void {
+    this.stoppedMs += nowMs - (this.stoppedAtMs ?? nowMs);
+    this.stoppedAtMs = undefined;
+  }
+}
+
 export class ServiceLivenessConnection {
-  deadlineMs: number;
+  private deadlineReadMs: number;
   nextProbeMs: number;
   outstandingProbe?: bigint;
 
@@ -22,14 +57,22 @@ export class ServiceLivenessConnection {
     readonly connectionId: string | bigint,
     nowMs: number,
     private readonly probeIntervalMs = DEFAULT_SERVICE_PROBE_INTERVAL_MS,
-    private readonly peerTimeoutMs = DEFAULT_SERVICE_PEER_TIMEOUT_MS
+    private readonly peerTimeoutMs = DEFAULT_SERVICE_PEER_TIMEOUT_MS,
+    private readonly readClock = new ServiceReadClock()
   ) {
-    this.deadlineMs = nowMs + peerTimeoutMs;
+    this.deadlineReadMs = readClock.readTimeMs(nowMs) + peerTimeoutMs;
     this.nextProbeMs = nowMs;
   }
 
+  get deadlineMs(): number {
+    return this.readClock.monotonicMs(this.deadlineReadMs);
+  }
+
   readonly recordReceived = (nowMs = performance.now()): void => {
-    this.deadlineMs = Math.max(this.deadlineMs, nowMs + this.peerTimeoutMs);
+    this.deadlineReadMs = Math.max(
+      this.deadlineReadMs,
+      this.readClock.readTimeMs(nowMs) + this.peerTimeoutMs
+    );
   };
 
   isExpired(nowMs: number): boolean {
@@ -68,6 +111,9 @@ export class ServiceLivenessRegistry {
    */
   private nextDueMs = Number.POSITIVE_INFINITY;
   private admissionActivityMs?: number;
+  private readonly readClock = new ServiceReadClock();
+  /** Records read since the clock stopped. */
+  private readsSinceStop = 0;
 
   constructor(
     private readonly probeIntervalMs = DEFAULT_SERVICE_PROBE_INTERVAL_MS,
@@ -97,7 +143,8 @@ export class ServiceLivenessRegistry {
       connectionId,
       nowMs,
       this.probeIntervalMs,
-      this.peerTimeoutMs
+      this.peerTimeoutMs,
+      this.readClock
     );
     this.peers.set(nodeRoutingId, admitted);
     this.nextDueMs = Math.min(this.nextDueMs, admitted.nextProbeMs, admitted.deadlineMs);
@@ -125,6 +172,25 @@ export class ServiceLivenessRegistry {
     if (nowMs < this.nextAdmissionDeadlineMs()) return false;
     this.admissionActivityMs = nowMs;
     return true;
+  }
+
+  /** The reader waits for a host permit. Probes go on; a timeout that has not passed yet waits. */
+  stopReading(nowMs: number): void {
+    if (!this.readClock.stopped) this.readsSinceStop = 0;
+    this.readClock.stop(nowMs);
+  }
+
+  /**
+   * Reports one read of the socket. `routes` is how many routes can still hold a
+   * record, 0 when the socket was empty. Core takes one record from each route in
+   * turn, so after that many records every peer had its turn. Until then a record
+   * of another peer, or the end of a receive round, leaves the timeouts stopped.
+   */
+  recordRead(routes: number, nowMs: number): void {
+    if (!this.readClock.stopped || ++this.readsSinceStop < routes) return;
+    this.readClock.start(nowMs);
+    // A tick while stopped left the timeouts out of the next due time.
+    this.nextDueMs = Math.min(this.nextDueMs, nowMs);
   }
 
   recordReceived(connection: ServiceLivenessConnection, nowMs: number): void {

@@ -20,8 +20,8 @@ import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.handlers.ZLinkSpotActorSend;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.EtcdTestServer;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -48,7 +48,6 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testsupport.ZLinkStreamTestFrames;
-import systems.zlink.framework.testsupport.ZLinkTestRedis;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.io.InputStream;
@@ -279,7 +278,6 @@ final class StreamSessionTest {
             throws Exception {
         var entered = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
-        String redisEndpoint = ZLinkTestRedis.endpoint();
         GameEntrySpot.disconnectCallback =
                 actor -> {
                     entered.complete(null);
@@ -287,19 +285,12 @@ final class StreamSessionTest {
                             ? release
                             : CompletableFuture.completedFuture(null);
                 };
-        try {
-            var storeOptions =
-                    new ZLinkRedisLocationOptions()
-                            .setConnectionString(redisEndpoint)
-                            .setKeyPrefix("zlink:remote-retirement:" + java.util.UUID.randomUUID());
-            var relocations = new InMemoryRelocationStore();
+        try (var etcd = EtcdTestServer.running()) {
             var actorOptions =
                     retirementActorOptions(
-                            RETIREMENT_ACTOR_NODE,
-                            new ZLinkRedisLocationStore(storeOptions),
-                            relocations);
+                            RETIREMENT_ACTOR_NODE, new ZLinkEtcdLocationStore(etcd.options()));
             var sessionOptions = new DefaultZLinkFrameworkOptions();
-            sessionOptions.addLocationStore(new ZLinkRedisLocationStore(storeOptions));
+            sessionOptions.addLocationStore(new ZLinkEtcdLocationStore(etcd.options()));
             var sessionNode = sessionOptions.addRouteMesh("game");
             sessionNode.objects().client();
             sessionNode
@@ -424,9 +415,7 @@ final class StreamSessionTest {
                                                         .join()));
                 var targetOptions =
                         retirementActorOptions(
-                                RETIREMENT_TARGET_NODE,
-                                new ZLinkRedisLocationStore(storeOptions),
-                                relocations);
+                                RETIREMENT_TARGET_NODE, new ZLinkEtcdLocationStore(etcd.options()));
                 try (var target =
                                 RuntimeTestSupport.startFixedRidFramework(
                                         targetOptions, new ZLinkJavaBackendAdapterFactory());
@@ -517,12 +506,10 @@ final class StreamSessionTest {
 
     private static DefaultZLinkFrameworkOptions retirementActorOptions(
             String routingId,
-            systems.zlink.framework.locationprovider.ZLinkLocationStore locations,
-            InMemoryRelocationStore relocations) {
+            systems.zlink.framework.locationprovider.ZLinkLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addHandlersFromPackageOf(StreamSessionTest.class);
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh("game");

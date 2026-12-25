@@ -273,7 +273,8 @@ ownership follow
 In a configuration where the framework owns instance lifetime, it's disposed
 exactly once after every runtime and background operation using the Store, and
 every provider call that Shutdown handed to a lifetime keeper, finishes. If a handed-over
-call remains, the last lifetime keeper takes over that disposal.
+call remains, the last lifetime keeper takes over that disposal. When several instances share a physical
+connection, the provider implementation is responsible for preventing duplicate cleanup.
 
 ## 8. Generation Counters
 
@@ -324,7 +325,7 @@ Therefore, the maximum issued value is `2^63-2`.
 they are issued in the same batch as that ID's record. Counter logical keys remain outside the `authority\0` and descriptor
 scan-preimage prefixes.
 
-The Framework neither reads nor converts the Store format of an earlier version. A store used by an earlier version is emptied before use.
+The Framework neither reads nor converts a Store that Framework 0.36 or earlier used. Empty it before use ([§8.2](#82-store-format)).
 
 ### 8.1 Store ID
 
@@ -336,7 +337,7 @@ and writes it through the SPI, and the provider does not interpret it.
 |---|---|
 | `store-id` | 16 bytes from a cryptographic random source. No expiry is set. |
 
-- **Creation:** only a process that has no remembered Store ID does a `Put`, with the condition
+- **Creation:** the Store ID is created only after the format in [§8.2](#82-store-format) is decided. Only a process that has no remembered Store ID does a `Put`, with the condition
   `Missing(store-id)`. Even if several hosts start at the same time, only one succeeds. A host that fails
   reads again and uses that value.
 - **It does not change.** A value created once is not modified or deleted. A length other than 16 bytes is
@@ -346,6 +347,27 @@ and writes it through the SPI, and the provider does not interpret it.
   does not depend on that requirement.
 - A Store restored from an old copy has the same Store ID, so this value can't detect it. The rollback
   detection of §1 applies.
+
+### 8.2 Store format
+
+Every node sharing one Location Store uses the same store format. Before any initialization that uses the Location
+Store, a node reads the `zlink:v12:format` key and decides by its value. Every write to this Store comes after that
+decision.
+
+| Value | Action |
+|---|---|
+| `single-store` | Start. |
+| Absent | Settle the Store ID first ([§8.1](#81-store-id)), then Put `single-store` and start. The conditions are `Missing` on this key and `Value` on the remembered Store ID. On `Conflict` or a lost response, read this key and the Store ID again. If the Store ID is the remembered one, decide by this table. If it differs or is absent, follow the case of a changed Store in [Location runtime §5.1](01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin). |
+| `converted` | Framework 0.36 or earlier used this Store. Write nothing and stop with a startup configuration error. |
+| Any other value | Write nothing and stop with a startup configuration error. |
+
+The error for `converted` says what to do: `The Location Store was used by Framework 0.36 or earlier. Stop every
+server, empty the store, and start again.` Some records that 0.36 wrote are not read by this version
+([Location runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-record)), so the Store is emptied instead of
+converted. A node of 0.36 or earlier also stops when it reads `single-store`, which it does not know. But when
+both versions start at the same time on an empty Store, a Java or Kotlin node of 0.36 can lose the write of this key, not
+check the value again, and run together with this version. So stop every node of 0.36 or earlier before starting this
+version.
 
 ## 9. Verification Requirements
 

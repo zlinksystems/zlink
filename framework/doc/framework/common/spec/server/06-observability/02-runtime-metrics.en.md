@@ -422,8 +422,8 @@ registration information and object ownership with an
 | `zlink.observability.events.overflow` | counter | `{event}` | `source` | Accumulates overflow counts of the internal telemetry queue delivering runtime status and trace. |
 
 `scope_kind` is `mesh|channel`. `scope_name` holds the corresponding
-MeshName or ChannelName. `operation` is limited to the following 7 values —
-`read|compare_exchange|relocation_put|relocation_get|relocation_delete|lease_renew|release`.
+MeshName or ChannelName. `operation` is limited to the following 4 values —
+`read|compare_exchange|lease_renew|release`.
 Logical Multicast and classic fanout publish aren't aggregated.
 
 ## 10. Label Cardinality

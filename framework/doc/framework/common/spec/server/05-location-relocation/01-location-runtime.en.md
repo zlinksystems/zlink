@@ -349,7 +349,7 @@ language is called a [stable type](../00-foundation/02-glossary.en.md#stable-typ
 | Values preventing change conflicts | `StoreVersion`, `ObjectGeneration`, `AuthorityOwnerGeneration`, current `OwnerId`, and `OwnerLeaseGeneration` |
 | Placement information | `Reserved \| Active`, object kind, stable type, target node run generation, and per-kind capacity |
 | Time the Store read the record | `StoreNow` |
-| Framework-internal data | Initial placement request, creation request, and relocation progress state |
+| Framework-internal data | Initial placement request, the `reservationId` of a pending creation, and relocation progress state |
 
 Key and placement information aren't put again into the Framework-internal data. The
 provider doesn't interpret the meaning of the stored bytes.
@@ -374,7 +374,7 @@ generation isn't created for a nonexistent record.
 ### 3.4 How Different Languages Read and Write the Same Record
 
 MeshNode descriptor, owner lease, ClientServer server descriptor, fanout publisher
-descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), creation request record (§7), and
+descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), and
 Store ID ([§5.1](#51-decide-the-execution-right-and-rejoin)) must be written with the
 same key and value regardless of language, so a runtime in one language can read a record another language wrote. The Framework
 calls this an "opaque record." The key of each record is a string that is byte-for-byte fixed (the "logical key preimage"), and
@@ -392,7 +392,6 @@ descriptor's and fanout publisher descriptor's key, is called a
 | Fanout publisher descriptor | `fanout-publisher\0{ChannelName}\0{hex(RoutingId)}` |
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
-| Creation request | `creation-request\0{reservationId}` |
 | Authority isolation revision | `authority-isolation-revision` |
 | Authority isolation marker | `authority-isolation\0{actor \| spot}\0{Id}` |
 | Authority isolation acknowledgment | `authority-isolation-ack\0{actor \| spot}\0{Id}\0{hex(IsolationGeneration)}\0{OwnerId}\0{LeaseGeneration}` |
@@ -524,25 +523,16 @@ number precision).
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
 | `allocation` | Placement information (§3.3), derived from dotnet's internal `ZLinkPlacementAllocation`. Includes `state` (`reserved \| active`), `objectKind` (`actor \| userSpot \| instanceSpot` — no Entry Spot; an Entry Spot's Actor is counted as `actor`, §4), `stableType`, `descriptor` (`{meshName, routingIdHex}`, the same shape as a MeshNode descriptor key), `descriptorLifecycleGeneration` (the target MeshNode's `lifecycleGeneration`, CAS-checked against it), and `capacity`. `capacity` is `{actors, spots, spotType}`: `actors`/`spots` are the integer slot counts this allocation secured, and `spotType` is `null` unless the object is a Spot, in which case it's `{objectKind, stableType, count}` (§3.3's "1 Spot slot plus 1 slot of that Spot kind/stable type" — a single flat counter can't express which `(spotKind, stableType)` pair was secured). |
-| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`. For Actor and User Spot creation it also includes `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). The only value of `requestContentReference` is `record-v1`, which means the creation request bytes are in the creation request record (§7). Other values aren't recognized. Instance Spot cold activation writes only `reservationId`, because the first message isn't stored (§7.1). An Instance Spot's `pendingCreation` that has any other field is an unreadable authority record, handled as below. |
+| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, it has `reservationId` and nothing else, the same for Actors, User Spots, and Instance Spots. The creation request and the first message aren't stored (§7, §7.1). A `pendingCreation` that has any other field is an unreadable authority record, handled as below. |
 | `aggregate` | Progress of the aggregate change this record takes part in (§8.1). The field is omitted when absent. When present, it includes `aggregateId` (lowercase canonical UUID), `aggregateGeneration` (integer as a string), `index` (JSON number, position in the participant list), `expectedStoreVersion`, `ownerTransition` (`preserve \| newOwner`), `targetAuthorityOwnerGeneration` (integer as a string), and `authorityPayloadSha256`·`membershipMutationSha256` (64 hex characters). |
 | `visibleStoreVersion` | The public `StoreVersion` from before aggregate preparation. The change that materializes the aggregate marker writes it, and preparation does not change it when it rewrites this record. The value the framework exposes as the public `StoreVersion` is decided by the `state` of the aggregate record the marker points to ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)). In `preparing` and `prepared` the framework exposes this value; in `committed` and `aborted` it exposes this record's physical `StoreVersion`. In `aborted` it ignores the marker and reads the record as an authority without a marker. Which stage this record's relocation is read as is decided by [§8.2](#82-which-node-is-owner-at-each-stage). The field is omitted when `aggregate` is absent. |
 | `aggregate.relocation` | Relocation progress of this authority record (§9.1). Includes `relocationId` (lowercase canonical UUID), `phase` (`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256` (64 hex characters), and `applicationVersion` (integer as a string). `source` and `target` hold `nodeRid`, `nodeGeneration`, `ownerId`, and `ownerLeaseGeneration`; `target` also holds `attemptGeneration`. `target` is `null` in `preparing` and `captured` and complete from `prepared` on. `aborted` keeps the `target` of the phase it aborted from, so it is `null` after an abort from `preparing` or `captured` and complete after an abort from `prepared` or later. 64-bit integers are strings. This list is the complete set of fields; a record with a field outside it (including the earlier `completion`) isn't read and is treated as `DataLost`. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | The original authority StoreVersion the coordinator that started the move read. An opaque string compared only for equality. Distinct from the current expected StoreVersion of a phase CAS. |
 
-The node that creates an Actor or a User Spot reads the creation request record (§7) and verifies that its
-bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If the record is
-absent, either value differs, or the request content (application envelope) cannot be interpreted, it doesn't run the
-factory and records the creation as failed.
-An absent record is a failure of that creation, not a Store inconsistency (Corrupt). Those two
-values decide the request content's integrity, so the reference string carries no separate
-checksum segment.
-
 The reservation isn't a separate record; it's a state of this one. A reservation is the
 interval during which `allocation.state` is `reserved` and `pendingCreation` is present,
 and `pendingCreation.reservationId` identifies it. No logical key is reserved for it, and
-completing or aborting a reservation another node created is decided from this record and
-§7's final-result record alone. Reservation state isn't held outside the fields in the
+releasing a reservation another node created is decided from this record alone (§6.1). Reservation state isn't held outside the fields in the
 table above — reservation information placed in a field only one language reads doesn't
 survive another language's update of that record. Aggregate and relocation progress is also state of this record, not a
 separate lock record; whether one is in progress and the pre-commit values are decided from the `aggregate` and
@@ -569,9 +559,9 @@ fixture that verifies the opaque record's key derivation and value byte represen
 A §3.4 `DataLost` record is deleted only through the following steps. They serve two purposes: a broken record must not make its ID unusable forever, and while it is being removed an old and a new owner must never run the same ID at once. There is no operator tool, CLI, or operations HTTP endpoint for this (user decision 2026-12-15, #129).
 
 1. **Isolate.** A Framework that confirms `DataLost` creates an isolation marker for that ID only if the record still has the raw version obtained from the provider raw read and the ID has no marker yet; both conditions are checked in one batch. A marker carries an isolation generation unique to `(object kind, ID, broken raw version)`. Another caller that sees the same raw version uses the existing isolation generation instead of creating a marker. The authority bytes stay unchanged while isolated. `DataLost` and isolation apply only to a record whose provider exact read succeeded and returned its bytes and raw version. When a provider reports damage to its own storage format or a transport failure as a Store failure (an unknown `formatTag` or a one-sided key in [etcd §3.2](07-location-store-etcd.en.md#32-metadata-format), an out-of-range expiry, and so on), that is not `DataLost`; it is not isolated and is handled by [§10](#10-when-a-store-response-isnt-received).
-2. **Close execution rights.** For an isolated ID, every host permanently closes local admission tied to the ID's earlier incarnation and, through the existing gate, clears queued work and timers that have not started and completions that arrive late. Lookup, confirming creation or recovery, resuming execution after a renewal of the same token, and settling or rolling back a relocation never bypass the isolation. An incarnation once closed is never reopened, and the same rule applies to rejoin in [§5.1](#51-decide-the-execution-right-and-rejoin) and to the startup of a new host.
-3. **Record that each host let go.** A batch that changes the set of isolation markers also changes the domain's isolation revision. Owner lease claim and renew read the isolation revision **before the scan**, read the isolation list to the end, finish step 2, and then record a `(isolation generation, broken raw version, OwnerId, LeaseGeneration)` acknowledgment. The conditional write of claim and renew also checks that the isolation revision it read is unchanged. If the scan and acknowledgment of this round cannot be shown, the host does not submit that claim or renew and does not count it as a successful renewal. An isolation revision conflict is not a loss of ownership; the host confirms it with an exact read and scans again. An acknowledgment that already exists is not written again. If the new acknowledgments together with the claim or renew write exceed the provider batch limit, the host first writes the acknowledgments in several batches, each conditioned on the same isolation revision, and then commits the claim or renew batch under that revision condition — these are acknowledgments by the same lease generation at the same revision, so this equals one batch. If not every acknowledgment is written, the host does not submit that claim or renew.
-4. **Delete.** Let `q` be the Store time at which the isolation marker committed. Marker bytes are fixed before the write, so the isolation batch writes `isolatedAtStoreMs` as `null` and then fills in the Store time returned by the commit response, conditioned on the marker's raw version. If the response was lost, `q` is the Store time of the first exact read of that marker (later than the real commit, so conservative). While `isolatedAtStoreMs` is `null`, step 3 acknowledgments proceed but nothing is deleted. After `q`, the deleting host reads the owner lease list to the end once. It remembers the `StoreNow` of that scan (`s`) and the largest `ExpiresAt` among the leases that left no step 3 acknowledgment (`e`, or `s` if there is none). The earliest deletion time is `max(s, e) + release wait` ([§6.1](#61-read-and-cas)). After the isolation revision changes, a claim or renew can't succeed without the step 3 acknowledgment, so every generation that left no acknowledgment expires by `max(s, e)`. This holds even when the TTL differs between hosts, because it uses the `ExpiresAt` written in the lease. As in §6.1, the host confirms with both clocks that this time has passed. Store time must reach `max(s, e) + release wait`. The host's own local monotonic clock must advance by `max(s, e) - s + release wait` from the time the host received the response for the first page of that scan. If the deleting host restarts and loses these values, it starts again from the scan. If a complete scan after that time finds that every live lease left an acknowledgment, no separate invalidity observation or release wait is proved for each old token. The remaining risk is the same as in [§5.2](#52-where-execution-cannot-overlap-and-the-remaining-risk). For this reason, no inventory of past generations is stored. If that scan finds a live lease that left no acknowledgment, the host does not delete the record and checks again at the next heartbeat. The final batch checks the same isolation generation and raw version together with the index, admission space, membership, and relocation cleanup conditions, and commits the authority deletion and the end of the marker in that same batch. Only after that does creating the ID take the ordinary `Missing` path. The step-4 decision and final batch are separate work from claim and renew: the outcome of claim and renew is decided by steps 1–3 alone, and a Store error, delay or parse failure in step 4 does not count as a claim or renew failure; it is logged and retried at the next heartbeat. A cleanup input (the admission space charge and its target node, membership, relocation state) is used only when it is settled in one of these ways: (a) the canonical JSON is readable and the damage is only in `payload` (the `ZLAU` envelope), so the values of JSON fields that decode and validate on their own are used; or (b) even with unreadable JSON, both permanent generation counters of the ID (the `ObjectGeneration` and `AuthorityOwnerGeneration` issuing counters) are `Missing`, so the ID was never allocated and is deleted with no charge, and the final batch also checks that both counters are `Missing`. Admission space is a per-node total, so in any other case no charge is guessed and subtracted. If a cleanup input cannot be settled this way, or the outcome is unknown, the isolation stays (the Framework keeps surfacing that ID and Store key in logs and monitoring) and is re-checked through [§10](#10-when-a-store-response-isnt-received).
+2. **Close execution rights.** For an isolated ID, every host permanently closes local admission tied to the ID's earlier incarnation and, through the existing gate, clears queued work and timers that have not started and completions that arrive late. Lookup, confirming creation or recovery, resuming execution after a renewal of the same token, and settling or rolling back a relocation never bypass the isolation. An incarnation once closed is never reopened, and the same rule applies to rejoin in [§5.1](#51-decide-the-execution-right-and-rejoin) and to the startup of a new host. A handler that has already started may run to its end, and its completion is cleared as one that arrives late. A cleanup that fails is tried again at the next heartbeat.
+3. **Record that each host let go.** A batch that changes the set of isolation markers also changes the domain's isolation revision. Owner lease claim and renew read the isolation revision **before the scan**, read the isolation list to the end, close admission as in step 2, and then record a `(isolation generation, broken raw version, OwnerId, LeaseGeneration)` acknowledgment for every ID whose cleanup has finished. **For an ID whose handler is still running, or whose cleanup has not finished, only the acknowledgment is put off.** It does not hold back the claim or renew, and it is written at a heartbeat after the cleanup has finished. An acknowledgment written earlier would let step 4 delete the record while the handler runs, so a new owner could run the same ID at once; a renew that waited for the cleanup would let one ID cost the whole host its owner lease. The conditional write of claim and renew also checks that the isolation revision it read is unchanged. If the scan of this round was not read to the end, or the write of an acknowledgment that was not put off cannot be shown, the host does not submit that claim or renew and does not count it as a successful renewal. An isolation revision conflict is not a loss of ownership; the host confirms it with an exact read and scans again. An acknowledgment that already exists is not written again. If the new acknowledgments together with the claim or renew write exceed the provider batch limit, the host first writes the acknowledgments in several batches, each conditioned on the same isolation revision, and then commits the claim or renew batch under that revision condition — these are acknowledgments by the same lease generation at the same revision, so this equals one batch. If not every acknowledgment that was not put off is written, the host does not submit that claim or renew.
+4. **Delete.** Let `q` be the Store time at which the isolation marker committed. Marker bytes are fixed before the write, so the isolation batch writes `isolatedAtStoreMs` as `null` and then fills in the Store time returned by the commit response, conditioned on the marker's raw version. If the response was lost, `q` is the Store time of the first exact read of that marker (later than the real commit, so conservative). While `isolatedAtStoreMs` is `null`, step 3 acknowledgments proceed but nothing is deleted. After `q`, the deleting host reads the owner lease list to the end. It remembers the `StoreNow` of that scan (`s`) and the largest `ExpiresAt` among the leases that left no step 3 acknowledgment (`e`, or `s` if there is none). **Whenever a later scan finds a live lease that left no acknowledgment, the host takes `s` and `e` again from that scan.** The earliest deletion time is `max(s, e) + release wait` ([§6.1](#61-read-and-cas)). A generation that put off its acknowledgment can keep renewing, so the first `e` does not decide when it expires. This holds even when the TTL differs between hosts, because it uses the `ExpiresAt` written in the lease. As in §6.1, the host confirms with both clocks that this time has passed. Store time must reach `max(s, e) + release wait`. The host's own local monotonic clock must advance by `max(s, e) - s + release wait` from the time the host received the response for the first page of that scan. If the deleting host restarts and loses these values, it starts again from the scan. If a complete scan after that time finds that every live lease left an acknowledgment, no separate invalidity observation or release wait is proved for each old token. A lease that renewed and expired without the deleting host seeing it is not waited for either. A generation that put off its acknowledgment had closed admission for the ID's earlier incarnation before it renewed, so in either case no new work of that incarnation starts. A handler that had already started can run past the expiry and can overlap with an owner that creates the same ID after the deletion. The release wait does not prevent this. The remaining risk is the same as in [§5.2](#52-where-execution-cannot-overlap-and-the-remaining-risk). For this reason, no inventory of past generations is stored. If that scan finds a live lease that left no acknowledgment, the host does not delete the record and checks again after the time it has taken again. The final batch checks the same isolation generation and raw version together with the index, admission space, membership, and relocation cleanup conditions, and commits the authority deletion and the end of the marker in that same batch. Only after that does creating the ID take the ordinary `Missing` path. The step-4 decision and final batch are separate work from claim and renew: the outcome of claim and renew is decided by steps 1–3 alone, and a Store error, delay or parse failure in step 4 does not count as a claim or renew failure; it is logged and retried at the next heartbeat. A cleanup input (the admission space charge and its target node, membership, relocation state) is used only when it is settled in one of these ways: (a) the canonical JSON is readable and the damage is only in `payload` (the `ZLAU` envelope), so the values of JSON fields that decode and validate on their own are used; or (b) even with unreadable JSON, both permanent generation counters of the ID (the `ObjectGeneration` and `AuthorityOwnerGeneration` issuing counters) are `Missing`, so the ID was never allocated and is deleted with no charge, and the final batch also checks that both counters are `Missing`. Admission space is a per-node total, so in any other case no charge is guessed and subtracted. If a cleanup input cannot be settled this way, or the outcome is unknown, the isolation stays (the Framework keeps surfacing that ID and Store key in logs and monitoring) and is re-checked through [§10](#10-when-a-store-response-isnt-received).
 5. **No changes while isolated.** Every batch that changes an authority checks in the same request that the ID is not isolated. If another batch committed first and changed the raw version before isolation, isolation judges the new record from the start.
 
 The only new durable state is the isolation lifecycle: one domain isolation revision, one marker per isolated ID, and one acknowledgment per isolated ID and acknowledged lease generation. Their key preimages are the three rows of the §3.4 table. Values are canonical JSON like the authority, with `recordVersion` 1: the revision is `{"recordVersion":1,"revision":"<unsigned decimal>"}`, the marker is `{"recordVersion":1,"kind":"actor|spot","id":…,"isolationGeneration":"<32 lowercase hex digits, 128-bit random>","brokenRawVersion":"<provider raw version string>","isolatedAtStoreMs":<q>}`, and an acknowledgment is `{"recordVersion":1,"isolationGeneration":…,"brokenRawVersion":…,"ownerId":…,"leaseGeneration":"<decimal>"}`. In the keys, `{hex(IsolationGeneration)}` is the same 32-digit hex and `{LeaseGeneration}` is a decimal without sign or leading zeros. The same key and value vectors are added to the zlink-wire Store record golden fixture. No new periodic timer or per-object lease renewal is added; the existing heartbeat cycle is used. When the isolations and holders to handle at once exceed the provider batch limit, the records are not deleted in parts; the isolation stays.
@@ -906,8 +896,9 @@ time to its own lease. It also keeps an old process from rejoining an emptied St
 [Location Store §8.1](02-location-store.en.md#81-store-id) defines the storage format and the creation
 procedure.
 
-- A host reads and remembers this value before its first claim. If the value is absent, the host creates
-  it. **A process that has a remembered value does not create one.** If an old process created a new value
+- A host first decides the storage format ([Location Store §8.2](02-location-store.en.md#82-store-format)). It does not
+  skip this decision when a Store ID already exists. It then reads and remembers the Store ID before its first claim, and
+  creates it if it is absent. **A process that has a remembered value does not create one.** If an old process created a new value
   in an emptied Store, it would not notice that the Store changed.
 - The batch that prepares the storage format and the batch that newly acquires an owner lease carry a
   `Value` condition on the remembered Store ID. If such a batch ends in `Conflict`, the host reads the
@@ -917,8 +908,10 @@ procedure.
 - If the value differs from the remembered one or is absent, **the Store has changed**. The host discards
   every object. It drops every value it read from the old Store, such as the remembered Store ID, the
   confirmed Store time, the generation starting value, and the location cache. Then it **creates a new
-  `OwnerId`** and rejoins. The order is the same as for a host that starts for the first time: Store ID,
-  storage format preparation, owner lease claim, descriptor publication. If it used the same `OwnerId`,
+  `OwnerId`** and rejoins. The order is the same as for a host that starts for the first time: storage format decision, Store ID,
+  storage format preparation, owner lease claim, descriptor publication. When the host rejoins, the first three steps
+  together also end within the renew timeout. If they exceed it, that attempt counts as failed, and the host starts over at
+  the next renew interval. If it used the same `OwnerId`,
   the emptied Store could issue the same `LeaseGeneration` again, and an old write that arrives late could
   be accepted as a write of the new lease. A process that dropped its values this way has no remembered value,
   so if it reaches the emptied Store before any other host, it creates the Store ID. It has already recorded
@@ -980,8 +973,13 @@ received and checks rules 1 to 4.
       the previous ID the host was waiting for.
    3. When the renewal has finished and, for each recorded contact, the ACK for the new ID has arrived or
       the connection has dropped, this confirmation ends.
-   4. When 15 seconds have passed since it first closed, the host stops waiting for missing ACKs, and this
-      confirmation ends. If the process pauses again while waiting, these 15 seconds do not restart.
+   4. When 15 seconds have passed since it first closed, the host stops waiting for missing ACKs and for an
+      unfinished renewal, and this confirmation ends.
+   5. If the host finds that it was paused again during the confirmation, it records its contacts again and repeats
+      the renewal and the probes with new IDs. The 15 seconds still count from the time it first closed. If those 15
+      seconds had already passed when the process resumed, the earlier confirmation is over. The host then treats the
+      new pause on its own: it closes and confirms again from step 1, with a new 15 seconds. Otherwise a host that was
+      paused for a long time would open without confirming anything.
 
 **The host opens only when every reason for closing is gone.** There are three reasons for closing: rule 3,
 rule 4, and a new claim whose descriptor publication is not yet confirmed (the first claim at startup, and
@@ -1000,7 +998,7 @@ discard objects.
 outcome.
 
 - **If a renewal of the same token succeeds, execution continues as it is.** The reason for closing
-  under rule 3 is gone. The host does not re-read objects one by one. The Store rejects renewal of an
+  under rule 3 is gone. Objects that were already discarded do not come back. The host does not re-read objects one by one. The Store rejects renewal of an
   expired token, so a successful renewal means the lease was never interrupted. Another host can't release
   or take the objects of an owner with a valid lease (§6.1). Individual Store requests whose result was unknown are
   confirmed as in [§10](#10-when-a-store-response-isnt-received).
@@ -1017,6 +1015,11 @@ returns or a new claim succeeds.
   (or with a new `OwnerId` if the Store changed or rolled back). This claim does not wait until callbacks that
   already started have finished. The Store changes those callbacks make use the old token, so the Store rejects
   them. Waiting for them would let one long-running callback block the whole host from rejoining.
+- **If the host discarded but did not lose its owner lease**, it keeps using that token. This happens after a discard
+  under rule 3, and when rule 2 took the lease as expired although a renewal with an unknown result had in fact been
+  applied. When a renewal of the same token succeeds, the host makes no new claim and does not republish as described
+  below. Once every reason for closing is gone, it accepts work starting from newly created objects. It cleans up the
+  records of the discarded objects with its own valid token.
 - When the new claim succeeds, the host republishes the descriptor that records the new `LeaseGeneration`,
   with the Revision increment of §4 and the `Renew` intent. **The host accepts ordinary new work after it
   confirms that this publication is reflected in the Store.** Opening earlier would start work under the new
@@ -1122,7 +1125,7 @@ closes or discards at the following times.
 | State of A | When A stops new work |
 |---|---|
 | Connected to a contact that reaches the Store | When that contact has read a Store time after the expiry and an ACK carrying that value has reached A |
-| No contact at all | At the owner isolation timeout (60 seconds by default). A closes at this time even if a contact dropped just before it. |
+| No contact at all | At the owner isolation timeout (60 seconds by default). A closes at this time even if a contact dropped just before it. If A knows of no other host that can create objects, it does not stop (rule 3). |
 | Connected only to contacts that can't reach the Store | **A does not stop.** |
 
 In the following cases, the same object can run on two hosts at once.
@@ -1133,8 +1136,10 @@ In the following cases, the same object can run on two hosts at once.
 - **Store news of the expiry is very late.** This is the case where the contact could not read the Store for the
   whole release wait after the expiry, or where the contact or A did not process a received record for a long time.
   The same applies when A resumed from a pause and did not receive the ACK within 15 seconds.
-- **A was the only host, only A was cut off, and a new host started in the meantime.** A does not close, because of
-  the exception in rule 3.
+- **A knew of no other host, and only A was cut off.** A does not close, because of the exception in rule 3. A does not
+  know of a host that started after the cut, and also not of a host that started before the cut but after A last read
+  the descriptor list to the end. A reads the list at every successful renewal, so this gap is usually one renew
+  interval. The overlap has no upper bound.
 - **The Store was emptied while hosts were alive.** An emptied Store has no records, so another host can create
   the same object without a wait. The old host learns of this only at its next renewal. For this reason, operators
   must stop every host that used the Store before they empty it.
@@ -1382,64 +1387,85 @@ A Create call can only be submitted once. Submission uses one deadline spanning 
 location lookup through `Ready` confirmation. Specifying the same option twice, or
 resubmitting the same call, is `InvalidOperation`.
 
-The creation request's stored size is at most 1 MiB. Actor and User Spot requests are
-stored in the Location Store's creation request record. The creation request record stores the request bytes as they are, not JSON
-(the same way as the §8.3 participant mutation bytes). Its key follows the opaque record rule of
-[§3.4](#34-how-different-languages-read-and-write-the-same-record) with the logical key preimage
-`creation-request\0{reservationId}` (`{reservationId}` is the `pendingCreation.reservationId` string as is); this is a
-different rule from the `{prefix}` notation of the §8.3 aggregate keys. The reservation batch writes the creation request
-record under a `Missing` condition: if the key already exists, the whole batch is a `Conflict` and nothing is written.
-The reservation batch writes
-it together with the authority record's `pendingCreation`, and the batch that removes
-`pendingCreation` (commit, reject, abort, stale reclaim, owner removal) deletes it together. Its
-lifetime is therefore that of `pendingCreation`, with no separate retention period.
-For an Actor or User Spot it is deleted together with `pendingCreation` whatever the `requestContentReference` value is (even
-unreadable or damaged).
+An encoded creation request is at most 1 MiB. The source sends it as the application payload of command 47 or 49 and
+doesn't store it in the Location Store. Nobody continues a creation whose target ended partway, so there's no reason to
+keep it.
 
 ```mermaid
 sequenceDiagram
     participant S as Source
-    participant L as Location Store
     participant T as Target
+    participant L as Location Store
 
-    S->>L: check the previous result and current location
-    S->>L: secure target capacity and a Creating record
-    L-->>S: return the creation generation and StoreVersion
-    S->>T: request creation, specifying the secured record
-    T->>L: check the record and target host run generation
+    S->>L: read the current location
+    S->>T: send the creation request
+    T->>L: secure a Creating record and capacity with itself as owner
+    L-->>T: return the creation generation and StoreVersion
     T->>T: run factory, initialization, and callback
     T->>L: record Ready or a failure result together with returning space
     T-->>S: return the final result
 ```
 
-The target must be in `Serving` state, have registered the requested stable type, and
-have a valid owner lease and remaining capacity. [Actor model §6.3](../03-spot-actor/04-actor-model.en.md#63-selecting-mesh-and-placement-target)
-owns the Entry Spot condition for creating a new Actor. The Framework picks one candidate with
-weight greater than 0.
+**The source reserves nothing.** It reads the current record and applies the result table below, and only when the record
+is `Missing` it picks one candidate with weight greater than 0 and sends the request.
+[Actor model §6.3](../03-spot-actor/04-actor-model.en.md#63-selecting-mesh-and-placement-target) owns the Entry Spot
+condition for creating a new Actor. The capacity numbers in a descriptor only help to pick a candidate; the target's
+`Reserve` decides whether there is room. If sources reserved, several of them would change one target's capacity record
+at the same time and cause each other's `Conflict`. When the source and the target are the same node, no command is sent
+and the same procedure runs inside that node.
 
-The Location Store's `Reserve` records a `Creating` record together with the capacity to
-use only when no record exists. It also issues `ObjectGeneration` and
-`AuthorityOwnerGeneration` at this point. If it fails because target state or capacity
-changed, that host run generation is excluded and a different candidate can be picked up
-to the deadline. If a different request already created the record, the current record's
-result is followed and a second factory isn't run.
+**The target `Reserve`s with itself as owner.** It keeps the request bytes in memory and submits `Reserve` after checking
+the following.
 
-Remote User Spot creation uses command 47; Actor creation uses command 49. The target
-checks that the source's and target's host run generation, ID, type, first-secured
-record, and `StoreVersion` all match.
+- The command's target node RID and run generation are its own, and the source's RID and run generation are those of the
+  peer connected now.
+- It is in `Serving` state and has registered the requested stable type. For an Actor it also has an Entry Spot that
+  accepts the type.
+- The deadline hasn't passed.
+
+`Reserve` handles the following as one batch. If any condition isn't met, nothing is written. An Instance Spot's `Reserve`
+doesn't have the second condition, because its creation result isn't stored.
+
+| Condition | What is written |
+|---|---|
+| The authority record is `Missing`. | A `Creating` record. `ObjectGeneration` and `AuthorityOwnerGeneration` are issued, and `pendingCreation.reservationId` is set. |
+| The final-result record of the same operation is `Missing`. | — |
+| The target's owner lease is valid and its descriptor has the same run generation. | — |
+| There is room left. | The pending capacity is added. |
+
+Only the target whose `Reserve` succeeded runs the factory. It passes the request it received to the factory and doesn't
+read the creation request from the Store.
+
+**A target that couldn't create answers with the reason, and the source decides what to do next.**
+
+| What the target confirmed | Answer | What the source does |
+|---|---|---|
+| This node can't create it: no room left, not `Serving`, a type or Entry Spot condition that isn't met, or a different run generation. | `Unavailable`, `routeNotConnected` | Excludes that host run generation and picks another candidate up to the deadline. |
+| There's an authority record that isn't its own reservation, or a reservation it made can no longer be continued. | `Unavailable`, `actorLocationStale` for an Actor and `spotMoving` for a User Spot | Excludes no candidate, reads the current record again, and applies the result table. |
+| A final result of the same operation already exists. | That stored result | Ends with that result. |
+| The deadline has passed. | `DeadlineExceeded` | Ends. |
+
+- `routeNotConnected` is used only when the target confirmed that the Store holds no reservation of this operation. It
+  isn't used for a failure after the reservation.
+- Once the target has sent the request that records the final result, it doesn't answer with one of the `Unavailable`
+  codes above before it confirmed that the request didn't take effect. This keeps the source from starting a creation
+  again that was already declined or finished.
+- When no candidate is left, the source ends with the last `Unavailable` it received.
+
+**When `Reserve` is a `Conflict` or its response isn't received, the target reads the authority and then the final result of
+the same operation.** If there is a final result, it answers with it. Only when there is none does it judge the authority it
+read by the rules of §7.1, and a resubmission checks all the conditions above again. Without looking at the final result, a
+creation that was already declined would be resubmitted until the deadline, because its authority is `Missing`. If the
+authority is another reservation or another owner's record, the target answers with `actorLocationStale` or `spotMoving`. A
+reservation that takes effect after the deadline is also deleted as in §7.1.
 
 | Callback result | Result also recorded in the Location Store |
 |---|---|
-| Approved | `Creating → Ready` and converts secured space to in-use. An Actor records `Created`. For a User Spot the `Ready` authority itself is the success record — a repeated creation request is answered `Created` when the authority is `Ready` and its ObjectGeneration equals the reserved one. |
-| Application decline | Deletes `Creating`, returns the space, and records `Rejected`. |
+| Approved | `Creating → Ready`, converts secured space to in-use, and records `Created`. The same for Actors and User Spots. |
+| Application decline | Deletes `Creating`, returns the space, and records `Rejected` with the object ID and `ObjectGeneration` of the declined reservation. The same for an Actor and a User Spot. |
 | Exception | Deletes `Creating`, returns the space, and records a typed `Failed`. |
 | Framework processing failure before the callback | Cancels the same creation record and returns the space. Doesn't create a final application result. |
 | Cancellation while the callback runs (operation deadline, shutdown) | Same as the row above. Cancellation is not a creation result, so `Failed` is not recorded. |
-
-If the reservation a creation request points to doesn't match the target's authority record (`pendingCreation` is absent or
-`reservationId` differs), the factory doesn't run and the request ends with `Unavailable` — code `actorLocationStale` for an Actor,
-`spotMoving` for a User Spot ([Framework error model §2](../00-foundation/07-framework-error-model.en.md#2-the-shared-errorkind)).
-The reservation has already changed, which is a transient state.
 
 Actor creation is decided by the Entry Spot callback; User Spot creation by that User
 Spot's callback. An application-returned `Rejected` and a callback exception are
@@ -1465,8 +1491,7 @@ the Location Store.
 
 Even if a response is lost, the same request's result must be re-checkable. The Framework
 uses the source Node RID, source host run generation, and a 128-bit `OperationId` as the
-request identifier. It first checks whether a stored result for the same identifier
-exists before creation.
+request identifier.
 
 | Stored final result | Contract |
 |---|---|
@@ -1476,11 +1501,47 @@ exists before creation.
 | Retention | Up to 5 minutes after the original deadline. Uses the Store time the provider returned. |
 | Re-response | Only the same request can be read. The response is freshly built with the current connection's correlation and reply route. |
 
-The Location Store handles the `Ready` change and final-result recording in one step. On
-conflict, the stored result is re-read. **Cancellation, timeout, or response loss alone
-isn't judged as creation failure.** The current record and stored result for the same `OperationId` are re-read to confirm the result; the original Create or GetOrCreate request is not submitted to another owner. Remote
-creation only completes once it receives command 20's `Existing | Created | Rejected`,
-the correct ref, and an optional application reply. After Create or GetOrCreate receives a `Rejected` terminal, the same operation is not resubmitted to another owner.
+**Only the target writes the final result.** The target writes it in the same batch as the `Ready` change or the deletion of
+`Creating`, on the condition that the final result of the same operation is `Missing`. The source only reads it. When this
+batch is a `Conflict` or its response isn't received, the target reads the authority again and **after that** the final
+result. In the other order it would miss a result that takes effect between the two reads.
+
+**When the target's owner lease or lifecycle ends before it confirmed the result, the target sends no answer**, because it
+doesn't know whether the result was recorded. This also holds when a read already in progress returns the final result after
+that. The source treats this as a lost answer. The table below applies when the target finished both reads before then.
+
+| What it read again | What the target does |
+|---|---|
+| There is a final result. | Answers with that result. |
+| There is no final result, and the authority is `Creating` with its own `reservationId`. | Reads the capacity record again too, and submits the result it already decided again, on the condition of its own reservation's `StoreVersion` for the authority and of the version it just read for the capacity. It doesn't run the callback again. |
+| There is no final result, and the authority is in any other state. | This reservation has already ended, and the batch submitted earlier can no longer take effect. It doesn't submit again and answers with `actorLocationStale` or `spotMoving`. |
+
+This batch becomes a `Conflict` when another creation on the same target changes the capacity record first. If the target
+stopped there, `Creating` and the pending capacity would stay as long as its owner lease is valid. So the resubmission has
+no deadline and goes on until the target confirmed that this reservation has ended, or until its owner lease or lifecycle
+ends. In the latter case the [§6.1](#61-read-and-cas) release applies. Once the retention of the final result has passed, the target
+submits the rest without that record. A batch that only cancels the reservation, without a final result, is finished the
+same way.
+
+In a remote creation the source ends the call with the result it received in command 20. A success response is
+`Existing | Created | Rejected` with the exact ref, and only `Created` and `Rejected` can carry an application reply.
+`Failed` is a failure response. `Existing` is an answer that returns the ref of an object that already exists, and it
+isn't stored. The ref of `Rejected` is the object ID and `ObjectGeneration` of the declined reservation, and it is the same
+value when the target answers with the stored `Rejected` or the source reads that record itself. The public result of an
+Actor creation doesn't return this ref.
+
+**Cancellation, timeout, or response loss alone isn't judged as creation failure.** When the source loses the answer to a
+request it sent, it doesn't send the request again, not to another target either, because it can't know whether the target
+is still processing it. It reads the final result of the same `OperationId` once: if there is one it ends with that, and
+otherwise with the original failure. When the request certainly wasn't submitted to the connection, no answer was lost, and
+the source picks another candidate as in the first row of the table above. An operation that received `Rejected` isn't
+submitted to another target.
+
+**One operation never creates two objects.** A request that arrives late ends at the deadline check. If it arrives within the
+deadline, the first two conditions of `Reserve` stop it: when the earlier attempt is in progress or succeeded there is an
+authority, and when it was declined or the created object was already deleted there is a final result. The final result stays
+until 5 minutes after the original deadline. When the same operation arrives at the same target again during creation, it
+runs only once, as in §7.1.
 
 ### 7.1 First-Creating an Instance Spot on the Node That Received the Message
 
@@ -1554,7 +1615,8 @@ still take effect after the deadline, so reading `Missing` once doesn't settle i
 result it doesn't know in memory and reads that authority again each time it renews its owner lease. If its own reservation is
 there, it deletes it on the condition of its fence. It stops once it confirmed the deletion, or once every write it submitted
 is known not to have taken effect. If that reservation's owner lease or target lifecycle ends first, the
-[§6.1](#61-read-and-cas) release applies. No new timer is added.
+[§6.1](#61-read-and-cas) release applies. No new timer is added. This cleanup covers only reservations whose creation processing
+has ended, and a reservation whose `Ready` was confirmed and whose object was opened isn't one of them.
 
 | When the target process ended | What follows |
 |---|---|
@@ -2443,18 +2505,25 @@ store record golden fixture. Each item maps to one test.
   contact.
 - A renewal that started 10 seconds after the request start of the last successful renewal and lost its response
   postpones the expiry. A renewal that started more than 10 seconds after it does not.
-- When a process is paused for more than 8 seconds and resumed, it starts no new turn until it has confirmed
-  both the renewal result and the ACKs for the new IDs, or until 15 seconds have passed since it first closed. This
-  holds whether the renewal timer runs before or after a new turn. A late
-  ACK for a probe sent before the pause does not count as this confirmation. At 15 seconds the confirmation
-  ends whether or not both have arrived, and the host evaluates rules 1 to 4 and the publication state again. Another
-  pause in the meantime does not restart the 15 seconds.
+- When a process is paused for more than 8 seconds and resumed, it starts no new turn until the confirmation of rule 4
+  ends, whether the renewal timer runs before or after a new turn. The confirmation ends when the renewal has a result and,
+  for each recorded contact, the ACK for the new ID has arrived or the connection has dropped, and at the latest 15 seconds
+  after the host first closed. A late ACK for a probe sent before the pause does not count. When the confirmation ends, the
+  host evaluates rules 1 to 4 and the publication state again.
+- If during that confirmation the host has not started its next renewal attempt more than 8 seconds after the start of the
+  previous attempt, it was paused again. If it resumes within 15 seconds of first closing, the earlier renewal result and the ACKs for the earlier IDs do
+  not count, it confirms with a restarted renewal and new IDs, and the 15 seconds do not restart. If it resumes after those
+  15 seconds, it does not open on the earlier confirmation: it closes again and confirms from the start, with a new 15
+  seconds. If those 8 seconds from the start of the previous attempt have not passed, the confirmation does not restart.
+- When a renewal of the same token succeeds after a discard under rule 2, the discarded objects do not run, and newly
+  created objects run without a new claim.
 - Store news with a different Store ID is not applied to the confirmed Store time, and the peer that sent it does not count
   as a contact. Store news that is late, duplicated, or from a dropped connection does not lower the confirmed Store
   time, and raises it if it is larger than the current value.
 - When a renewal of the same token succeeds, execution continues without reading object authorities one by one.
   When every reason for closing is gone, held work runs once.
-- When a host resumes from a pause, one contact keeps its connection, and no other reason for closing exists, held
+- When a host resumes from a pause, one contact keeps its connection, the host is not paused again by the measure of rule 4 during the
+  confirmation, and no other reason for closing exists, held
   work runs once at the earlier of two times, and has run 0 times before then. The first time is when the renewal has
   finished and the ACK for the new ID has been received. The second is when 15 seconds have passed since the host first
   closed. If the ACK arrives before the renewal finishes, held work still waits for the renewal until the 15 seconds
@@ -2482,8 +2551,8 @@ store record golden fixture. Each item maps to one test.
   rechecked under §10. Each batch includes §6.1's required conditions and index changes, and a batch whose
   conditions changed ends in `Conflict` with no change.
 - When the host records a discard while a factory or creation callback is running, `Ready` isn't recorded even if that
-  callback finishes normally, and the handler of a waiting message runs 0 times. The creation request and the requests
-  that joined it end once with `Unavailable`. Creating the same ID again after the host acquires a new lease produces a
+  callback finishes normally, and the handler of a waiting message runs 0 times. If no other candidate can create it, the
+  creation request and the requests that joined it end once with `Unavailable`. Creating the same ID again after the host acquires a new lease produces a
   new incarnation, and the old callback that finishes late doesn't change it.
 - When a User Spot is discarded, the Spot is cleaned up after all local members are cleaned up. This finishes even
   when there are more than 2,048 local members. While a member row of another host remains, the Spot authority is
@@ -2577,15 +2646,30 @@ store record golden fixture. Each item maps to one test.
   record deletion, space return, and a failure result together.
 - The same request can re-read the stored final result for 5 minutes from the original
   deadline.
-- A target in one language can complete or abort a reservation secured in another, and no
-  reservation record other than the authority record, the creation request record and the
-  final-result record appears in the Store meanwhile.
-- A `requestContentReference` other than `record-v1`, an absent creation request record, or
-  record bytes whose length or SHA-256 differs from the authority record's values, doesn't run the factory and records the creation
-  as failed; matching values run it.
-- Commands 47/48 verify source and target run generation, `OperationId`, the creation
-  record, `StoreVersion`, and object generation, and command 20's result is returned
-  exactly once.
+- A target in one language reserves and finishes a creation that a source in another language sent with command 47 or 49,
+  and no creation record other than the authority record and the final-result record appears in the Store meanwhile.
+- When several sources create on one target at the same time, every batch that secures that target's capacity is submitted
+  by that target.
+- When the first candidate has no room, the source creates on the next candidate, and no reservation or pending capacity
+  stays on the first.
+- When `Reserve` fails because of another request's authority record, the candidate isn't excluded and the record is read
+  again: `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`.
+- When only command 20 is lost for an Actor or User Spot, the source gets the stored `Created` or `Rejected` and doesn't
+  send the request again.
+- When the request of a declined operation arrives again within the deadline and the response of its `Reserve` is lost too,
+  the target doesn't resubmit and answers with the stored `Rejected`.
+- When a User Spot creation is declined, the first answer, the answer to the request that arrives again, and the answer the
+  source builds from the stored result all have the same `SpotRef` and reply.
+- When the response to the request that records the final result is lost and the target's owner lease ends before the target
+  confirms it, the target sends no answer and the source doesn't send the request to another target.
+- In the same situation, the result is the same when only the target lifecycle ends and the owner lease is still valid.
+- When another creation on the same target changes the capacity record first after the callback finished, and the batch that
+  records the result becomes a `Conflict`, the callback still runs only once, that result is recorded, and neither
+  `Creating` nor pending capacity stays.
+- When the request of an operation whose final result is stored arrives at another target within the deadline, that target
+  doesn't run the factory and answers with that result, also after the created object was deleted.
+- Commands 47/49 verify source and target run generation and `OperationId`; command 48 also verifies `StoreVersion` and
+  object generation. Command 20's result is returned exactly once.
 - The `Creating` record and securing/using/returning space are each handled as one Store
   request, and the same space info isn't duplicated in Framework-internal bytes.
 - During the initial creation of an Instance Spot, the source doesn't pre-create an owner, only
@@ -2593,12 +2677,12 @@ store record golden fixture. Each item maps to one test.
 - A message that arrives after the first request was cancelled or passed its deadline also doesn't run before `Ready` (§7.1).
 - When the same operation of the same source arrives again during activation, the handler runs only once (§7.1).
 - When `Reserve` took effect and only its response is lost, the same target continues that reservation and runs the
-  factory only once (§7.1).
+  factory only once (§7.1). The same holds for Actors and User Spots.
 - When `Reserve` takes effect after that operation's deadline and after one later read of `Missing`, and the owner lease and
-  lifecycle are still valid, the target deletes that reservation at its next owner lease
-  renewal, and an Instance intent message for the same ID succeeds again (§7.1).
-- An authority record whose activation recovery section isn't empty, and an Instance Spot's `pendingCreation` that has
-  creation request fields, end with `DataLost` (§3.4).
+  lifecycle are still valid, the target deletes that reservation and its pending capacity at its next owner lease
+  renewal, and the next creation of the same ID succeeds (§7.1). The same holds for Actors and User Spots.
+- An authority record whose activation recovery section isn't empty, and one whose `pendingCreation` has a field other than
+  `reservationId`, end with `DataLost` (§3.4).
 - A host that registers an Instance Spot factory and `RecreateOnRelocation`/`PreserveStateWith` factories starts with only
   a Location Store and moves Actors, User Spots, and Instance Spots to another node (§2).
 

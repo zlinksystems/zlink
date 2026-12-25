@@ -163,6 +163,12 @@ interface ZLinkRetainedExecution {
   phase: 'retained' | 'recovering' | 'recovered' | Promise<void>;
 }
 
+interface DiscardedAuthority {
+  settled?: Promise<void> | 'failed';
+  pending?: Promise<void>;
+  readonly dispose: () => void;
+}
+
 export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   readonly ownerId: string;
   private readonly options: Required<ZLinkLocationOptionOverrides>;
@@ -217,10 +223,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private readonly discardedExecutions = new WeakSet<object>();
   private readonly discardedAuthorities = new Map<
     ZLinkExecutionRecovery | { readonly key: ZLinkAuthorityKey },
-    {
-      settled?: Promise<void> | 'failed';
-      pending?: Promise<void>;
-    }
+    DiscardedAuthority
   >();
   private readonly executions = new Map<
     object,
@@ -253,11 +256,16 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       this.executions.set(owner, { steadyReady, discard, captureRecovery, key });
   }
 
-  /** The ACK certifies completed disposal, including callbacks that were already running. */
-  private async closeIsolatedAuthorities(keys: ReadonlySet<string>): Promise<void> {
+  /**
+   * Returns the keys that cannot be acknowledged yet. An acknowledgment certifies completed
+   * disposal, including callbacks that were already running. The lease never waits for it.
+   */
+  private closeIsolatedAuthorities(keys: ReadonlySet<string>): ReadonlySet<string> {
     this.isolatedKeys = keys;
-    if (keys.size === 0) return;
-    let pending = false;
+    const unfinished = new Set<string>();
+    if (keys.size === 0) return unfinished;
+    for (const [recovery, record] of this.discardedAuthorities)
+      if (record.settled === 'failed' && keys.has(recovery.key.value)) record.dispose();
     for (const [owner, execution] of this.executions) {
       const key =
         execution.key?.value ?? execution.captureRecovery?.(new WeakRef(owner))?.key.value;
@@ -266,17 +274,16 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         // Admission ends immediately. Existing work must settle before disposal can be acknowledged.
         this.discardedExecutions.add(owner);
         this.wakeExecution();
-        pending = true;
+        unfinished.add(key);
         continue;
       }
       this.discardExecution(owner);
     }
-    for (const [recovery, record] of this.discardedAuthorities) {
-      if (!keys.has(recovery.key.value)) continue;
-      if (record.settled === 'failed') pending = true;
-      else await record.settled;
-    }
-    if (pending || !this.started) throw this.executionFailure();
+    for (const [recovery, record] of this.discardedAuthorities)
+      if (record.settled !== undefined && keys.has(recovery.key.value))
+        unfinished.add(recovery.key.value);
+    if (!this.started) throw this.executionFailure();
+    return unfinished;
   }
 
   forgetExecution(owner: object): void {
@@ -292,33 +299,31 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.wakeExecution();
     this.forgetExecution(owner);
     if (execution === undefined) return;
-    const record: { settled?: Promise<void> | 'failed'; pending?: Promise<void> } = {};
     const authority =
       recovery ?? (execution.key === undefined ? undefined : { key: execution.key });
-    if (authority !== undefined) this.discardedAuthorities.set(authority, record);
-    try {
-      const settled = execution.discard(this.executionFailure());
-      if (settled !== undefined) {
-        record.settled = settled;
-        void settled.then(
-          () => {
-            record.settled = undefined;
-            if (authority !== undefined && recovery === undefined)
-              this.discardedAuthorities.delete(authority);
-          },
-          (error: unknown) => {
-            record.settled = 'failed';
-            this.lastError = errorMessage(error);
-          }
-        );
-      } else if (authority !== undefined && recovery === undefined) {
+    const finished = () => {
+      record.settled = undefined;
+      if (authority !== undefined && recovery === undefined)
         this.discardedAuthorities.delete(authority);
-      }
-    } catch (error) {
-      this.lastError = errorMessage(error);
-      // A failed local disposal never qualifies as settled authority cleanup.
+    };
+    // A failed local disposal never qualifies as settled authority cleanup.
+    const failed = (error: unknown) => {
       record.settled = 'failed';
-    }
+      this.lastError = errorMessage(error);
+    };
+    const dispose = () => {
+      try {
+        const settled = execution.discard(this.executionFailure());
+        if (settled === undefined) return finished();
+        record.settled = settled;
+        void settled.then(finished, failed);
+      } catch (error) {
+        failed(error);
+      }
+    };
+    const record: DiscardedAuthority = { dispose };
+    if (authority !== undefined) this.discardedAuthorities.set(authority, record);
+    dispose();
   }
 
   discardSteadyExecution(owner: object): boolean {

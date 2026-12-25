@@ -30,7 +30,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -355,6 +354,61 @@ class ZLinkSentRequestShutdownTest {
         }
     }
 
+    /** Closing the host without Shutdown does not wait for a reply. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void closeEndsASentRequestWithShuttingDown(Kind kind) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            hosts.warmUp(kind);
+            var gate = gate("held");
+            var reply = kind.submit(hosts.source, TARGET, new Ask("held")).toCompletableFuture();
+            await(gate.entered());
+
+            closeWithoutWaiting(hosts.source);
+
+            assertShuttingDown(reply);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ObjectOperation.class)
+    void closeEndsASentObjectOperationWithShuttingDown(ObjectOperation operation) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            var gate = gate(operation.key);
+            var reply = operation.submit(hosts.source);
+            await(gate.entered());
+
+            closeWithoutWaiting(hosts.source);
+
+            assertShuttingDown(reply);
+        }
+    }
+
+    /** Closing stops the discovered connections before it closes the client. */
+    @Test
+    void closeEndsARequestToADiscoveredServerWithShuttingDown() throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var options = options(SOURCE, locations);
+        options.addClientServerChannel(CLIENT_SERVER).client();
+        try (var target = start(server(TARGET, locations));
+                var source = start(options)) {
+            var gate = gate("held");
+            var reply =
+                    Kind.CLIENT_SERVER
+                            .submit(source, TARGET, new Ask("held"))
+                            .toCompletableFuture();
+            await(gate.entered());
+
+            try {
+                closeWithoutWaiting(source);
+
+                assertShuttingDown(reply);
+            } finally {
+                gate.answer().complete(null);
+            }
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Kind.class)
     void cancelledRequestDoesNotHoldShutdown(Kind kind) throws Exception {
@@ -524,10 +578,9 @@ class ZLinkSentRequestShutdownTest {
                 Duration sourceDefaultTimeout)
                 throws Exception {
             var locations = new ZLinkInMemoryLocationStore();
-            var relocations = new InMemoryRelocationStore();
-            var target = start(server(TARGET, locations, relocations));
+            var target = start(server(TARGET, locations));
             try {
-                var options = options(SOURCE, locations, relocations);
+                var options = options(SOURCE, locations);
                 options.setDefaultRequestTimeout(sourceDefaultTimeout);
                 var mesh =
                         options.addRouteMesh(MESH).setRoutingId(SOURCE).listen("tcp://127.0.0.1:0");
@@ -557,12 +610,7 @@ class ZLinkSentRequestShutdownTest {
         }
 
         static Hosts single() throws Exception {
-            var host =
-                    start(
-                            server(
-                                    SOURCE,
-                                    new ZLinkInMemoryLocationStore(),
-                                    new InMemoryRelocationStore()));
+            var host = start(server(SOURCE, new ZLinkInMemoryLocationStore()));
             return new Hosts(host, host).withObjects(host, SOURCE);
         }
 
@@ -597,27 +645,21 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
+            RoutingId rid, ZLinkInMemoryLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (rid.equals(SOURCE)) {
             // Only the stopping host reports its drain stages.
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         }
         if (locations != null) {
             options.addLocationStore(locations);
-            options.addRelocationStore(relocations);
         }
         return options;
     }
 
     private static DefaultZLinkFrameworkOptions server(
-            RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
-        var options = options(rid, locations, relocations);
+            RoutingId rid, ZLinkInMemoryLocationStore locations) {
+        var options = options(rid, locations);
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingId(rid)
@@ -648,13 +690,13 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static ZLinkFrameworkRuntime client(String endpoint) throws Exception {
-        var options = options(SOURCE, null, null);
+        var options = options(SOURCE, null);
         options.addClientServerChannel(CLIENT_SERVER).client().connect(endpoint);
         return start(options);
     }
 
     private static ZLinkFrameworkRuntime meshClient(String endpoint) {
-        var options = options(SOURCE, null, null);
+        var options = options(SOURCE, null);
         options.addRouteMesh(MESH)
                 .setRoutingId(SOURCE)
                 .listen("tcp://127.0.0.1:0")
@@ -681,6 +723,12 @@ class ZLinkSentRequestShutdownTest {
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(LONG.toSeconds() + 5, TimeUnit.SECONDS);
+    }
+
+    /** Closes the host while a reply is still held, and checks that it never began the wait. */
+    private void closeWithoutWaiting(ZLinkFrameworkRuntime host) throws Exception {
+        await(CompletableFuture.runAsync(host::close));
+        assertFalse(sentRequestWait.isDone(), "close waited for a reply");
     }
 
     private static CompletableFuture<Void> settled(CompletableFuture<?> stage) {

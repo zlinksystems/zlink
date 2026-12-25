@@ -589,6 +589,14 @@ calling `value()` on its failed result rethrows the stored exception.
   and [Cancellation and Shutdown](../../../01-execution/03-cancellation-and-shutdown.en.md).
   C++ delivers the common contract's cancellation as `std::system_error`
   (`std::errc::operation_canceled`).
+- If the runtime ends the execution context that is waiting for the reply to a
+  request first (a forced stop, the Spot or timer closing, or the loss of the
+  owner lease), that request ends with `shutting_down`. A C++ server call has
+  no cancellation argument, so this case isn't delivered as
+  `operation_canceled`. It doesn't mean that the target didn't run the request.
+  As [Runtime metrics](../../../06-observability/02-runtime-metrics.en.md)
+  defines, the request metric's `outcome` is `shutdown` if runtime shutdown
+  ended the request, and `failed` if it ended on a live host.
 
 `result_t` holds the failure's original exception. `exception()` returns
 that exception on failure and an empty pointer on success. `error()` points

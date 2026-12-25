@@ -24,7 +24,7 @@
     "closingCasRollback": { "section": "framework/doc/framework/common/spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy", "startsWith": "1단계 `Closing` CAS가 실패하면 그 destroy는" },
     "actorRequestErrors": { "section": "framework/doc/framework/common/spec/server/00-foundation/06-framework-api.ko.md#20-operation-결과-변환", "startsWith": "Global object message의 missing·route·incarnation 불일치 결과는" },
     "remoteDestroy": { "section": "framework/doc/framework/common/spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy", "startsWith": "Destroy는 Actor의 owner node만 실행한다. Owner가" },
-    "authorityRecord": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법", "startsWith": "Authority record(§3.2, §3.3)는 네 언어 모두" },
+    "authorityRecord": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법", "startsWith": "Authority record(§3.2, §3.3)는 네 언어 모두" },
     "conditionalRelease": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas", "startsWith": "Actor의 `Closing`은 destroy가 admission을 이미 닫은" },
     "releaseBatch": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas", "startsWith": "해제는 위 reservation" },
     "closingCreation": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다", "startsWith": "기존 record의 owner lease가 무효이면 [§6.1](#61-read와-cas)의" },

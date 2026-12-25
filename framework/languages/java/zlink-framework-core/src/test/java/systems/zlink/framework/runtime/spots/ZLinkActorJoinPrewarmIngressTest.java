@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
@@ -12,10 +14,11 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorJoinOperationId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
@@ -24,6 +27,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBoundSessionSequence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -33,7 +37,9 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -70,6 +76,10 @@ final class ZLinkActorJoinPrewarmIngressTest {
     private static final RoutingId TARGET_RID = RoutingId.from("target-node");
     private static final long TARGET_NODE_GENERATION = 17;
     private static final long SOURCE_NODE_GENERATION = 11;
+    private static final RoutingId SESSION_RID = RoutingId.from("session-a");
+    private static final ZLinkInternalMeshNode.PeerAuthorityFence SESSION_OWNER =
+            new ZLinkInternalMeshNode.PeerAuthorityFence(
+                    RoutingId.from("session-owner-node"), 5, "session-owner", 2);
 
     @Test
     void missingPrewarmDoesNotCaptureTheAcceptedJournal() throws Exception {
@@ -167,6 +177,15 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             assertEquals(List.of("EARLY", "AFTER_INSTALL"), harness.recordingBackend.replayed);
+            assertNotEquals(
+                    harness.sourceAuthorityOwnerGeneration,
+                    harness.endpoint.currentOwnerGeneration(
+                            harness.sourceFence(),
+                            true,
+                            harness.actorId,
+                            harness.objectGeneration,
+                            harness.sourceAuthorityOwnerGeneration),
+                    "a Join moves the Actor too, so its source may still pass messages on");
         }
     }
 
@@ -229,6 +248,50 @@ final class ZLinkActorJoinPrewarmIngressTest {
     }
 
     /**
+     * The binding that moves with a Join accepts only a larger Session sequence, also while its
+     * messages wait for the publication (04-session/02 §5).
+     */
+    @Test
+    void repeatedOrSmallerSessionSequenceThatWaitedForTheJoinDoesNotRun() throws Exception {
+        try (Harness harness =
+                new Harness(request -> CompletableFuture.completedFuture(null), true)) {
+            harness.admit();
+            var parked = harness.arriveBound(11, "PARKED");
+            harness.stageAndCommit();
+            var repeated = harness.arriveBound(11, "REPEATED");
+            var smaller = harness.arriveBound(10, "SMALLER");
+            var next = harness.arriveBound(12, "NEXT");
+            harness.endpoint
+                    .publish(
+                            harness.request,
+                            harness.endpoint.prepareCompletions(
+                                    harness.request, List.of(), Runnable::run))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            harness.recordingBackend
+                    .actors
+                    .actorRelocationLaneAsync(harness.actorId)
+                    .thenCompose(ZLinkSerialExecutionQueue::awaitQuiescence)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("PARKED", "NEXT"), harness.recordingBackend.replayed);
+            assertFalse(parked.isDone());
+            assertFalse(next.isDone());
+            for (var refused : List.of(repeated, smaller)) {
+                assertEquals(
+                        ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                        assertInstanceOf(
+                                        ZLinkFrameworkException.class,
+                                        refused.get(5, TimeUnit.SECONDS))
+                                .kind());
+            }
+            var installed = harness.recordingBackend.installedSequence;
+            assertFalse(installed.accept(12), "the binding continues from the waiting messages");
+            assertTrue(installed.accept(13));
+        }
+    }
+
+    /**
      * One relocation of one Actor driven through the production target endpoint: admission (spec 15
      * §4.2 step 2), PREPARE + target-only CAS (steps 4/6) and publish (step 7) each run for real;
      * only handler dispatch is recorded instead of routed.
@@ -250,7 +313,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
         final Object targetSpot;
         final ZLinkSpotRetireControl.StageRequest request;
 
-        private Harness(ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer normalizer)
+        private Harness(
+                ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer normalizer, boolean boundSession)
                 throws Exception {
             var options = hostOptions();
             targetHost =
@@ -313,7 +377,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                                     "no journal-backed saved/relayed record in this"
                                                             + " test — only parked (temporary)"
                                                             + " arrivals")),
-                            new ZLinkSessionRelocationPeerClient(inertNode()),
+                            new ZLinkSessionRelocationPeerClient(sessionOwner()),
                             Duration.ofSeconds(1),
                             normalizer,
                             null,
@@ -321,7 +385,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             authorityStore,
                             actorStaging,
                             targetJoin,
-                            (ignored, generations) -> CompletableFuture.completedFuture(null));
+                            moving -> new ZLinkMovingSessions(targetSpots.primaryNode(), moving));
 
             var participants =
                     List.of(
@@ -359,12 +423,26 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             false,
                             true,
                             ZLinkRelocationStreamFixture.receive(root),
-                            participants);
+                            participants,
+                            boundSession
+                                    ? List.of(
+                                            new ZLinkSpotRetireControl.SessionRouteFence(
+                                                    actorId,
+                                                    objectGeneration,
+                                                    sourceAuthorityOwnerGeneration,
+                                                    "seed-1",
+                                                    SESSION_OWNER.sourceNodeRid(),
+                                                    SESSION_OWNER.sourceNodeGeneration(),
+                                                    SESSION_OWNER.ownerId(),
+                                                    SESSION_OWNER.ownerLeaseGeneration(),
+                                                    SESSION_RID,
+                                                    9))
+                                    : List.of());
         }
 
         static Harness start(ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer normalizer)
                 throws Exception {
-            return new Harness(normalizer);
+            return new Harness(normalizer, false);
         }
 
         /**
@@ -439,6 +517,45 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     SOURCE_RID, SOURCE_NODE_GENERATION, "source-owner", 12);
         }
 
+        /** One Request that the previous owner passed on from the bound Session. */
+        CompletableFuture<Throwable> arriveBound(long sequence, String packetName) {
+            var failure = new CompletableFuture<Throwable>();
+            var header =
+                    new ZLinkServiceM6BWireCodec.ActorMessage(
+                            true,
+                            sequence,
+                            1,
+                            sequence,
+                            1,
+                            null,
+                            new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                    new ZLinkBackendActorRef(TARGET_RID, actorId, objectGeneration),
+                                    TARGET_NODE_GENERATION,
+                                    sourceAuthorityOwnerGeneration,
+                                    23),
+                            new ZLinkServiceM6BWireCodec.BoundSessionTail(
+                                    SESSION_RID, 9, sequence));
+            assertTrue(
+                    endpoint.handleActor(
+                            sourceFence(),
+                            header,
+                            () ->
+                                    ZLinkServiceFrozenRecordCodec.encodeActor(
+                                            sourceFence(),
+                                            sourceFence(),
+                                            header,
+                                            Map.of(),
+                                            new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                                    packetName,
+                                                    "application/zlink-framework-json-v1",
+                                                    new byte[] {1})),
+                            List.of(),
+                            null,
+                            reply -> reply.forEach(Message::close),
+                            failure::complete));
+            return failure;
+        }
+
         /** One production ingress arrival for the relocating Actor. */
         boolean arrive(
                 ZLinkInternalMeshNode.PeerAuthorityFence from,
@@ -481,10 +598,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
 
     private static DefaultZLinkFrameworkOptions hostOptions() {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(
                 new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new InMemoryRelocationStore());
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingId(TARGET_RID)
@@ -502,7 +617,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
         return options;
     }
 
-    private static ZLinkInternalMeshNode inertNode() {
+    /** Accepts the route switch the endpoint sends to the Session owner. */
+    private static ZLinkInternalMeshNode sessionOwner() {
         return (ZLinkInternalMeshNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalMeshNode.class.getClassLoader(),
@@ -511,7 +627,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             if (method.getDeclaringClass() == Object.class) {
                                 return method.invoke(proxy, arguments);
                             }
-                            throw new UnsupportedOperationException(method.getName());
+                            assertEquals("sendSessionRelocationRoute", method.getName());
+                            return CompletableFuture.completedFuture(null);
                         });
     }
 
@@ -643,6 +760,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         private final ZLinkRelocationAdapterRegistry adapters;
         private final ZLinkSpotRuntime spots;
         final List<String> replayed = new CopyOnWriteArrayList<>();
+        ZLinkBoundSessionSequence installedSequence;
 
         RecordingActorBackend(
                 systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode targetNode,
@@ -681,6 +799,17 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 ZLinkActorAcceptedJournal.Record record) {
             replayed.add(record.header().packetName());
             return CompletableFuture.completedFuture(Optional.empty());
+        }
+
+        @Override
+        public CompletionStage<Void> prepareBoundSession(
+                Object actor,
+                ZLinkStandaloneActorRelocationStagingOwner.Request request,
+                ZLinkServiceM6BWireCodec.ActorRouteFence actorRoute,
+                ZLinkServiceM6BWireCodec.SessionOwnerFence session,
+                ZLinkBoundSessionSequence sequence) {
+            installedSequence = sequence;
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override

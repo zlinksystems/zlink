@@ -311,18 +311,21 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
                 },
                 new CancellationRegistrationState(this, waiter!)
             );
-            AwaitStateLane(
+            var waiting = AwaitStateLane(
                 _lane.RunAsync(
                     static state =>
                     {
-                        state.Waiter.CancellationRegistration = state.Registration;
                         if (state.Waiter.State != WaiterState.Waiting)
-                            state.Registration.Dispose();
+                            return false;
+                        state.Waiter.CancellationRegistration = state.Registration;
                         return true;
                     },
                     (Waiter: waiter, Registration: registration)
                 )
             );
+            // Like every registration of this queue, it is disposed outside the turns.
+            if (!waiting)
+                registration.Dispose();
         }
 
         return new ValueTask<ZLinkApplicationJobQueueReservation>(waiter.Completion.Task);

@@ -521,7 +521,7 @@ result of an attempt that started earlier.
 | Identifying value | [Reservation ID](#reservation-id) |
 | Start state | `Reserved` |
 | Terminal state | Authority ends in a Ready commit or Creating cleanup. The operation result is recorded in a separate terminal record as `Created`, `Rejected`, or `Failed`. |
-| Creation execution | Only the caller that wins the reservation CAS runs the factory and creation callback. |
+| Creation execution | Only the target whose `Reserve` succeeded runs the factory and creation callback. |
 | Lifetime | The reservation is kept until Ready commit or Creating cleanup. The operation terminal is kept for 5 minutes after the original deadline. |
 
 <a id="reservation-id"></a>
@@ -533,8 +533,8 @@ use separate namespaces. Resending the same request with the same ID returns the
 previously issued result. Sending a request with different content under the same ID
 is a `Conflict`.
 
-For creation, it can be used to continue the same work after a process restart, or to
-cancel exactly that work. For relocation, it's used only to distinguish duplicate
+For creation, the target that lost a `Reserve` response uses it to tell whether the reservation is its own,
+and to continue or cancel exactly that one. For relocation, it's used only to distinguish duplicate
 requests within the running source and target processes, and doesn't carry work over
 after process termination. It isn't an identifier that merges different operations
 into the same application result.
@@ -849,7 +849,7 @@ reservation from changing the current creation.
 |---|---|
 | Shape | A provider-issued, composite reservation record |
 | .NET notation | `ZLinkObjectReservation` |
-| Creation/management | Issued by the Location Store provider on a successful `Reserve`. Commit and Abort compare the same fence for equality. |
+| Creation/management | Issued by the Location Store provider on a successful `Reserve`. Only the target that reserved uses it, and it isn't sent to another node. Commit and Abort compare the same fence for equality. |
 | Lifetime | Closes when the corresponding Creating authority commits to Ready or is cleaned up via that abort. |
 
 ```csharp

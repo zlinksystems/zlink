@@ -988,8 +988,20 @@ export class ZLinkStreamBindingRuntime {
     ) as Message;
   }
 
-  createJsonSendFrame(packetName: string, metadata: ReadonlyMap<string, string>, payload: unknown) {
-    return this.frameMessages.createJsonSendFrame(packetName, metadata, payload);
+  createJsonSendFrame(
+    packetName: string,
+    metadata: ReadonlyMap<string, string>,
+    payload: unknown,
+    streamSessionId?: string,
+    actorId?: string
+  ) {
+    return this.frameMessages.createJsonSendFrame(
+      packetName,
+      metadata,
+      payload,
+      streamSessionId,
+      actorId
+    );
   }
 
   createJsonFrameMessage(
@@ -999,7 +1011,10 @@ export class ZLinkStreamBindingRuntime {
     compressed: boolean,
     requestSeq: bigint | undefined,
     payload: unknown,
-    correlationId?: string
+    correlationId?: string,
+    actorSlot?: number,
+    streamSessionId?: string,
+    actorId?: string
   ): Message {
     return this.frameMessages.createJsonFrameMessage(
       kind,
@@ -1008,7 +1023,10 @@ export class ZLinkStreamBindingRuntime {
       compressed,
       requestSeq,
       payload,
-      correlationId
+      correlationId,
+      actorSlot,
+      streamSessionId,
+      actorId
     );
   }
 

@@ -22,12 +22,15 @@ import zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -188,13 +191,36 @@ public final class ZLinkChannelEnvelope {
             Map<String, String> metadata,
             ZLinkFlowContext.State flowState,
             UUID operationId) {
+        return create(
+                kind,
+                channelName,
+                messageName,
+                contentType,
+                topic,
+                metadata,
+                flowState,
+                operationId,
+                null);
+    }
+
+    /** {@code deadline} is the {@link ZLinkRequestDeadline} text of a request, or null. */
+    public static Header create(
+            int kind,
+            String channelName,
+            String messageName,
+            String contentType,
+            String topic,
+            Map<String, String> metadata,
+            ZLinkFlowContext.State flowState,
+            UUID operationId,
+            String deadline) {
         return new Header(
                 kind,
                 channelName,
                 messageName,
                 contentType,
                 kind == KIND_REQUEST ? ZLinkServiceOperationIds.correlationId(operationId) : null,
-                null,
+                deadline,
                 topic,
                 null,
                 null,
@@ -691,6 +717,20 @@ public final class ZLinkChannelEnvelope {
         } catch (ZLinkFrameworkException ignored) {
             return null;
         }
+    }
+
+    /**
+     * The time until the deadline of a received request. Empty when the header has no deadline, or
+     * one that cannot be read or has already passed by the clock of this host: such a request
+     * counts as one without a deadline (03-client-server-channel §5.4).
+     */
+    public static Optional<Duration> remainingTime(List<Message> parts) {
+        Header header = tryDecodeHeader(parts, false);
+        Instant deadline = header == null ? null : ZLinkRequestDeadline.parse(header.deadline());
+        return deadline == null
+                ? Optional.empty()
+                : Optional.of(Duration.between(Instant.now(), deadline))
+                        .filter(Duration::isPositive);
     }
 
     public static Header decodeDispatchHeader(List<Message> parts, boolean captureFlow) {

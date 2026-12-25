@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <exception>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -299,22 +300,13 @@ raw_fanout_subscriber_t::try_receive (std::chrono::steady_clock::time_point now)
         auto &connection = selected->second;
         if (!connection.socket)
             continue;
-        zlink::poll_event_t readiness;
-        try {
-            if (_poller->wait (&readiness, 1, std::chrono::milliseconds::zero ()) != 1
-                || readiness.slot != connection.poller_slot
-                || (static_cast<short> (readiness.revents)
-                    & static_cast<short> (zlink::poll_event_flag_t::pollin))
-                     == 0) {
-                continue;
-            }
-        }
-        catch (...) {
-            return {fanout_receive_status_t::no_data, std::nullopt};
-        }
+        // Ask the socket itself. The poller reports its first ready socket, so
+        // a busy publisher would hide every later one, and an empty socket is
+        // the answer that ends a pause.
         const auto result = connection.socket->subscribe (_received, zlink::recv_flags_t::dontwait);
         if (result == static_cast<int> (zlink::recv_result_t::no_data)
             || (result == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))) {
+            resume_locked (connection, now);
             continue;
         }
         if (result != 0) {
@@ -335,9 +327,7 @@ raw_fanout_subscriber_t::try_receive (std::chrono::steady_clock::time_point now)
                 reopen_locked (connection);
                 return {fanout_receive_status_t::protocol_error, std::nullopt};
             }
-            connection.ready = true;
-            connection.reconnecting = false;
-            connection.deadline = now + fanout_receive_deadline;
+            received_locked (connection, now);
             return {fanout_receive_status_t::beacon, std::nullopt};
         }
         if (parts.size () != 2) {
@@ -368,17 +358,34 @@ raw_fanout_subscriber_t::try_receive (std::chrono::steady_clock::time_point now)
                 reinterpret_cast<const std::uint8_t *> (body_bytes.data ()),
                 reinterpret_cast<const std::uint8_t *> (body_bytes.data ()) + body_bytes.size ()),
               envelope.flow_id, envelope.flow_origin};
-            connection.ready = true;
-            connection.reconnecting = false;
-            connection.deadline = now + fanout_receive_deadline;
+            received_locked (connection, now);
             auto topic = _received.topic ();
             auto retained = std::make_shared<zlink::topic_message_t> (_received);
+            const auto wire_bytes = header_bytes.size () + body_bytes.size ();
             return {fanout_receive_status_t::application,
                     fanout_received_t{intent.routing_id, std::move (topic), std::move (payload),
-                                      std::move (retained)}};
+                                      std::move (retained), wire_bytes}};
         }
     }
+    _first_read_pending.store (false, std::memory_order_release);
     return {fanout_receive_status_t::no_data, std::nullopt};
+}
+
+void raw_fanout_subscriber_t::received_locked (connection_t &connection,
+                                               std::chrono::steady_clock::time_point now) noexcept
+{
+    connection.ready = true;
+    connection.reconnecting = false;
+    connection.deadline = now + fanout_receive_deadline;
+    connection.paused_at.reset ();
+}
+
+void raw_fanout_subscriber_t::resume_locked (connection_t &connection,
+                                             std::chrono::steady_clock::time_point now) noexcept
+{
+    const auto paused_at = std::exchange (connection.paused_at, std::nullopt);
+    if (paused_at && now > *paused_at)
+        connection.deadline += now - *paused_at;
 }
 
 std::vector<std::vector<std::uint8_t>>
@@ -387,7 +394,8 @@ raw_fanout_subscriber_t::tick (std::chrono::steady_clock::time_point now)
     std::lock_guard lock (_mutex);
     std::vector<std::vector<std::uint8_t>> timed_out;
     for (auto &[intent, connection] : _connections) {
-        if (connection.ready && now >= connection.deadline) {
+        if (connection.interest_lost
+            || (connection.ready && !connection.paused_at && now >= connection.deadline)) {
             timed_out.push_back (intent.routing_id);
             reopen_locked (connection);
         }
@@ -402,6 +410,37 @@ bool raw_fanout_subscriber_t::ready (const std::vector<std::uint8_t> &publisher_
       _connections.begin (), _connections.end (), [&publisher_routing_id] (const auto &entry) {
           return entry.first.routing_id == publisher_routing_id && entry.second.ready;
       });
+}
+
+void raw_fanout_subscriber_t::set_pollin_enabled (
+  bool enabled, std::chrono::steady_clock::time_point now) noexcept
+{
+    std::exception_ptr failure;
+    std::unique_lock lock (_mutex);
+    if (_pollin_enabled == enabled)
+        return;
+    _pollin_enabled = enabled;
+    _first_read_pending.store (enabled, std::memory_order_release);
+    const auto events = enabled ? zlink::poll_event_flag_t::pollin : zlink::poll_event_flag_t::none;
+    for (auto &[_, connection] : _connections) {
+        // A deadline that already passed is an expiry, not a pause.
+        if (!enabled && connection.ready && !connection.paused_at && now < connection.deadline)
+            connection.paused_at = now;
+        if (!connection.socket)
+            continue;
+        try {
+            _poller->modify (*connection.socket, events);
+        }
+        catch (...) {
+            // The poller kept the old interest: this socket would stay silent or
+            // spin. The next tick replaces it and registers the current one.
+            connection.interest_lost = true;
+            failure = std::current_exception ();
+        }
+    }
+    lock.unlock ();
+    if (failure)
+        _runtime_failures->report (std::move (failure));
 }
 
 std::size_t raw_fanout_subscriber_t::publisher_count () const
@@ -448,9 +487,6 @@ bool raw_fanout_subscriber_t::connect_locked (std::vector<std::uint8_t> publishe
     }
     connection_t connection;
     connection.endpoint = std::move (endpoint);
-    connection.poller_slot = next_fanout_poller_slot.fetch_add (1, std::memory_order_relaxed);
-    if (connection.poller_slot == 0)
-        connection.poller_slot = next_fanout_poller_slot.fetch_add (1, std::memory_order_relaxed);
     connection.automatic = automatic;
     const auto [inserted, was_inserted] =
       _connections.emplace (std::move (intent), std::move (connection));
@@ -487,11 +523,20 @@ void raw_fanout_subscriber_t::reopen_locked (connection_t &connection)
     socket->options ().linger (std::chrono::milliseconds (0));
     apply_fanout_subscriptions (*socket, _application_topics);
     socket->connect (connection.endpoint);
-    _poller->add (*socket, zlink::poll_event_flag_t::pollin, connection.poller_slot);
+    const auto events =
+      _pollin_enabled ? zlink::poll_event_flag_t::pollin : zlink::poll_event_flag_t::none;
+    // Zero means not registered, so every reopened socket needs its own slot.
+    auto slot = next_fanout_poller_slot.fetch_add (1, std::memory_order_relaxed);
+    if (slot == 0)
+        slot = next_fanout_poller_slot.fetch_add (1, std::memory_order_relaxed);
+    _poller->add (*socket, events, slot);
+    connection.poller_slot = slot;
     connection.socket = std::move (socket);
+    connection.interest_lost = false;
     connection.ready = false;
     connection.reconnecting = true;
     connection.deadline = {};
+    connection.paused_at.reset ();
 }
 
 } // namespace zlink::framework::runtime::fanout

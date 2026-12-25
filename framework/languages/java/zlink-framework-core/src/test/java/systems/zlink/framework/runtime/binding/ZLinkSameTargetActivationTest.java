@@ -24,6 +24,7 @@ import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -32,6 +33,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 final class ZLinkSameTargetActivationTest {
     @Test
@@ -118,7 +120,8 @@ final class ZLinkSameTargetActivationTest {
                 "spot",
                 "room",
                 Long.MAX_VALUE,
-                () -> CompletableFuture.completedFuture(route()),
+                () -> CompletableFuture.completedFuture(null),
+                authority -> CompletableFuture.completedFuture(route()),
                 (spot, admission) -> {
                     scheduled.add(payload);
                     admission.complete(null);
@@ -251,9 +254,7 @@ final class ZLinkSameTargetActivationTest {
                                 ZLinkInstanceActivationRequest envelope,
                                 ZLinkAuthorityReadResult authority) {
                             assertSame(observedAuthority, authority);
-                            return CompletableFuture.completedFuture(
-                                    new ZLinkServiceM6BWireCodec.InstanceRouteFence(
-                                            targetRid, 1, "spot", 1, "owner", 1, 1, "version"));
+                            return CompletableFuture.completedFuture(targetRoute(targetRid));
                         }
 
                         @Override
@@ -261,48 +262,15 @@ final class ZLinkSameTargetActivationTest {
                                 String type,
                                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                                 ZLinkBackendSpot spot) {
-                            spot.onDispatchEvent(
-                                    new ZLinkInternalAsyncSpotDispatchHandler() {
-                                        @Override
-                                        public CompletionStage<Void> handleAsync(
-                                                ZLinkBackendSpotDispatchInfo info) {
-                                            return CompletableFuture.completedFuture(null);
-                                        }
-
-                                        @Override
-                                        public CompletionStage<Void> handleRoute(
-                                                ZLinkBackendReceived received,
-                                                CompletableFuture<Void> admission) {
-                                            admitted.add(
-                                                    received.activationMessage()
-                                                            .orElseThrow()
-                                                            .operationLow());
-                                            admission.complete(null);
-                                            received.close();
-                                            receivedAll.countDown();
-                                            return CompletableFuture.completedFuture(null);
-                                        }
-                                    });
+                            recordRoutes(spot, admitted, receivedAll::countDown);
                             return ready;
                         }
                     });
             for (long operation = 1; operation <= 3; operation++) {
-                var header =
-                        new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                new ZLinkServiceM6BWireCodec.InstanceColdActivation(
-                                        targetRid, 1, "spot", "fifo", "room", "1", Long.MAX_VALUE),
-                                true,
-                                1,
-                                targetRid,
-                                null,
-                                false,
-                                1571,
-                                operation,
-                                null);
                 assertTrue(
                         target.enqueueRemoteInstanceSpot(
                                 targetRid,
-                                header,
+                                coldMessage(targetRid, "fifo", operation),
                                 MetadataFrame.getDefaultInstance(),
                                 List.of(Message.from(new byte[] {1})),
                                 null,
@@ -319,6 +287,511 @@ final class ZLinkSameTargetActivationTest {
             assertEquals(List.of(), failures);
             assertEquals(List.of(1L, 2L, 3L), admitted);
         }
+    }
+
+    /** 06-spot-address-messaging §4.2: the Store answers neither move nor repeat the arrival. */
+    @Test
+    void storeReadsThatEndOutOfOrderKeepTheTargetArrivalOrder() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var reads = new CopyOnWriteArrayList<CompletableFuture<ZLinkAuthorityReadResult>>();
+        var firstRead = new CompletableFuture<Void>();
+        var admitted = new CopyOnWriteArrayList<Long>();
+        var failures = new CopyOnWriteArrayList<Throwable>();
+        var receivedAll = new CountDownLatch(3);
+        var targetRid = RoutingId.from("store-order-target");
+        try (var context = Zlink.createContext();
+                var owner = new ZLinkJavaRawMeshNode(context, "store-order")) {
+            owner.setRoutingId(targetRid);
+            var target = (ZLinkJavaRawSpotNode) owner.spotNode();
+            target.setInstanceSpotActivationValidator(
+                    envelope -> {
+                        var read = new CompletableFuture<ZLinkAuthorityReadResult>();
+                        reads.add(read);
+                        firstRead.complete(null);
+                        return read;
+                    });
+            target.registerInstanceSpotType(
+                    "room",
+                    new ZLinkInternalMeshNode.InstanceSpotActivationHandler() {
+                        @Override
+                        public CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
+                                ZLinkInstanceActivationRequest envelope,
+                                ZLinkAuthorityReadResult authority) {
+                            return CompletableFuture.completedFuture(targetRoute(targetRid));
+                        }
+
+                        @Override
+                        public CompletionStage<Void> activate(
+                                String type,
+                                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                                ZLinkBackendSpot spot) {
+                            recordRoutes(spot, admitted, receivedAll::countDown);
+                            return ready;
+                        }
+                    });
+            for (long operation = 1; operation <= 3; operation++) {
+                assertTrue(
+                        target.enqueueRemoteInstanceSpot(
+                                targetRid,
+                                coldMessage(targetRid, "store-order", operation),
+                                MetadataFrame.getDefaultInstance(),
+                                List.of(Message.from(new byte[] {1})),
+                                null,
+                                reply -> reply.forEach(Message::close),
+                                failures::add));
+            }
+            firstRead.get(2, TimeUnit.SECONDS);
+            var missing =
+                    new systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing(
+                            java.time.Instant.now());
+            reads.getFirst().complete(missing);
+            for (int next = reads.size() - 1; next > 0; next--) reads.get(next).complete(missing);
+            ready.complete(null);
+            assertTrue(receivedAll.await(2, TimeUnit.SECONDS));
+            assertEquals(List.of(), failures);
+            assertEquals(List.of(1L, 2L, 3L), admitted);
+            assertEquals(1, reads.size(), "a joined operation read the Store again");
+        }
+    }
+
+    /** A type stays with a Spot ID only once an authority confirmed it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"read", "reserve", "admission"})
+    void typeOfAFailedFirstActivationDoesNotStay(String failedStep) throws Exception {
+        var targetRid = RoutingId.from("failed-type-target");
+        var failure = new IllegalStateException(failedStep + " failed");
+        var admitted = new CopyOnWriteArrayList<Long>();
+        var received = new CompletableFuture<Void>();
+        try (var context = Zlink.createContext();
+                var owner = new ZLinkJavaRawMeshNode(context, "failed-type")) {
+            owner.setRoutingId(targetRid);
+            var target = (ZLinkJavaRawSpotNode) owner.spotNode();
+            target.setInstanceSpotActivationValidator(
+                    envelope ->
+                            fails(envelope.stableType(), "read")
+                                    ? CompletableFuture.failedFuture(failure)
+                                    : CompletableFuture.completedFuture(null));
+            for (String type : List.of("room-" + failedStep, "hall"))
+                target.registerInstanceSpotType(
+                        type,
+                        new ZLinkInternalMeshNode.InstanceSpotActivationHandler() {
+                            @Override
+                            public <T> CompletionStage<T> admit(Supplier<CompletionStage<T>> work) {
+                                return fails(type, "admission")
+                                        ? CompletableFuture.failedFuture(failure)
+                                        : work.get();
+                            }
+
+                            @Override
+                            public CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>
+                                    reserve(
+                                            ZLinkInstanceActivationRequest envelope,
+                                            ZLinkAuthorityReadResult authority) {
+                                return fails(type, "reserve")
+                                        ? CompletableFuture.failedFuture(failure)
+                                        : CompletableFuture.completedFuture(targetRoute(targetRid));
+                            }
+
+                            @Override
+                            public CompletionStage<Void> activate(
+                                    String stableType,
+                                    ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                                    ZLinkBackendSpot spot) {
+                                recordRoutes(spot, admitted, () -> received.complete(null));
+                                return CompletableFuture.completedFuture(null);
+                            }
+                        });
+            var failed = new CompletableFuture<Throwable>();
+            enqueueCold(target, targetRid, "room-" + failedStep, 1, failed::complete);
+            assertSame(failure, rootCause(failed.get(3, TimeUnit.SECONDS)));
+
+            var refused = new CompletableFuture<Throwable>();
+            enqueueCold(target, targetRid, "hall", 2, refused::complete);
+            CompletableFuture.anyOf(refused, received).get(3, TimeUnit.SECONDS);
+            assertFalse(refused.isDone(), () -> "the failed type stayed: " + refused.join());
+            assertEquals(List.of(2L), admitted);
+        }
+    }
+
+    private static boolean fails(String type, String step) {
+        return type.equals("room-" + step);
+    }
+
+    private static Throwable rootCause(Throwable failure) {
+        while (failure.getCause() != null) failure = failure.getCause();
+        return failure;
+    }
+
+    private static void enqueueCold(
+            ZLinkJavaRawSpotNode target,
+            RoutingId targetRid,
+            String type,
+            long operation,
+            java.util.function.Consumer<Throwable> failure) {
+        assertTrue(
+                target.enqueueRemoteInstanceSpot(
+                        targetRid,
+                        coldMessage(targetRid, "failed-type", type, operation),
+                        MetadataFrame.getDefaultInstance(),
+                        List.of(Message.from(new byte[] {1})),
+                        null,
+                        reply -> reply.forEach(Message::close),
+                        failure));
+    }
+
+    @Test
+    void aNewActivationKeepsItsTypeWhileTheFailedOneSettles() throws Exception {
+        var application = new HoldableExecutor();
+        var registry = twoTypeRegistry(new ZLinkStateLane(Runnable::run), application);
+        try {
+            var roomRoute = new CompletableFuture<ZLinkServiceM6BWireCodec.InstanceRouteFence>();
+            var room =
+                    registry.activate(
+                                    "spot",
+                                    "room",
+                                    Long.MAX_VALUE,
+                                    () -> roomRoute,
+                                    (spot, admission) -> CompletableFuture.completedFuture(null),
+                                    0L)
+                            .toCompletableFuture();
+            assertTypeRefused(registry, "hall");
+
+            application.hold();
+            roomRoute.completeExceptionally(new IllegalStateException("reserve failed"));
+            var failedCallers = application.takeHeld();
+            assertFalse(failedCallers.isEmpty());
+            assertFalse(room.isDone(), "the failed caller must not be told yet");
+
+            var hallRead = new CompletableFuture<ZLinkAuthorityReadResult>();
+            var hall = activateType(registry, "hall", hallRead);
+            var terminals = registry.terminals().toCompletableFuture();
+            assertFalse(terminals.isDone(), "host stop must wait for the failed callers");
+            failedCallers.forEach(Runnable::run);
+            terminals.get(3, TimeUnit.SECONDS);
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> room.get(3, TimeUnit.SECONDS));
+            assertTypeRefused(registry, "room");
+            hallRead.complete(null);
+            assertEquals("hall", hall.get(3, TimeUnit.SECONDS).stableType());
+            assertTypeRefused(registry, "room");
+        } finally {
+            application.release();
+            registry.closeAll();
+        }
+    }
+
+    @Test
+    void confirmedTypeOutlivesALaterFailedActivation() throws Exception {
+        var registry = twoTypeRegistry(new ZLinkStateLane(Runnable::run), Runnable::run);
+        try {
+            activateType(registry, "room", CompletableFuture.completedFuture(null))
+                    .get(3, TimeUnit.SECONDS);
+            assertTrue(registry.close("spot", 1));
+            var failed =
+                    activateType(
+                            registry,
+                            "room",
+                            CompletableFuture.failedFuture(
+                                    new IllegalStateException("read failed")));
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> failed.get(3, TimeUnit.SECONDS));
+            assertTypeRefused(registry, "hall");
+        } finally {
+            registry.closeAll();
+        }
+    }
+
+    @Test
+    void confirmedTypeStaysWhenItsOwnActivationFails() throws Exception {
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(Runnable::run), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                (type, route, spot) ->
+                        CompletableFuture.failedFuture(
+                                new IllegalStateException("initialization failed")));
+        registry.register("hall", (id, generation) -> backendSpot(generation));
+        try {
+            var failed = activateType(registry, "room", CompletableFuture.completedFuture(null));
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> failed.get(3, TimeUnit.SECONDS));
+            assertTypeRefused(registry, "hall");
+        } finally {
+            registry.closeAll();
+        }
+    }
+
+    @Test
+    void firstOfTwoSimultaneousTypesWins() throws Exception {
+        var turns = new HoldableExecutor();
+        var lane = new ZLinkStateLane(turns);
+        var registry = twoTypeRegistry(lane, Runnable::run);
+        try {
+            turns.hold();
+            lane.runAsync(() -> {});
+            // Both have chosen their type before either has claimed the Spot ID.
+            var room = claimOnBusyLane(registry, "room");
+            var hall = claimOnBusyLane(registry, "hall");
+            turns.release();
+            assertTypeRefused(hall);
+            assertEquals("room", room.get(3, TimeUnit.SECONDS).stableType());
+        } finally {
+            turns.release();
+            registry.closeAll();
+        }
+    }
+
+    /** Returns once the caller waits for the lane, which its own thread does. */
+    private static CompletableFuture<ZLinkJavaInstanceSpotRegistry.Activation> claimOnBusyLane(
+            ZLinkJavaInstanceSpotRegistry registry, String type) {
+        var result = new CompletableFuture<ZLinkJavaInstanceSpotRegistry.Activation>();
+        var caller =
+                Thread.ofPlatform()
+                        .daemon()
+                        .start(
+                                () ->
+                                        activateType(
+                                                        registry,
+                                                        type,
+                                                        CompletableFuture.completedFuture(null))
+                                                .whenComplete(
+                                                        (value, failure) -> {
+                                                            if (failure == null)
+                                                                result.complete(value);
+                                                            else
+                                                                result.completeExceptionally(
+                                                                        failure);
+                                                        }));
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (caller.getState() != Thread.State.WAITING) {
+            assertTrue(System.nanoTime() < until, "the caller must wait for the lane");
+            Thread.onSpinWait();
+        }
+        return result;
+    }
+
+    @Test
+    void unansweredFirstReadHoldsNeitherAnAdmissionNorHostStop() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var admissions = new AtomicInteger();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(Runnable::run), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new ReadPhaseHandler(ready) {
+                    @Override
+                    public <T> CompletionStage<T> admit(Supplier<CompletionStage<T>> work) {
+                        admissions.incrementAndGet();
+                        return work.get();
+                    }
+                });
+        try {
+            var read = new CompletableFuture<ZLinkAuthorityReadResult>();
+            var entered = new ArrayList<Integer>();
+            var first = activate(registry, "room", read, false, entered, 1);
+            var joined = activate(registry, "room", read, true, entered, 2);
+            assertEquals(0, admissions.get(), "an unanswered Store read held an admission");
+            assertTrue(
+                    registry.terminals().toCompletableFuture().isDone(),
+                    "host stop waited for an unanswered Store read");
+
+            read.complete(null);
+            assertEquals(1, admissions.get());
+            var terminals = registry.terminals().toCompletableFuture();
+            assertFalse(terminals.isDone(), "host stop must wait for a started activation");
+            ready.complete(null);
+            first.get(3, TimeUnit.SECONDS);
+            joined.get(3, TimeUnit.SECONDS);
+            terminals.get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(1, 2), entered);
+        } finally {
+            registry.closeAll();
+        }
+    }
+
+    /** Host stop ends the read, while the application can still be busy. */
+    @Test
+    void failedReadEndsItsMessagesWithoutTheApplication() throws Exception {
+        var application = new HoldableExecutor();
+        var registry = twoTypeRegistry(new ZLinkStateLane(Runnable::run), application);
+        try {
+            var failure = new IllegalStateException("Store closed");
+            var ended = new ArrayList<Integer>();
+            var read = new CompletableFuture<ZLinkAuthorityReadResult>();
+            var messages = IntStream.range(0, 10_000).boxed().toList();
+            for (int message : messages)
+                activateType(registry, "room", read)
+                        .whenComplete(
+                                (value, refusal) -> {
+                                    if (rootCause(refusal) == failure) ended.add(message);
+                                });
+            application.hold();
+            read.completeExceptionally(failure);
+            assertEquals(messages, ended.stream().sorted().toList());
+            assertTrue(registry.terminals().toCompletableFuture().isDone());
+            assertTrue(application.takeHeld().isEmpty());
+            assertEquals(Set.of(), registry.activations.keySet());
+        } finally {
+            application.release();
+            registry.closeAll();
+        }
+    }
+
+    @Test
+    void requestThatExpiredBehindTheFirstReadDoesNotEnterTheQueue() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var expired = new java.util.concurrent.atomic.AtomicBoolean();
+        var refusal = new IllegalStateException("deadline");
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(Runnable::run), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new ReadPhaseHandler(ready) {
+                    @Override
+                    public RuntimeException expiryRefusal(boolean request, long deadlineUnixMs) {
+                        return request && expired.get() ? refusal : null;
+                    }
+                });
+        try {
+            var read = new CompletableFuture<ZLinkAuthorityReadResult>();
+            var entered = new ArrayList<Integer>();
+            var first = activate(registry, "room", read, false, entered, 1);
+            var duringRead = activate(registry, "room", read, true, entered, 2);
+            read.complete(null);
+            var duringInitialization = activate(registry, "room", read, true, entered, 3);
+            expired.set(true);
+            ready.complete(null);
+
+            first.get(3, TimeUnit.SECONDS);
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> duringRead.get(3, TimeUnit.SECONDS));
+            assertSame(refusal, rootCause(failure));
+            duringInitialization.get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(1, 3), entered);
+        } finally {
+            registry.closeAll();
+        }
+    }
+
+    private abstract static class ReadPhaseHandler
+            implements ZLinkInternalMeshNode.InstanceSpotActivationHandler {
+        private final CompletionStage<Void> ready;
+
+        ReadPhaseHandler(CompletionStage<Void> ready) {
+            this.ready = ready;
+        }
+
+        @Override
+        public CompletionStage<Void> activate(
+                String stableType,
+                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                ZLinkBackendSpot backendSpot) {
+            return ready;
+        }
+    }
+
+    private static ZLinkJavaInstanceSpotRegistry twoTypeRegistry(
+            ZLinkStateLane lane, java.util.concurrent.Executor application) {
+        var registry = new ZLinkJavaInstanceSpotRegistry(lane, application);
+        for (String type : List.of("room", "hall"))
+            registry.register(type, (id, generation) -> backendSpot(generation));
+        return registry;
+    }
+
+    private static CompletableFuture<ZLinkJavaInstanceSpotRegistry.Activation> activateType(
+            ZLinkJavaInstanceSpotRegistry registry,
+            String type,
+            CompletableFuture<ZLinkAuthorityReadResult> read) {
+        // A type that is already known is refused before a stage exists.
+        return CompletableFuture.completedFuture(null)
+                .thenCompose(ignored -> activate(registry, type, read, true, new ArrayList<>(), 0));
+    }
+
+    private static CompletableFuture<ZLinkJavaInstanceSpotRegistry.Activation> activate(
+            ZLinkJavaInstanceSpotRegistry registry,
+            String type,
+            CompletableFuture<ZLinkAuthorityReadResult> read,
+            boolean request,
+            List<Integer> entered,
+            int message) {
+        return registry.activate(
+                        "spot",
+                        type,
+                        Long.MAX_VALUE,
+                        () -> read,
+                        authority -> CompletableFuture.completedFuture(route()),
+                        (spot, admission) -> {
+                            entered.add(message);
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        0L,
+                        request,
+                        null)
+                .toCompletableFuture();
+    }
+
+    private static void assertTypeRefused(ZLinkJavaInstanceSpotRegistry registry, String type) {
+        var refused = activateType(registry, type, CompletableFuture.completedFuture(null));
+        assertTypeRefused(refused);
+    }
+
+    private static void assertTypeRefused(CompletableFuture<?> refused) {
+        var failure =
+                assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> refused.get(3, TimeUnit.SECONDS));
+        assertEquals(
+                "Instance Spot stable type does not match authority",
+                rootCause(failure).getMessage());
+    }
+
+    private static ZLinkServiceM6BWireCodec.InstanceSpotMessage coldMessage(
+            RoutingId targetRid, String meshName, long operation) {
+        return coldMessage(targetRid, meshName, "room", operation);
+    }
+
+    private static ZLinkServiceM6BWireCodec.InstanceSpotMessage coldMessage(
+            RoutingId targetRid, String meshName, String type, long operation) {
+        return new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                new ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                        targetRid, 1, "spot", meshName, type, "1", Long.MAX_VALUE),
+                true,
+                1,
+                targetRid,
+                null,
+                false,
+                1571,
+                operation,
+                null);
+    }
+
+    private static void recordRoutes(
+            ZLinkBackendSpot spot, List<Long> admitted, Runnable received) {
+        spot.onDispatchEvent(
+                new ZLinkInternalAsyncSpotDispatchHandler() {
+                    @Override
+                    public CompletionStage<Void> handleAsync(ZLinkBackendSpotDispatchInfo info) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> handleRoute(
+                            ZLinkBackendReceived message, CompletableFuture<Void> admission) {
+                        admitted.add(message.activationMessage().orElseThrow().operationLow());
+                        admission.complete(null);
+                        message.close();
+                        received.run();
+                        return CompletableFuture.completedFuture(null);
+                    }
+                });
     }
 
     @Test
@@ -519,6 +992,68 @@ final class ZLinkSameTargetActivationTest {
             assertEquals(4, released.get());
         } finally {
             application.release();
+            registry.closeAll();
+        }
+    }
+
+    /** The turn that registers the Spot also completes its activation. */
+    @Test
+    void operationClaimedRightAfterRegistrationSubmitsBeforeItReturns() {
+        var laneTasks = new ConcurrentLinkedDeque<Runnable>();
+        var registered = new AtomicInteger();
+        var scheduled = new ArrayList<Integer>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(
+                        new ZLinkStateLane(laneTasks::add), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new SubmittingHandler() {
+                    @Override
+                    CompletionStage<Void> activate(Supplier<CompletionStage<Void>> submitFirst) {
+                        submitFirst.get();
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> activate(
+                            String stableType,
+                            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                            ZLinkBackendSpot backendSpot,
+                            long deadlineUnixMs,
+                            java.util.function.BiFunction<
+                                            ZLinkBackendSpot,
+                                            CompletableFuture<Void>,
+                                            CompletionStage<Void>>
+                                    enqueueFirst,
+                            boolean request,
+                            JoinAdmission admitJoined) {
+                        enqueueFirst.apply(backendSpot, new CompletableFuture<>());
+                        return admitJoined.admit(
+                                registered::incrementAndGet,
+                                () -> CompletableFuture.completedFuture(null));
+                    }
+                });
+        try {
+            for (int operation = 1; operation <= 2; operation++) {
+                int submitted = operation;
+                registry.activate(
+                        "spot",
+                        "room",
+                        route(),
+                        Long.MAX_VALUE,
+                        (spot, admission) -> {
+                            scheduled.add(submitted);
+                            return CompletableFuture.completedFuture(null);
+                        });
+                if (operation == 1) {
+                    assertEquals(0, registered.get());
+                    laneTasks.remove().run();
+                    assertEquals(1, registered.get());
+                }
+            }
+            assertEquals(List.of(1, 2), scheduled);
+        } finally {
             registry.closeAll();
         }
     }
@@ -731,8 +1266,12 @@ final class ZLinkSameTargetActivationTest {
     }
 
     private static ZLinkServiceM6BWireCodec.InstanceRouteFence route() {
+        return targetRoute(RoutingId.from("target"));
+    }
+
+    private static ZLinkServiceM6BWireCodec.InstanceRouteFence targetRoute(RoutingId targetRid) {
         return new ZLinkServiceM6BWireCodec.InstanceRouteFence(
-                RoutingId.from("target"), 1, "spot", 1, "owner", 1, 1, "version");
+                targetRid, 1, "spot", 1, "owner", 1, 1, "version");
     }
 
     private static ZLinkBackendSpot backendSpot(long generation) {

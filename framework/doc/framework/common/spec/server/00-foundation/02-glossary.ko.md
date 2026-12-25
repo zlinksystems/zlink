@@ -485,7 +485,7 @@ Store reservation이 factory와 callback 실행을 하나씩 직렬화한다. �
 | 식별 값 | [Reservation ID](#reservation-id) |
 | 시작 상태 | `Reserved` |
 | 최종 상태 | Authority는 Ready commit 또는 Creating cleanup으로 끝난다. Operation 결과는 별도 terminal record에 `Created`, `Rejected`, `Failed`로 기록한다. |
-| 생성 실행 | Reservation CAS에 성공한 caller만 factory와 생성 callback을 실행한다. |
+| 생성 실행 | `Reserve`에 성공한 target만 factory와 생성 callback을 실행한다. |
 | 수명 | Reservation은 Ready commit 또는 Creating cleanup까지 유지한다. Operation terminal은 original deadline 뒤 5분까지 유지한다. |
 
 <a id="reservation-id"></a>
@@ -496,8 +496,8 @@ Location Store에서 생성 또는 `SpotWide` User Spot 전체 relocation을 위
 같은 ID와 같은 요청을 다시 보내면 앞서 발급한 결과를 반환한다. 같은 ID로 내용이
 다른 요청을 보내면 `Conflict`다.
 
-Creation에서는 process 재시작 뒤 같은 작업을 계속하거나 정확히 그 작업만 취소할 때
-사용할 수 있다. relocation에서는 실행 중인 source와 target process 안에서
+Creation에서는 target이 `Reserve`의 응답을 잃었을 때 자기 예약인지 확인하고 정확히 그 예약만 이어 가거나 취소할 때
+사용한다. relocation에서는 실행 중인 source와 target process 안에서
 중복 요청을 구분하는 데만 사용하며 process 종료 뒤 작업을 이어받지 않는다. 서로
 다른 operation을 같은 application 결과에 합류시키는 식별자가 아니다.
 
@@ -799,7 +799,7 @@ Spot 초기화가 끝나기 전에 최초 application message가 handler로 전�
 |---|---|
 | 형태 | Provider-issued 복합 reservation record |
 | .NET 표기 | `ZLinkObjectReservation` |
-| 생성·관리 | Location Store provider가 successful `Reserve`에서 발급한다. Commit과 Abort는 같은 fence가 일치하는지 비교한다. |
+| 생성·관리 | Location Store provider가 successful `Reserve`에서 발급한다. 예약한 target만 쓰며 다른 node에 보내지 않는다. Commit과 Abort는 같은 fence가 일치하는지 비교한다. |
 | 수명 | 해당 Creating authority가 Ready로 commit되거나 그 abort로 정리될 때 닫힌다. |
 
 ```csharp

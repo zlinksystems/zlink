@@ -36,6 +36,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreValue;
+import systems.zlink.framework.locationprovider.ZLinkStoreValueCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
@@ -47,7 +48,6 @@ import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
@@ -55,6 +55,7 @@ import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -523,7 +524,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var options =
                 new systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions();
         options.addLocationStore(counted);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.addRouteMesh("idle")
                 .listen("inproc://idle-" + UUID.randomUUID())
@@ -1129,6 +1129,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
                     public CompletionStage<ZLinkStoreWriteResult> write(
                             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+                        assertCreatesOnlyWithLease(request, "json-source");
                         for (var mutation : request.mutations()) {
                             if (mutation instanceof ZLinkStorePut put
                                     && put.key().equals(authorityKey(fixture.key()))) {
@@ -1152,6 +1153,14 @@ final class ZLinkProviderAuthorityRepositoryTest {
                     }
                 };
         var repository = new ZLinkProviderLocationRepository(recording);
+        // The same host writes through this repository.
+        assertInstanceOf(
+                ZLinkOwnerLeaseFound.class,
+                repository
+                        .confirmOwnerLease(
+                                "json-source", ignored -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture()
+                        .join());
         var coordinator = new ZLinkAggregateRelocationCoordinator(repository);
         var id = java.util.UUID.fromString("0f1e2d3c-4b5a-4968-8778-a1b2c3d4e5f6");
         var participants =
@@ -1249,6 +1258,23 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 .toCompletableFuture()
                                 .join();
         assertFalse(json.readTree(raw.value().bytes()).has("aggregate"));
+    }
+
+    /** Location runtime §6.1: a batch without a record version holds the lease of its writer. */
+    private static void assertCreatesOnlyWithLease(ZLinkStoreWriteRequest request, String owner) {
+        if (request.mutations().stream().noneMatch(ZLinkStorePut.class::isInstance)
+                || request.conditions().stream()
+                        .anyMatch(ZLinkStoreVersionCondition.class::isInstance)) return;
+        assertTrue(
+                request.conditions().stream()
+                        .anyMatch(
+                                condition ->
+                                        condition instanceof ZLinkStoreValueCondition value
+                                                && value.key()
+                                                        .equals(
+                                                                ZLinkOwnerLeaseRecordCodec.key(
+                                                                        owner))),
+                request::toString);
     }
 
     @Test
@@ -1522,9 +1548,14 @@ final class ZLinkProviderAuthorityRepositoryTest {
         "relocationRecreate,true"
     })
     void endedActiveActorRecreation(String scenario, boolean inMemory) throws Exception {
-        var provider = new TemporaryCommitConflictStore(new ZLinkInMemoryProviderLocationStore());
         var monotonicNanos = new AtomicLong();
-        var releaseWait = Duration.ofNanos(1);
+        var provider =
+                new TemporaryCommitConflictStore(
+                        new ZLinkInMemoryProviderLocationStore(
+                                new ZLinkMonotonicClock(
+                                        java.time.Instant.parse("2026-11-06T00:00:00Z"),
+                                        monotonicNanos::get)));
+        var releaseWait = Duration.ofNanos(3);
         boolean testsReleaseWait =
                 scenario.equals("releaseWait") || scenario.equals("releaseWaitRestart");
         ZLinkLocationRepository repository =
@@ -1675,6 +1706,14 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 retryRepository =
                         new ZLinkProviderLocationRepository(
                                 provider, monotonicNanos::get, releaseWait);
+                assertInstanceOf(
+                        ZLinkOwnerLeaseFound.class,
+                        retryRepository
+                                .confirmOwnerLease(
+                                        newOwner.ownerId(),
+                                        ignored -> CompletableFuture.completedFuture(null))
+                                .toCompletableFuture()
+                                .get());
                 assertUnavailableReserve(retryRepository, next);
                 monotonicNanos.addAndGet(3);
             } else {
@@ -2085,10 +2124,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
     @Test
     void startupReleasesPreviousLifecycleWithoutRelocationStore() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
-        var owners = new ZLinkProviderOwnerLeaseRepository(provider);
+        var repository = new ZLinkProviderLocationRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
-                                owners.claim("startup-owner", Duration.ofMinutes(1))
+                                repository
+                                        .claimOwnerLease("startup-owner", Duration.ofMinutes(1))
                                         .toCompletableFuture()
                                         .get())
                         .token();
@@ -2098,7 +2138,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 .updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
                 .get();
-        var repository = new ZLinkProviderLocationRepository(provider);
         var key = ZLinkAuthorityKeyCodec.spot("startup-reservation");
         var codec =
                 new systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec();
@@ -2240,10 +2279,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                     }
                 };
         var provider = new ZLinkInMemoryProviderLocationStore(clock);
-        var owners = new ZLinkProviderOwnerLeaseRepository(provider);
+        var endedHost = new ZLinkProviderLocationRepository(provider);
         var endedOwner =
                 ((ZLinkOwnerLeaseClaimed)
-                                owners.claim("ended-owner", Duration.ofSeconds(10))
+                                endedHost
+                                        .claimOwnerLease("ended-owner", Duration.ofSeconds(10))
                                         .toCompletableFuture()
                                         .get())
                         .token();
@@ -2257,7 +2297,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 .updateMeshNode(endedDescriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
                 .get();
-        var repository = new ZLinkProviderLocationRepository(provider);
         var codec =
                 new systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec();
         String endedKey = ZLinkAuthorityKeyCodec.spot("ended-other-rid-spot");
@@ -2274,7 +2313,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         1);
         assertInstanceOf(
                 ZLinkObjectReserved.class,
-                repository
+                endedHost
                         .reserve(
                                 new ZLinkObjectReservationRequest(
                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
@@ -2294,9 +2333,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
         // Advance past endedOwner's lease expiry without touching liveOwner.
         now.set(now.get().plusSeconds(20));
+        var repository = new ZLinkProviderLocationRepository(provider);
         var liveOwner =
                 ((ZLinkOwnerLeaseClaimed)
-                                owners.claim("live-owner", Duration.ofMinutes(5))
+                                repository
+                                        .claimOwnerLease("live-owner", Duration.ofMinutes(5))
                                         .toCompletableFuture()
                                         .get())
                         .token();
@@ -2887,7 +2928,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .toCompletableFuture()
                         .get()
                         .status());
-        var waitTracker = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(1));
+        var waitTracker = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(3));
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors, waitTracker);
         String key = ZLinkAuthorityKeyCodec.spot("delete-wait");
         var reservation =
@@ -2916,7 +2957,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkAuthoritySnapshot.class,
                         repository.read(key, () -> false).toCompletableFuture().get());
 
-        assertTrue(waitTracker.shouldWait(owner));
+        assertTrue(waitTracker.shouldWait(owner, Instant.ofEpochSecond(0, monotonicNanos.get())));
         assertInstanceOf(
                 ZLinkAuthorityDeleted.class,
                 repository
@@ -2929,7 +2970,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get());
 
         monotonicNanos.addAndGet(3);
-        assertFalse(waitTracker.shouldWait(owner));
+        assertFalse(waitTracker.shouldWait(owner, Instant.ofEpochSecond(0, monotonicNanos.get())));
     }
 
     @RepeatedTest(100)
@@ -2957,7 +2998,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .toCompletableFuture()
                         .get()
                         .status());
-        var waitTracker = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(1));
+        var waitTracker = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(3));
         var repository = new ZLinkProviderAuthorityRepository(store, descriptors, waitTracker);
         var reservation =
                 assertInstanceOf(
@@ -2984,7 +3025,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,
                         repository.read(key, () -> false).toCompletableFuture().get());
-        assertTrue(waitTracker.shouldWait(owner));
+        assertTrue(waitTracker.shouldWait(owner, Instant.ofEpochSecond(0, monotonicNanos.get())));
 
         monotonicNanos.set(1);
         var deleting =
@@ -2998,14 +3039,16 @@ final class ZLinkProviderAuthorityRepositoryTest {
         store.deleteApplied.get();
         assertFalse(deleting.isDone());
         var nextOwner = new ZLinkLocationOwnerToken("delete-wait-next", 2);
-        assertTrue(waitTracker.shouldWait(nextOwner));
+        assertTrue(
+                waitTracker.shouldWait(nextOwner, Instant.ofEpochSecond(0, monotonicNanos.get())));
 
         monotonicNanos.set(2);
         store.releaseDeleteResponse.complete(null);
         assertInstanceOf(ZLinkAuthorityDeleted.class, deleting.get());
 
         monotonicNanos.set(4);
-        assertFalse(waitTracker.shouldWait(nextOwner));
+        assertFalse(
+                waitTracker.shouldWait(nextOwner, Instant.ofEpochSecond(0, monotonicNanos.get())));
     }
 
     private static final class DeferredAuthorityDeleteStore implements ZLinkLocationStore {

@@ -344,9 +344,9 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 44 | `sessionRelocationRoute` | infrastructure | none | — | `send` | One-way Session-route update control for target route switch or source abort before relay-ready is accepted |
 | 45 | reserved (`sessionRelocationRouted`) | — | — | — | — | Removed Session-route application response command |
 | 46 | `replyRelayAck` | infrastructure | none | — | `send` | Relayed terminal result ACK |
-| 47 | `userSpotCreate` | infrastructure | none | — | `request` | Creates a remote User Spot in an already-reserved slot |
+| 47 | `userSpotCreate` | infrastructure | required | — | `request` | Asks the target to create a User Spot |
 | 48 | `userSpotClose` | infrastructure | none | — | `request` | Closes only the specified generation's remote User Spot |
-| 49 | `actorCreate` | infrastructure | none | — | `request` | Creates a remote Actor in an already-reserved slot |
+| 49 | `actorCreate` | infrastructure | required | — | `request` | Asks the target to create an Actor |
 | 50 | `messageFollow` | infrastructure | none | — | `send` | The location-cache invalidation notice sent to the source runtime after a successful relay |
 | 51 | `boundSessionReplaced` | infrastructure | none | — | `send` | Notifies the previous session after the new binding becomes current |
 | 52 | `relocationState` | infrastructure | none | — | `send` | Direct source-memory-to-target payload chunk transfer (base/final stage) |
@@ -511,7 +511,8 @@ Actor and User Spot manager create, and target-owned Instance activation,
 use a generic reservation to create the final object/owner generation and
 a `Creating` row.
 
-- A creation record preserves the object kind, global key, stable type, target descriptor, capacity delta, and provider-issued fence. An Actor or User Spot create also preserves the content reference/hash of a complete request envelope up to 1 MiB. An Instance activation has neither, because its first message isn't stored.
+- A creation record preserves the object kind, global key, stable type, target descriptor, capacity delta, and provider-issued fence. It is the same for all three object kinds. The creation request and the first message of an Instance activation aren't stored.
+- <a id="creation-request-envelope"></a>**The request envelope of an Actor or User Spot create:** It is the application payload of commands 47 and 49 and is at most 1 MiB. The packet name is always `ZLinkFrameworkCreationRequest`, and the content type is that of the codec that encoded the request. The target selects the codec by this content type and decodes the request with it. The source doesn't replace the content type with a fixed value: if it differs from the real codec, the target selects the wrong codec or finds none.
 - The application code that actually creates the object is called the [Factory](../00-foundation/02-glossary.en.md#factory). Once Factory, initialize, and initial membership finish, the reservation commit and the `Ready` CAS run under the same fence.
 - Manager `Find` and ID-only messaging use only `Ready`.
 - Entry Spot is published after startup initialization, before the host becomes `Serving`, and is never created by a caller.
@@ -569,19 +570,19 @@ activation join in [Spot address messaging §4.2](../03-spot-actor/06-spot-addre
 
 ### 8.1 User Spot Terminal Service Operation
 
-#### Command 47 — Remote Create
+#### Commands 47 And 49 — Remote Create
 
-- A User Spot remote create uses command 47.
-- After a generic Reserve, the source sends a correlation/operation ID, the source node lifecycle, the global Spot RID/stable type, and the provider-issued reservation fence and deadline to a single specified target.
-- The reservation fence preserves the expected StoreVersion, object/owner generation, target node lifecycle/owner lease, and pending capacity together.
-- Since the target reads the immutable content of the Pending creation projection from the Location Store, command 47 carries no application payload or metadata.
+- A User Spot remote create uses command 47 and an Actor remote create uses command 49. Both follow the same rules.
+- The source sends a correlation/operation ID, the source and target node RID/lifecycle generation, the global object ID/stable type, and the deadline to a single specified target. It carries the creation request as the application payload, in one [request envelope](#creation-request-envelope). A command with no payload descriptor, or with a payload larger than 1 MiB, is a protocol error. The payload may be zero bytes long. Metadata isn't allowed.
+- The source reserves nothing before it sends this command, and the command carries no reservation fence. The target reserves with itself as owner.
+- The target starts a creation only when the command's target node RID and lifecycle generation are its own. What it answers when it couldn't create the object is defined in [Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
 
 #### Command 48 — Remote Close
 
 - A User Spot remote close uses command 48.
 - Besides the source node lifecycle and operation identity, it sends the Spot ID and object generation (`spot_id`, `spot_object_generation`) that exactly identify the target to close, the target node lifecycle, the AuthorityOwnerGeneration, and the StoreVersion.
 - Before deciding whether to accept, the target checks the current authority and [Actor membership](../00-foundation/02-glossary.en.md#actor-membership) and the relocation state.
-- Both commands are RouteMesh infrastructure commands and allow neither metadata nor a payload.
+- It is a RouteMesh infrastructure command and allows neither metadata nor a payload.
 
 #### Reply Envelope
 
@@ -597,9 +598,9 @@ Both operations return their results in the command 20 reply envelope.
 ### Actor Join Request Envelope
 
 `actorJoin`(28) is sent as `[request]`, and its result returns only on the command 20
-reply — this request's `[reply]` leg. `actorJoin`(28)'s request body — correlation, the actor route fence, the `entry` bool field,
-and the target spot route fence — is the complete cross-language contract for this
-operation. No other field travels on the wire for it. In particular, per-transfer
+reply — this request's `[reply]` leg. `actorJoin`(28)'s request body has correlation, the actor route fence, the `entry` bool field,
+the target spot route fence, and, when there is an application request, `payload_descriptor`. It has no
+other field, and this is the complete cross-language contract for this operation. In particular, per-transfer
 bookkeeping identifiers a runtime uses internally to track an in-flight move (for
 example, a transfer id) are language-internal only and never appear in this body; a
 runtime that needs such an id generates and keeps it locally, not on the wire.
@@ -611,6 +612,14 @@ Receiver-side admission semantics — parking behind an existing preparation and
 later-attempt-wins rule described in
 [15. Spot and Actor Model §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node) —
 key on the actor identity carried in this body, not on any language-internal id.
+
+When the join has an application request, the source carries its bytes as the payload of this record and
+fills [`payload_descriptor`](#2-record-framing-and-decode). The packet name is always
+`ZLinkFrameworkActorJoinRequest`, and the content type is that of the codec that encoded the request. The
+target selects the codec by this content type and decodes the request with it. The source doesn't replace
+the content type with a fixed value: if it differs from the real codec, the target selects the wrong codec
+or finds none.
+When there is no application request, no payload is carried.
 
 When the join-accepted reply carries an application reply, the target wraps it in the
 [Framework multipart application profile](#framework-multipart-application-profile) on the

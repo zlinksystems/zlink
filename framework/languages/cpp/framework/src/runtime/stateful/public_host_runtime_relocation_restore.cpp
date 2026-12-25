@@ -88,11 +88,13 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                     other.push_back (std::move (turn));
                     continue;
                 }
-                if (target.kind == stateful::object_kind_t::instance_spot
+                const auto &saved = turn.frozen_record->record;
+                if ((target.kind == stateful::object_kind_t::instance_spot
+                     || saved.body ().has_case_7 ())
                     && !stateful::frozen_matches_relocation_participant (
-                      turn.frozen_record->record, staging->wire_objects[index]))
+                      saved, staging->wire_objects[index]))
                     throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                                 "Saved Instance Spot participant is stale");
+                                                 "Saved work does not match its participant");
                 saved_application.emplace_back (
                   target,
                   protocol::relocation_data_t{

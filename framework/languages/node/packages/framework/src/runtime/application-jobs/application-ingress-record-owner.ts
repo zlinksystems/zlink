@@ -16,7 +16,6 @@ export interface IngressRecordPort {
  * ordinary Framework-owned ingress record closes after the last child terminal.
  */
 export class ApplicationIngressRecordOwner {
-  private stop?: AbortController;
   private closed = false;
 
   private constructor(private readonly shared: SharedIngressRecordState) {}
@@ -24,11 +23,17 @@ export class ApplicationIngressRecordOwner {
   static create(
     queue: ApplicationJobQueuePort,
     initialPermit: ApplicationJobPermitPort,
-    record: IngressRecordPort
+    record: IngressRecordPort,
+    payloadBytes: number
   ): ApplicationIngressRecordOwner {
     return new ApplicationIngressRecordOwner(
-      new SharedIngressRecordState(queue, initialPermit, record)
+      new SharedIngressRecordState(queue, initialPermit, record, payloadBytes)
     );
+  }
+
+  /** Bytes of every part of the record; each derived job counts all of them. */
+  get payloadBytes(): number {
+    return this.shared.payloadBytes;
   }
 
   retain(): ApplicationIngressRecordOwner {
@@ -46,46 +51,21 @@ export class ApplicationIngressRecordOwner {
     return job;
   }
 
-  acquire(
-    domain: ApplicationJobRecordDomain,
-    signal?: AbortSignal
-  ): ApplicationJobRecordLease | Promise<ApplicationJobRecordLease> {
-    try {
-      this.requireOpen();
-      const initial = this.shared.takeInitialPermit(domain);
-      if (initial !== undefined) return initial;
-    } catch (error) {
-      return Promise.reject(error);
-    }
-
-    return this.acquireAdditional(domain, signal);
+  /** Counts a record that waits in memory before its first job enters an owner queue. */
+  countWaiting(): void {
+    this.requireOpen();
+    this.shared.countWaiting();
   }
 
-  private async acquireAdditional(
-    domain: ApplicationJobRecordDomain,
-    signal?: AbortSignal
-  ): Promise<ApplicationJobRecordLease> {
-    const stop = (this.stop ??= new AbortController());
-    const waitSignal = signal === undefined ? stop.signal : AbortSignal.any([stop.signal, signal]);
-    let permit: ApplicationJobPermitPort;
-    try {
-      permit = await this.shared.acquirePermit(waitSignal);
-    } catch (error) {
-      if (error === ownerClosedError) throw ownerClosedError();
-      throw error;
-    }
-    if (this.closed) {
-      permit.releaseAfterInternalProcessing();
-      throw ownerClosedError();
-    }
-    return this.shared.createJob(permit, domain);
+  /** The first job takes the permit the record was received with; later ones never wait. */
+  acquire(domain: ApplicationJobRecordDomain): ApplicationJobRecordLease {
+    this.requireOpen();
+    return this.shared.takeInitialPermit(domain) ?? this.shared.createResidentJob(domain);
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    // The queue forwards this reason; only a rejected acquisition constructs the error.
-    this.stop?.abort(ownerClosedError);
     this.shared.releaseOwner();
   }
 
@@ -105,8 +85,10 @@ export class ApplicationJobRecordLease implements ApplicationJobPermitPort {
     private permit: ApplicationJobPermitPort | undefined
   ) {}
 
-  reacquire(signal: AbortSignal): Promise<ApplicationJobPermitPort> {
-    return this.shared.acquirePermit(signal);
+  reacquire(): ApplicationJobPermitPort {
+    const permit = this.shared.takeResidentPermit();
+    permit.markApplicationQueued(this.shared.payloadBytes);
+    return permit;
   }
 
   get isReleased(): boolean {
@@ -160,6 +142,7 @@ export class ApplicationJobRecordLease implements ApplicationJobPermitPort {
 class SharedIngressRecordState {
   private ownerCount = 1;
   private jobCount = 0;
+  private initialCounted = false;
   private initialPermit?: ApplicationJobPermitPort;
   private recordClosed = false;
   readonly origin: ApplicationJobOrigin;
@@ -167,7 +150,8 @@ class SharedIngressRecordState {
   constructor(
     private readonly queue: ApplicationJobQueuePort,
     initialPermit: ApplicationJobPermitPort,
-    private readonly record: IngressRecordPort
+    private readonly record: IngressRecordPort,
+    readonly payloadBytes: number
   ) {
     this.origin = initialPermit.origin;
     this.initialPermit = initialPermit;
@@ -184,24 +168,35 @@ class SharedIngressRecordState {
     this.tryCloseIngressRecord();
   }
 
+  countWaiting(): void {
+    if (this.initialPermit === undefined || this.initialCounted) return;
+    this.initialCounted = true;
+    this.initialPermit.markApplicationQueued(this.payloadBytes);
+  }
+
   takeInitialPermit(domain: ApplicationJobRecordDomain): ApplicationJobRecordLease | undefined {
     const permit = this.initialPermit;
     if (permit === undefined) return undefined;
     this.initialPermit = undefined;
-    return this.createJob(permit, domain);
+    return this.createJob(permit, domain, this.initialCounted);
   }
 
-  acquirePermit(signal: AbortSignal): Promise<ApplicationJobPermitPort> {
-    return this.queue.acquire(signal, this.origin);
+  takeResidentPermit(): ApplicationJobPermitPort {
+    return this.queue.takeResident(this.origin);
   }
 
-  createJob(
+  createResidentJob(domain: ApplicationJobRecordDomain): ApplicationJobRecordLease {
+    return this.createJob(this.takeResidentPermit(), domain);
+  }
+
+  private createJob(
     permit: ApplicationJobPermitPort,
-    domain: ApplicationJobRecordDomain
+    domain: ApplicationJobRecordDomain,
+    counted = false
   ): ApplicationJobRecordLease {
     this.jobCount += 1;
     try {
-      if (domain === 'application') permit.markApplicationQueued();
+      if (domain === 'application' && !counted) permit.markApplicationQueued(this.payloadBytes);
       return new ApplicationJobRecordLease(this, permit);
     } catch (error) {
       this.jobCount -= 1;

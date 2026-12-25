@@ -471,7 +471,7 @@ test('permits return once on normal, sync throw, async rejection, and stop paths
     makeSendRecord(3, { mode: 'async-reject' })
   ];
   let releaseCalls = 0;
-  const origRelease = queue.releasePermit.bind(queue);
+  const origRelease = queue.releaseQueued.bind(queue);
   const originalCreateRotation = queue.createReceiveRotation.bind(queue);
   queue.createReceiveRotation = (...args) => {
     const rot = originalCreateRotation(...args);
@@ -490,9 +490,9 @@ test('permits return once on normal, sync throw, async rejection, and stop paths
     return rot;
   };
   let realReleases = 0;
-  queue.releasePermit = (p) => {
+  queue.releaseQueued = (...args) => {
     realReleases += 1;
-    origRelease(p);
+    origRelease(...args);
   };
 
   let seen = 0;
@@ -549,7 +549,7 @@ test('permits return once on normal, sync throw, async rejection, and stop paths
   assert.equal(seen, 3);
   assert.equal(releaseCalls, 3);
   assert.equal(queue.snapshot().permitsInUse, 0n);
-  assert.ok(realReleases >= 3, 'every permit must be released');
+  assert.equal(realReleases, 3, 'every waiting job leaves the count once');
 });
 
 test('10ms dispatch time budget yields via setImmediate before finishing all 10x3ms sync handlers', async () => {

@@ -212,6 +212,36 @@ pulls. [Core socket `zlink_close`](../../../../../../../core/doc/spec/core/socke
 owns completion of accepted native read/write operations and resource cleanup. The framework
 observes Core's close result before cleaning up Session callbacks and managed resources.
 
+<a id="close-linger"></a>
+**Messages sent before the close.** When the server closes a connection that can still send, it gives the
+client time to receive the messages that Core accepted before the close, whatever the close reason is.
+[`session-closing`](../../stream-connector/32-stream-connector.en.md) is one of them, and the client needs
+it to know the close reason. The framework leaves this wait to Core by setting the linger of the STREAM
+socket to the following value. It doesn't wait or resend on its own.
+
+| When | Linger of the STREAM socket |
+|---|---|
+| From socket creation, while the host runs | 1 second |
+| A normal `Shutdown` closes the sessions and the listener | The shorter of the remaining [deadline](../00-foundation/02-glossary.en.md#drain-deadline) and the value above |
+| The deadline has passed, the stop is forced, or startup failed | 0 |
+
+- Closing one session while the host runs closes only that connection with
+  [`zlink_disconnect_rid`](../../../../../../../core/doc/spec/core/socket/08-stream.en.md#9-peer-routing-id-and-connection-termination).
+  This call takes no linger of its own, so the value is set when the socket is created.
+- A normal `Shutdown` computes the time left until the same host deadline again for each socket, just
+  before it closes that socket. It submits `session-closing` (`ServerDrain`) to each open session and then
+  closes the connection. The order of the steps and the default deadline are owned by
+  [Host relocation flow](../05-location-relocation/05-host-relocation-flow.en.md).
+- A forced stop sets the linger to 0 before it closes the sessions. If a connection that was closed
+  normally just before is still waiting for its peer, the stop can take up to 1 second longer.
+- This time doesn't guarantee delivery. If the client doesn't receive within it, the remaining messages can
+  be discarded and the client can see `TransportError`. On a connection that the peer already closed or
+  whose transport was lost, `session-closing` doesn't arrive.
+- The limit is 1 second so that a client that doesn't read can't hold the stop of the host for long.
+- The default is the same in every language. .NET can set a value to use instead of 1 second with
+  [`IZLinkStreamSocketConfig.Linger`](../languages/dotnet/interfaces/03-configuration-topology.en.md).
+  That setting doesn't change the 0 in the third row.
+
 ## 5. Reply Correlation
 
 The `Response` and `Error` a session builds return the original request's
@@ -408,6 +438,12 @@ and the inter-node wire records. Each item leads to one contract test.
   packet dispatch complete on the session node.
 - Terminating the stream fails a pending request, and messaging resumes
   after authenticating and binding on a new session.
+- In a normal `Shutdown` with the default linger and 1 second or more left until the deadline, a client that stays connected and keeps
+  reading receives the application message sent just before the close and then `session-closing`, and sees
+  `ServerDrain` as the public close reason. This holds for TCP, TLS, WS, and WSS.
+- On a host whose other work has ended, call `Shutdown` with a deadline that is long enough and measure until
+  it returns. Both without clients and with 100 connected clients that neither read nor close, it ends as
+  `Stopped`/`None`, and the two times differ by no more than 2 seconds.
 
 **Registration**
 

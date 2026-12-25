@@ -638,6 +638,9 @@ public interface IZLinkMeshNodeSocketConfig
 
 `IPv6`, `TcpNoDelay`, and `Immediate` are applied to the socket only when a value is set. A `null` value isn't applied, so the Core default stays in effect.
 
+`IZLinkStreamSocketConfig.Linger` is [the time to wait for messages sent before the close](../../../04-session/01-stream-session.en.md#close-linger)
+when a connection closes. `null` means 1 second, not infinite. It doesn't apply to a forced stop.
+
 [Submit and completion §6](../../../01-execution/01-submit-and-completion.en.md)
 defines Logical Multicast completion.
 

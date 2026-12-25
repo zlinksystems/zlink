@@ -47,6 +47,7 @@ stop() {
 cd "$root/framework/location-server"
 start
 go run "$root/scripts/location-server/image-check.go" "$endpoint"
+docker logs "$container" | grep -F "\"version\":\"${LOCATION_SERVER_VERSION:-dev}\"" >/dev/null
 stop
 start
 go run "$root/scripts/location-server/image-check.go" "$endpoint" read

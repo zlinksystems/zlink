@@ -23,7 +23,6 @@ import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.monitoring.ZLinkTopologyState;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
@@ -51,12 +50,11 @@ final class ZLinkRouteMeshPeerStateHostTest {
     @ValueSource(booleans = {true, false})
     void lostPeerIsNotConnectedUntilLocationRemovesIt(boolean observerConnects) throws Exception {
         var store = new ZLinkInMemoryProviderLocationStore();
-        var relocationStore = new InMemoryRelocationStore();
         var observerRid = RoutingId.from(observerConnects ? "host-a" : "host-b");
         var lostRid = RoutingId.from(observerConnects ? "host-b" : "host-a");
 
-        try (var observer = start(options(store, relocationStore, observerRid));
-                var lost = start(options(store, relocationStore, lostRid))) {
+        try (var observer = start(options(store, observerRid));
+                var lost = start(options(store, lostRid))) {
             var observed = observe(observer);
             awaitStatus(
                     observed,
@@ -96,12 +94,11 @@ final class ZLinkRouteMeshPeerStateHostTest {
             throws Exception {
         var delegate = new ZLinkInMemoryProviderLocationStore();
         var store = new SuppressDeleteStore(delegate);
-        var relocationStore = new InMemoryRelocationStore();
         var observerRid = RoutingId.from("observer-host");
         var relocatingRid = RoutingId.from("relocating-host");
 
-        var observer = start(options(store, relocationStore, observerRid));
-        var relocating = start(options(store, relocationStore, relocatingRid));
+        var observer = start(options(store, observerRid));
+        var relocating = start(options(store, relocatingRid));
         try {
             var observed = observe(observer);
 
@@ -250,13 +247,10 @@ final class ZLinkRouteMeshPeerStateHostTest {
                 .orElse(null);
     }
 
-    private static DefaultZLinkFrameworkOptions options(
-            ZLinkLocationStore store, InMemoryRelocationStore relocationStore, RoutingId rid) {
+    private static DefaultZLinkFrameworkOptions options(ZLinkLocationStore store, RoutingId rid) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(relocationStore);
         options.configureLocations().setPollingInterval(Duration.ofMillis(50));
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
         return options;
     }

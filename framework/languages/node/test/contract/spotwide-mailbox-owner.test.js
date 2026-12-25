@@ -270,13 +270,7 @@ test('handoff captures a preparing packet before releasing its source FIFO witho
   }]);
   const initial = {
     releaseAfterInternalProcessing() { initialReleases += 1; },
-    get isReleased() { return initialReleases > 0; },
-    reacquire(signal) {
-      preparationSignal = signal;
-      return new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-      });
-    }
+    get isReleased() { return initialReleases > 0; }
   };
   let packet;
   const previous = enterApplicationJobPermitScope(initial);
@@ -284,7 +278,16 @@ test('handoff captures a preparing packet before releasing its source FIFO witho
     packet = actor.execute(
       () => { throw new Error('preparing source handler must not execute during transfer'); },
       undefined,
-      () => { captures += 1; return { terminal: target.promise }; }
+      () => { captures += 1; return { terminal: target.promise }; },
+      {
+        prepare(signal) {
+          preparationSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        },
+        cancel() {}
+      }
     );
   } finally {
     leaveApplicationJobPermitScope(previous);
