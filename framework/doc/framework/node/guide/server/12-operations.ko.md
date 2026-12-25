@@ -95,7 +95,7 @@ systems/framework`를 조회한다.
 | `zlink.fanout.published` | classic fanout publish 누계 |
 | `zlink.fanout.received` | classic fanout receive 누계 |
 | `zlink.fanout.dropped` | Framework가 원인을 확인한 classic fanout drop 누계 |
-| `zlink.location.store.errors` | Redis read·write·lease failure 누계 |
+| `zlink.location.store.errors` | Location Store의 read·write·lease failure 누계 |
 | `zlink.location.owner_lease.renew.failures` | owner lease 갱신 실패 누계 |
 | `zlink.location.owner_lease.renew.lateness` | 예정 시각 대비 owner lease 갱신 지연 |
 | `zlink.observability.events.overflow` | monitoring·trace observer queue overflow 누계 |
@@ -276,8 +276,8 @@ Kubernetes 배포에 연결하면 다음 개념이 된다.
 
 **호출자 취소는 그 호출만 끝낸다.** 공유하고 있는 operation 자체는 취소되지 않는다.
 
-**`shutdown`은 막히지 않는다.** target이 없어도, capacity가 부족해도, Relocation Store가
-없어도 진행한다. 그래서 `relocate`를 기다리는 중에 `shutdown`이 확정되면 기다리던 쪽이
+**`shutdown`은 막히지 않는다.** target이 없어도, capacity가 부족해도
+진행한다. 그래서 `relocate`를 기다리는 중에 `shutdown`이 확정되면 기다리던 쪽이
 `Blocked`로 끝난다 — **먼저 옮기고 성공을 확인한 뒤 종료한다**는 순서를 지켜야 하는
 이유다.
 

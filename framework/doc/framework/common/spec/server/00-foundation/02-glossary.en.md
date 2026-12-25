@@ -262,12 +262,6 @@ so exactly one target is decided when a Spot is newly created.
 | Public composition | Manages descriptor, host owner lease, Spot/Actor location, durable authority, placement reservation, and generation counters. |
 | Lifetime | One provider instance is registered per host. Ephemeral descriptor and durable authority follow different lifetime rules. |
 
-<a id="relocation-store"></a>
-### Relocation Store
-
-The old registration surface of a provider that keeps payloads as opaque bytes. The framework stores nothing in it and
-doesn't require its registration ([Location runtime §2](../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
-
 <a id="object-role"></a>
 ### Object Client and Object Server Role
 
@@ -352,7 +346,7 @@ still the same logical incarnation continuing.
 | Shape | An increasing generation value |
 | .NET notation | `ulong` |
 | Public composition | A single integer in the range `1..long.MaxValue`. Represented as a decimal string in JSON. |
-| Creation/management | Issued by the Location Store provider from that Actor or Spot ID's counter ([Location Store §8](../05-location-relocation/02-location-store-redis.en.md)). Values of different IDs are not compared. |
+| Creation/management | Issued by the Framework from that Actor or Spot ID's counter in the Location Store ([Location Store §8](../05-location-relocation/02-location-store.en.md#8-generation-counters)). Values of different IDs are not compared. |
 | Lifetime | Kept for the duration of the same logical incarnation. Unchanged across same-node Join, cross-node relocation, and `RecreateOnRelocation`. A new value is issued when a new object is created after ending the logical incarnation. Doesn't wrap past the maximum value — fails with `GenerationExhausted` instead. |
 
 <a id="owner"></a>

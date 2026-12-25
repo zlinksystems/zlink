@@ -1,13 +1,13 @@
 ---
-title: "Location Store provider SPI와 공식 Redis 구현"
+title: "Location Store provider SPI"
 ---
 
-# Location Store provider SPI와 공식 Redis 구현
+# Location Store provider SPI
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 01. Location runtime](01-location-runtime.ko.md) · [다음: 03. Relocation Store (Redis)](03-relocation-store-redis.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 01. Location runtime](01-location-runtime.ko.md) · [다음: 04. Relocation 흐름](04-relocation-flow.ko.md)
 
-> Provider가 지켜야 하는 공개 SPI(조건부 commit, 페이지 제한 snapshot)와,
-> 공식 Redis 구현이 언어 간 상호 운용을 위해 반드시 따라야 하는 key·byte 형식을 정의한다.
+> Provider가 지켜야 하는 공개 SPI(조건부 commit, 페이지 제한 snapshot)와, Framework가 이 SPI로 발급하는
+> generation counter의 key와 값을 정의한다.
 
 ## 1. 범위와 독자
 
@@ -23,14 +23,12 @@ relocation phase의 의미를 알아야 하는 것은 아니다. Framework가 �
 구성하는 방법과 Store 등록 조건은 [Location runtime](01-location-runtime.ko.md)이 소유한다.
 이 문서는 그 동작을 반복하지 않는다.
 
-**운영 요구: Location Store는 되돌아가지 않아야 한다.** AOF·동기 복제 등으로 장애 전환,
-요금제 변경과 Store 노드 교체 뒤에도 성공한 변경과 generation counter의 연속성을 보장한다.
+**운영 요구: Location Store는 되돌아가지 않아야 한다.** 장애 전환과 Store 노드 교체 뒤에도 성공한 변경과 generation counter의 연속성을 보장한다.
 설정 이름만으로 이 보장을 충족한다고 간주하지 않는다. 운영자는 복구·승격 뒤 성공한 쓰기를
 잃지 않고 이전 primary의 쓰기가 차단되는 구성을 사용해야 한다. 마지막 성공 변경 이후의 쓰기를
 담지 않은 백업으로 같은 namespace를 복원하는 것도 후퇴다. 비동기 복제와 자동 승격을 함께 쓰는
-Redis·Valkey 구성은 이 요구를 만족하지 않는다. 이 요구를 만족하는 공식 provider는 합의(Raft)로 복제하는
-[07. Location Store (etcd)](07-location-store-etcd.ko.md)와 동기 복제하는
-[08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)가 정의한다. 후퇴를 감지하면 Framework는
+저장소는 이 요구를 만족하지 않는다. 공식 provider는 합의(Raft)로 복제하는
+[07. Location Store (etcd)](07-location-store-etcd.ko.md) 하나다. 후퇴를 감지하면 Framework는
 보존 없이 local 객체를 모두 정리하고 빈 상태로 재참여한다([Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)).
 Node는 같은 발급 counter 자체의 현재값을 관측하고, 그 이전 관측 뒤에 수행했음이 확인되는
 현재값 관측이 더 작을 때만 후퇴로 판정한다. 기존 object record의 과거 generation read나
@@ -55,16 +53,10 @@ Store 밖 부작용의 배타성이 필요하면 application 자원에도 fencin
 Application은 이 SPI의 operation을 직접 호출하지 않는다. Provider package만 SPI를 구현하며
 Framework가 등록된 instance를 사용한다.
 
-**이 문서는 두 층의 계약을 함께 담는다.** §2~§6은 Location Store를 구현하는 모든
-provider(Redis가 아닌 provider 포함)가 지켜야 하는 SPI 계약이다 — 코드가 이와 다르면 코드를
-고친다. §8~§9는 공식 Redis provider가 사용하는 Redis 자체의 key 배치와 data type을 정하는
-구현 계약이다. 이 중 §8~§9에서 서로 다른 언어의 Redis provider가 상호 읽어야 하는
-부분(counter 발급 key, 일곱 record의 opaque 저장 형식)은 **MUST-level 공개 계약**이며 코드가
-이와 다르면 코드를 고친다 — Redis가 아닌 provider는 이 부분을 따를 필요가 없다. 공식 etcd
-provider의 저장 형식은 [07. Location Store (etcd)](07-location-store-etcd.ko.md)가, 공식 PostgreSQL provider의
-저장 형식은 [08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)가 소유한다. 그 밖에
-Redis provider가 내부적으로 선택하는 세부 구현(Lua script 분할, connection 관리)은 §9
-끝에서 명시적으로 구분하며, 이 부분은 구현이 바뀌면 문서를 코드에 맞춘다.
+**§2~§6은 Location Store를 구현하는 모든 provider가 지켜야 하는 SPI 계약이고, §8은 Framework가 이 SPI로 쓰는
+counter의 계약이다.** 코드가 이와 다르면 코드를 고친다. 서로 다른 언어의 provider가 같은 저장소를 함께 쓰기 위한
+저장 형식은 그 provider의 문서가 소유한다. 공식 etcd provider의 저장 형식은
+[07. Location Store (etcd)](07-location-store-etcd.ko.md)에 있다.
 
 ## 2. 공개 SPI의 책임
 
@@ -79,7 +71,7 @@ Location Store SPI는 다음 세 operation군만 제공한다.
 SPI type과 interface가 따르는 provider abstraction package 경계는
 [Location runtime §2.1](01-location-runtime.ko.md#21-provider-package-원칙)이
 정의한다. 공개 SPI에는 descriptor, authority, reservation, capacity, aggregate, lease와
-change-stamp별 public method나 DTO를 추가하지 않는다. Redis command, key layout, script와
+change-stamp별 public method나 DTO를 추가하지 않는다. 저장소의 명령, key layout과
 private record encoding도 공개 SPI에 노출하지 않는다.
 
 다음 .NET 발췌는 공통 SPI의 최소 모양을 보여준다. 정식 선언은
@@ -106,8 +98,8 @@ public interface IZLinkLocationStore
 [Java](../languages/java/interfaces/location-maintenance.ko.md),
 [Kotlin](../languages/kotlin/interfaces/location-maintenance.ko.md),
 [Node.js](../languages/node/interfaces/08-location-maintenance.ko.md)와
-[C++](../languages/cpp/interfaces/07-location-store.ko.md) 언어별 interface를 따른다. 두
-Store의 등록 예제는 [Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)에만
+[C++](../languages/cpp/interfaces/07-location-store.ko.md) 언어별 interface를 따른다. 등록
+예제는 [Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)에만
 둔다.
 
 ## 3. Key, value, version과 clock
@@ -175,11 +167,11 @@ Framework는 MeshNode 수용 공간을 Mesh 이름·RID·차원(Actor 총수, Sp
 limit)`와 `Add(pending, n)`을, commit은 `Add(pending, -n)`과 `Add(active, n)`을, 반납은 `Add(..., -n)`을
 그 authority 변경과 같은 batch에 넣는다.
 
-수용 공간 counter의 logical key는 `zlink:v12:capacity <mesh> <rid> <dimension> <state>`이다. `<mesh>`는
+수용 공간 counter의 logical key는 `zlink:v12:capacity\0<mesh>\0<rid>\0<dimension>\0<state>`이다. `<mesh>`는
 MeshName의 UTF-8 bytes, `<rid>`는 descriptor key와 같은 lowercase `routingIdHex`, `<state>`는 `active` 또는
-`pending`이다. `<dimension>`은 `actors`, `spots`, 또는 `spot-type <objectKind> <stableType>`이며
+`pending`이다. `<dimension>`은 `actors`, `spots`, 또는 `spot-type\0<objectKind>\0<stableType>`이며
 `<objectKind>`는 allocation의 `userSpot`·`instanceSpot`([Location runtime §3.3](01-location-runtime.ko.md)), `<stableType>`은 UTF-8
-bytes다. 네 언어와 [§8.1](#81-v11에서-v12로-전환) 전환이 이 key 하나를 쓴다. **상한은 예약에서만 검사한다** — commit과 relocation 이동은
+bytes다. 네 언어가 이 key 하나를 쓴다. **상한은 예약에서만 검사한다** — commit과 relocation 이동은
 이미 예약한 공간을 옮기므로 그 사이 limit이 낮아져도 실패하지 않는다.
 
 Batch에는 다음 bound를 적용한다.
@@ -217,8 +209,7 @@ Framework는 `Expired`를 받으면 이전 page 결과를 버리고 첫 page부�
 복구 후보일 뿐이므로 mutation 전에 직접 읽기와 expected version 조건으로 다시
 확인한다.
 
-Cursor encoding, snapshot 보존 구조와 Redis `SCAN` 사용 여부는 provider implementation
-detail이다 — Redis provider가 무엇을 골라도 이 계약과 무관하다(§9).
+Cursor encoding과 snapshot 보존 구조는 provider implementation detail이다.
 
 ## 6. Cancellation, 결과 유실과 오류
 
@@ -230,7 +221,7 @@ timeout 또는 transport error가 발생하면 commit 여부가 불명확할 수
 입력 bound 위반과 같은 key를 condition 또는 mutation 안에서 중복 지정한 caller 오류는
 언어별 argument validation error다. `Missing`, `Conflict`와 `Expired`는 정상적인 closed
 result다. Provider-specific failure는 Framework가 Store failure로 분류할 수 있어야 하지만
-Redis command, key layout이나 script 정보를 application public API에 노출하지 않는다.
+저장소의 명령이나 key layout 정보를 application public API에 노출하지 않는다.
 
 Input bytes는 asynchronous operation이 끝날 때까지 변경되지 않아야 한다. Provider가 그 뒤에도
 보관하려면 복사한다. Success result의 bytes는 consumer가 사용하는 동안 stable해야 한다.
@@ -245,26 +236,13 @@ Provider instance의 등록 조건과 Framework root의 소유권은
 [Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)를 따른다.
 Framework가 instance 수명을 소유하는 구성에서는 Store를 사용하는 runtime과 background
 operation, Shutdown이 수명 보관자에게 인계한 provider 호출이 모두 끝난 뒤 정확히 한 번
-정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다. 여러 Store가 물리 connection을 공유할 때
+정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다. 여러 instance가 물리 connection을 공유할 때
 중복 정리를 막는 책임은 provider 구현에 있다.
 
-이 등록 조건은 provider 종류와 무관한 SPI 계약이다. 아래부터는 공식 Redis provider가 이
-계약을 만족하기 위해 실제로 사용하는 key와 data type을 정의한다.
+## 8. Generation counter
 
-## 8. 공식 Redis provider — Counter 발급
-
-공식 Redis extension package는 언어별 naming convention에 맞는 `RedisLocationStore` 구현을
-제공한다. 공개 options는 instance 생성에 필요한 connection, key namespace와 operation
-timeout으로 제한한다. Operation timeout의 기본값은 모든 언어에서 5초다.
-
-**이 절부터 §9까지 서술하는 Redis key·data type은 provider가 자유롭게 고르는 내부 구현이
-아니라, 서로 다른 언어의 공식 Redis provider가 같은 record를 상호 읽기 위한 MUST-level
-공개 계약이다.** 코드가 이와 다르면 코드를 고친다. 이 계약은 공식 Redis extension package에만
-적용되며, Redis가 아닌 provider나 Redis를 쓰더라도 공식 extension이 아닌 provider는 §2~§6의
-SPI만 만족하면 되고 이 key 형식을 따를 필요가 없다.
-
-다음 logical key는 provider version이나 Redis implementation counter가 아닌, 언어 공통의
-하나의 계약이다. 각 counter는 현재 owner가 속한 host process lifecycle을 구분하는
+다음 logical key는 언어 공통의 하나의 계약이다. Framework가 만들어 SPI로 읽고 쓰며, provider version이나 저장소의 내부
+counter가 아니다. 각 counter는 현재 owner가 속한 host process lifecycle을 구분하는
 [OwnerLeaseGeneration](../00-foundation/02-glossary.ko.md#owner-lease-generation), 같은
 ActorId·Spot ID의 서로 다른 logical incarnation을 구분하는
 [ObjectGeneration](../00-foundation/02-glossary.ko.md#objectgeneration), 또는 같은 object
@@ -274,7 +252,7 @@ incarnation 안에서 authority owner가 바뀐 순서를 나타내는
 
 | Logical key | 발급 값 |
 |---|---|
-| `zlink:v11:owner-counter` | `OwnerLeaseGeneration`(변경 없음) |
+| `zlink:v11:owner-counter` | `OwnerLeaseGeneration` |
 | `zlink:v12:object-counter\0<kind>\0<id>` | 그 Actor·Spot ID의 `ObjectGeneration` |
 | `zlink:v12:authority-owner-counter\0<kind>\0<id>` | 그 Actor·Spot ID의 `AuthorityOwnerGeneration` |
 
@@ -287,161 +265,46 @@ incarnation과 owner 순서만 구분하고, 서로 다른 ID의 값을 비교�
   ActorRef·SpotRef에는 수명 상한이 없으므로([Location runtime §7.1](01-location-runtime.ko.md)), 행이
   사라진 뒤 같은 ID가 낮은 값을 다시 받으면 옛 ref의 제어가 새 incarnation에 닿을 수 있다. 저장 공간은
   발급한 ID 수에 비례한다.
-- **전환 기준값:** 행이 없을 때 다음 값은 `1`이 아니라 `zlink:v12:generation-floor`(bare decimal)의 값이다.
-  이 key는 한 번 쓴 뒤 바꾸지 않으며, 전환 전에 발급된 어떤 값도 전환 뒤 같은 ID에 다시 발급되지 않게
-  한다. 새로 만드는 Store는 `1`을 쓰고, v11 Store의 초기화는 [§8.1](#81-v11에서-v12로-전환)이 정한다.
+- **시작값:** 행이 없을 때 다음 값은 `zlink:v12:generation-floor`(bare decimal)의 값이다. 이 key는 Store를 초기화하는 쪽만
+  쓸 수 있고, 한 번 쓰면 바꾸지 않는다. 쓰지 않아도 되며, 이 key가 없으면 `1`로 본다.
 - **Relocation:** aggregate relocation은 participant마다 그 ID의 `authority-owner-counter`에서 하나씩
   발급한다. 전역 연속 범위를 나눠 주지 않는다.
 
 각 value는 sign, leading zero, JSON envelope, `recordVersion`이 없는 bare UTF-8 canonical
-decimal이다. 행이 없으면 다음 값은 `owner-counter`는 `1`, ID별 counter는 아래 전환 기준값이다. `v`를 발급하면 CAS로
+decimal이다. 행이 없으면 다음 값은 `owner-counter`는 `1`, ID별 counter는 위의 시작값이다. `v`를 발급하면 CAS로
 `v + 1`을 Put한다. `n`개 묶음 발급은 `owner-counter`에만 쓰며 `v..v+n-1`을 발급하고 `v+n`을 Put한다. 저장 가능한 counter 범위는 `1..2^63-1`이며,
 `0`은 저장하거나 발급하지 않는다. `2^63-1`을 저장한 행은 소진 상태이며 typed
 `GenerationExhausted` 결과를 반환하고 record와 counter를 모두 바꾸지 않는다. 따라서 최대로
 발급할 수 있는 값은 `2^63-2`다.
 
-**Counter mutation은 그 값이 gate하는 record와 같은 conditional write batch(하나의
-`EVAL`)에 반드시 들어가야 한다.** ID별 counter도 같다 — 그 ID의 record와 같은 batch에서 발급한다. Provider mapping
-`{prefix}:{zlink-location-v3}:opaque:{sha256hex(logicalKey)}`은 모든 logical counter를
-자동으로 같은 `{zlink-location-v3}` hash slot에 둔다. Counter logical key는 `authority\0`
-및 descriptor scan-preimage prefix 밖에 둔다.
+**Counter mutation은 그 값이 gate하는 record와 같은 conditional write batch에 반드시 들어가야 한다.** ID별 counter도
+같다 — 그 ID의 record와 같은 batch에서 발급한다. Counter logical key는 `authority\0` 및 descriptor scan-preimage prefix
+밖에 둔다.
 
-**운영 clean break:** Store마다 한 번, 다음 retired logical literal의 SHA-256으로 계산한
-physical opaque key를 flush한다: `zlink:v11:counter:object`,
-`zlink:v11:counter:authority-owner`, `zlink:v11:authority:object-generation-counter`,
-`zlink:v11:authority:owner-generation-counter`, `zlink:v11:authority-generations`. 위
-mapping으로 literal마다 physical key를 다시 계산하며 record나 scan prefix에서 추측하지
-않는다.
+Framework는 옛 판의 Store 형식을 읽거나 변환하지 않는다. 옛 판이 쓰던 저장소는 비우고 시작한다([§8.1](#81-저장-형식)).
 
-### 8.1 v11에서 v12로 전환
+### 8.1 저장 형식
 
-ID별 counter(§8)와 수용 공간 counter key([§4.1](#41-수용-공간-counter))는 v11 Store 형식과 함께 쓸 수 없다. 한
-Location Store를 공유하는 모든 node는 같은 형식을 쓴다 — v11 node를 모두 멈춘 뒤 v12 node를 시작하며, 두
-형식의 node가 같은 Store를 동시에 쓰지 않는다.
-
-Node는 Location Store를 쓰는 초기화를 시작하기 전에 `zlink:v12:format` key를 읽고 그 값으로 정한다. 이 Store에
-무엇이든 쓰는 일은 모두 이 판정 뒤에 한다.
+Location Store 하나를 함께 쓰는 node는 모두 같은 저장 형식을 쓴다. Node는 Location Store를 쓰는 초기화를 시작하기 전에
+`zlink:v12:format` key를 읽고 그 값으로 정한다. 이 Store에 무엇이든 쓰는 일은 모두 이 판정 뒤에 한다.
 
 | 값 | 할 일 |
 |---|---|
 | `single-store` | 그대로 시작한다. |
-| 없음 | 아래 전환 절차를 실행한 뒤 `single-store`를 쓴다. 빈 Store도 여기에 해당한다. |
+| 없음 | `single-store`를 `Missing` 조건으로 Put한 뒤 시작한다. `Conflict`나 응답 유실이면 이 key를 다시 읽고 이 표로 정한다. |
 | `converted` | Framework 0.36 이하가 쓰던 Store다. 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
 | 그 밖의 값 | 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
 
 `converted`에서 멈출 때의 오류는 할 일을 말한다: `The Location Store was used by Framework 0.36 or earlier. Stop
 every server, empty the store, and start again.` 0.36이 쓰던 record에는 이 판이 읽지 않는 것이 있으므로
-([Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)) 옮기지 않고 비우게 한다. 0.36 이하의 node도 `single-store`를 모르는
-값으로 보고 멈추므로, 두 판이 같은 Store를 함께 쓰지 못한다.
+([Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법)) 옮기지 않고 비우게 한다. 0.36 이하의 node도 `single-store`를 읽으면
+모르는 값으로 보고 멈춘다. 다만 빈 Store에서 두 판이 동시에 시작하면 0.36의 Java·Kotlin node는 이 key를 쓰는 데 지고도 값을 다시 확인하지
+않아 함께 실행될 수 있다. 그래서 0.36 이하의 node를 모두 멈춘 뒤에 이 판을 시작한다.
 
-전환 완료는 `zlink:v12:format` key(값 `single-store`)가 있는 것으로 판정한다. 이 key가 없으면 v12 node는
-[MeshNode §6](../03-spot-actor/03-mesh-node.ko.md#6-등록과-startup-순서) 2단계에서 Location Store를 쓰는 초기화·복구
-(Entry Spot 발급, startup 반납, 예약·commit·반납)를 시작하기 전에 다음 절차를 실행한다. 절차의 모든 쓰기는
-[§4](#4-conditional-atomic-batch)의 conditional batch이고, 조건 하나라도 거짓이면 batch 전체가 적용되지 않는다.
-여러 node가 동시에 실행하거나 중간에 멈춘 뒤 다시 실행해도 결과가 같다.
+## 9. 검증 요구
 
-0. 완료되지 않은 v11 aggregate(이동 중 record)가 남아 있으면 전환 전에 v11 절차로 종결한다. 종결할 수 없는
-   record가 남으면 전환하지 않고 startup configuration error로 멈춘다.
-   v11 node가 모두 멈췄다는 전제이므로 v11의 staging 보존 기간(staging 뒤 24시간)은 적용하지 않는다.
-   Staging·Prepared aggregate는 abort하고(Prepared면 대상 v11 수용 공간 record의 pending을 같은 batch로
-   되돌린다), Committed·Aborted aggregate는 participant·inventory 정리를 마친 뒤 root를 지운다. 대상 owner
-   lease가 아직 살아 있는 aggregate가 하나라도 있으면 v11 node가 아직 쓰고 있는 것으로 보고, 아무것도 바꾸지
-   않은 채 startup configuration error로 멈춘다(그 lease가 만료된 뒤 다시 시작하면 진행된다).
-1. `zlink:v12:generation-floor`가 없으면 `zlink:v11:object-counter`와 `zlink:v11:authority-owner-counter` 중 큰
-   값(둘 다 없으면 `1`)을 `Missing` 조건으로 Put한다. `Conflict`나 응답 유실이면 다시 읽어, 값이 있으면 그 값을
-   쓰고 없으면 다시 시도한다.
-2. 남은 v11 MeshNode 수용 공간 record마다 batch 하나로 그 record의 active·pending 값을 §4.1 counter key에 Put하고
-   옛 record를 Delete한다. 조건은 옛 record의 `Value`(읽은 bytes)와 대상 counter key 전부의 `Missing`이다.
-   `Conflict`나 응답 유실이면 그 record와 counter key를 다시 읽고 다음 중 하나로 정한다. 옛 record가 없으면 이
-   batch나 다른 node의 batch가 옮긴 것이므로 끝난 것으로 본다. 옛 record의 bytes가 바뀌었으면 새 bytes로 다시
-   시도한다. 옛 record의 bytes가 그대로인데 대상 counter key가 하나라도 있으면, 정상 batch는 두 상태를 함께
-   바꾸므로 이 상태를 고칠 writer가 없다. 다시 시도하지 않고 startup configuration error로 멈춘다. 값이 `0`인 counter key는 Put하지 않는다(없는 key는 `0`). 그런 key는 "대상 counter key"에 들지 않는다 — `Missing` 조건, 남은 counter key 확인과 §4 key 상한 모두 Put하는 key만 센다. 옛 record key의 RID
-   부분은 decode한 bytes를 현재 descriptor의 raw RID bytes와 표시 문자열 양쪽에 비교해, 일치하는 descriptor가
-   정확히 하나면 그 RID의 `routingIdHex`로, 하나도 없으면 그 bytes를 그대로(literal) RoutingId로 해석한
-   `routingIdHex`로 옮긴다. 옛 record 값은 nested 형식과 flat 형식(`actorsActive` 등 차원·상태를 이름에 붙인
-   필드)을 모두 읽는다. 일치가 둘 이상이거나 한 batch가 §4의 key 상한을 넘으면 옮기지
-   않고 startup configuration error로 멈춘다.
-3. Scan해서 옛 수용 공간 record가 하나도 남지 않았으면 `zlink:v12:format`을 `Missing` 조건으로 Put한다. `Conflict`나
-   응답 유실이면 이 key를 다시 읽고 위 표로 정한다. 그사이 0.36 이하의 node가 `converted`를 썼으면 멈춘다.
-
-`zlink:v12:format`이 생기기 전에는 어떤 v12 node도 예약·commit·반납을 하지 않으므로, 전환 중인 record를 일반
-수용 공간 변경이 건드리지 않는다. 전환은 되돌리지 않는다. v11로 돌아가려면 새 Store를 쓴다.
-
-## 9. 공식 Redis provider — opaque 저장 형식
-
-Automatic discovery에서 message를 보내거나 받는 runtime node인
-[MeshNode](../00-foundation/02-glossary.ko.md#meshnode)가 자신의 identity와 접속 정보를 다른 node에 알리기 위해
-게시하는 [MeshNode descriptor](../00-foundation/02-glossary.ko.md#meshnode-descriptor), owner lease,
-ClientServer server descriptor, fanout publisher
-descriptor, authority record, 생성 요청 record와 creation terminal은 언어가 달라도 같은 opaque record 표현을
-사용해야 한다 — 그래야 한 언어가 사용한 record를 다른 언어가 읽을 수 있다. 이 일곱 record는
-다음 저장 방식을
-**반드시** 따른다.
-
-Redis key는 `{prefix}:{zlink-location-v3}:opaque:{sha256hex(preimage)}`이며, `{prefix}`는
-provider가 등록 시 지정하는 key namespace, `preimage`는
-[Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)가
-정하는 record별 logical key preimage다(주의 — 이 `sha256hex(preimage)`는 §8의
-`sha256hex(logicalKey)`와 다른 입력을 사용한다. Counter는 짧은 literal logical key를 그대로
-해시하고, 이 일곱 record는 record별로 구성한 preimage 문자열을 해시한다).
-
-`{zlink-location-v3}`을 감싼 중괄호는 Redis Cluster hashtag다 — `Put`이 record·sequence
-counter·index를 같은 script 안에서 함께 바꾸므로(§4), 이 domain 전체를 하나의 hash slot에
-고정해야 그 multi-key `EVAL`이 Cluster에서도 원자적으로 남는다. 중괄호를 빼면 Cluster가 각
-key를 다른 slot으로 흩어 놓을 수 있어 원자성이 깨진다.
-
-자료구조는 Redis `ZSET`이며, `Put`마다 provider 쪽 단조 증가 `INCR` counter를 score로 붙여
-append-log로 기록한다 — 가장 큰 score의 member가 현재 값이다. Member value는
-`{originalKey, rawBytes(value), version, expiresAtMs, tombstone}`를 담은 cmsgpack array
-앞에 1-byte format tag `0x01`을 붙인 값이다. `rawBytes`는 base64로 다시 인코딩하지 않은
-원본 bytes를 그대로 담는다. Provider는 인식하지 못하는 format tag를 만나면 명시적으로
-실패시키며, 값을 추측해서 읽지 않는다.
-
-`cmsgpack`은 Redis Lua `cmsgpack` library가 만드는 표준 MessagePack 인코딩을 뜻하며, array의
-다섯 member는 다음 MessagePack type을 사용한다 — 일반 encoder의 기본값(예: byte 문자열에 `bin`
-family를 사용하는 선택)은 Lua `cmsgpack`의 출력과 byte 단위로 일치하지 않으므로 명시적으로
-고정한다.
-
-| Member | MessagePack type |
-|---|---|
-| `originalKey` | `str` family(길이에 따라 fixstr/str8/str16/str32) — `bin`이 아니다 |
-| `rawBytes` | `str` family, 같은 규칙 — Lua 문자열은 별도 binary type 없이 raw bytes를 담는다 |
-| `version` | `str` family — 숫자가 아닌 opaque `StoreVersion` 문자열이다 |
-| `expiresAtMs` | 부호 없는 `int` family(크기에 따라 positive fixint/uint8/uint16/uint32/uint64); `0`은 만료 없음을 뜻한다 |
-| `tombstone` | `bool`(`0xc2` false / `0xc3` true) |
-
-바깥 array 자체는 `array` family(요소 5개이므로 fixarray)를 사용한다.
-
-Redis에 이미 저장된 상태를 옛 key·value 형식에서 읽어 새 opaque record로 변환하는 하위 호환
-경로는 두지 않는다. 이 형식으로 올라가는 배포는 **clean break**다 — 기존 Redis 상태는
-draining하거나 유실을 감수해야 하며, format tag와 `recordVersion`이 다른 버전이 섞여 있으면
-조용히 하나를 골라 읽지 않고 명시적으로 실패한다.
-
-Location Store와, cold activation에 필요한 activation envelope와 relocation 완료 뒤의
-reply payload를 opaque byte로 보관하는
-[Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store)는 같은 Redis
-deployment에서 서로 다른 key namespace를 사용할 수도 있고 물리적으로 분리할 수도 있다.
-Correctness는 connection 공유나 cross-store
-Redis transaction에 의존하지 않는다.
-
-**여기까지가 MUST-level 공개 계약이다.** 위 일곱 record와 그 opaque record 표현을 제외하면,
-다음 항목은 Redis provider가 자유롭게 고르는 implementation detail이며 public contract가
-아니다 — 문서가 코드와 어긋나면 문서를 코드에 맞춘다.
-
-- Lua script와 transaction 분할 방식
-- Connection lease, retry와 snapshot cursor 구현
-- Change stamp와 polling 최적화
-
-Redis provider도 §4의 generic atomic batch와 §5의 snapshot scan을 그대로 지원해야 한다.
-authority DTO와 change-stamp capability interface는 공개하지 않는다.
-
-## 10. 검증 요구
-
-공개 표면 — Location Store SPI 세 operation의 반환값과, 공식 Redis provider가 store record
-golden fixture로 검증하는 key·value byte — 만으로 다음을 확인한다. 각 항목은 test 하나로
+공개 표면인 Location Store SPI 세 operation의 반환값만으로 다음을 확인한다. 각 항목은 test 하나로
 이어진다.
-
-**SPI(모든 provider 공통)**
 
 - Exact read가 bytes, version, optional expiry와 `StoreNow`를 같은 관측으로 반환한다.
 - 만료된 value는 provider clock 기준 `Missing`이고 durable value는 explicit delete 전까지
@@ -458,22 +321,9 @@ golden fixture로 검증하는 key·value byte — 만으로 다음을 확인한
   다르게 맞춰도 결과가 같다.
 - Cursor는 4,096 bytes까지 opaque하게 왕복하고 page는 1,000 item·4 MiB bound를 지킨다.
 - Cancellation이나 결과 유실 뒤 직접 읽기와 version으로 commit 여부를 재구성할 수 있다.
-- Redis provider public declaration에 authority·reservation·aggregate DTO, script와 key
-  layout type이 없다.
-- 같은 Redis와 분리 Redis 구성에서 Location Store와 Relocation Store를 각각 등록해 사용할
-  수 있다.
-
-**공식 Redis provider의 key·byte 형식**
-
-- §9의 일곱 record는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)의
-  key 파생 벡터(preimage → SHA-256 → 전체 key 문자열)를, 그중 canonical JSON value를 갖는 다섯
-  record는 value byte 벡터(tombstone·만료 variant 포함)도 그대로 소비하는 conformance test로
-  검증한다. Creation terminal의 value byte 형식은 service wire `.proto`와 [07 §10 durable envelope](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope)(`creation-operation-terminal-v2`)가 소유한다. 생성 요청 record의 value는 요청 bytes 그대로다([Location runtime §7](01-location-runtime.ko.md)).
-- 인식하지 못하는 format tag나 `recordVersion`은 명시적으로 실패하며, 옛 key·value 형식을
-  읽어 새 opaque record로 변환하는 하위 호환 경로가 없다.
-- v11 MeshNode 수용 공간 record가 그대로 남아 있고 그 record의 대상 counter key 하나가 이미 있는 Store로 v12
-  node를 시작하면, startup이 configuration error로 끝나고 옛 record와 counter key는 바뀌지 않는다.
+- Provider의 public declaration에 authority·reservation·aggregate DTO와 key layout type이 없다.
+- `zlink:v12:generation-floor`가 없는 Store에서 처음 만든 object의 `ObjectGeneration`은 `1`이고, 있으면 그 값이다.
 
 ---
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 01. Location runtime](01-location-runtime.ko.md) · [다음: 03. Relocation Store (Redis)](03-relocation-store-redis.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 01. Location runtime](01-location-runtime.ko.md) · [다음: 04. Relocation 흐름](04-relocation-flow.ko.md)

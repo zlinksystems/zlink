@@ -53,10 +53,10 @@ public sealed class ZLinkLocationOptions
 Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
 [Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
 
-The signature of the root's `AddLocationStore(...)`,
-`AddRelocationStore(...)`, and `ConfigureLocations()` is owned by
+The signature of the root's `AddLocationStore(...)` and
+`ConfigureLocations()` is owned by
 [Topology Configuration](03-configuration-topology.en.md#2-registration-interface).
-Exactly one Store is registered per role. Registering the same role twice
+Exactly one Store is registered. Registering a second one
 fails startup with `ZLinkConfigurationException` before socket bind.
 
 Lease and polling options must be greater than 0. Every Location host

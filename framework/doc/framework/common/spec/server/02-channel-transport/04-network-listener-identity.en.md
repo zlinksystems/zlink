@@ -382,7 +382,7 @@ and a new UUID-based Spot ID is issued on a replacement lifecycle.
   Framework issues it, each lifecycle uses a new UUID v4, and a caller-provided User/Instance
   Spot ID in the reserved format below is rejected before Store access, so it can't collide
   with another Spot. Store authority records and MeshNode descriptor writes don't judge Entry
-  Spot ID conflicts, and the in-memory and Redis providers judge the same way (#4046).
+  Spot ID conflicts, and this is the same with every provider (#4046).
   The MeshNode descriptor publishes the mapping between the lifecycle
   generation and that Entry Spot ID. Actor placement, Entry Spot
   join, and relocation use this mapping and don't parse the Spot ID
@@ -450,8 +450,8 @@ result.
 - A replacement MeshNode lifecycle issues a new Entry Spot ID and the
   descriptor publishes that mapping.
 - A caller-provided Spot ID in the reserved format is rejected before Store
-  access, and neither the in-memory nor the Redis provider judges an Entry
-  Spot ID conflict on a MeshNode descriptor write.
+  access, and no provider leads to an Entry
+  Spot ID conflict being judged on a MeshNode descriptor write.
 
 **Kubernetes Deployment**
 

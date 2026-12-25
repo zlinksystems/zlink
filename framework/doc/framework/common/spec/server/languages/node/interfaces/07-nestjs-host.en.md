@@ -179,7 +179,6 @@ export interface ZLinkNestFrameworkOptionsBuilder {
  configureDispatch(): ZLinkDispatchOptionsBuilder;
  configureInboundDispatch(): ZLinkInboundDispatchOptions;
  addLocationStore(store: ZLinkLocationStore): this;
- addRelocationStore(store: ZLinkRelocationStore): this;
  setApplicationVersion(version: bigint): this;
  setMaintenanceWave(waveId: string): this;
  setActorTransferTimeout(timeoutMs: number): this;
@@ -442,7 +441,6 @@ type and the Actor stable type that Entry Spot accepts (`actorType`), with the s
 format `<prefix>-entry-<lowercase-canonical-uuid-v4>`, and there's no
 caller-specified identity option.
 
-No factory needs `addRelocationStore(...)` ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
 A missing or duplicate Location Store registration is a configuration error before socket bind.
 
 `sessionRelocationSealTimeoutMs(value)` is a startup-only positive finite millisecond value

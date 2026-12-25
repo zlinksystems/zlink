@@ -177,7 +177,6 @@ export interface ZLinkNestFrameworkOptionsBuilder {
     configureDispatch(): ZLinkDispatchOptionsBuilder;
     configureInboundDispatch(): ZLinkInboundDispatchOptions;
     addLocationStore(store: ZLinkLocationStore): this;
-    addRelocationStore(store: ZLinkRelocationStore): this;
     setApplicationVersion(version: bigint): this;
     setMaintenanceWave(waveId: string): this;
     setActorTransferTimeout(timeoutMs: number): this;
@@ -433,7 +432,7 @@ Application listener의 `maxMessageSize` 기본값은 `16_777_216` bytes다.
 NestJS builder도 Entry Spot 구현 type과 그 Entry Spot이 받는 Actor stable type(`actorType`)만 등록하며, `actorType`의 의미는 [기본 builder](01-foundation-configuration.ko.md)와 같다. Entry Spot의 `SpotId`는 Framework가
 `<prefix>-entry-<lowercase-canonical-uuid-v4>` 형식으로 발급하며 caller 지정 identity option은 없다.
 
-`addRelocationStore(...)`는 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)). Location Store의 누락과 중복은 socket bind 전에
+Location Store의 누락과 중복은 socket bind 전에
 configuration error다.
 
 `sessionRelocationSealTimeoutMs(value)`는 startup-only 양수 finite millisecond 값이고 기본값은

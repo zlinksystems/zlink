@@ -21,10 +21,9 @@ direct handler can't be registered. Specifying an Object Client RID as
 a Node direct target ends as not-found without switching to a different
 RID.
 
-`ZLinkFrameworkOptions.addLocationStore(...)` uses the Java public member unchanged. No factory needs a
-Relocation Store registration ([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+`ZLinkFrameworkOptions.addLocationStore(...)` uses the Java public member unchanged.
 A missing or duplicate Location Store registration is a configuration error before socket bind. A
-Redis-specific registration helper isn't provided. The application state/queue/timer handoff payload of a
+registration helper for one provider isn't provided. The application state/queue/timer handoff payload of a
 cross-node Actor/[Spot](../../../00-foundation/02-glossary.en.md#spot) move isn't
 stored. The source keeps the payload in memory
 and transfers it as chunks directly over the source–target ordered mesh
@@ -283,9 +282,7 @@ the caller. If `stableTypeLimit(...)` is omitted, it shares the node
 limit, and an explicit value must be 1..`Int.MAX_VALUE`. 0 and a
 negative value are a configuration error during callback execution.
 
-An Object Server needs a Location Store registration. It needs no Relocation Store registration, also with a relocation
-policy or an Instance Spot factory
-([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+An Object Server needs a Location Store registration.
 
 ## Generated JVM Signature
 

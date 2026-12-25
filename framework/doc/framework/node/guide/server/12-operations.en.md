@@ -100,7 +100,7 @@ location/fanout instruments. For detailed labels, units, and kinds, see
 | `zlink.fanout.published` | Cumulative classic fanout publishes |
 | `zlink.fanout.received` | Cumulative classic fanout receives |
 | `zlink.fanout.dropped` | Cumulative classic fanout drops with a cause confirmed by the Framework |
-| `zlink.location.store.errors` | Cumulative Redis read/write/lease failures |
+| `zlink.location.store.errors` | Cumulative Location Store read/write/lease failures |
 | `zlink.location.owner_lease.renew.failures` | Cumulative owner lease renewal failures |
 | `zlink.location.owner_lease.renew.lateness` | Owner lease renewal delay versus the scheduled time |
 | `zlink.observability.events.overflow` | Cumulative monitoring/trace observer queue overflows |
@@ -297,8 +297,8 @@ twice** is defined by contract.
 **A caller's cancellation ends only that call.** The shared operation itself isn't
 cancelled.
 
-**`shutdown` is never blocked.** It proceeds even with no target, insufficient capacity, or
-no Relocation Store. So if `shutdown` gets confirmed while something is waiting on
+**`shutdown` is never blocked.** It proceeds even with no target or insufficient
+capacity. So if `shutdown` gets confirmed while something is waiting on
 `relocate`, the waiter ends in `Blocked` — this is why you must keep to the order "move
 first, confirm success, then shut down."
 

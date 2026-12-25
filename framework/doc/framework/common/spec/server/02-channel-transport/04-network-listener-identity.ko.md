@@ -327,7 +327,7 @@ lifecycle에서는 같은 Entry Spot ID를 유지하고 replacement lifecycle에
 - **Entry Spot ID의 유일성은 Location Store에 따로 기록하지 않는다.** Framework만 발급하고 매 lifecycle마다
   새 UUID v4를 쓰며, caller가 User·Instance Spot ID로 아래 예약 형식을 쓰면 Store 전에 거부하므로 다른 Spot과
   겹치지 않는다. Store authority record와 MeshNode descriptor 쓰기는 Entry Spot ID 충돌을 판정하지 않으며,
-  in-memory provider와 Redis provider가 같은 판정을 한다(#4046). MeshNode descriptor는 lifecycle generation과 그 Entry Spot ID의
+  모든 provider에서 같다(#4046). MeshNode descriptor는 lifecycle generation과 그 Entry Spot ID의
   mapping을 게시한다. Actor placement, Entry Spot join과 relocation은 이 mapping을
   사용하며 Spot ID 문자열을 분석하지 않는다.
 
@@ -380,7 +380,7 @@ endpoint, 그리고 RID·Spot ID 발급 결과만으로 다음을 확인한다.
 - Entry Spot ID가 같은 diagnostic prefix와 별도로 생성한 UUID v4를 사용한다.
 - Replacement MeshNode lifecycle이 새 Entry Spot ID를 발급하고 descriptor가 그
   mapping을 게시한다.
-- 예약 형식의 caller-provided Spot ID를 Store 접근 전에 거부하고, in-memory와 Redis provider가
+- 예약 형식의 caller-provided Spot ID를 Store 접근 전에 거부하고, 어느 provider에서도
   MeshNode descriptor 쓰기에서 Entry Spot ID 충돌을 판정하지 않는다.
 
 **Kubernetes 배포**

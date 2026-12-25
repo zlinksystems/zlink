@@ -63,10 +63,10 @@ server와 [Classic fanout](../00-foundation/02-glossary.ko.md#classic-fanout) pu
 방법, cutover 뒤 source resource를 정리하는 전체 순서와 handoff 결과를 소유한다.
 Actor·Spot을 현재 처리하는 node를 [owner](../00-foundation/02-glossary.ko.md#owner)라고 한다.
 Actor·Spot의 owner와 위치를 여러 node가 함께 판단하는 record를
-[authority](../00-foundation/02-glossary.ko.md#authority)라고 한다. Framework가 authority와 두 Store를
+[authority](../00-foundation/02-glossary.ko.md#authority)라고 한다. Framework가 authority와 Location Store를
 사용하는 순서는 [Location runtime](01-location-runtime.ko.md)이 정의한다. 현재 owner와
 위치를 저장하는 [Location Store](../00-foundation/02-glossary.ko.md#location-store) provider 계약은
-[Location Store (Redis)](02-location-store-redis.ko.md)가 정의한다. 이전할 application
+[Location Store](02-location-store.ko.md)가 정의한다. 이전할 application
 state와 실행하지 않은 queue·timer payload는 저장소를 거치지 않고 source memory에서
 target으로 직접 전송하며, 그 전달 계약은
 [Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md)이 소유한다. 이 문서는 전달
@@ -775,7 +775,7 @@ Store 정리는 Shutdown의 단일 절대 deadline 안에서 수행한다. 만�
 입력, provider instance 참조와 늦은 완료를 받는 데 필요한 상태만 가지며 host·실행 문맥·
 runtime을 참조하지 않는다. Framework는 인계 전에 그 호출을 기다리던 runtime continuation과
 후속 Store 제출을 끝내고, 인계 뒤에는 늦은 결과로 runtime 코드를 실행하지 않는다. 늦게 끝난
-쓰기의 commit 여부는 [Location Store §6](02-location-store-redis.ko.md#6-cancellation-결과-유실과-오류)의
+쓰기의 commit 여부는 [Location Store §6](02-location-store.ko.md#6-cancellation-결과-유실과-오류)의
 불명확한 결과로 다룬다. Provider가 응답하지 않는다는 이유로 로컬 teardown을 더 기다리지
 않는다. 로컬 resource 정리를 관찰한 뒤, 인계한 호출이 있으면 `ForceStopped/TeardownFailed`,
 없으면 `ForceStopped/DeadlineExceeded`를 한 번만 반환한다. 반환 뒤에는 runtime callback이

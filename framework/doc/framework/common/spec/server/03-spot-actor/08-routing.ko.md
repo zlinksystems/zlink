@@ -113,7 +113,7 @@ parse하여 node를 추론하거나 Core routing ID로 변환하지 않는다. �
 Source runtime은 Location Store에서 확인한 Ready owner route를 잠시 보관할 수
 있다. 이를 positive route cache라 한다. 이 정보는 Store의 current authority를
 대체하는 별도 authority가 아니라 최근 조회 결과의 snapshot이다. Message마다
-Location Store를 왕복하면 대부분 다른 process(Redis 등)를 오가는 비용이 모든
+Location Store를 왕복하면 대부분 다른 process(etcd 등)를 오가는 비용이 모든
 호출에서 발생하므로, 이 cache가 그 비용을 줄인다.
 
 | 확인할 항목 | 계약 |

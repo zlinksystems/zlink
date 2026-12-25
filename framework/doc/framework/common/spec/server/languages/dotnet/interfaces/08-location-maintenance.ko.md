@@ -50,9 +50,9 @@ public sealed class ZLinkLocationOptions
 보존 활성 조건·`false`의 admission 한도·domain 동일 설정 요구는
 [Location runtime §5.1](../../../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)을 따른다.
 
-Root의 `AddLocationStore(...)`, `AddRelocationStore(...)`와 `ConfigureLocations()` signature는
-[Topology configuration](03-configuration-topology.ko.md#2-등록-인터페이스)가 소유한다. Store는 역할별로
-정확히 하나 등록한다. 같은 역할을 두 번 등록하면 socket bind 전에 `ZLinkConfigurationException`으로
+Root의 `AddLocationStore(...)`와 `ConfigureLocations()` signature는
+[Topology configuration](03-configuration-topology.ko.md#2-등록-인터페이스)가 소유한다. Store는
+정확히 하나 등록한다. 두 번 등록하면 socket bind 전에 `ZLinkConfigurationException`으로
 startup을 실패한다.
 
 Lease와 polling option은 0보다 커야 한다. 모든 Location host는 다음 관계를 만족해야 한다.

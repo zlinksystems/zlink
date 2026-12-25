@@ -376,7 +376,7 @@ Framework는 capture 결과를 즉시 복사하고 restore마다 독립된 `Uint
 Adapter가 비동기 호출 뒤 payload를 보관하려면 직접 복사해야 한다.
 
 `capture(...)`가 반환한 `Uint8Array`에는 relocation adapter 전용 size 상한이 없으며 길이가 0인 것은 유효한
-application payload다. Framework는 payload를 Relocation Store에 기록하지 않고, source memory에서
+application payload다. Framework는 payload를 저장소에 기록하지 않고, source memory에서
 `relocationPayloadChunkLimitBytes` 이하의 chunk로 나눠 source–target ordered mesh 연결로 직접
 전송한다. JavaScript runtime에서
 `null`, `undefined` 또는 `Uint8Array`가 아닌 값을 반환하면 adapter failure로 처리하며 빈 payload로 바꾸지 않는다.
@@ -388,7 +388,7 @@ Framework는 resolved array를 callback 완료 직후 복사하므로 adapter는
 끝나고 허용된 attempt를 모두 사용하면 `StateIncompatible`로 분류한다. Operation deadline 때문에 callback을
 취소하면 `DeadlineExceeded`를 사용하고 stale attempt cancellation은 terminal result를 commit하지 못한다. Source
 capture failure는 durable abort 뒤 reversible seal을 해제하고 target restore failure는 staging instance를
-폐기한다. 모든 target이 실패하기 전에는 [deadline](../../../00-foundation/02-glossary.ko.md#deadline) 안에서 replacement를 시도할 수 있다. Relocation Store, authority
+폐기한다. 모든 target이 실패하기 전에는 [deadline](../../../00-foundation/02-glossary.ko.md#deadline) 안에서 replacement를 시도할 수 있다. Location Store, authority
 CAS, recovery transport와 teardown failure는 adapter failure가 아니며 해당
 phase의 `StoreUnavailable`, `RelocationFailed` 또는 `TeardownFailed`로 분류한다.
 

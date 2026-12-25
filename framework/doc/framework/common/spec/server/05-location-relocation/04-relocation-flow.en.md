@@ -4,7 +4,7 @@ title: "Complete Actor and Spot Relocation Flow"
 
 # Complete Actor and Spot Relocation Flow
 
-[Location And Relocation topic table of contents](README.en.md) · [Spec table of contents](../README.en.md) · [Previous: 03. Relocation Store (Redis)](03-relocation-store-redis.en.md) · [Next: 05. Complete Host Relocation Flow](05-host-relocation-flow.en.md)
+[Location And Relocation topic table of contents](README.en.md) · [Spec table of contents](../README.en.md) · [Previous: 02. Location Store](02-location-store.en.md) · [Next: 05. Complete Host Relocation Flow](05-host-relocation-flow.en.md)
 
 > **What this document defines** — the single handoff protocol that changes owner,
 > queue, and the bound Session route for one Actor or [Spot](../00-foundation/02-glossary.en.md#spot)
@@ -866,4 +866,4 @@ test.
 
 ---
 
-[Location And Relocation topic table of contents](README.en.md) · [Spec table of contents](../README.en.md) · [Previous: 03. Relocation Store (Redis)](03-relocation-store-redis.en.md) · [Next: 05. Complete Host Relocation Flow](05-host-relocation-flow.en.md)
+[Location And Relocation topic table of contents](README.en.md) · [Spec table of contents](../README.en.md) · [Previous: 02. Location Store](02-location-store.en.md) · [Next: 05. Complete Host Relocation Flow](05-host-relocation-flow.en.md)

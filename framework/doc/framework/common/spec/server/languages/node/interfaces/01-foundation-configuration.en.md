@@ -431,7 +431,7 @@ payload after the async call, it must copy it directly.
 
 The `Uint8Array` `capture(...)` returns has no relocation-adapter-specific
 size cap, and a zero-length one is a valid application payload. The
-framework doesn't record the payload in the Relocation Store; it
+framework doesn't record the payload in a store; it
 splits the payload in source memory into chunks of at most
 `relocationPayloadChunkLimitBytes` and sends them directly over the
 source–target ordered mesh connection. If the JavaScript
@@ -453,7 +453,7 @@ cancellation can't commit a terminal result. A source capture failure
 releases the reversible seal after durable abort, and a target restore
 failure discards the staging instance. Before every target fails, a
 replacement can be attempted within the
-[deadline](../../../00-foundation/02-glossary.en.md#deadline). Relocation Store,
+[deadline](../../../00-foundation/02-glossary.en.md#deadline). Location Store,
 authority CAS, recovery transport, and teardown failure aren't adapter
 failures — they're classified as `StoreUnavailable`,
 `RelocationFailed`, or `TeardownFailed` for that phase.
