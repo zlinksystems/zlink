@@ -144,6 +144,19 @@ int zlink::socket_base_t::adopt_accepted_transport_pair (
     return 0;
 }
 
+std::shared_ptr<zlink::lane_set_end_t>
+zlink::socket_base_t::accepted_lane_set_end (const pipe_t *lane_)
+{
+    const blob_t &peer = lane_->get_transport_peer_identity ();
+    scoped_lock_t lock (_transport_pairs_sync);
+    const accepted_transport_pairs_t::const_iterator it =
+      _accepted_transport_pairs.find (transport_peer_key (peer.data (), peer.size ()));
+    return it != _accepted_transport_pairs.end ()
+               && it->second.pair_id == lane_->get_transport_pair_id ()
+             ? it->second.lanes_end
+             : std::shared_ptr<lane_set_end_t> ();
+}
+
 void zlink::socket_base_t::release_accepted_transport_pair (const pipe_t *lane_,
                                                             const unsigned char *peer_routing_id_,
                                                             size_t peer_routing_id_size_,

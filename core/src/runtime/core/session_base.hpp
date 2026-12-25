@@ -4,8 +4,10 @@
 #define __ZLINK_SESSION_BASE_HPP_INCLUDED__
 
 #include <stdarg.h>
+#include <chrono>
 #include <mutex>
 
+#include "core/connection_close.hpp"
 #include "core/own.hpp"
 #include "core/io_object.hpp"
 #include "core/pipe.hpp"
@@ -99,6 +101,9 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
         return _pending || (!_pipe && _socket_pipe);
     }
     void finish_termination (bool force_ = false, bool pipe_drained_ = false);
+
+    //  How the connection that ends now is to be closed.
+    connection_close_t take_connection_close ();
 
     socket_base_t *get_socket () const;
     const endpoint_uri_pair_t &get_endpoint () const;
@@ -244,6 +249,22 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
 
     //  True is linger timer is running.
     bool _has_linger_timer;
+
+    //  The linger that this session was asked to terminate with and, when it
+    //  is positive, its end. Valid while _pending.
+    int _term_linger;
+    std::chrono::steady_clock::time_point _linger_end;
+
+    //  What is left of the linger period, as a ZLINK_OPT_LINGER value: -1 has
+    //  no end. The period starts when this session is asked to terminate; until
+    //  then it is the whole linger that the socket has now.
+    int remaining_linger () const;
+
+    //  Set while the session has a connection of a two-lane set. The second
+    //  one only for the Completion connection.
+    std::shared_ptr<lane_set_end_t> _lane_set_end;
+    std::shared_ptr<void> _completion_connection;
+    void join_lane_set ();
 
     //  Protocol and address to use when connecting.
     address_t *_addr;

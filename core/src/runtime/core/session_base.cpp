@@ -134,6 +134,7 @@ zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
     _transport_pair_owner_progress_held (false),
     _io_thread (io_thread_),
     _has_linger_timer (false),
+    _term_linger (0),
     _addr (addr_)
 {
 }
@@ -712,6 +713,7 @@ void zlink::session_base_t::engine_ready ()
           _engine->get_endpoint ().connection_id);
         _pending_peer_initial_weight_valid = false;
     }
+    join_lane_set ();
     if (_pipe && !_socket_pipe_bound && _socket_pipe) {
         send_bind (_socket, _socket_pipe);
         _socket_pipe_bound = true;
@@ -825,9 +827,42 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
         _pipe->check_read ();
 }
 
+zlink::connection_close_t zlink::session_base_t::take_connection_close ()
+{
+    connection_close_t how;
+    how.linger = remaining_linger ();
+    how.completion = std::move (_completion_connection);
+    //  Without the close of the socket this connection ended for a reason of
+    //  its own, which the peer must learn at once.
+    if (_transport_lane == transport_lane_application && _socket->close_requested ())
+        how.after_completion = std::move (_lane_set_end);
+    _completion_connection.reset ();
+    _lane_set_end.reset ();
+    return how;
+}
+
+void zlink::session_base_t::join_lane_set ()
+{
+    if (options.transport_lane_count != 2 || !_socket_pipe)
+        return;
+    _lane_set_end = is_active_transport_pair ()
+                      ? options.transport_pair_state->lane_set_end (_transport_pair_generation)
+                      : _socket->accepted_lane_set_end (_socket_pipe);
+    if (_lane_set_end && _transport_lane == transport_lane_completion)
+        _completion_connection = lane_set_end_t::open_completion (_lane_set_end);
+}
+
+int zlink::session_base_t::remaining_linger () const
+{
+    return _pending ? linger_left (_term_linger, _linger_end, std::chrono::steady_clock::now ())
+                    : _socket->linger ();
+}
+
 void zlink::session_base_t::process_term (int linger_)
 {
     zlink_assert (!_pending);
+    _term_linger = linger_;
+    _linger_end = std::chrono::steady_clock::now () + std::chrono::milliseconds (linger_);
     release_transport_pair_owner_progress_if_held ();
 
     // A missing pipe permits immediate termination only after output drains.

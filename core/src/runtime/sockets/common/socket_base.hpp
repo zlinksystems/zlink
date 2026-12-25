@@ -228,12 +228,15 @@ struct accepted_transport_pair_identity_t
     accepted_transport_pair_identity_t () : pair_id (0), generation (0) {}
     accepted_transport_pair_identity_t (uint64_t pair_id_,
                                         uint64_t generation_) :
-        pair_id (pair_id_), generation (generation_)
+        pair_id (pair_id_),
+        generation (generation_),
+        lanes_end (std::make_shared<lane_set_end_t> ())
     {
     }
 
     uint64_t pair_id;
     uint64_t generation;
+    std::shared_ptr<lane_set_end_t> lanes_end;
 };
 
 //  Marks the calling thread as the owner of one socket's completion
@@ -630,6 +633,9 @@ class socket_base_t : public own_t,
       const unsigned char *peer_routing_id_, size_t peer_routing_id_size_,
       unsigned char lane_count_, uint64_t *pair_id_out_,
       uint64_t *generation_out_);
+    //  Shared by the two accepted connections of the set that lane_ belongs to,
+    //  or NULL when that set has already ended.
+    std::shared_ptr<lane_set_end_t> accepted_lane_set_end (const pipe_t *lane_);
     //  Ends the RID association of the set that lane_ belonged to. lane_ is the
     //  socket-side pipe of the ending lane, or NULL when it never had one.
     void release_accepted_transport_pair (const pipe_t *lane_,
@@ -906,9 +912,9 @@ class socket_base_t : public own_t,
 
     bool is_ctx_terminated () const;
 
-    // The linger period that applies now. Sessions keep only the value from
-    // the time of their connect.
+    //  For the connections that end with or without the socket.
     int linger () const { return options.linger.load (); }
+    bool close_requested () const { return lifecycle_coordinator ().public_close_requested (); }
 
     //  CONNECT_ROUTING_ID (next-connect alias) binding. A routing socket
     //  snapshots the alias synchronously at zlink_connect(), keyed by the
