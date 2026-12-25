@@ -742,7 +742,8 @@ class provider_location_repository_t final : public location_repository_t
                                            store_write_request_t &batch);
     isolation_attempt_t
     begin_isolation_attempt (isolation_attempt_t parent_attempt,
-                             std::optional<location_owner_token_t> expected_owner);
+                             std::optional<location_owner_token_t> expected_owner,
+                             const store_id_t &store_id);
     task_t<std::optional<isolation_scan_t>>
     acknowledge_isolation (const location_owner_token_t &token,
                            store_write_request_t &batch,
@@ -893,6 +894,10 @@ class provider_location_repository_t final : public location_repository_t
     provider_boundary_t _store;
     mutable std::mutex _store_id_mutex;
     std::optional<store_id_t> _store_id;
+    std::shared_ptr<std::atomic<std::uint64_t>> _store_join_generation =
+      std::make_shared<std::atomic<std::uint64_t>> (0);
+    std::shared_ptr<std::atomic<std::uint64_t>> _latest_renewal_number =
+      std::make_shared<std::atomic<std::uint64_t>> (0);
     std::mutex _isolation_waits_mutex;
     // By isolation generation: the leases this host saw alive without an acknowledgment.
     std::map<std::string, lease_tokens_t> _isolation_waits;

@@ -533,11 +533,23 @@ TEST_P (IsolatedHandler, ObjectCreatedAfterAttemptStartIsSkippedAndAcknowledged)
     EXPECT_TRUE (registered ());
     EXPECT_EQ (recreated_queue->execution_status (), status_t::allowed);
     EXPECT_EQ (closing_calls.load (), 0);
-    EXPECT_EQ (acknowledgments (), 1u);
+    // Skipped post-start IDs are deferred rather than acknowledged on the same renewal.
+    EXPECT_EQ (acknowledgments (), 0u);
     int calls = 0;
     EXPECT_TRUE (recreated_queue->try_post ("after-skip", [&] { ++calls; }));
     scheduler->run_all ();
     EXPECT_EQ (calls, 1);
+
+    // A later renewal starts with a higher watermark, re-judges the object, and acknowledges it.
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      hook_provider.renew_owner_lease (owner, 1h).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (hook_provider);
+    EXPECT_EQ (recreated_queue->execution_status (), status_t::ownership_lost);
+    ASSERT_TRUE (run_until ([&] { return !registered () && cleanup_ended (); }));
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      hook_provider.renew_owner_lease (owner, 1h).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (hook_provider);
+    EXPECT_EQ (acknowledgments (), 1u);
 }
 
 TEST_P (IsolatedHandler, NewObjectRemainsProtectedAcrossWriteConflictRetry)
@@ -677,7 +689,8 @@ TEST_P (IsolatedHandler, NewObjectRemainsProtectedAcrossWriteConflictRetry)
     EXPECT_EQ (native_gate->execution_status (), status_t::allowed);
     EXPECT_TRUE (native->objects ().find (object_kind, object_key));
     EXPECT_EQ (closing_calls.load (), 0);
-    EXPECT_EQ (acknowledgments (), 1u);
+    // Skipped post-start IDs remain unacknowledged until a subsequent renewal re-judges them.
+    EXPECT_EQ (acknowledgments (), 0u);
 }
 
 TEST_P (IsolatedHandler, InvalidationBeforeAndDuringApplyLeavesConsistentState)
@@ -896,12 +909,145 @@ TEST (IsolatedObjectRecords, ObjectsCreatedAfterAttemptStartAreSkipped)
     const auto isolated = std::make_shared<const std::set<std::string>> (std::set<std::string>{
       spot_authority_key ("closed").value, actor_authority_key ("creating").value,
       actor_authority_key ("running").value});
-    EXPECT_TRUE (
-      objects.isolate_location_execution (isolated, attempt).result ().value ().empty ());
+    EXPECT_EQ (objects.isolate_location_execution (isolated, attempt).result ().value (),
+               *isolated);
     EXPECT_EQ (gate->execution_status (), serial_execution_queue_t::execution_status_t::allowed);
     EXPECT_EQ (objects.commit_create (creating.attempt), stateful::stateful_error_t::none);
     EXPECT_TRUE (objects.find (stateful::object_kind_t::user_spot, "closed"));
     scheduler.retire ();
+}
+
+TEST_P (IsolatedHandler, StoreForgetInvalidatesInFlightIsolationAttempt)
+{
+    ASSERT_NO_FATAL_FAILURE (isolate ());
+    class forget_on_scan_store_t final : public location_store_t
+    {
+      public:
+        explicit forget_on_scan_store_t (in_memory_location_store_t &inner_store) :
+            inner (inner_store)
+        {
+        }
+
+        task_t<store_read_result_t> read (store_key_t key) override
+        {
+            return inner.read (std::move (key));
+        }
+
+        task_t<store_write_result_t> write (store_write_request_t request) override
+        {
+            return inner.write (std::move (request));
+        }
+
+        task_t<store_scan_result_t> scan (store_scan_request_t request) override
+        {
+            if (on_scan && request.prefix == std::string ("authority-isolation") + '\0')
+                std::exchange (on_scan, {}) ();
+            return inner.scan (std::move (request));
+        }
+
+        in_memory_location_store_t &inner;
+        std::function<void ()> on_scan;
+    };
+
+    forget_on_scan_store_t hook_store (opaque.inner);
+    provider_location_repository_t hook_provider (hook_store);
+    auto access = std::make_shared<location_repository_t::access_t> ();
+    access->isolate = [node = node] (isolated_authorities_t ids, isolation_attempt_t attempt) {
+        return detail::spot_node_runtime_t (node).isolate_location_execution (std::move (ids),
+                                                                              std::move (attempt));
+    };
+    hook_provider.configure_access (access);
+    hook_store.on_scan = [&] { hook_provider.forget_store (); };
+
+    const auto renewed = hook_provider.renew_owner_lease (owner, 1h).result ();
+    EXPECT_FALSE (renewed);
+    EXPECT_EQ (queue->execution_status (), status_t::allowed);
+    EXPECT_TRUE (registered ());
+    EXPECT_EQ (acknowledgments (), 0u);
+}
+
+TEST_P (IsolatedHandler, OlderRenewalNumberIsRejected)
+{
+    ASSERT_NO_FATAL_FAILURE (isolate ());
+    isolation_attempt_t newer;
+    newer.renewal_number = 5;
+    newer.creation_watermark = current_local_object_sequence ();
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      provider.renew_owner_lease (owner, 1h, newer).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
+
+    isolation_attempt_t older;
+    older.renewal_number = 3;
+    older.creation_watermark = current_local_object_sequence ();
+    const auto rejected = provider.renew_owner_lease (owner, 1h, older).result ();
+    ASSERT_FALSE (rejected);
+    EXPECT_EQ (rejected.error_kind (), framework_error_kind_t::deadline_exceeded);
+}
+
+TEST_P (IsolatedHandler, StoppingNodeDefersIsolationSelection)
+{
+    node->stopping.store (true, std::memory_order_release);
+    const auto id = GetParam () == isolated_t::actor ? actor_authority_key ("isolated-actor").value
+                                                     : spot_authority_key ("isolated-spot").value;
+    const auto ids = std::make_shared<const std::set<std::string>> (std::set<std::string>{id});
+    const auto unfinished =
+      detail::spot_node_runtime_t (node).isolate_location_execution (ids, {}).result ().value ();
+    EXPECT_EQ (unfinished, *ids);
+    EXPECT_EQ (queue->execution_status (), status_t::allowed);
+    EXPECT_TRUE (registered ());
+}
+
+TEST_P (IsolatedSpotHandler, PostWatermarkMemberActorDefersPreWatermarkSpot)
+{
+    const auto watermark = current_local_object_sequence ();
+    node->lane.run_sync ([&] {
+        detail::record_actor_generation_unlocked (*node, member, 2);
+        node->set_actor_instance (member,
+                                  ::zlink::framework::detail::actor_ref_access_t::make (
+                                    spot->node_rid, "player", "isolated-actor", 2),
+                                  std::make_shared<int> (2));
+    });
+    const auto spot_key = spot_authority_key ("isolated-spot").value;
+    const auto actor_key = actor_authority_key ("isolated-actor").value;
+    const auto ids =
+      std::make_shared<const std::set<std::string>> (std::set<std::string>{spot_key, actor_key});
+    isolation_attempt_t attempt;
+    attempt.creation_watermark = watermark;
+    const auto unfinished = detail::spot_node_runtime_t (node)
+                              .isolate_location_execution (ids, attempt)
+                              .result ()
+                              .value ();
+    EXPECT_EQ (unfinished, *ids);
+    EXPECT_EQ (spot->spot_serial_executor->spot_queue ()->execution_status (), status_t::allowed);
+    EXPECT_EQ (spot->spot_serial_executor->actor_executor (member)->queue ()->execution_status (),
+               status_t::allowed);
+    EXPECT_TRUE (cleanup_ended ());
+}
+
+TEST_P (IsolatedActorHandler, MissingActorGenerationDoesNotAbortSiblingIsolation)
+{
+    const auto sibling_key = std::string ("player:sibling-actor");
+    std::shared_ptr<serial_execution_queue_t> sibling_queue;
+    node->lane.run_sync ([&] {
+        node->actor_types_by_id["sibling-actor"] = "player";
+        node->actor_spot_ids[sibling_key] = other->spot_id;
+        node->actor_generations[sibling_key] = 1;
+        node->actor_instances[sibling_key] = std::make_shared<int> (1);
+        sibling_queue = other->spot_serial_executor->actor_executor (sibling_key)->queue ();
+        node->actor_generations.erase (member);
+    });
+    const auto missing_id = actor_authority_key ("isolated-actor").value;
+    const auto sibling_id = actor_authority_key ("sibling-actor").value;
+    const auto ids =
+      std::make_shared<const std::set<std::string>> (std::set<std::string>{missing_id, sibling_id});
+    const auto result =
+      detail::spot_node_runtime_t (node).isolate_location_execution (ids, {}).result ();
+    ASSERT_TRUE (result);
+    EXPECT_TRUE (result.value ().contains (missing_id));
+    EXPECT_TRUE (result.value ().contains (sibling_id));
+    EXPECT_EQ (queue->execution_status (), status_t::allowed);
+    EXPECT_EQ (sibling_queue->execution_status (), status_t::ownership_lost);
+    ASSERT_TRUE (run_until ([&] { return cleanup_ended (); }));
 }
 
 INSTANTIATE_TEST_SUITE_P (Objects,

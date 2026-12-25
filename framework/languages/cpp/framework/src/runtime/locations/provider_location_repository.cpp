@@ -467,12 +467,12 @@ task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_l
                                      "owner lease claim is no longer active");
     const auto access = host_access ();
     const auto expected_owner = access && access->owner ? access->owner () : std::nullopt;
-    auto attempt = begin_isolation_attempt (std::move (parent_attempt), expected_owner);
+    const auto owner_key = key_owner (owner_id);
+    const auto store_id = co_await join_store ();
+    auto attempt = begin_isolation_attempt (std::move (parent_attempt), expected_owner, store_id);
     if (!attempt.active ())
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "owner lease claim is no longer active");
-    const auto owner_key = key_owner (owner_id);
-    const auto store_id = co_await join_store ();
     for (;;) {
         if (!attempt.active ())
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
@@ -549,7 +549,8 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
     if (!parent_attempt.active ())
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "owner lease renewal is no longer active");
-    auto attempt = begin_isolation_attempt (std::move (parent_attempt), token);
+    const auto store_id = co_await join_store ();
+    auto attempt = begin_isolation_attempt (std::move (parent_attempt), token, store_id);
     if (!attempt.active ())
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "owner lease renewal is no longer active");
@@ -564,6 +565,7 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
             co_return owner_lease_renew_result_t{owner_lease_stale_t{}};
         store_write_request_t request;
         request.conditions.push_back (version_condition (key, found->value.version));
+        request.conditions.push_back (store_id_condition (store_id));
         request.mutations.push_back (store_put_t{key, found->value.bytes, lease_ttl});
         auto scan = co_await acknowledge_isolation (token, request, attempt);
         if (!scan || !attempt.active ())
@@ -573,8 +575,12 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
           co_await write_async (std::move (request), nullptr, {}, "lease_renew",
                                 std::chrono::steady_clock::time_point::max (), {}, attempt);
         // A revision race requires a fresh scan, not a new owner generation.
-        if (std::holds_alternative<store_write_conflict_t> (result))
+        if (std::holds_alternative<store_write_conflict_t> (result)) {
+            const auto current_store = co_await read_store_id ();
+            if (current_store != store_id)
+                co_return owner_lease_renew_result_t{owner_lease_stale_t{}};
             continue;
+        }
         const auto &applied = std::get<store_write_applied_t> (result);
         schedule_isolation_cleanup (std::move (*scan));
         co_return owner_lease_renew_result_t{
@@ -2730,7 +2736,9 @@ task_t<bool> provider_location_repository_t::guard_authorities (
 }
 
 isolation_attempt_t provider_location_repository_t::begin_isolation_attempt (
-  isolation_attempt_t parent_attempt, std::optional<location_owner_token_t> expected_owner)
+  isolation_attempt_t parent_attempt,
+  std::optional<location_owner_token_t> expected_owner,
+  const store_id_t &store_id)
 {
     const auto access = host_access ();
     const bool has_access = static_cast<bool> (access);
@@ -2752,6 +2760,15 @@ isolation_attempt_t provider_location_repository_t::begin_isolation_attempt (
         inactive.is_current = [] { return false; };
         return inactive;
     };
+    std::uint64_t expected_join_generation = 0;
+    {
+        const std::lock_guard lock (_store_id_mutex);
+        if (!_store_id || *_store_id != store_id)
+            return inactive_attempt ();
+        expected_join_generation = _store_join_generation->load (std::memory_order_acquire);
+    }
+    if (parent_attempt.expected_store_id && *parent_attempt.expected_store_id != store_id)
+        return inactive_attempt ();
     const auto observed = _isolation_attempt_sequence->load (std::memory_order_acquire);
     if (_isolation_cleanup_stop.stop_requested () || !parent_attempt.active ())
         return inactive_attempt ();
@@ -2761,6 +2778,19 @@ isolation_attempt_t provider_location_repository_t::begin_isolation_attempt (
             || !owner_matches (current_access, expected_owner))
             return inactive_attempt ();
     }
+    const auto renewal_number = parent_attempt.renewal_number;
+    if (renewal_number != 0) {
+        auto latest = _latest_renewal_number->load (std::memory_order_acquire);
+        for (;;) {
+            if (renewal_number < latest)
+                return inactive_attempt ();
+            if (renewal_number == latest)
+                break;
+            if (_latest_renewal_number->compare_exchange_weak (
+                  latest, renewal_number, std::memory_order_acq_rel, std::memory_order_acquire))
+                break;
+        }
+    }
     auto expected_sequence = observed;
     if (!_isolation_attempt_sequence->compare_exchange_strong (
           expected_sequence, observed + 1, std::memory_order_acq_rel, std::memory_order_acquire))
@@ -2768,15 +2798,26 @@ isolation_attempt_t provider_location_repository_t::begin_isolation_attempt (
     const auto sequence = observed + 1;
     isolation_attempt_t attempt;
     attempt.sequence = sequence;
+    attempt.renewal_number = renewal_number;
     attempt.creation_watermark = parent_attempt.creation_watermark;
+    attempt.expected_store_id = store_id;
     attempt.deadline = parent_attempt.deadline;
-    attempt.is_current = [active_sequence = _isolation_attempt_sequence, sequence,
-                          parent_attempt = std::move (parent_attempt), has_access, expected_access,
-                          expected_owner = std::move (expected_owner), owner_matches,
-                          stop = _isolation_cleanup_stop.get_token ()] {
+    attempt.is_current = [this, active_sequence = _isolation_attempt_sequence, sequence,
+                          join_generation = _store_join_generation, expected_join_generation,
+                          latest_renewal = _latest_renewal_number, renewal_number,
+                          expected_store_id = store_id, parent_attempt = std::move (parent_attempt),
+                          has_access, expected_access, expected_owner = std::move (expected_owner),
+                          owner_matches, stop = _isolation_cleanup_stop.get_token ()] {
         if (stop.stop_requested () || !parent_attempt.active ())
             return false;
         if (active_sequence->load (std::memory_order_acquire) != sequence)
+            return false;
+        if (join_generation->load (std::memory_order_acquire) != expected_join_generation)
+            return false;
+        if (renewal_number != 0
+            && latest_renewal->load (std::memory_order_acquire) > renewal_number)
+            return false;
+        if (remembered_store_id () != expected_store_id)
             return false;
         if (has_access) {
             const auto current_access = expected_access.lock ();

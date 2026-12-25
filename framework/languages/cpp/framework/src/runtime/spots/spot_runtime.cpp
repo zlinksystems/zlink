@@ -1750,7 +1750,7 @@ void spot_node_builder_state_t::set_actor_instance (const std::string &key,
     // Internal Actor packets may carry only the id. Publish the type with the
     // instance so the first bind can resolve before the Store snapshot arrives.
     actor_types_by_id.insert_or_assign (id, type);
-    actor_creation_sequences.try_emplace (key, runtime::next_local_object_sequence ());
+    actor_creation_sequences.insert_or_assign (key, runtime::next_local_object_sequence ());
     actor_instance_index.insert_or_assign (instance.get (),
                                            std::pair{std::move (type), std::move (id)});
     actor_instances.emplace (key, std::move (instance));
@@ -1759,6 +1759,7 @@ void spot_node_builder_state_t::set_actor_instance (const std::string &key,
 void spot_node_builder_state_t::erase_actor_instance (const std::string &key)
 {
     assert (lane.is_on_lane ());
+    actor_creation_sequences.erase (key);
     const auto slot = actor_instances.find (key);
     if (slot == actor_instances.end ())
         return;

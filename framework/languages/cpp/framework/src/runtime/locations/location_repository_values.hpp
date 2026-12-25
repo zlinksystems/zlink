@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -125,7 +126,9 @@ std::uint64_t current_local_object_sequence () noexcept;
 struct isolation_attempt_t
 {
     std::uint64_t sequence = 0;
+    std::uint64_t renewal_number = 0;
     std::uint64_t creation_watermark = 0;
+    std::optional<store_id_t> expected_store_id;
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max ();
     std::function<bool ()> is_current;
 

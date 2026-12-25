@@ -1554,6 +1554,7 @@ task_t<store_id_t> provider_location_repository_t::join_store ()
     // A concurrent first use may have joined already; its conditions decide which Store is current.
     if (!_store_id) {
         _store_id = joined;
+        _store_join_generation->fetch_add (1, std::memory_order_acq_rel);
         _observation.identified (joined);
     }
     co_return *_store_id;
@@ -1564,6 +1565,9 @@ void provider_location_repository_t::forget_store ()
     {
         const std::lock_guard lock (_store_id_mutex);
         _store_id.reset ();
+        _store_join_generation->fetch_add (1, std::memory_order_acq_rel);
+        _isolation_attempt_sequence->fetch_add (1, std::memory_order_acq_rel);
+        _latest_renewal_number->store (0, std::memory_order_release);
         _observation.forget ();
     }
     _generation_floor.store (0, std::memory_order_relaxed);

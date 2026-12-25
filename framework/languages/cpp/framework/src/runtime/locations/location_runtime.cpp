@@ -275,9 +275,12 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
             return heartbeat_failure (attempt, store_changed_message);
         };
         lease_request_t request (runtime->_execution);
-        auto make_isolation_attempt = [runtime, attempt] (
+        auto make_isolation_attempt = [runtime, attempt, &request] (
                                         std::optional<location_owner_token_t> expected_token) {
             isolation_attempt_t guard;
+            guard.renewal_number = request.attempt ().number;
+            guard.creation_watermark = current_local_object_sequence ();
+            guard.expected_store_id = runtime->_store->remembered_store_id ();
             guard.is_current = [weak_heartbeat = attempt->heartbeat,
                                 cancellation = attempt->cancellation,
                                 deadline_at = attempt->deadline_at, now = runtime->_lease_now,

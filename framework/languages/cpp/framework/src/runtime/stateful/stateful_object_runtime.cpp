@@ -471,9 +471,12 @@ stateful_object_runtime_t::isolate_location_execution (isolated_authorities_t is
             const auto key = object.reference.kind == object_kind_t::actor
                                ? actor_authority_key (object.reference.key)
                                : spot_authority_key (object.reference.key);
-            if (!isolated->contains (key.value)
-                || attempt.created_after_start (object.creation_sequence))
+            if (!isolated->contains (key.value))
                 continue;
+            if (attempt.created_after_start (object.creation_sequence)) {
+                unresolved.insert (key.value);
+                continue;
+            }
             const auto gate = object.execution_gate.lock ();
             if (gate) {
                 gate->cancel_pending (

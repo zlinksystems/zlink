@@ -232,7 +232,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
         {
             using status_t = runtime::serial_execution_queue_t::execution_status_t;
             isolated_selection_t result;
-            if (!attempt.active ()) {
+            if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
                 result.unfinished = isolated;
                 return result;
             }
@@ -243,10 +243,17 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 if (isolated.contains (id))
                     result.unfinished.insert (id);
             for (const auto &[id, pending] : state.pending_spot_creations_by_id) {
+                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                    result.unfinished = isolated;
+                    return result;
+                }
                 auto key = runtime::spot_authority_key (id).value;
-                if (!isolated.contains (key)
-                    || attempt.created_after_start (pending.creation_sequence))
+                if (!isolated.contains (key))
                     continue;
+                if (attempt.created_after_start (pending.creation_sequence)) {
+                    result.unfinished.insert (std::move (key));
+                    continue;
+                }
                 // The creation ends by itself, because its commit cannot pass the isolation marker.
                 if (const auto spot = pending.context.lock (); spot && spot->serial_queue) {
                     spot->serial_queue->cancel_pending (status_t::ownership_lost);
@@ -265,13 +272,37 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 cleanup->ids.push_back (std::move (id));
             };
             for (const auto &[_, context] : state.spot_contexts_by_id) {
+                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                    result.unfinished = isolated;
+                    return result;
+                }
                 const auto spot = spot_context_access_t::state (context);
-                if (!spot || spot->is_entry_spot ()
-                    || attempt.created_after_start (spot->creation_sequence))
+                if (!spot || spot->is_entry_spot ())
                     continue;
                 auto key = runtime::spot_authority_key (spot->spot_id).value;
                 if (!selects (key))
                     continue;
+                if (attempt.created_after_start (spot->creation_sequence)) {
+                    result.unfinished.insert (std::move (key));
+                    continue;
+                }
+                bool has_post_watermark_member = false;
+                for (const auto &[id, type] : state.actor_types_by_id) {
+                    const auto member_key = actor_key (type, id);
+                    const auto member = state.actor_spot_ids.find (member_key);
+                    if (member != state.actor_spot_ids.end () && member->second == spot->spot_id
+                        && created_after_start (state, member_key, attempt)) {
+                        has_post_watermark_member = true;
+                        auto actor = runtime::actor_authority_key (id).value;
+                        if (isolated.contains (actor))
+                            result.unfinished.insert (std::move (actor));
+                    }
+                }
+                if (has_post_watermark_member) {
+                    // Defer the parent Spot so queues of post-watermark member actors stay intact.
+                    result.unfinished.insert (std::move (key));
+                    continue;
+                }
                 const auto cleanup =
                   result.cleanups.emplace_back (std::make_shared<isolated_cleanup_t> ());
                 claim (cleanup, std::move (key));
@@ -280,7 +311,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                     const auto member_key = actor_key (type, id);
                     const auto member = state.actor_spot_ids.find (member_key);
                     if (member != state.actor_spot_ids.end () && member->second == spot->spot_id
-                        && selects (actor) && !created_after_start (state, member_key, attempt))
+                        && selects (actor))
                         claim (cleanup, std::move (actor));
                 }
                 std::vector<std::shared_ptr<runtime::serial_execution_queue_t>> queues;
@@ -302,10 +333,18 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 cleanup->spots->push_back ({spot, {}, status_t::ownership_lost});
             }
             for (const auto &[id, type] : state.actor_types_by_id) {
+                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                    result.unfinished = isolated;
+                    return result;
+                }
                 auto authority = runtime::actor_authority_key (id).value;
                 const auto key = actor_key (type, id);
-                if (!selects (authority) || created_after_start (state, key, attempt))
+                if (!selects (authority))
                     continue;
+                if (created_after_start (state, key, attempt)) {
+                    result.unfinished.insert (std::move (authority));
+                    continue;
+                }
                 std::shared_ptr<spot_context_state_t> spot;
                 if (const auto member = state.actor_spot_ids.find (key);
                     member != state.actor_spot_ids.end ()) {
@@ -323,11 +362,16 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                         result.unfinished.insert (std::move (authority));
                     continue;
                 }
+                const auto generation_it = state.actor_generations.find (key);
+                if (generation_it == state.actor_generations.end ()) {
+                    result.unfinished.insert (std::move (authority));
+                    continue;
+                }
+                const auto generation = generation_it->second;
                 const auto cleanup =
                   result.cleanups.emplace_back (std::make_shared<isolated_cleanup_t> ());
                 claim (cleanup, std::move (authority));
                 executor->queue ()->cancel_pending (status_t::ownership_lost);
-                const auto generation = state.actor_generations.at (key);
                 cleanup->actors.emplace_back (::zlink::framework::detail::actor_ref_access_t::make (
                                                 spot->node_rid, type, id, generation),
                                               status_t::ownership_lost);
@@ -556,9 +600,9 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       }
                   }
               }
-              auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
-                state->native_node.lock (), allowed, state->discarded_authority_cleanup,
-                settlements));
+              auto prepared = std::make_shared<task_t<void>> (
+                cleanup_t::prepare (state->native_node.lock (), allowed,
+                                    state->discarded_authority_cleanup, settlements));
               if (spots->empty () && actors.empty ()) {
                   settled->complete (result_t<void>::success ());
               } else {

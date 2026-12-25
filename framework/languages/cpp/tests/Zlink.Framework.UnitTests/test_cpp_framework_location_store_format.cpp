@@ -531,7 +531,7 @@ TEST (LocationStoreId, ClaimConflictInTheSameStoreIsNotAChange)
     EXPECT_TRUE (contended);
 }
 
-TEST (LocationStoreId, RenewalAndReleaseDoNotReadTheStoreId)
+TEST (LocationStoreId, RenewalCarriesStoreIdConditionAndReleaseDoesNot)
 {
     startup_store_t store;
     provider_location_repository_t repository (store);
@@ -539,10 +539,12 @@ TEST (LocationStoreId, RenewalAndReleaseDoNotReadTheStoreId)
     std::size_t writes = 0;
     store.before_write = [&] (const store_write_request_t &request) -> task_t<void> {
         ++writes;
-        EXPECT_TRUE (std::ranges::none_of (request.conditions, [] (const auto &condition) {
-            const auto *value = std::get_if<store_value_condition_t> (&condition);
-            return value && value->key.value == store_id_key.value;
-        }));
+        const bool has_store_id =
+          std::ranges::any_of (request.conditions, [] (const auto &condition) {
+              const auto *value = std::get_if<store_value_condition_t> (&condition);
+              return value && value->key.value == store_id_key.value;
+          });
+        EXPECT_EQ (has_store_id, writes == 1u);
         co_return;
     };
     EXPECT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
