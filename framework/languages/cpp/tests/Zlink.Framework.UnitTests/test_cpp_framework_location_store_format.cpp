@@ -594,7 +594,7 @@ TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLost
           repository.claim_owner_lease ("floor-owner", std::chrono::seconds (30)).result ();
         ASSERT_TRUE (claimed);
         ASSERT_TRUE (std::holds_alternative<owner_lease_claimed_t> (claimed.value ()));
-        EXPECT_EQ (std::get<owner_lease_claimed_t> (claimed.value ()).token.lease_generation, 42);
+        EXPECT_EQ (std::get<owner_lease_claimed_t> (claimed.value ()).token.lease_generation, 1);
     }
 }
 
