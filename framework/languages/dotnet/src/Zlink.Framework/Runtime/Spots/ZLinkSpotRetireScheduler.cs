@@ -407,26 +407,48 @@ internal sealed class ZLinkSpotRetireScheduler(
                                 );
                     }
                 }
-                admittedSeal =
+                var sealAttempt =
                     activation.RelocationCoordinationMode
                     == ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
                         ? await activation
                             .WaitForRelocationReadyTurnAsync(cancellationToken)
                             .ConfigureAwait(false)
                         : await activation
-                            .SealRelocationAsync(allowActorClaims: perActorShell, cancellationToken)
+                            .TrySealRelocationForRetireAsync(
+                                allowActorClaims: perActorShell,
+                                cancellationToken
+                            )
                             .ConfigureAwait(false);
+                if (sealAttempt.Seal is not { } acquiredSeal)
+                {
+                    if (sealAttempt.Closing)
+                    {
+                        await CleanupBeforeSealAsync(primary: null).ConfigureAwait(false);
+                        return ZLinkRelocationUnitResult.Pending();
+                    }
+                    throw new InvalidOperationException(
+                        "SPOT execution lanes are already sealed for relocation."
+                    );
+                }
+                admittedSeal = acquiredSeal;
             }
             catch (Exception exception)
             {
-                var failures = new ZLinkFailureCollector(exception);
+                await CleanupBeforeSealAsync(exception).ConfigureAwait(false);
+                throw;
+            }
+
+            async ValueTask CleanupBeforeSealAsync(Exception? primary)
+            {
+                var failures = primary is null
+                    ? new ZLinkFailureCollector()
+                    : new ZLinkFailureCollector(primary);
                 failures.Capture(activation.CancelRelocationReadyWait);
                 await failures.CaptureAsync(AbortSealedSessionRoutesAsync).ConfigureAwait(false);
                 await failures
                     .CaptureAsync(() => target.AbortAsync(reservation, fence: null))
                     .ConfigureAwait(false);
                 failures.ThrowIfAny();
-                throw;
             }
 
             ZLinkFrameworkDebugLog.SpotDiscovery($"relocation_sealed spot={activation.SpotId}");

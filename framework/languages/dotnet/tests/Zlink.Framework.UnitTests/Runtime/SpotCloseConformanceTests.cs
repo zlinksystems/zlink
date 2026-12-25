@@ -3068,7 +3068,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         int actorLimit = 100,
         bool actorRelocationEnabled = false,
         IZLinkRelocationStore? relocationStore = null,
-        bool relocateInstances = false
+        bool relocateInstances = false,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         var store =
@@ -3151,6 +3152,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
                 provider.GetRequiredService<ZLinkLocationStoreHealth>()
             ))
         );
+        configureServices?.Invoke(services);
         var provider = services.BuildServiceProvider();
         provider
             .GetRequiredService<ZLinkFrameworkRegistration>()

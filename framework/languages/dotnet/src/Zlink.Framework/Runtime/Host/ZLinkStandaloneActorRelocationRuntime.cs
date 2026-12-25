@@ -131,10 +131,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
             || sourceAuthority.NodeRid != sourceRef.Value.NodeRid
         )
+        {
+            if (ZLinkActorDrainCoordinator.IsDestroyedOrBeingDestroyed(actorState))
+                return ZLinkStandaloneActorRelocationResult.Deferred;
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"Actor '{actorState.ActorId}' authority changed before maintenance relocation."
             );
+        }
 
         if (found.Snapshot.Relocation is not null)
             throw new ZLinkActorRelocationFailureException(

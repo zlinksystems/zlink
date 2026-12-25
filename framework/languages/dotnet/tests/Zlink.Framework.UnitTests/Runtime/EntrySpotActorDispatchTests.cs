@@ -7837,7 +7837,7 @@ public sealed partial class EntrySpotActorDispatchTests
             handler.Complete();
         }
 
-        var seal = await pendingSeal.WaitAsync(TimeSpan.FromSeconds(5));
+        var seal = (await pendingSeal.WaitAsync(TimeSpan.FromSeconds(5))).Seal!;
         Assert.False(activation.IsRelocationReady);
         await activation.CompleteRelocationReadyBeforeAbortAsync(seal, CancellationToken.None);
         Assert.False(activation.IsRelocationReady);

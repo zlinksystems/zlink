@@ -136,7 +136,18 @@ internal sealed class ZLinkActorDrainCoordinator(
             var actor = actorState.Actor;
             var sourceNode = actorState.NativeActorRef?.NodeRid;
             var actorType = actorState.ActorType;
-            if (actor is null || sourceNode is null || string.IsNullOrWhiteSpace(actorType))
+            // Already destroyed actors finish immediately; in-progress teardown defers to the next poll.
+            if (actor is null && !actorState.IsTeardownPending)
+                return new ZLinkActorDrainResult(
+                    true,
+                    null,
+                    0,
+                    ZLinkRelocationCommitKnowledge.NotCommitted,
+                    true
+                );
+            if (IsDestroyedOrBeingDestroyed(actorState))
+                return DeferredActorResult();
+            if (sourceNode is null || string.IsNullOrWhiteSpace(actorType))
                 return new ZLinkActorDrainResult(
                     true,
                     null,
@@ -206,13 +217,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                         ZLinkFrameworkDebugLog.SpotDiscovery(
                             $"relocation_actor_deferred actor={actorState.ActorId} target={candidate.Descriptor.Rid}"
                         );
-                        return new ZLinkActorDrainResult(
-                            false,
-                            null,
-                            0,
-                            ZLinkRelocationCommitKnowledge.NotCommitted,
-                            true
-                        );
+                        return DeferredActorResult();
                     }
                     if (result == ZLinkStandaloneActorRelocationResult.TargetRejected)
                     {
@@ -235,6 +240,12 @@ internal sealed class ZLinkActorDrainCoordinator(
                 }
                 catch (ZLinkActorRelocationFailureException error)
                 {
+                    if (
+                        error.CommitKnowledge == ZLinkRelocationCommitKnowledge.NotCommitted
+                        && error.SourceTerminalized
+                        && IsDestroyedOrBeingDestroyed(actorState)
+                    )
+                        return DeferredActorResult();
                     ZLinkFrameworkDebugLog.SpotDiscovery(
                         $"drain handoff terminal actor={actorState.ActorId} target={target.NodeRid} reason={error.Reason} commit={error.CommitKnowledge} message={error.Message}"
                     );
@@ -334,6 +345,12 @@ internal sealed class ZLinkActorDrainCoordinator(
             ? ZLinkRelocationCommitKnowledge.Committed
             : ZLinkRelocationCommitKnowledge.NotCommitted;
     }
+
+    internal static bool IsDestroyedOrBeingDestroyed(ZLinkActorRuntimeState actorState) =>
+        actorState.IsTeardownPending || actorState.Actor is null;
+
+    private static ZLinkActorDrainResult DeferredActorResult() =>
+        new(false, null, 0, ZLinkRelocationCommitKnowledge.NotCommitted, true);
 
     internal static bool IsTargetLocalRetriable(ZLinkFrameworkException error) =>
         error.RetryAdvice != ZLinkRetryAdvice.DoNotRetry
