@@ -108,8 +108,11 @@ struct half_ended_t
           zlink_set_option (client, ZLINK_OPT_LINGER, &later_linger_, sizeof later_linger_));
         application = proxy->lane (0) == 0 ? 0 : 1;
         proxy->stall_at_frame_over (application, block_size / 2);
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
-                               send_to (client, "server", std::string (block_size, 'b')));
+        // The block is larger than the HWM, so it waits for the messages before it to leave.
+        const std::string block (block_size, 'b');
+        TEST_ASSERT_TRUE_MESSAGE (
+          eventually ([&] { return send_to (client, "server", block) == ZLINK_SUBMIT_OK; }),
+          "the block was not accepted");
         TEST_ASSERT_TRUE (
           eventually ([&] { return proxy->stalled (application, zmp_proxy_t::to_server); }));
         if (!finish_handshakes_)
