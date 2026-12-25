@@ -189,7 +189,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             new AtomicReference<>(ZLinkFrameworkRuntimeState.PREPARING);
     private final AtomicReference<CompletableFuture<ZLinkTerminationResult>> activeTermination =
             new AtomicReference<>();
-    private final AtomicReference<RelocationOperation> activeRelocation = new AtomicReference<>();
+    final AtomicReference<RelocationOperation> activeRelocation = new AtomicReference<>();
     private volatile Instant relocationDeadline;
     // Orders a preflight that outlived its operation with the reopening of placement.
     private final Object relocationPlacement = new Object();
@@ -1703,7 +1703,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
      * Refuses new placements on this host. The stage ends with the placements accepted before, so
      * the inventory read after it is complete (Host relocation §4, §7).
      */
-    private CompletionStage<Void> closeRelocationPlacement(RelocationOperation operation) {
+    CompletionStage<Void> closeRelocationPlacement(RelocationOperation operation) {
         synchronized (relocationPlacement) {
             requireRunningPreflight(operation);
             CompletionStage<Void> actorPlacements =
@@ -1725,7 +1725,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         }
     }
 
-    private CompletionStage<Void> publishRelocating(RelocationOperation operation) {
+    CompletionStage<Void> publishRelocating(RelocationOperation operation) {
         CompletionStage<Void> publication;
         synchronized (relocationPlacement) {
             requireRunningPreflight(operation);
@@ -1911,14 +1911,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         activeRelocation.compareAndSet(operation, null);
     }
 
-    private record RelocationOperation(
+    record RelocationOperation(
             ZLinkFrameworkRelocationMode mode,
             long effectiveTargetVersion,
             CompletableFuture<ZLinkFrameworkRelocationResult> completion,
             CompletableFuture<Void> cancellation,
             AtomicBoolean published,
             long startedNanos) {
-        private RelocationOperation {
+        RelocationOperation {
             Objects.requireNonNull(mode, "mode");
             Objects.requireNonNull(completion, "completion");
             Objects.requireNonNull(cancellation, "cancellation");
@@ -2372,7 +2372,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 });
     }
 
-    private void publishRuntimeState(ZLinkFrameworkRuntimeState state) {
+    void publishRuntimeState(ZLinkFrameworkRuntimeState state) {
         publishRuntimeState(state, null);
     }
 

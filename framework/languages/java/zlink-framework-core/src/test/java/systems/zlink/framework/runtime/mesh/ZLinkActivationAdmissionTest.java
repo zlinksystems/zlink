@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 
+import java.util.concurrent.CompletableFuture;
+
 /** Host relocation closes activation admission before it reads its inventory (§7). */
 final class ZLinkActivationAdmissionTest {
     @Test
@@ -46,5 +48,37 @@ final class ZLinkActivationAdmissionTest {
         activation.close();
         assertTrue(ended.isDone());
         assertTrue(again.isDone());
+    }
+
+    @Test
+    void cancellingAdmittedResultStillWaitsForWorkAndReleasesPermit() {
+        var admission = new ZLinkActivationAdmission(1);
+        var work = new CompletableFuture<String>();
+        var result = admission.admit("op", () -> work).toCompletableFuture();
+        var ended = admission.beginRelocation().toCompletableFuture();
+        assertFalse(ended.isDone());
+
+        assertTrue(result.cancel(true));
+        assertFalse(ended.isDone(), "the admitted work still runs");
+        assertEquals(1, admission.snapshot().active());
+
+        work.complete("done");
+        assertTrue(ended.isDone());
+        assertEquals(0, admission.snapshot().active());
+    }
+
+    @Test
+    void cancellingAdmittedResultStillReleasesPermitOnFailure() {
+        var admission = new ZLinkActivationAdmission(1);
+        var work = new CompletableFuture<String>();
+        var result = admission.admit("op", () -> work).toCompletableFuture();
+        var ended = admission.beginRelocation().toCompletableFuture();
+
+        assertTrue(result.cancel(true));
+        assertFalse(ended.isDone());
+
+        work.completeExceptionally(new IllegalStateException("boom"));
+        assertTrue(ended.isDone());
+        assertEquals(0, admission.snapshot().active());
     }
 }

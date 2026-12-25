@@ -1051,20 +1051,22 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         } catch (ZLinkFrameworkException relocationStarted) {
             return localCreationRejected();
         }
+        CompletionStage<ZLinkActor> stage;
         try {
-            return claimAndActivateLocalActor(
+            stage =
+                    claimAndActivateLocalActor(
                             actorId,
                             actorType,
                             createRequest,
                             factoryType,
                             notifyCreated,
                             intent,
-                            responseSink)
-                    .whenComplete((ignored, failure) -> creation.close());
+                            responseSink);
         } catch (RuntimeException | Error failure) {
             creation.close();
             throw failure;
         }
+        return ZLinkActivationAdmission.releaseWhenDone(creation, stage);
     }
 
     private static <T> CompletionStage<T> localCreationRejected() {

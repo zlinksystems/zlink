@@ -104,7 +104,28 @@ public final class ZLinkActivationAdmission {
             permit.close();
             return CompletableFuture.failedFuture(failure);
         }
-        return stage.whenComplete((ignored, failure) -> permit.close());
+        return releaseWhenDone(permit, stage);
+    }
+
+    /**
+     * Releases {@code permit} when {@code stage} finishes and returns a separate stage, so
+     * cancelling the returned stage neither drops the release nor releases early.
+     */
+    public static <T> CompletionStage<T> releaseWhenDone(Permit permit, CompletionStage<T> stage) {
+        var result = new CompletableFuture<T>();
+        stage.whenComplete(
+                (value, failure) -> {
+                    try {
+                        permit.close();
+                    } finally {
+                        if (failure == null) {
+                            result.complete(value);
+                        } else {
+                            result.completeExceptionally(failure);
+                        }
+                    }
+                });
+        return result;
     }
 
     /** The current value and the limit, as runtime monitoring reports them. */

@@ -31,6 +31,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -564,6 +565,11 @@ public final class ZLinkUserSpotRetireRuntime {
             // Actors first: the Spot that an Actor names is then in the Spots read after it.
             List<RelocationActorState> members =
                     actors == null ? List.of() : actors.relocationActors();
+            var membersBySpot = new HashMap<String, List<RelocationActorState>>();
+            for (var state : members)
+                membersBySpot
+                        .computeIfAbsent(state.actor().spotId(), ignored -> new ArrayList<>())
+                        .add(state);
             var shells = new ArrayList<RelocationUnit>();
             var aggregates = new ArrayList<RelocationUnit>();
             var aggregateSpotIds = new HashSet<String>();
@@ -573,10 +579,7 @@ public final class ZLinkUserSpotRetireRuntime {
                     boolean shell =
                             activation.context.executionMode()
                                     == ZLinkUserSpotExecutionMode.PER_ACTOR;
-                    var inSpot =
-                            members.stream()
-                                    .filter(state -> spotId.equals(state.actor().spotId()))
-                                    .toList();
+                    var inSpot = membersBySpot.getOrDefault(spotId, List.of());
                     if (!shell) aggregateSpotIds.add(spotId);
                     if (settledOnly
                             && (activation.runningClose() != null

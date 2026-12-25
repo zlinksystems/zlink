@@ -36,6 +36,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime.RelocationBlockedException;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -51,10 +52,12 @@ import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -295,6 +298,31 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
+    /** Cancelling a local creation result neither leaks nor frees its permit early. */
+    @Test
+    void cancellingLocalCreationResultStillEndsPlacementAfterCreationFinishes() throws Exception {
+        try (var hosts = new Hosts()) {
+            var actors = ZLinkFrameworkRuntimeTestAccess.actors(hosts.source);
+            var factory = gate("factory:cancelled-local");
+            var creation =
+                    actors.getOrCreateManagedActor("cancelled-local", "actor")
+                            .toCompletableFuture();
+            await(factory.entered);
+
+            var accepted = actors.beginRelocation().toCompletableFuture();
+            assertFalse(accepted.isDone());
+            assertTrue(creation.cancel(true));
+            assertFalse(accepted.isDone(), "the local creation still runs");
+            factory.release.complete(null);
+
+            await(accepted);
+            assertTrue(
+                    actors.relocationActors().stream()
+                            .anyMatch(state -> state.actor().actorId().equals("cancelled-local")));
+            actors.cancelRelocation();
+        }
+    }
+
     @Test
     void destroyedActorIsNotSettledUntilItsTeardownEnds() throws Exception {
         try (var hosts = new Hosts()) {
@@ -353,6 +381,121 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
             assertFalse(hosts.placementClosed());
             assertFalse(hosts.sourceStore.relocatingPublished.isDone());
+        }
+    }
+
+    /** A timed-out first attempt cannot close placement while a second attempt runs. */
+    @Test
+    void staleAttemptCannotClosePlacementAfterDeadlineAndSecondAttempt() throws Exception {
+        try (var hosts = new Hosts()) {
+            var preflight1 = hosts.holdPreflight();
+            var relocation1 = hosts.relocate(Duration.ofSeconds(2));
+            await(preflight1.entered);
+            var firstOperation = hosts.source.activeRelocation.get();
+            assertEquals(
+                    ZLinkFrameworkRelocationReason.DEADLINE_EXCEEDED, await(relocation1).reason());
+
+            var preflight2 = hosts.holdPreflight();
+            var relocation2 = hosts.relocate(WAIT);
+            await(preflight2.entered);
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> hosts.source.closeRelocationPlacement(firstOperation));
+            assertInstanceOf(TimeoutException.class, failure.getCause());
+            assertFalse(hosts.placementClosed());
+
+            preflight1.release.complete(null);
+            preflight2.release.complete(null);
+            assertRelocated(relocation2);
+        }
+    }
+
+    /** A timed-out first attempt cannot publish Relocating while a second attempt runs. */
+    @Test
+    void staleAttemptCannotPublishRelocatingAfterDeadlineAndSecondAttempt() throws Exception {
+        try (var hosts = new Hosts()) {
+            var preflight1 = hosts.holdPreflight();
+            var relocation1 = hosts.relocate(Duration.ofSeconds(2));
+            await(preflight1.entered);
+            var firstOperation = hosts.source.activeRelocation.get();
+            assertEquals(
+                    ZLinkFrameworkRelocationReason.DEADLINE_EXCEEDED, await(relocation1).reason());
+
+            var preflight2 = hosts.holdPreflight();
+            var relocation2 = hosts.relocate(WAIT);
+            await(preflight2.entered);
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> hosts.source.publishRelocating(firstOperation));
+            assertInstanceOf(TimeoutException.class, failure.getCause());
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, hosts.source.status().state());
+            assertFalse(hosts.sourceStore.relocatingPublished.isDone());
+
+            preflight1.release.complete(null);
+            preflight2.release.complete(null);
+            assertRelocated(relocation2);
+        }
+    }
+
+    /** A preflight cancelled by Shutdown cannot close placement or publish Relocating. */
+    @Test
+    void staleAttemptCannotCloseOrPublishAfterShutdown() throws Exception {
+        try (var hosts = new Hosts()) {
+            var preflight = hosts.holdPreflight();
+            var relocation = hosts.relocate(WAIT);
+            await(preflight.entered);
+            var firstOperation = hosts.source.activeRelocation.get();
+
+            var shutdown = hosts.source.shutdown(WAIT).toCompletableFuture();
+            await(firstOperation.cancellation());
+
+            assertEquals(
+                    ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED,
+                    assertThrows(
+                                    RelocationBlockedException.class,
+                                    () -> hosts.source.closeRelocationPlacement(firstOperation))
+                            .reason());
+            assertEquals(
+                    ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED,
+                    assertThrows(
+                                    RelocationBlockedException.class,
+                                    () -> hosts.source.publishRelocating(firstOperation))
+                            .reason());
+            assertFalse(hosts.sourceStore.relocatingPublished.isDone());
+
+            preflight.release.complete(null);
+            await(relocation);
+            await(shutdown);
+        }
+    }
+
+    /** A preflight cannot overwrite a non-Serving state even before its cancellation completes. */
+    @Test
+    void publishRelocatingRefusesHostThatLeftServingBeforeCancellation() throws Exception {
+        try (var hosts = new Hosts()) {
+            var preflight = hosts.holdPreflight();
+            var relocation = hosts.relocate(WAIT);
+            await(preflight.entered);
+            var firstOperation = hosts.source.activeRelocation.get();
+            assertFalse(firstOperation.cancellation().isDone());
+
+            // Mirrors the owner-failure path that sets ERROR before shutdown cancels relocation.
+            hosts.source.publishRuntimeState(ZLinkFrameworkRuntimeState.ERROR);
+            assertEquals(
+                    ZLinkFrameworkRelocationReason.RUNTIME_NOT_READY,
+                    assertThrows(
+                                    RelocationBlockedException.class,
+                                    () -> hosts.source.publishRelocating(firstOperation))
+                            .reason());
+            assertEquals(ZLinkFrameworkRuntimeState.ERROR, hosts.source.status().state());
+            assertFalse(hosts.sourceStore.relocatingPublished.isDone());
+
+            var shutdown = hosts.source.shutdown(WAIT).toCompletableFuture();
+            preflight.release.complete(null);
+            await(relocation);
+            await(shutdown);
         }
     }
 

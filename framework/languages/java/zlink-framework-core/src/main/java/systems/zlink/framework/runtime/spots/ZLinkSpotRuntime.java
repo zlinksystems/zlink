@@ -6364,13 +6364,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             });
         }
         var admitted = reincarnation;
+        CompletionStage<Boolean> stage;
         try {
-            return reincarnateClosedInstanceSpot(activation)
-                    .whenComplete((ignored, failure) -> admitted.close());
+            stage = reincarnateClosedInstanceSpot(activation);
         } catch (RuntimeException | Error failure) {
             admitted.close();
             throw failure;
         }
+        return ZLinkActivationAdmission.releaseWhenDone(admitted, stage);
     }
 
     private CompletionStage<Boolean> reincarnateClosedInstanceSpot(
