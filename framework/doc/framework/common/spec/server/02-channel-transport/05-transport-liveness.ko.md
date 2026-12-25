@@ -118,12 +118,14 @@ pair의 어느 lane에서 받은 record든 해당한다. Framework가 실제로 
 **이 host가 permit을 얻지 못해 읽지 않는 동안에는 deadline이 멈춘다.** [Job memory나 합한 수가 상한](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)에
 닿으면 host가 스스로 읽기를 멈추고, probe와 ACK도 같은 connection에 쌓인다. 그 침묵은 상대의 상태를 말해 주지 않는다.
 
-- 멈추는 것은 대상마다 따로다. RouteMesh는 그 pair의 어느 lane도 읽지 못할 때, Classic fanout은 그 publisher의 SUB socket을 읽지 못할
-  때만 멈춘다. Permit을 바로 얻었으면 멈춘 적이 없다.
-- 멈춤은 다시 읽게 된 뒤 **그 대상을 처음 읽는 차례**에 끝난다. RouteMesh는 그 pair의 읽을 수 있는 lane, fanout은 그 publisher의
+- 멈추는 것은 대상마다 따로다. RouteMesh는 그 pair의 Application lane을 읽지 못할 때, Classic fanout은 그 publisher의 SUB socket을
+  읽지 못할 때만 멈춘다. Completion lane은 permit 없이 늘 읽으므로 멈춤을 정하지 않는다. Permit을 바로 얻었으면 멈춘 적이 없다.
+- 멈추려는 때 deadline이 이미 지났으면 멈추지 않고 만료로 처리한다.
+- 멈춤은 다시 읽게 된 뒤 **그 대상을 처음 읽는 차례**에 끝난다. RouteMesh는 그 pair의 Application lane, fanout은 그 publisher의
   SUB socket이다. 다른 대상을 읽었거나 수신 회전의 한도에 닿은 것은 그 대상의 차례가 아니다. 그 차례에 record를 받으면 deadline을
-  15초로 다시 설정하고, 비어 있으면 멈추기 전에 남아 있던 시간을 이어서 잰다. 멈춤을 되풀이해도 시간이 새로 늘지 않으므로 응답 없는
-  상대는 결국 닫힌다.
+  15초로 다시 설정하고, 비어 있으면 남아 있던 시간을 이어서 잰다. 멈춤을 되풀이해도 시간이 새로 늘지 않으므로 응답 없는 상대는 결국
+  닫힌다.
+- 멈춘 동안 Completion lane에서 record를 받으면 남은 시간을 15초로 되돌린다. 멈춤은 끝나지 않으며, 그 15초는 멈춤이 끝난 뒤부터 잰다.
 - 멈춘 동안에도 자기 probe는 5초마다 보낸다. 상대의 deadline은 상대가 자기 수신에 같은 규칙을 적용해 잰다.
 - Disconnect event와 선택 route의 변화는 멈춘 동안에도 바로 처리한다.
 
@@ -176,8 +178,13 @@ ClientServer client는 채널마다 `DEALER` 하나로 여러 Server에 연결�
 |---|---|---|
 | Server process 종료, 연결 reset | Core가 즉시 끊김을 안다. | 선택 후보에서 빠지고, 그 연결의 대기 request만 `Unavailable`로 끝난다. Core가 다시 연결한다. |
 | 전원 차단이나 망 단절처럼 끊김이 전달되지 않음 | TCP keepalive와 TCP 재전송 상한 | 15초 안팎에 운영체제가 연결을 끊고, 그 뒤는 위와 같다. |
-| Server가 수신을 멈췄거나 큐가 참 | Core의 receive-flow 상태와 HWM | 연결은 유지하고 여유 있는 다른 Server가 받는다. |
-| Process는 멈췄지만 운영체제는 응답함 | 따로 확인하지 않는다. | 이미 간 request는 자기 timeout으로 끝난다. 큐가 차면 Core가 건너뛴다. Automatic discovery에서는 owner lease가 만료되어 descriptor가 사라지면 연결을 끊는다. |
+| Server가 수신을 멈췄거나 큐가 참 | Core의 receive-flow 상태와 HWM | 연결은 유지하고 여유 있는 다른 Server가 받는다. 표 아래의 예외가 있다. |
+| Process는 멈췄지만 운영체제는 응답함 | 따로 확인하지 않는다. 표 아래의 예외가 있다. | 이미 간 request는 자기 timeout으로 끝난다. 큐가 차면 Core가 건너뛴다. Automatic discovery에서는 owner lease가 만료되어 descriptor가 사라지면 연결을 끊는다. |
+
+**상대가 살아 있어도 읽지 않으면 Linux는 끊을 수 있다.** 보낸 것을 상대가 15초 동안 받지 못하면, Linux는 상대의 운영체제가 응답하고
+있어도 연결을 끊는다. Process가 멈췄거나, 읽지 않거나, 아주 느리게 읽을 때 그렇다. Windows는 이때 끊지 않는다. Client와 Server 어느 쪽이
+읽지 않아도 같으며, 끊긴 뒤는 표의 첫 행과 같다. 먼저 끊기지 않은 연결에 기다리는 reply가
+남아 있으면 두 운영체제에서 모두 [60초 규칙](03-client-server-channel.ko.md#reply-wait-stall)이 적용된다.
 
 Framework는 ClientServer의 Client와 Server socket 모두에 다음 [Core option](../../../../../../../core/doc/spec/core/socket/README.ko.md)을
 설정한다. 값은 §2의 5초와 15초에 맞춘 것이며 application이 바꿀 수 없다.
@@ -188,7 +195,7 @@ Framework는 ClientServer의 Client와 Server socket 모두에 다음 [Core opti
 | `ZLINK_OPT_TCP_KEEPALIVE_IDLE` | `5` | 5초 동안 오가는 것이 없으면 확인을 시작한다. |
 | `ZLINK_OPT_TCP_KEEPALIVE_INTVL` | `5` | 5초마다 다시 확인한다. |
 | `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | 두 번 답이 없으면 끊는다. |
-| `ZLINK_OPT_TCP_MAXRT` | `15000` | 보낸 것이 15초 동안 확인되지 않으면 끊는다. |
+| `ZLINK_OPT_TCP_MAXRT` | `15000` | 보낸 것이 15초 동안 확인되지 않으면 끊는다. Linux에서는 상대의 받을 자리가 15초 동안 나지 않아도 끊는다. |
 
 운영체제가 지원하지 않는 항목은 그 운영체제의 기본 동작을 따른다. Windows는 확인 횟수를 바꿀 수 없어(10회) 오가는
 것이 없는 연결의 끊김을 아는 데 1분 안팎이 걸린다. 보낸 것이 있으면 Windows에서도 15초다. IPC와 inproc에는 적용되지 않는다.

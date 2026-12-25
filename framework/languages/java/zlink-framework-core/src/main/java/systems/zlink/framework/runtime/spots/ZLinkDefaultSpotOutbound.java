@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
@@ -95,10 +96,7 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
     public ZLinkSpotSendCall sendToSpot(String spotId, Object message) {
         rejectAfterRelocationReady("sendToSpot");
         ZLinkPayloadEncoding.EncodedPayload encoded =
-                ZLinkPayloadEncoding.encode(
-                        serializer,
-                        message,
-                        contentTypeResolver.apply(ZLinkPayloadEncoding.declaredType(message)));
+                encodeOutgoing(ZLinkDispatchMessageKind.SEND, spotId, message);
         return new DeferredSpotSendCall(
                 spotId,
                 encoded.payload(),
@@ -110,16 +108,26 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
     public ZLinkSpotRequestCall requestToSpot(String spotId, Object request) {
         rejectAfterRelocationReady("requestToSpot");
         ZLinkPayloadEncoding.EncodedPayload encoded =
-                ZLinkPayloadEncoding.encode(
-                        serializer,
-                        request,
-                        contentTypeResolver.apply(ZLinkPayloadEncoding.declaredType(request)));
+                encodeOutgoing(ZLinkDispatchMessageKind.REQUEST, spotId, request);
         return new DeferredSpotRequestCall(
                 spotId,
                 encoded.payload(),
                 Optional.of(encoded.packetName()),
                 defaultRequestTimeout,
                 encoded.contentType());
+    }
+
+    private ZLinkPayloadEncoding.EncodedPayload encodeOutgoing(
+            ZLinkDispatchMessageKind kind, String spotId, Object message) {
+        try {
+            return ZLinkPayloadEncoding.encode(
+                    serializer,
+                    message,
+                    contentTypeResolver.apply(ZLinkPayloadEncoding.declaredType(message)));
+        } catch (RuntimeException failure) {
+            if (direct != null) direct.reportEncodeFailure(kind, spotId, message, failure);
+            throw failure;
+        }
     }
 
     @Override

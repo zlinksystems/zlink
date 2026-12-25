@@ -331,3 +331,47 @@ test(
     assert.equal(callbacks.filter((callback) => callback === 'disconnected').length, 1);
   }
 );
+
+const net = require('node:net');
+const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
+const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const { submitStreamRaw } = require('../../packages/framework/dist/runtime/streams/managed-stream');
+const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+
+test('STREAM submission completes promptly after peer disconnect', { timeout: 5000 }, async t => {
+  const context = binding.createContext();
+  const socket = binding.createStreamSocket(context);
+  const packet = new binding.StreamPacket();
+  const message = ZLinkBufferMessage.from('frame');
+  let client;
+  let backend;
+  try {
+    socket.options.recvMode = binding.StreamRecvMode.Packet;
+    socket.options.sendTimeout = 10_000;
+    socket.bind('tcp://127.0.0.1:*');
+    client = net.createConnection(Number(new URL(socket.options.lastEndpoint).port), '127.0.0.1');
+    await once(client, 'connect');
+    client.write(Buffer.from([0, 1, 0, 0, 0, 1, 65, 66]));
+    while (!socket.recvPacket(packet, binding.RecvFlags.DontWait)) {
+      t.signal.throwIfAborted();
+      await nextTurn();
+    }
+    const rid = packet.routingId;
+    const closed = once(client, 'close');
+    socket.disconnectRid(rid);
+    await closed;
+
+    backend = wrapSocket(socket, true);
+    const start = performance.now();
+    const result = await submitStreamRaw(backend, rid, message);
+    // A blocking send stops the event loop, so the timeout of the test cannot end it.
+    assert.ok(performance.now() - start < 5000);
+    assert.equal(result.status, ZLinkSubmitStatus.RouteNotConnected);
+  } finally {
+    message.close();
+    packet.close();
+    client?.destroy();
+    (backend ?? socket).close();
+    context.close();
+  }
+});
