@@ -115,8 +115,17 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 )
         );
 
+    /// <summary>The queue has not opened yet.</summary>
     internal bool IsPreparing =>
-        _preparation is not null || Volatile.Read(ref _relocationBarrier)?.QueueSeal is not null;
+        Volatile.Read(ref _preparation) is { Terminal.Task.IsCompleted: false }
+        || IsTargetPreparing;
+
+    /// <summary>
+    /// The preparation still holds the lifecycle lane, for a cold-activated Spot until the message
+    /// that activated it has ended.
+    /// </summary>
+    internal bool IsLifecycleHeld =>
+        Volatile.Read(ref _preparation) is not null || IsTargetPreparing;
 
     internal bool IsCurrentLifecycleTurn => _queue.IsCurrentLifecycleTurn;
 
@@ -202,19 +211,26 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         await preparation.Prepared.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    internal Task FinishActivationPreparation(bool waitForFirstTerminal = false)
+    internal Task FinishActivationPreparation()
     {
         if (Volatile.Read(ref _preparation) is not { } preparation)
             return Task.CompletedTask;
-        if (waitForFirstTerminal)
-        {
-            preparation.Terminal.TrySetResult(preparation.RunFirstTerminalAsync);
-            SchedulePendingApplications();
-            return Task.CompletedTask;
-        }
-        preparation.FirstTerminal.TrySetResult(null);
         preparation.Terminal.TrySetResult(null);
         return preparation.Execution;
+    }
+
+    /// <summary>
+    /// Opens the queue of a cold-activated Spot. A Close that its initialization requested stays
+    /// behind the message that activated it (Spot messaging §7).
+    /// </summary>
+    internal void OpenAfterActivation(Task firstMessage)
+    {
+        if (Volatile.Read(ref _preparation) is not { } preparation)
+            return;
+        preparation.Terminal.TrySetResult(async _ =>
+            await firstMessage.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing)
+        );
+        SchedulePendingApplications();
     }
 
     internal async Task FinishPublishedUserPreparationAsync()
@@ -232,30 +248,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         }
     }
 
-    internal Task RecordActivationTerminalAsync(Func<CancellationToken, ValueTask> terminal)
-    {
-        if (Volatile.Read(ref _preparation) is not { } preparation)
-            return Task.CompletedTask;
-        preparation.FirstTerminal.TrySetResult(terminal);
-        return preparation.Execution;
-    }
-
     private sealed class ActivationPreparation
     {
         internal TaskCompletionSource Prepared { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<Func<CancellationToken, ValueTask>?> Terminal { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource<Func<CancellationToken, ValueTask>?> FirstTerminal { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Task Execution { get; set; } = Task.CompletedTask;
-
-        internal async ValueTask RunFirstTerminalAsync(CancellationToken ct)
-        {
-            var terminal = await FirstTerminal.Task.ConfigureAwait(false);
-            if (terminal is not null)
-                await terminal(ct).ConfigureAwait(false);
-        }
     }
 
     public async ValueTask DisposeAsync()
@@ -686,8 +685,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         }
     }
 
-    // Posts one lifecycle operation (a Close attempt or a cold activation's
-    // first-terminal record) to the lifecycle lane. Only the queue's own
+    // Posts one lifecycle operation (a Close attempt or an activation's
+    // preparation) to the lifecycle lane. Only the queue's own
     // admission decides. Null means the lane no longer admits work.
     internal Task<T>? PostLifecycleOperation<T>(
         Func<ZLinkSpotActivation, CancellationToken, ValueTask<T>> operation,

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Runtime;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -19,52 +20,16 @@ public sealed partial class MessageFlowFailureTests
         var targetRid = RoutingId.From(Guid.NewGuid().ToString("N"));
         using var flow = new FlowObservation("message_kind", "send", nameof(NodeSendPacket));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var targetBuilder = Host.CreateApplicationBuilder();
-        targetBuilder.Services.AddZLinkFramework(options =>
+        await using (
+            var nodes = await NodePair.StartAsync(
+                meshName,
+                targetRid,
+                mesh => mesh.AddRouteSendHandler<NodeSendFailureHandler, NodeSendPacket>(),
+                cancellation.Token
+            )
+        )
         {
-            options.DisableImplicitHandlerAutoRegistration();
-            options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            options
-                .AddRouteMesh(meshName)
-                .Listen("tcp://127.0.0.1:0")
-                .SetRoutingId(targetRid)
-                .AddRouteSendHandler<NodeSendFailureHandler, NodeSendPacket>();
-        });
-        using var target = targetBuilder.Build();
-        await target.StartAsync(cancellation.Token);
-        var endpoint = Assert.IsType<string>(
-            target
-                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
-                .GetMeshNodeRuntime(meshName)
-                .Node.MeshStatus()
-                .LocalEndpoint
-        );
-
-        var sourceBuilder = Host.CreateApplicationBuilder();
-        sourceBuilder.Services.AddZLinkFramework(options =>
-        {
-            options.DisableImplicitHandlerAutoRegistration();
-            options
-                .AddRouteMesh(meshName)
-                .Listen("tcp://127.0.0.1:0")
-                .PeerConnections.Connect(targetRid, endpoint);
-        });
-        using var source = sourceBuilder.Build();
-        await source.StartAsync(cancellation.Token);
-        try
-        {
-            var runtime = source.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
-            await foreach (var observation in runtime.ObserveAsync(meshName, cancellation.Token))
-            {
-                if (
-                    observation.Status.Peers.Any(peer =>
-                        peer.NodeRid == targetRid && peer.State == ZLinkPeerState.Ready
-                    )
-                )
-                    break;
-            }
-
-            var client = source.Services.GetRequiredService<IZLinkRouteClient>();
+            var client = nodes.Client;
             await AssertRefusedAsync(refused =>
                 client.SendToNode(meshName, targetRid, refused).Async().AsTask()
             );
@@ -73,11 +38,6 @@ public sealed partial class MessageFlowFailureTests
             );
             await client.SendToNode(meshName, targetRid, new NullableNodeSendPacket(value)).Async();
             await flow.Failure.Task.WaitAsync(cancellation.Token);
-        }
-        finally
-        {
-            await source.StopAsync();
-            await target.StopAsync();
         }
 
         MessageFlowDeliveryTests.WaitForDelivery();
@@ -105,5 +65,93 @@ public sealed partial class MessageFlowFailureTests
             ZLinkRouteMessageContext context,
             CancellationToken cancellationToken
         ) => throw new InvalidOperationException("node handler failure");
+    }
+
+    // A source node connected to the target node that the test configures.
+    private sealed class NodePair(IHost source, IHost target) : IAsyncDisposable
+    {
+        public IZLinkRouteClient Client { get; } =
+            source.Services.GetRequiredService<IZLinkRouteClient>();
+
+        public static async Task<NodePair> StartAsync(
+            string meshName,
+            RoutingId targetRid,
+            Action<IZLinkMeshNodeBuilder> configureTarget,
+            CancellationToken cancellationToken
+        )
+        {
+            var target = Build(
+                meshName,
+                mesh => configureTarget(mesh.SetRoutingId(targetRid)),
+                ZLinkDiagnosticsLevel.Normal
+            );
+            IHost? source = null;
+            try
+            {
+                await target.StartAsync(cancellationToken);
+                var endpoint = Assert.IsType<string>(
+                    target
+                        .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                        .GetMeshNodeRuntime(meshName)
+                        .Node.MeshStatus()
+                        .LocalEndpoint
+                );
+                source = Build(meshName, mesh => mesh.PeerConnections.Connect(targetRid, endpoint));
+                await source.StartAsync(cancellationToken);
+                var runtime = source.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
+                await foreach (var observation in runtime.ObserveAsync(meshName, cancellationToken))
+                {
+                    if (
+                        observation.Status.Peers.Any(peer =>
+                            peer.NodeRid == targetRid && peer.State == ZLinkPeerState.Ready
+                        )
+                    )
+                        break;
+                }
+                return new NodePair(source, target);
+            }
+            catch (Exception failure)
+            {
+                await StopAsync(source, target, failure);
+                throw;
+            }
+        }
+
+        private static IHost Build(
+            string meshName,
+            Action<IZLinkMeshNodeBuilder> configure,
+            ZLinkDiagnosticsLevel? level = null
+        )
+        {
+            var builder = Host.CreateApplicationBuilder();
+            builder.Services.AddZLinkFramework(options =>
+            {
+                options.DisableImplicitHandlerAutoRegistration();
+                if (level is { } diagnostics)
+                    options.ConfigureDispatch().Diagnostics.SetLevel(diagnostics);
+                configure(options.AddRouteMesh(meshName).Listen("tcp://127.0.0.1:0"));
+            });
+            return builder.Build();
+        }
+
+        public ValueTask DisposeAsync() => StopAsync(source, target);
+
+        // Stops and disposes both hosts whatever fails, and reports the primary failure first.
+        private static async ValueTask StopAsync(
+            IHost? source,
+            IHost target,
+            Exception? primaryFailure = null
+        )
+        {
+            var failures = new ZLinkFailureCollector(primaryFailure);
+            foreach (var host in new[] { source, target })
+            {
+                if (host is null)
+                    continue;
+                await failures.CaptureAsync(() => new ValueTask(host.StopAsync()));
+                failures.Capture(host.Dispose);
+            }
+            failures.ThrowIfAny();
+        }
     }
 }

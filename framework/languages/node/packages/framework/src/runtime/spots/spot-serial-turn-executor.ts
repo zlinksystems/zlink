@@ -187,9 +187,16 @@ export class ZLinkSpotSerialTurnExecutor {
   executeRelocationRequest<T>(
     operation: () => Promise<T> | T,
     workOptions: ZLinkSerialWorkOptions | undefined,
-    admission: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>
+    admission: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit' | 'restoredIndex'>
   ): Promise<T> {
-    return this.enqueueApplicationTurn(operation, workOptions, undefined, true, admission);
+    const { restoredIndex } = admission;
+    return this.enqueueApplicationTurn(
+      operation,
+      restoredIndex === undefined ? workOptions : { ...workOptions, restoredIndex },
+      undefined,
+      true,
+      admission
+    );
   }
 
   /**
@@ -411,11 +418,8 @@ export class ZLinkSpotSerialTurnExecutor {
                   'The relocation target rejected the Spot request.'
                 );
               }
-              if (acquire !== undefined) {
-                prepared = await acquire(signal);
-                prepared.markApplicationQueued();
-              }
               signal.throwIfAborted();
+              prepared = acquire?.();
               if (claim !== undefined)
                 Object.defineProperties(context, Object.getOwnPropertyDescriptors(claim));
             } catch (error) {

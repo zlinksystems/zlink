@@ -216,7 +216,7 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/${ROUTER_ROUTER_ZLINK_CONNECT_TEST}.cpp")
   list(APPEND tests ${ROUTER_ROUTER_ZLINK_CONNECT_TEST})
 endif()
 
-# Its frame proxy drives POSIX sockets directly.
+# Their frame proxy drives POSIX sockets directly.
 if(NOT WIN32)
   list(APPEND tests ${INTEGRATION_TEST_ROOT}/test_reply_pair_bound_contract)
 endif()
@@ -498,6 +498,17 @@ target_link_libraries(
   libzlink ${OPTIONAL_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
 add_test(NAME test_pub_monitor_close_full_mask COMMAND test_pub_monitor_close_full_mask)
 set_tests_properties(test_pub_monitor_close_full_mask PROPERTIES TIMEOUT 10 SKIP_RETURN_CODE 77)
+
+# The program loads the library itself, after registering an exit handler, so
+# it must not link to it.
+if(UNIX AND TARGET libzlink)
+  add_executable(test_process_exit ${INTEGRATION_TEST_ROOT}/test_process_exit.cpp)
+  target_link_libraries(test_process_exit ${CMAKE_DL_LIBS} ${CMAKE_THREAD_LIBS_INIT})
+  add_dependencies(test_process_exit libzlink)
+  add_test(NAME test_process_exit
+           COMMAND test_process_exit $<TARGET_FILE:libzlink> 200)
+  set_tests_properties(test_process_exit PROPERTIES TIMEOUT 60)
+endif()
 
 if(TARGET test_scenario_stream_client)
   target_sources(
@@ -1216,6 +1227,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(test_two_poller_wake PRIVATE testutil-common test-core)
 else()
   target_link_libraries(test_two_poller_wake PRIVATE ${TESTUTIL_LIB})
+endif()
+
+# Observes retired connect starts through test-core while driving the frame proxy.
+if(NOT WIN32)
+  add_executable(
+    test_router_lane_reconnect
+    ${INTEGRATION_TEST_ROOT}/test_router_lane_reconnect.cpp)
+  target_compile_definitions(test_router_lane_reconnect PRIVATE ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  target_compile_options(test_router_lane_reconnect PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  target_include_directories(test_router_lane_reconnect PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_router_lane_reconnect PRIVATE testutil-common test-core)
+  add_test(NAME test_router_lane_reconnect COMMAND test_router_lane_reconnect)
+  set_tests_properties(test_router_lane_reconnect PROPERTIES LABELS "integration" TIMEOUT 60 SKIP_RETURN_CODE 77)
 endif()
 
 # Regression: closing a SUB (linger 0) while its engine is still receiving a

@@ -11,6 +11,7 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/stream_connector.hpp>
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>

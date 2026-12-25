@@ -301,6 +301,15 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     @Override
+    public void setLinger(Duration linger) {
+        inStateLane(
+                () -> {
+                    socket.options().linger(linger);
+                    return null;
+                });
+    }
+
+    @Override
     public void setMaxMessageSize(long value) {
         inStateLane(
                 () -> {
@@ -693,7 +702,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             throw new IllegalArgumentException(
                     "bound Session push requires one encoded STREAM frame");
         }
-        return ZLinkJavaSocketSupport.submitSync(socket.send(routingId), parts);
+        return ZLinkJavaSocketSupport.submit(socket.send(routingId), parts, flags);
     }
 
     @Override

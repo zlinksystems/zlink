@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Framework Location Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to embed in the server
+        type: string
+        default: dev
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  CGO_ENABLED: '0'
+  LOCATION_SERVER_VERSION: ${{ inputs.version || 'dev' }}
+
+jobs:
+  build:
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: framework/location-server/go.sum
+      - run: bash scripts/wire/fetch-wire.sh
+      - name: Check formatting, vet six targets and package four binaries
+        run: bash scripts/location-server/build.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: location-server-binaries
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: framework/location-server/go.sum
+      - run: bash scripts/wire/fetch-wire.sh
+        shell: bash
+      - name: Run Go source tests
+        shell: bash
+        run: bash scripts/location-server/test-summary.sh
+
+  image:
+    timeout-minutes: 20
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+            target: linux-x64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            target: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      # The published image then lists its two platforms and nothing else.
+      BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: framework/location-server/go.sum
+      - uses: actions/download-artifact@v7
+        with:
+          name: location-server-binaries
+          path: dist
+      - name: Build a non-root image and verify a write and read
+        run: bash scripts/location-server/image-smoke.sh "${{ matrix.platform }}" "dist/${{ matrix.target }}"
+      # location-server-release.yml publishes these files.
+      - name: Save the image that passed
+        shell: bash
+        run: docker save zlink-location-smoke | gzip > "${{ matrix.target }}.tar.gz"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: location-server-image-${{ matrix.target }}
+          path: ${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  providers:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [cpp, dotnet, java, node]
+    env:
+      PROVIDER_LANGUAGE: ${{ matrix.language }}
+      ZLINK_LOCAL_PACKAGE_ROOT: ${{ matrix.language != 'dotnet' && format('{0}/.artifacts/wsl', github.workspace) || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: location-server-binaries
+          path: dist
+      - run: bash scripts/wire/fetch-wire.sh
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - if: matrix.language == 'java'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - if: matrix.language == 'dotnet'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Install C++ build tools
+        if: matrix.language == 'cpp'
+        run: bash scripts/location-server/cpp-prerequisites.sh
+      - name: Resolve vcpkg
+        if: matrix.language == 'cpp'
+        id: vcpkg
+        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
+      - name: Restore Framework C++ dependencies
+        if: matrix.language == 'cpp'
+        id: dependencies
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.VCPKG_INSTALLED_DIR }}
+            ${{ env.VCPKG_ARCHIVE_DIR }}
+          key: ${{ steps.vcpkg.outputs.cache-key }}
+          restore-keys: ${{ steps.vcpkg.outputs.restore-key }}
+          save: 'false'
+      - if: matrix.language == 'cpp' && steps.dependencies.outputs.cache-hit != 'true'
+        run: bash scripts/ci/framework-cpp-vcpkg.sh install
+      - if: matrix.language == 'cpp'
+        run: bash scripts/ci/framework-cpp-vcpkg.sh verify
+      - name: Prepare Node binding for Node tests and .NET fixtures
+        if: matrix.language == 'node' || matrix.language == 'dotnet'
+        id: core
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh linux-x64
+      - if: matrix.language == 'node' || matrix.language == 'dotnet'
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+      - if: matrix.language == 'node' || matrix.language == 'dotnet'
+        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+      - if: matrix.language == 'node' || matrix.language == 'dotnet'
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
+      - if: matrix.language == 'node' || matrix.language == 'dotnet'
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-install.sh
+      - name: Build the etcd provider and its Node test dependencies
+        if: matrix.language == 'node' || matrix.language == 'dotnet'
+        run: bash scripts/location-server/node-dist.sh "$PROVIDER_LANGUAGE"
+      - if: matrix.language == 'java'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-java-build-binding.sh linux-x64 .artifacts/wsl
+      - if: matrix.language == 'dotnet'
+        id: binding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-dotnet-pack-binding.sh
+      - if: matrix.language == 'dotnet'
+        run: bash scripts/location-server/dotnet-packages.sh "${{ steps.binding.outputs.artifact_name }}"
+      - if: matrix.language == 'cpp'
+        run: bash scripts/location-server/cpp-build.sh
+      - name: Run live Location Store tests
+        id: live
+        run: bash scripts/location-server/providers.sh "$PROVIDER_LANGUAGE"
+      - name: Count tests and list skipped cases
+        if: always()
+        env:
+          RESULT: ${{ steps.live.outcome }}
+        run: python3 scripts/location-server/provider-summary.py "$PROVIDER_LANGUAGE" provider-logs "$RESULT"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: location-server-${{ matrix.language }}-logs
+          path: provider-logs/
+          if-no-files-found: warn

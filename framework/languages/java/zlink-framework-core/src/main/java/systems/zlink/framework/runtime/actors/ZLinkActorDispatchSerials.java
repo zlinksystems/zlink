@@ -424,6 +424,17 @@ final class ZLinkActorDispatchSerials {
                                         accepted));
     }
 
+    /** Enqueues a disconnect notification, which a running destroy of the Actor holds or drops. */
+    CompletionStage<Void> enqueueDisconnect(
+            QueuedTurn turn, Supplier<CompletionStage<Void>> operation) {
+        return enqueueAfterAdmission(
+                new CompletableFuture<>(),
+                ignored ->
+                        turn.target()
+                                .executeActorDisconnect(
+                                        turn.activation(), () -> runTurn(turn, operation)));
+    }
+
     CompletionStage<Void> enqueue(
             QueuedTurn turn,
             WireRecord acceptedJournalRecord,
@@ -527,6 +538,20 @@ final class ZLinkActorDispatchSerials {
                                     || running.teardown().toCompletableFuture().isDone()
                             ? null
                             : acceptance(running);
+                });
+    }
+
+    /** The teardowns that have not ended, by Actor. */
+    Map<String, CompletableFuture<Void>> runningTeardowns() {
+        return stateLane.awaitResult(
+                () -> {
+                    var running = new HashMap<String, CompletableFuture<Void>>();
+                    teardowns.forEach(
+                            (actorId, setup) -> {
+                                var teardown = setup.teardown().toCompletableFuture();
+                                if (!teardown.isDone()) running.put(actorId, teardown);
+                            });
+                    return running;
                 });
     }
 
@@ -885,7 +910,7 @@ final class ZLinkActorDispatchSerials {
             ZLinkHandlerTurn startingTurn,
             Supplier<CompletionStage<Void>> cleanup) {
         var lane = claimed.activation().relocationLane();
-        var attempt = registered.terminal();
+        var attempt = registered.accepted();
         try {
             closeAdmission.accept(
                     () -> ZLinkSpotCloseCallAccess.sealActorDestroyAdmission(lane, attempt));
@@ -924,10 +949,6 @@ final class ZLinkActorDispatchSerials {
                                             }
                                         });
                             } else {
-                                for (var closingLane : closingLanes(claimed, registered)) {
-                                    ZLinkSpotCloseCallAccess.acceptActorDestroyAdmission(
-                                            closingLane, attempt);
-                                }
                                 if (registered.barrier() != null) {
                                     registered.barrier().complete(null);
                                 }

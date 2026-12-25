@@ -1,13 +1,13 @@
-use std::ffi::c_void;
+use std::ffi::{c_long, c_void};
 #[cfg(unix)]
 use std::os::fd::RawFd;
-#[cfg(windows)]
-use std::os::windows::io::RawSocket as RawFd;
 use std::sync::Arc;
 
 use crate::contracts::errors::errors::{CloseError, ConfigError, ZlinkError};
+#[cfg(unix)]
+use crate::contracts::eventing::poller::PollItem;
 use crate::contracts::eventing::poller::{
-    POLLCOMPLETION, PollEvent, PollItem, PollSourceKind, Pollable, Poller,
+    POLLCOMPLETION, PollEvent, PollSourceKind, Pollable, Poller,
 };
 use crate::internal::PollerStorage;
 use crate::runtime::errors::native_errors::{
@@ -136,27 +136,6 @@ impl PollerStorage {
         })
     }
 
-    pub(crate) fn add_fd(&self, fd: RawFd, events: i16, slot: usize) -> Result<(), ConfigError> {
-        check_config_rc(unsafe {
-            ffi::zlink_poller_add_fd(
-                self.handle,
-                fd as ffi::zlink_fd_t,
-                slot as *mut c_void,
-                events,
-            )
-        })
-    }
-
-    pub(crate) fn modify_fd(&self, fd: RawFd, events: i16) -> Result<(), ConfigError> {
-        check_config_rc(unsafe {
-            ffi::zlink_poller_modify_fd(self.handle, fd as ffi::zlink_fd_t, events)
-        })
-    }
-
-    pub(crate) fn remove_fd(&self, fd: RawFd) -> Result<(), ConfigError> {
-        check_config_rc(unsafe { ffi::zlink_poller_remove_fd(self.handle, fd as ffi::zlink_fd_t) })
-    }
-
     pub(crate) fn add_timer(&self, timer: &Timer, slot: usize) -> Result<(), ConfigError> {
         check_config_rc(unsafe {
             ffi::zlink_poller_add_timer(self.handle, timer.inner.handle, slot as *mut c_void)
@@ -199,7 +178,7 @@ impl PollerStorage {
                 self.handle,
                 raw_events.as_mut_ptr(),
                 events.len() as i32,
-                timeout_ms as std::ffi::c_long,
+                native_timeout(timeout_ms),
                 &mut result,
             )
         };
@@ -228,6 +207,7 @@ impl PollerStorage {
                     }
                     _ => PollSourceKind::Socket,
                 },
+                #[cfg(unix)]
                 fd: src.fd as RawFd,
                 slot: src.user_data as usize,
                 revents,
@@ -258,7 +238,29 @@ impl Drop for PollerStorage {
     }
 }
 
+#[cfg(unix)]
 impl PollerStorage {
+    pub(crate) fn add_fd(&self, fd: RawFd, events: i16, slot: usize) -> Result<(), ConfigError> {
+        check_config_rc(unsafe {
+            ffi::zlink_poller_add_fd(
+                self.handle,
+                fd as ffi::zlink_fd_t,
+                slot as *mut c_void,
+                events,
+            )
+        })
+    }
+
+    pub(crate) fn modify_fd(&self, fd: RawFd, events: i16) -> Result<(), ConfigError> {
+        check_config_rc(unsafe {
+            ffi::zlink_poller_modify_fd(self.handle, fd as ffi::zlink_fd_t, events)
+        })
+    }
+
+    pub(crate) fn remove_fd(&self, fd: RawFd) -> Result<(), ConfigError> {
+        check_config_rc(unsafe { ffi::zlink_poller_remove_fd(self.handle, fd as ffi::zlink_fd_t) })
+    }
+
     pub(crate) fn poll(items: &mut [PollItem], timeout_ms: i64) -> Result<i32, ConfigError> {
         const INLINE_POLL_ITEMS: usize = 16;
         let mut inline = [ffi::zlink_pollitem_t {
@@ -292,7 +294,7 @@ impl PollerStorage {
             ffi::zlink_poll(
                 raw.as_mut_ptr(),
                 raw.len() as i32,
-                timeout_ms as std::ffi::c_long,
+                native_timeout(timeout_ms),
                 &mut result,
             )
         };
@@ -307,6 +309,13 @@ impl PollerStorage {
         }
         Ok(rc)
     }
+}
+
+/// Core takes the timeout as a C `long`, which has 32 bits on Windows. A longer
+/// timeout becomes the longest one the type holds instead of losing its high bits.
+#[allow(clippy::unnecessary_cast)] // `c_long` is `i64` on other targets.
+fn native_timeout(timeout_ms: i64) -> c_long {
+    timeout_ms.clamp(c_long::MIN as i64, c_long::MAX as i64) as c_long
 }
 
 fn monitor_native_handle(monitor: &SocketMonitor) -> *mut c_void {
@@ -371,5 +380,21 @@ impl crate::contracts::eventing::poller::private::Sealed for crate::PairSocket {
 impl Pollable for crate::PairSocket {
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unnecessary_cast)]
+    fn a_timeout_longer_than_the_native_type_keeps_its_sign_and_does_not_wrap() {
+        for timeout_ms in [-1, 0, 1, i32::MAX as i64] {
+            assert_eq!(native_timeout(timeout_ms) as i64, timeout_ms);
+        }
+        assert!(native_timeout(1 << 32) >= i32::MAX as c_long);
+        assert_eq!(native_timeout(i64::MAX), c_long::MAX);
+        assert_eq!(native_timeout(i64::MIN), c_long::MIN);
     }
 }

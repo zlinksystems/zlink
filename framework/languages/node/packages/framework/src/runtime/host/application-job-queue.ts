@@ -123,16 +123,28 @@ export function resolveApplicationJobQueueConfiguration(
   });
 }
 
-const enum QueuePermitCount {
+/** Job memory of one waiting job: 4 KiB plus twice the payload bytes it retains. */
+const JOB_MEMORY_BASE_BYTES = 4 * 1024;
+const JOB_MEMORY_PAYLOAD_FACTOR = 2;
+const JOB_MEMORY_LIMIT_CEILING_BYTES = 512 * 1024 * 1024;
+const JOB_MEMORY_LIMIT_DIVISOR = 20n;
+
+const enum QueueCount {
+  /** Permits an unpausable source holds before it receives a record. */
   Reserved,
+  /** Every job that waits for its handler. */
   Queued,
+  /** The part of `Queued` that came from an unpausable source. */
+  QueuedUnpausable,
   Peak,
+  JobMemoryBytes,
   Size
 }
 
 export class ApplicationJobQueuePermit implements ApplicationJobPermitPort {
   detachedForHandlerTurn = false;
   private state: 'idle' | 'reserved' | 'queued' | 'released';
+  private payloadBytes = 0;
 
   constructor(
     private readonly owner: ApplicationJobQueue,
@@ -149,8 +161,10 @@ export class ApplicationJobQueuePermit implements ApplicationJobPermitPort {
     return true;
   }
 
-  reacquire(signal: AbortSignal): Promise<ApplicationJobPermitPort> {
-    return this.owner.acquire(signal, this.origin);
+  reacquire(): ApplicationJobPermitPort {
+    const permit = this.owner.takeResident(this.origin);
+    permit.markApplicationQueued(this.payloadBytes);
+    return permit;
   }
 
   get isReleased(): boolean {
@@ -169,32 +183,30 @@ export class ApplicationJobQueuePermit implements ApplicationJobPermitPort {
     this.detachedForHandlerTurn = true;
   }
 
-  markApplicationQueued(): void {
+  markApplicationQueued(payloadBytes: number): void {
     if (this.state !== 'reserved') {
       throw new Error('Application job queue permit is not reserved.');
     }
-    this.owner.markQueued();
+    this.payloadBytes = payloadBytes;
     this.state = 'queued';
+    this.owner.markQueued(this.origin, payloadBytes);
   }
 
   releaseBeforeHandler(): void {
     if (this.owner.shouldHoldPermitBeforeHandler()) return;
-    this.owner.releasePermit(this);
+    this.releaseAfterInternalProcessing();
   }
 
   releaseAfterInternalProcessing(): void {
-    this.owner.releasePermit(this);
+    const state = this.state;
+    if (state === 'released' || state === 'idle') return;
+    this.state = 'released';
+    if (state === 'queued') this.owner.releaseQueued(this.origin, this.payloadBytes);
+    else this.owner.releaseReserved(this.origin, 1);
   }
 
   releaseUnqueued(): void {
-    if (this.state === 'reserved') this.owner.releasePermit(this);
-  }
-
-  takeReleaseState(): 'reserved' | 'queued' | undefined {
-    if (this.state === 'released' || this.state === 'idle') return undefined;
-    const state = this.state;
-    this.state = 'released';
-    return state;
+    if (this.state === 'reserved') this.releaseAfterInternalProcessing();
   }
 }
 
@@ -217,7 +229,7 @@ class ApplicationJobReceiveRotation implements ApplicationJobReceiveRotationPort
 
   tryReserve(): boolean {
     this.releaseUnused();
-    this.granted = this.owner.tryReserveCount(this.capacity) ?? 0;
+    this.granted = this.owner.tryReserveCount(this.capacity, this.origin) ?? 0;
     return this.granted > 0;
   }
 
@@ -249,9 +261,10 @@ class ApplicationJobReceiveRotation implements ApplicationJobReceiveRotationPort
 
   releaseUnused(): void {
     // Unconsumed budget never became a permit; it returns as a count.
-    this.owner.releaseUnusedReceiveRotation(this.granted - this.consumed);
+    const unused = this.granted - this.consumed;
     this.granted = 0;
     this.consumed = 0;
+    this.owner.releaseReserved(this.origin, unused);
   }
 
   returnIdle(permit: ApplicationJobQueuePermit): void {
@@ -271,16 +284,24 @@ interface CapacityWaiter {
   active: boolean;
 }
 
+/** Five percent of the memory Core uses, at most 512 MiB. Zero or absent means unknown. */
+export function jobMemoryLimitBytes(coreMemoryLimitBytes?: bigint): number {
+  if (coreMemoryLimitBytes === undefined || coreMemoryLimitBytes <= 0n)
+    return JOB_MEMORY_LIMIT_CEILING_BYTES;
+  const share = Number(coreMemoryLimitBytes / JOB_MEMORY_LIMIT_DIVISOR);
+  return Math.max(1, Math.min(JOB_MEMORY_LIMIT_CEILING_BYTES, share));
+}
+
 /**
  * Host-instance owner of the ordinary-ingress queue permit lifecycle.
- * It reserves capacity before receive/claim and transfers released capacity
- * directly to the oldest live waiter without allocating the configured limit.
+ * It grants a permit before receive/claim and hands capacity that opens again
+ * to the oldest waiter whose source may take it.
  */
 export class ApplicationJobQueue implements ApplicationJobQueuePort {
   private localWaiters = 0;
   private localBacklogLogged = false;
-  // The contract bounds capacity by INT32_MAX; public snapshots remain bigint.
-  private readonly permitCounts = new Uint32Array(QueuePermitCount.Size);
+  // Doubles hold job memory exactly; public snapshots remain bigint.
+  private readonly counts = new Float64Array(QueueCount.Size);
   private readonly limitCount: number;
   private readonly pauseCount: number;
   private readonly resumeCount: number;
@@ -309,12 +330,28 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     private readonly configuration: ApplicationJobQueueConfiguration,
     private readonly nowMs: () => number = () => performance.now(),
     private readonly handlerStartGate?: () => boolean,
-    private readonly loggerFailureReporter?: (error: unknown) => void
+    private readonly loggerFailureReporter?: (error: unknown) => void,
+    private memoryLimitBytes = jobMemoryLimitBytes()
   ) {
     this.limitCount = Number(configuration.effectiveMaxQueuedApplicationJobs);
     this.pauseCount = Number(configuration.pausePermitCount);
     this.resumeCount = Number(configuration.resumePermitCount);
     this.receiveFlowController = new ApplicationJobReceiveFlowController(this, (state) => state);
+  }
+
+  /** Startup reads the memory Core uses once, before any source asks for a permit. */
+  configureJobMemoryLimit(coreMemoryLimitBytes: bigint | undefined): void {
+    this.memoryLimitBytes = jobMemoryLimitBytes(coreMemoryLimitBytes);
+  }
+
+  /** Memory of the jobs that wait for their handler. */
+  get jobMemoryBytes(): number {
+    return this.counts[QueueCount.JobMemoryBytes]!;
+  }
+
+  /** Waiting jobs and reserved permits of the sources that cannot be told to pause. */
+  get unpausableCount(): number {
+    return this.counts[QueueCount.Reserved]! + this.counts[QueueCount.QueuedUnpausable]!;
   }
 
   shouldHoldPermitBeforeHandler(): boolean {
@@ -330,9 +367,18 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     return new ApplicationJobReceiveRotation(this, capacity, origin);
   }
 
-  tryReserveCount(requested: number): number | undefined {
-    if (this.waiters.length !== 0 || this.permitsInUse() === this.limitCount) return undefined;
-    return this.reserveCount(requested);
+  tryReserveCount(requested: number, origin: ApplicationJobOrigin): number | undefined {
+    if (!this.canGrant(origin) || this.waiters.some(this.canGrantWaiter)) return undefined;
+    return this.reserveCount(requested, origin);
+  }
+
+  /**
+   * Counts a job whose payload is already in memory. Waiting would not free
+   * that memory, so neither limit applies.
+   */
+  takeResident(origin: ApplicationJobOrigin): ApplicationJobQueuePermit {
+    this.reserve(1, origin);
+    return new ApplicationJobQueuePermit(this, origin);
   }
 
   registerReceiveFlowTarget(
@@ -414,7 +460,7 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
       reject(abortReason(signal));
       return undefined;
     }
-    const count = this.tryReserveCount(requested);
+    const count = this.tryReserveCount(requested, origin);
     if (count !== undefined) return count;
 
     const waiter: CapacityWaiter = {
@@ -438,20 +484,18 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     this.capacityWaitCount += 1n;
     const warningCount = this.updateLocalWaiters(origin, 1);
     signal?.addEventListener('abort', waiter.abort, { once: true });
-    this.drainWaiters();
     if (warningCount !== undefined) this.logLocalBacklog(warningCount);
     return undefined;
   }
 
   snapshot(): ApplicationJobQueueSnapshot {
-    const permitsInUse = this.permitsInUse();
     const now = this.nowMs();
     return Object.freeze({
       ...this.configuration,
-      reservedSupplyPermits: BigInt(this.permitCounts[QueuePermitCount.Reserved]!),
-      queuedApplicationJobs: BigInt(this.permitCounts[QueuePermitCount.Queued]!),
-      permitsInUse: BigInt(permitsInUse),
-      peakPermitsInUse: BigInt(this.permitCounts[QueuePermitCount.Peak]!),
+      reservedSupplyPermits: BigInt(this.counts[QueueCount.Reserved]!),
+      queuedApplicationJobs: BigInt(this.counts[QueueCount.Queued]!),
+      permitsInUse: BigInt(this.permitsInUse()),
+      peakPermitsInUse: BigInt(this.counts[QueueCount.Peak]!),
       capacityWaiters: BigInt(this.waiters.length),
       capacityWaitCount: this.capacityWaitCount,
       capacityWaitDurationSeconds: this.capacityWaitDurationSeconds,
@@ -467,7 +511,7 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
 
   resetMetrics(): void {
     this.metricsEpoch += 1n;
-    this.permitCounts[QueuePermitCount.Peak] = this.permitsInUse();
+    this.counts[QueueCount.Peak] = this.permitsInUse();
     this.capacityWaitCount = 0n;
     this.capacityWaitDurationSeconds = 0;
     this.runningTransitionCount = 0n;
@@ -500,83 +544,110 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     this.flowStateConfigFailureCount += 1n;
   }
 
-  markQueued(): void {
-    if (this.permitCounts[QueuePermitCount.Reserved] === 0) {
-      throw new Error('Application job queue has no reserved supply permit.');
+  markQueued(origin: ApplicationJobOrigin, payloadBytes: number): void {
+    if (origin === 'unpausable') {
+      this.subtract(QueueCount.Reserved, 1);
+      this.counts[QueueCount.QueuedUnpausable] = this.counts[QueueCount.QueuedUnpausable]! + 1;
     }
-    this.permitCounts[QueuePermitCount.Reserved] =
-      this.permitCounts[QueuePermitCount.Reserved]! - 1;
-    this.permitCounts[QueuePermitCount.Queued] = this.permitCounts[QueuePermitCount.Queued]! + 1;
-  }
-
-  releasePermit(permit: ApplicationJobQueuePermit): void {
-    const state = permit.takeReleaseState();
-    if (state !== undefined) this.release(state);
-  }
-
-  releaseUnusedReceiveRotation(count: number): void {
-    // Unconsumed budget still belongs to this receive round; no record has acquired it.
-    if (count === 0) return;
-    this.release('reserved', count);
-  }
-
-  release(state: 'reserved' | 'queued', count = 1): void {
-    const index = state === 'reserved' ? QueuePermitCount.Reserved : QueuePermitCount.Queued;
-    const available = this.permitCounts[index]!;
-    if (available < count) {
-      throw new Error(`Application job queue ${state} permit accounting underflow.`);
-    }
-    this.permitCounts[index] = available - count;
-    this.drainWaiters();
+    this.counts[QueueCount.Queued] = this.counts[QueueCount.Queued]! + 1;
+    this.counts[QueueCount.JobMemoryBytes] =
+      this.counts[QueueCount.JobMemoryBytes]! + jobMemoryBytes(payloadBytes);
+    this.recordPeak();
     this.evaluatePressure();
   }
 
-  private limit(): bigint {
-    return this.configuration.effectiveMaxQueuedApplicationJobs;
+  releaseQueued(origin: ApplicationJobOrigin, payloadBytes: number): void {
+    this.subtract(QueueCount.Queued, 1);
+    if (origin === 'unpausable') this.subtract(QueueCount.QueuedUnpausable, 1);
+    this.subtract(QueueCount.JobMemoryBytes, jobMemoryBytes(payloadBytes));
+    this.evaluatePressure();
+    this.drainWaiters();
+  }
+
+  /** A ClientServer reply that waits for room counts as job memory but not as a job. */
+  addReplyMemory(payloadBytes: number): void {
+    this.counts[QueueCount.JobMemoryBytes] =
+      this.counts[QueueCount.JobMemoryBytes]! + jobMemoryBytes(payloadBytes);
+  }
+
+  releaseReplyMemory(payloadBytes: number): void {
+    this.subtract(QueueCount.JobMemoryBytes, jobMemoryBytes(payloadBytes));
+    this.drainWaiters();
+  }
+
+  releaseReserved(origin: ApplicationJobOrigin, count: number): void {
+    if (origin !== 'unpausable' || count === 0) return;
+    this.subtract(QueueCount.Reserved, count);
+    this.drainWaiters();
+  }
+
+  private subtract(index: QueueCount, amount: number): void {
+    const available = this.counts[index]!;
+    if (available < amount) throw new Error('Application job queue accounting underflow.');
+    this.counts[index] = available - amount;
   }
 
   private permitsInUse(): number {
+    return this.counts[QueueCount.Reserved]! + this.counts[QueueCount.Queued]!;
+  }
+
+  private recordPeak(): void {
+    const inUse = this.permitsInUse();
+    if (inUse > this.counts[QueueCount.Peak]!) this.counts[QueueCount.Peak] = inUse;
+  }
+
+  /**
+   * The one rule for a new permit. Senders behind `remote` sources can be told
+   * to pause, so only job memory stops them; an unpausable source also stops at
+   * the effective maximum.
+   */
+  private canGrant(origin: ApplicationJobOrigin): boolean {
     return (
-      this.permitCounts[QueuePermitCount.Reserved]! + this.permitCounts[QueuePermitCount.Queued]!
+      this.counts[QueueCount.JobMemoryBytes]! < this.memoryLimitBytes &&
+      (origin !== 'unpausable' || this.unpausableCount < this.limitCount)
     );
   }
 
-  private reserveSupply(count: number, evaluatePressure = true): void {
-    this.permitCounts[QueuePermitCount.Reserved] =
-      this.permitCounts[QueuePermitCount.Reserved]! + count;
-    this.permitCounts[QueuePermitCount.Peak] = Math.max(
-      this.permitCounts[QueuePermitCount.Peak]!,
-      this.permitsInUse()
-    );
-    if (evaluatePressure) this.evaluatePressure();
-  }
+  private readonly canGrantWaiter = (waiter: CapacityWaiter): boolean =>
+    this.canGrant(waiter.origin);
 
-  private reserveCount(requested: number, evaluatePressure = true): number {
-    const count = Math.min(requested, this.limitCount - this.permitsInUse());
-    this.reserveSupply(count, evaluatePressure);
+  private reserveCount(requested: number, origin: ApplicationJobOrigin): number {
+    const count =
+      origin === 'unpausable'
+        ? Math.min(requested, this.limitCount - this.unpausableCount)
+        : requested;
+    this.reserve(count, origin);
     return count;
   }
 
+  /** Only an unpausable source's permits are counted before a record arrives. */
+  private reserve(count: number, origin: ApplicationJobOrigin): void {
+    if (origin !== 'unpausable') return;
+    this.counts[QueueCount.Reserved] = this.counts[QueueCount.Reserved]! + count;
+    this.recordPeak();
+  }
+
   private drainWaiters(): void {
-    while (this.waiters.length > 0 && this.permitsInUse() < this.limitCount) {
-      const waiter = this.waiters.shift()!;
-      if (!waiter.active) continue;
+    // Job memory alone holds a local job back, so a closed local source closes every source.
+    while (this.waiters.length > 0 && this.canGrant('local')) {
+      const index = this.waiters.findIndex(this.canGrantWaiter);
+      if (index < 0) return;
+      const waiter = this.waiters[index]!;
+      this.waiters.splice(index, 1);
       waiter.active = false;
       waiter.signal?.removeEventListener('abort', waiter.abort);
       this.recordCompletedWait(waiter);
-      waiter.resolve(this.reserveCount(waiter.requested, false));
+      waiter.resolve(this.reserveCount(waiter.requested, waiter.origin));
     }
   }
 
   private cancel(waiter: CapacityWaiter): void {
     if (!waiter.active) return;
     waiter.active = false;
-    const index = this.waiters.indexOf(waiter);
-    if (index >= 0) this.waiters.splice(index, 1);
+    this.waiters.splice(this.waiters.indexOf(waiter), 1);
     waiter.signal?.removeEventListener('abort', waiter.abort);
     this.recordCompletedWait(waiter);
     waiter.reject(waiter.signal === undefined ? abortError() : abortReason(waiter.signal));
-    this.drainWaiters();
   }
 
   private recordCompletedWait(waiter: CapacityWaiter): void {
@@ -590,7 +661,7 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     if (origin !== 'local') return undefined;
     this.localWaiters += delta;
     if (this.localWaiters === 0) this.localBacklogLogged = false;
-    if (!this.localBacklogLogged && this.localWaiters > Number(this.limit())) {
+    if (!this.localBacklogLogged && this.localWaiters > this.limitCount) {
       this.localBacklogLogged = true;
       return this.localWaiters;
     }
@@ -609,7 +680,7 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
           source_kind: 'host',
           source_name: 'zlink.runtime.host',
           local_waiters: localWaiters,
-          effective_maximum: Number(this.limit())
+          effective_maximum: this.limitCount
         }
       });
     } catch (error) {
@@ -618,12 +689,13 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
   }
 
   evaluatePressure(): void {
+    const queued = this.counts[QueueCount.Queued]!;
     const next =
       this.pressureStateValue === 'running'
-        ? this.permitsInUse() >= this.pauseCount
+        ? queued >= this.pauseCount
           ? 'paused'
           : 'running'
-        : this.permitsInUse() <= this.resumeCount
+        : queued <= this.resumeCount
           ? 'running'
           : 'paused';
     if (next === this.pressureStateValue) return;
@@ -654,6 +726,10 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     if (this.cumulativePauseStartedAtMs === undefined) return 0;
     return Math.max(0, nowMs - this.cumulativePauseStartedAtMs) / MILLISECONDS_PER_SECOND;
   }
+}
+
+function jobMemoryBytes(payloadBytes: number): number {
+  return JOB_MEMORY_BASE_BYTES + JOB_MEMORY_PAYLOAD_FACTOR * payloadBytes;
 }
 
 function abortReason(signal: AbortSignal): unknown {

@@ -1627,8 +1627,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, "unregistered", true)]
     [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, "closing", false)]
     [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, "closing", true)]
-    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, "recovery", false)]
-    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, "recovery", true)]
     [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, "race", false)]
     [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, "race", true)]
     [InlineData((int)ZLinkPlacementObjectKind.UserSpot, "firstPageMember", false)]
@@ -1694,16 +1692,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                         oldDescriptor.Rid,
                         1,
                         oldOwner.OwnerId,
-                        checked((ulong)oldOwner.LeaseGeneration),
-                        scenario == "recovery"
-                            ? new ZLinkInstanceSpotActivationRecoveryPointer(
-                                "recovery",
-                                new byte[32],
-                                1,
-                                1,
-                                0
-                            )
-                            : null
+                        checked((ulong)oldOwner.LeaseGeneration)
                     )
                 );
         if (scenario == "relocation")
@@ -10503,13 +10492,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     1,
                     new ZLinkSpotTypeCapacityDelta(objectKind, "player", 1)
                 )
-        )
-        {
-            ActivationRecovery =
-                objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? new($"inline:{actorId}", SHA256.HashData(intent), intent.Length)
-                    : null,
-        };
+        );
     }
 
     private static ZLinkAggregatePrepareRequest AggregateRequest(

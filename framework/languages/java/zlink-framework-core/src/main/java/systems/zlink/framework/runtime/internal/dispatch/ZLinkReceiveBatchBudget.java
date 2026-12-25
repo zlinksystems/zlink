@@ -96,6 +96,32 @@ public final class ZLinkReceiveBatchBudget {
                 saturatingAdd(applicationMetadataBytes, acceptedJournalRecordBytes));
     }
 
+    /** Returns the UTF-8 encoded length of {@code value} without allocating a byte array. */
+    public static int utf8Length(String value) {
+        if (value == null) {
+            return 0;
+        }
+        int length = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char current = value.charAt(i);
+            if (current < 0x80) {
+                length++;
+            } else if (current < 0x800) {
+                length += 2;
+            } else if (Character.isHighSurrogate(current)
+                    && i + 1 < value.length()
+                    && Character.isLowSurrogate(value.charAt(i + 1))) {
+                length += 4;
+                i++;
+            } else if (Character.isSurrogate(current)) {
+                length++;
+            } else {
+                length += 3;
+            }
+        }
+        return length;
+    }
+
     private static long saturatingAdd(long left, long right) {
         if (Long.MAX_VALUE - left < right) {
             return Long.MAX_VALUE;

@@ -434,13 +434,30 @@ internal sealed record InstanceSpotActivationTerminal(
     IReadOnlyList<ReadOnlyMemory<byte>> ReplyParts
 );
 
+/// <summary>The place of one message among those that arrive for the same Instance Spot.</summary>
+internal interface IInstanceSpotTurn : IDisposable;
+
 internal interface IInstanceSpotActivationTarget
 {
-    ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+    /// <summary>
+    /// Takes the next place for a message that needs the authority before it can enter the Spot.
+    /// The caller passes it to <see cref="ActivateAsync"/> and disposes it.
+    /// </summary>
+    IInstanceSpotTurn? Enter(string spotId) => null;
+
+    /// <summary>
+    /// Ends when the messages that took a place so far have entered the Spot or failed. Null when
+    /// there is none.
+    /// </summary>
+    Task? Entering(string spotId) => null;
+
+    /// <summary>Returns null for a repeated operation, which gets no answer.</summary>
+    ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
         InstanceSpotActivationOperation operation,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IInstanceSpotTurn? turn = null
     );
 }
 
@@ -508,9 +525,12 @@ internal readonly record struct SpotRelocationIngress(
     ulong OwnerLeaseGeneration
 );
 
+/// <param name="Reject">
+/// Refuses the record in its own way. Null when it fails as a record without this admission does.
+/// </param>
 internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
-    Action Reject,
+    Action? Reject,
     ZLinkRequestAdmission? Admission = null,
     Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null
 ) : MeshRecordPayload;

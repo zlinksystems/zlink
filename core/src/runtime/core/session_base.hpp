@@ -27,7 +27,8 @@ enum accepted_progress_test_stage_t
     accepted_progress_test_hello_before_acquire,
     accepted_progress_test_hello_after_acquire,
     accepted_progress_test_ready_before_release,
-    accepted_progress_test_ready_after_release
+    accepted_progress_test_ready_after_release,
+    accepted_progress_test_disconnect_reported
 };
 
 // The hook runs on the accepted session's I/O thread.
@@ -36,6 +37,8 @@ typedef void (*accepted_progress_test_hook_fn) (accepted_progress_test_stage_t,
 void test_set_accepted_progress_hook (accepted_progress_test_hook_fn hook_);
 void invoke_accepted_progress_test_hook (accepted_progress_test_stage_t stage_,
                                          socket_base_t *socket_);
+void test_reset_retired_connect_starts ();
+size_t test_retired_connect_starts ();
 #endif
 
 class session_base_t : public own_t, public io_object_t, public i_pipe_events
@@ -57,6 +60,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     //  Following functions are the interface exposed towards the engine.
     void flush ();
     void rollback ();
+    void clear_transport_connection_id ();
     void engine_error (bool handshaked_, zlink::i_engine::error_reason_t reason_);
     void engine_ready ();
     //  Engine calls this once the READY finish (including the ROUTER peer

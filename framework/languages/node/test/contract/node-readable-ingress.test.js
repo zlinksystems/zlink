@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const { ZLinkNodeRawMeshBackend } =
@@ -39,7 +40,7 @@ function fixture(registrationFailure) {
       assert.equal(closed, false);
       assert.equal(typeof readable, 'function', 'ingress requires binding readiness registration');
       assert.equal(dontWait, true);
-      assert.equal(queue.snapshot().permitsInUse, 1n, 'receive must own the host permit');
+      assert.equal(queue.jobMemoryBytes, 0, 'full job memory must stop the receive');
       receives++;
       if (pending === 0) { drained?.(); return undefined; }
       pending--;
@@ -101,7 +102,7 @@ test('one readiness notification drains beyond a batch to no-data with the host 
 
 test('readiness during a capacity wait coalesces into one drain and resumes without another event', async () => {
   const f = fixture();
-  const occupied = await f.queue.acquire(undefined, 'remote');
+  const occupied = holdJobMemory(f.queue);
   f.backend.start();
   try {
     const drained = f.untilDrained();
@@ -121,7 +122,7 @@ test('readiness during a capacity wait coalesces into one drain and resumes with
 
 for (const handoff of [false, true]) test(`close ends readiness admission across permit handoff=${handoff}`, async () => {
   const f = fixture();
-  const occupied = await f.queue.acquire(undefined, 'remote');
+  const occupied = holdJobMemory(f.queue);
   f.backend.start();
   f.notify(1);
   await nextTurn();

@@ -441,13 +441,27 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     /**
      * Installs the relocating bound Session route as one remote binding transition of the {@link
-     * RemoteSessionBindingOwner}, which binds the Actor context in the same owner turn.
+     * RemoteSessionBindingOwner}, which binds the Actor context in the same owner turn. The binding
+     * goes on from {@code sequence}, which the relocated work of that Session has advanced.
      */
     default CompletionStage<Void> installRelocatingActorBoundSession(
             ZLinkServiceM6BWireCodec.ActorRouteFence actor,
-            ZLinkServiceM6BWireCodec.SessionOwnerFence session) {
+            ZLinkServiceM6BWireCodec.SessionOwnerFence session,
+            ZLinkBoundSessionSequence sequence) {
         // Alternate backends may wait for the ordinary binding announcement.
         return CompletableFuture.completedFuture(null);
+    }
+
+    /** Ends a bound message whose Session sequence is not larger than the last accepted one. */
+    default void rejectStaleSessionSequence(
+            String actorId,
+            RoutingId sourceNodeRid,
+            RoutingId sourceSessionRid,
+            String packetName,
+            Long correlation,
+            boolean request,
+            Consumer<Throwable> failure) {
+        throw new UnsupportedOperationException("bound Session relay is unavailable");
     }
 
     default Optional<BoundSessionRoute> boundSessionRoute(ZLinkBackendActorRef actor) {
@@ -643,6 +657,23 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     }
 
     interface RelocationStagingIngressHandler {
+        /**
+         * The generation at which a message that is not held for a relocation is checked and
+         * queued. It differs from the message's own only when the node that moved the object here
+         * sent the message with its generation from before that move.
+         */
+        default long currentOwnerGeneration(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                boolean actor,
+                String objectId,
+                long objectGeneration,
+                long ownerGeneration) {
+            return ownerGeneration;
+        }
+
+        /** The object ended here instead of moving on. */
+        default void objectEnded(boolean actor, String objectId, long objectGeneration) {}
+
         default boolean handleReadyInstanceSpot(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
@@ -661,6 +692,12 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 MetadataFrame metadata,
                 ZLinkServiceM6AWireCodec.ApplicationPayload payload,
                 Consumer<Throwable> failure) {
+            return false;
+        }
+
+        /** Holds a publish that a Spot being relocated to this node has accepted. */
+        default boolean handlePublish(
+                String spotId, RoutingId publisher, Supplier<WireRecord> acceptedPublishRecord) {
             return false;
         }
 

@@ -49,13 +49,13 @@ struct probe_t
     fw::task_completion_source_t<void> both;
 };
 
-class room_t final : public fw::spot_t<fw::actor_t>
+class suspended_room_t final : public fw::spot_t<fw::actor_t>
 {
     fw::spot_context_t _context;
     std::shared_ptr<probe_t> _probe;
 
   public:
-    room_t (fw::spot_context_t context, std::shared_ptr<probe_t> probe) :
+    suspended_room_t (fw::spot_context_t context, std::shared_ptr<probe_t> probe) :
         _context (std::move (context)), _probe (std::move (probe))
     {
     }
@@ -63,8 +63,8 @@ class room_t final : public fw::spot_t<fw::actor_t>
     const fw::spot_context_t &context () const noexcept override { return _context; }
     void configure () override
     {
-        _context.handlers ().add_handler<&room_t::outer> ("SuspendedOuter");
-        _context.handlers ().add_handler<&room_t::inner> ("SuspendedInner");
+        _context.handlers ().add_handler<&suspended_room_t::outer> ("SuspendedOuter");
+        _context.handlers ().add_handler<&suspended_room_t::inner> ("SuspendedInner");
     }
     fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
                                                             const fw::message_t &) override
@@ -130,7 +130,7 @@ class client_t final : public fw::hosted_service_t
     }
 };
 
-int run_scenario ()
+int run_suspended_handler_scenario ()
 {
     auto probe = std::make_shared<probe_t> ();
     auto app = fw::app_t::create ();
@@ -140,10 +140,10 @@ int run_scenario ()
           .listen ("tcp://127.0.0.1:0")
           .set_automatic_routing_id_prefix ("suspended-workers")
           .set_object_role (fw::object_role_t::server)
-          .add_spot_factory<room_t> (
+          .add_spot_factory<suspended_room_t> (
             "room",
             [probe] (fw::spot_context_t context) {
-                return std::make_shared<room_t> (std::move (context), probe);
+                return std::make_shared<suspended_room_t> (std::move (context), probe);
             },
             [] (auto &factory) { factory.disable_relocation (); });
     });
@@ -177,7 +177,7 @@ TEST (SuspendedHandlerWorkerDeathTest, TwoSpotHandlersReturnWorkersForAnotherSpo
               std::_Exit (2);
           if (std::max (2u, fw::runtime::available_processor_count ()) != 2)
               std::_Exit (2);
-          std::_Exit (run_scenario ());
+          std::_Exit (run_suspended_handler_scenario ());
       },
       ::testing::ExitedWithCode (0), "");
 #else

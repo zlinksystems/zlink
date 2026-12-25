@@ -3,6 +3,7 @@
 #include "service_wire_validator.generated.hpp"
 
 #include "spot_runtime_ingress_internal.hpp"
+#include "runtime/diagnostics/runtime_metrics.hpp"
 
 namespace zlink::framework
 {

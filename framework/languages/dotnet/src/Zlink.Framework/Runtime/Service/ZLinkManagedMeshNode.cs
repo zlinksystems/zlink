@@ -1299,32 +1299,40 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nativeReply,
                 new ReadOnlyMemory<byte>[]
                 {
-                    ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
-                        request.Correlation,
-                        result,
-                        failure,
-                        result == RequestResult.Ok && request.Binding.Case1 is { } active
-                                ? new()
-                                {
-                                    Case3 = new()
-                                    {
-                                        BindingGeneration = active.BindingGeneration,
-                                        AuthorityOwnerGeneration = request
-                                            .Actor
-                                            .ExpectedAuthorityOwnerGeneration,
-                                    },
-                                }
-                            : result == RequestResult.Rejected && rejectionMessage is not null
-                                ? new() { Case4 = new() { RejectionMessage = rejectionMessage } }
-                            : new() { OtherwiseCase = new() },
-                        ZLinkServiceWireCodec.BoundSessionOperationKind(request)
-                    ),
+                    EncodeBindTerminal(request, result, failure, rejectionMessage),
                 }
             );
             if (submitted != SubmitResult.Ok)
                 throw new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)submitted);
         }
     }
+
+    internal static byte[] EncodeBindTerminal(
+        Pb.BoundSessionBind request,
+        RequestResult result,
+        uint failure,
+        string? rejectionMessage
+    ) =>
+        ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
+            request.Correlation,
+            result,
+            failure,
+            result == RequestResult.Ok && request.Binding.Case1 is { } active
+                    ? new()
+                    {
+                        Case3 = new()
+                        {
+                            BindingGeneration = active.BindingGeneration,
+                            AuthorityOwnerGeneration = request
+                                .Actor
+                                .ExpectedAuthorityOwnerGeneration,
+                        },
+                    }
+                : result == RequestResult.Rejected && rejectionMessage is not null
+                    ? new() { Case4 = new() { RejectionMessage = rejectionMessage } }
+                : new() { OtherwiseCase = new() },
+            ZLinkServiceWireCodec.BoundSessionOperationKind(request)
+        );
 
     internal void SetBoundSessionCloseHandler(
         Func<Pb.BoundSessionClose, CancellationToken, ValueTask> handler
@@ -5728,6 +5736,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 requestAdmission
             );
         }
+        if (readyRoute is not null)
+            spotTargetAdmission = AdmitBehindEntering(targetSpotId, readyRoute);
         var retained = CloneParts(parts);
         var record = new MeshReceiveRecord(
             request ? MeshRecordKind.SpotRequest : MeshRecordKind.SpotSend,
@@ -5758,7 +5768,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         "Spot requests require an absolute deadline."
                     )
                 : 0,
-            readyInstanceRoute: readyRoute
+            readyInstanceRoute: spotTargetAdmission is null ? readyRoute : null
         );
         record.ApplicationPayloadBytes = SumParts(retained, 1);
         EnqueueOwned(
@@ -5789,6 +5799,30 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ),
                 cancellationToken
             );
+
+    // Location runtime §7.1: messages enter in arrival order, so one on the Ready route stays behind
+    // those that still read the authority. Null when there is none, which is the usual case.
+    private SpotTargetAdmission? AdmitBehindEntering(
+        string spotId,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute
+    ) =>
+        Volatile.Read(ref _instanceSpotActivationTarget)?.Entering(spotId) is { } entering
+            ? AdmitBehind(entering, readyInstanceRoute)
+            : null;
+
+    private static SpotTargetAdmission AdmitBehind(
+        Task entering,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute
+    ) =>
+        new(
+            async () =>
+            {
+                await entering.ConfigureAwait(false);
+                return true;
+            },
+            Reject: null,
+            ReadyInstanceRoute: readyInstanceRoute
+        );
 
     private bool TryAcceptStagedInstanceSpotSend(
         ZLinkManagedSpot spot,
@@ -8303,31 +8337,38 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return node.SubmitNativeTerminalReply(reply.Message(record));
         }
 
-        internal SubmitResult SubmitEncodedPayload(
-            ZLinkEnvelopeCodec.EncodedHeader header,
-            ReadOnlySpan<byte> body
-        )
+        // A failure here leaves the request unanswered, so an error reply can still be sent.
+        internal Message Encode(ZLinkEnvelopeCodec.EncodedHeader header, ReadOnlySpan<byte> body)
         {
             var payloadLength = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(
                 header.Size,
                 body.Length
             );
             ZLinkApplicationPayloadEnvelopeCodec.EnsureRepresentableEncodedLength(payloadLength);
-            var payloadSize = checked((int)payloadLength);
-            if (Interlocked.CompareExchange(ref _replied, 1, 0) != 0)
-                return SubmitResult.InvalidState;
-
-            var (head, record) = AllocateRecord(payloadSize);
+            var (head, record) = AllocateRecord(checked((int)payloadLength));
             using var headOwner = head;
-            using var recordOwner = record;
-            ZLinkApplicationPayloadEnvelopeCodec.WriteMultipartPayload(
-                record.AsSpan()[ZLinkRecordCodec.PrefixSize..],
-                head.Size,
-                header,
-                body
-            );
-            return node.SubmitNativeTerminalReply(reply.Message(record));
+            try
+            {
+                ZLinkApplicationPayloadEnvelopeCodec.WriteMultipartPayload(
+                    record.AsSpan()[ZLinkRecordCodec.PrefixSize..],
+                    head.Size,
+                    header,
+                    body
+                );
+                return record;
+            }
+            catch
+            {
+                record.Dispose();
+                throw;
+            }
         }
+
+        // The caller keeps ownership of the record that Encode returned.
+        internal SubmitResult Submit(Message record) =>
+            Interlocked.CompareExchange(ref _replied, 1, 0) != 0
+                ? SubmitResult.InvalidState
+                : node.SubmitNativeTerminalReply(reply.Message(record));
 
         private (Message Head, Message Record) AllocateRecord(int? payloadSize)
         {
@@ -9334,12 +9375,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         var payloadOwner = ownership.TakeApplicationOwner();
+        // Taken here, so a later message on the Ready route finds it.
+        var turn = target.Enter(operation.Target.TargetSpotId);
         var scheduled = false;
         try
         {
             scheduled = RunRoutedOperation(async () =>
             {
-                // The activation target can retain its payload for durable recovery.
+                using var place = turn;
+                // The activation target holds the message until the Spot is Ready.
                 // Transfer it from the native view when the activation work starts.
                 var activationPayload = new ReadOnlyMemory<byte>[payload.Count];
                 using (payloadOwner)
@@ -9350,7 +9394,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         target,
                         metadata,
                         activationPayload,
-                        nativeReply
+                        nativeReply,
+                        turn
                     )
                     .ConfigureAwait(false);
             });
@@ -9358,7 +9403,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         finally
         {
             if (!scheduled)
+            {
+                turn?.Dispose();
                 payloadOwner.Dispose();
+            }
         }
     }
 
@@ -9367,15 +9415,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IInstanceSpotActivationTarget target,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        ReplyOperation? nativeReply
+        ReplyOperation? nativeReply,
+        IInstanceSpotTurn? turn
     )
     {
-        InstanceSpotActivationTerminal terminal;
+        InstanceSpotActivationTerminal? terminal;
         try
         {
             terminal = await target
-                .ActivateAsync(operation, metadata, payload, _stop?.Token ?? CancellationToken.None)
+                .ActivateAsync(
+                    operation,
+                    metadata,
+                    payload,
+                    _stop?.Token ?? CancellationToken.None,
+                    turn
+                )
                 .ConfigureAwait(false);
+            if (terminal is null)
+                return;
         }
         catch (Exception error)
         {
@@ -9663,6 +9720,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 }
                 return false;
             }
+            if (instanceReadyRoute)
+                spotTargetAdmission ??= AdmitBehindEntering(
+                    stateful.TargetSpotId,
+                    stateful.ReadyInstanceRoute
+                );
             owner = MailboxKey.ForSpot(spot!, MeshReadyDomains.Application);
             kind = request ? MeshRecordKind.SpotRequest : MeshRecordKind.SpotSend;
             operationKind = MeshOperationKind.SpotRequest;

@@ -176,7 +176,7 @@ High-level cancellation cancels the caller's wait on a language terminal, not th
   socket/context lifecycle cleanup.
 - **Cancelling a SEND or REQUEST that waits for resubmission as `BACKPRESSURED` also withdraws its transmission.** For a REQUEST it makes
   no difference whether the wait on `admitted` or on `reply` is cancelled. The binding document of each language defines which action is a
-  cancellation.
+  cancellation. Go has no such action.
   - Once the cancellation is decided, no new resubmission starts. If no resubmission is in progress, the operation is withdrawn at once:
     the staging is released, and `admitted` of a SEND, or `admitted` and `reply` of a REQUEST, end as cancelled.
   - If a resubmission is in progress, the result of that one attempt decides. If it was admitted, the message is sent and `admitted`
@@ -244,6 +244,8 @@ Raw C completion observations follow the
 - When the cancellation comes while a resubmission is in progress, an admitted message is sent, `admitted` succeeds, and only `reply` of a
   REQUEST ends as cancelled. An operation that was blocked again is not sent at the next WRITABLE either, and one whose submit failed ends
   with that error. A public result object that already ended as cancelled does not change.
+- The two items above do not apply to Go, which has no action that withdraws a transmission. In Go, resubmission continues
+  after `ctx` ended the wait, and `Admitted(ctx)` and `Reply(ctx)` return the result when they are called again with a new `ctx`.
 - If caller wait cancellation wins after successful submit, a later reply neither changes the caller's
   cancellation result to success nor completes the terminal again.
 - Socket close finishes live waiters with the corresponding lifecycle error and cleans up Core tokens.
