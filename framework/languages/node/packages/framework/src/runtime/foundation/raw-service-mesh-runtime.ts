@@ -819,7 +819,8 @@ export class RawServiceMeshRuntime {
       channelName,
       onAdmitted,
       observer,
-      operationKind
+      operationKind,
+      requestOperation
     );
   }
 
@@ -942,15 +943,6 @@ export class RawServiceMeshRuntime {
       const permit = this.applicationJobQueue.acquireOrResume(reserve, reject, waitSignal, 'local');
       if (permit !== undefined) reserve(permit);
     });
-  }
-
-  /** Admits a durable record this host already retains, so it never waits. */
-  takeResidentIngress(payloadBytes: number): ApplicationIngressRecordOwner {
-    return this.ownIngress(
-      this.applicationJobQueue.takeResident('remote'),
-      { close() {} },
-      payloadBytes
-    );
   }
 
   private ownIngress(

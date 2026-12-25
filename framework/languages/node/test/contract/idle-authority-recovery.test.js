@@ -146,13 +146,7 @@ for (const count of [0, 32, 2048]) {
         key,
         intent: {
           stableType,
-          ...(kind === 'instance_spot'
-            ? {
-                requestContentReference: `request-${index}`,
-                requestSha256: Buffer.alloc(32, 1),
-                requestEncodedSize: 1n
-              }
-            : { requestBytes: Buffer.alloc(1, 1) })
+          ...(kind === 'instance_spot' ? {} : { requestBytes: Buffer.alloc(1, 1) })
         },
         target,
         creatingPayload: payload(false),
