@@ -774,7 +774,8 @@ class location_repository_t
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
         // Closes the admission of each isolated ID, then returns the IDs whose cleanup has not ended.
-        std::function<task_t<std::set<std::string>> (isolated_authorities_t, isolation_attempt_t)>
+        std::function<task_t<std::set<std::string>> (isolated_authorities_t,
+                                                     runtime::isolation_attempt_t)>
           isolate;
         // The owner lease this host holds now; empty while it holds none.
         std::function<std::optional<location_owner_token_t> ()> owner;
@@ -889,8 +890,10 @@ class location_repository_t
     list_fanout_publishers (std::string channel_name, location_page_request_t page = {}) = 0;
     virtual task_t<owner_lease_claim_result_t>
     claim_owner_lease (std::string owner_id, std::chrono::milliseconds lease_ttl) = 0;
-    virtual task_t<owner_lease_claim_result_t> claim_owner_lease (
-      std::string owner_id, std::chrono::milliseconds lease_ttl, isolation_attempt_t attempt)
+    virtual task_t<owner_lease_claim_result_t>
+    claim_owner_lease (std::string owner_id,
+                       std::chrono::milliseconds lease_ttl,
+                       runtime::isolation_attempt_t attempt)
     {
         if (!attempt.active ())
             return task_t<owner_lease_claim_result_t> (
@@ -906,7 +909,7 @@ class location_repository_t
     virtual task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token,
                        std::chrono::milliseconds lease_ttl,
-                       isolation_attempt_t attempt)
+                       runtime::isolation_attempt_t attempt)
     {
         if (!attempt.active ())
             return task_t<owner_lease_renew_result_t> (
