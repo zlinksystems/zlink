@@ -857,7 +857,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         this.meshName = spotNode.routingId().toString();
         this.factories = Map.copyOf(factories);
         this.defaultRequestTimeout = defaultRequestTimeout;
-        this.callFactories = new ZLinkActorManagerCalls(() -> this, defaultRequestTimeout);
+        this.callFactories =
+                new ZLinkActorManagerCalls(
+                        () -> this,
+                        defaultRequestTimeout,
+                        java.util.function.UnaryOperator.identity());
         this.messageFollowDuration =
                 messageFollowDuration == null ? Duration.ofSeconds(5) : messageFollowDuration;
         Objects.requireNonNull(locationOptions, "locationOptions");
@@ -935,6 +939,16 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return callFactories.create(actorId, actorType);
     }
 
+    CompletionStage<ZLinkActorCreateResult> rejectionIfNotAcceptingCreation() {
+        return draining || relocating
+                ? CompletableFuture.failedFuture(
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.REJECTED,
+                                "Actor creation is rejected while relocation or shutdown admission"
+                                        + " is sealed"))
+                : null;
+    }
+
     CompletionStage<ZLinkActorCreateResult> submitCreate(
             String actorId,
             String actorType,
@@ -942,14 +956,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             boolean getOrCreate,
             String selectedMesh,
             Duration timeout) {
-        requireActorId(actorId);
-        if (draining || relocating) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.REJECTED,
-                            "Actor creation is rejected while relocation or shutdown admission is"
-                                    + " sealed"));
-        }
         if (selectedMesh != null && !selectedMesh.equals(meshName)) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -3001,7 +3007,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return factory;
     }
 
-    private static void requireActorId(String actorId) {
+    static void requireActorId(String actorId) {
         if (actorId == null || actorId.isBlank()) {
             throw new ZLinkConfigurationException("actorId is required");
         }

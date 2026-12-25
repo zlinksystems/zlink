@@ -122,10 +122,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return value;
     }
 
-    private ZLinkActorRuntime callActors() {
-        var value = admitCall().actors();
-        if (value == null) throw new ZLinkConfigurationException("Actor runtime is not configured");
-        return value;
+    private String selectObjectMesh(String requestedMesh) {
+        if (locationStores == null) {
+            throw new systems.zlink.framework.errors.ZLinkFrameworkException(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                    "Location Store is not configured");
+        }
+        return systems.zlink.framework.runtime.mesh.ZLinkObjectMeshSelection.resolve(
+                requestedMesh, registration.meshNodes(), meshNodes.nodesByName().keySet());
     }
 
     private systems.zlink.framework.runtime.actors.ZLinkActorClientRuntime callActorClient() {
@@ -309,9 +313,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         this::callActorClient);
         this.actorManagerCalls =
                 new systems.zlink.framework.runtime.actors.ZLinkActorManagerCalls(
-                        this::callActors, registration.defaultRequestTimeout());
+                        () -> admitCall().actors(),
+                        registration.defaultRequestTimeout(),
+                        this::selectObjectMesh);
         this.spotManagerCalls =
-                new systems.zlink.framework.runtime.spots.ZLinkSpotManagerCalls(this::callSpots);
+                new systems.zlink.framework.runtime.spots.ZLinkSpotManagerCalls(
+                        () -> admitCall().spots(), this::selectObjectMesh);
         this.publisherCalls =
                 ZLinkSpotRuntime.publisherCalls(
                         this::callSpots, callSerializer, registration.codecs()::contentTypeFor);

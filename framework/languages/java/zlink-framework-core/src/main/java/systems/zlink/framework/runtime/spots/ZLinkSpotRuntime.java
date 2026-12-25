@@ -175,7 +175,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         implements ZLinkSpotManager, AutoCloseable {
     private static final java.util.logging.Logger LOGGER =
             java.util.logging.Logger.getLogger(ZLinkSpotRuntime.class.getName());
-    private final ZLinkSpotManagerCalls callFactories = new ZLinkSpotManagerCalls(() -> this);
+    private final ZLinkSpotManagerCalls callFactories =
+            new ZLinkSpotManagerCalls(() -> this, this::resolveObjectMesh);
 
     public static Set<Class<?>> prepareConstruction(
             ZLinkFrameworkRegistration registration, ZLinkHandlerActivator handlerFactory) {
@@ -1522,13 +1523,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     CompletionStage<ZLinkSpotCreateResult> submitUserSpot(
             String requestedId,
             String stableType,
-            String meshName,
+            String selectedMesh,
             ZLinkMessage request,
             Duration timeout,
             boolean getOrCreate) {
-        requireAcceptingNewState();
         ZLinkLocationRepository locations = requireUserSpotLocationStore();
-        String selectedMesh = resolveObjectMesh(meshName);
         String spotId = requestedId == null ? UUID.randomUUID().toString() : requestedId;
         var encodedRequest = ZLinkPayloadEncoding.encode(serializer, request);
         byte[] applicationBytes;
@@ -1555,8 +1554,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         var sourceNode = routeMeshNodesByName.get(selectedMesh);
         if (sourceNode == null) {
             return CompletableFuture.failedFuture(
-                    new IllegalStateException(
-                            "Object client Mesh is not configured: " + selectedMesh));
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.NOT_FOUND,
+                            "Object Mesh was not found: " + selectedMesh));
         }
         UUID operationUuid = UUID.randomUUID();
         long operationHigh = operationUuid.getMostSignificantBits() & Long.MAX_VALUE;
@@ -1908,7 +1908,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         ZLinkInternalMeshNode source = routeMeshNodesByName.get(meshName);
         if (source == null) {
             return CompletableFuture.failedFuture(
-                    new IllegalStateException("Object client Mesh is not configured: " + meshName));
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.NOT_FOUND,
+                            "Object Mesh was not found: " + meshName));
         }
         var intent =
                 new ZLinkInternalMeshNode.UserSpotCreateIntent(
@@ -2204,39 +2206,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private String resolveObjectMesh(String requested) {
-        if (requested != null) {
-            if (!routeMeshNodesByName.containsKey(requested)) {
-                throw new IllegalStateException("Mesh is not configured: " + requested);
-            }
-            return requested;
-        }
-        List<String> meshes =
-                frameworkRegistration.meshNodes().stream()
-                        .filter(
-                                systems.zlink.framework.runtime.mesh.MeshNodeRegistration
-                                        ::objectRoleEnabled)
-                        .map(systems.zlink.framework.runtime.mesh.MeshNodeRegistration::meshName)
-                        .distinct()
-                        .toList();
-        if (meshes.size() != 1) {
-            throw new IllegalStateException(
-                    meshes.isEmpty()
-                            ? "Object client is not configured"
-                            : "Mesh selection is required");
-        }
-        return meshes.getFirst();
+        return systems.zlink.framework.runtime.mesh.ZLinkObjectMeshSelection.resolve(
+                requested, frameworkRegistration.meshNodes(), routeMeshNodesByName.keySet());
     }
 
     private ZLinkLocationRepository requireUserSpotAuthorityStore() {
         if (userSpotAuthorityStore == null) {
-            throw new IllegalStateException("User Spot Location authority is not configured");
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                    "User Spot Location authority is not configured");
         }
         return userSpotAuthorityStore;
     }
 
     private ZLinkLocationRepository requireUserSpotLocationStore() {
         if (userSpotLocationStore == null) {
-            throw new IllegalStateException("User Spot Location Store is not configured");
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                    "User Spot Location Store is not configured");
         }
         return userSpotLocationStore;
     }
@@ -2603,7 +2590,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 && nodes.stream().noneMatch(ZLinkInternalSpotNode::hasPendingActorRequests);
     }
 
-    private void requireAcceptingNewState() {
+    void requireAcceptingNewState() {
         if (closing || draining || relocating) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.REJECTED,
@@ -2794,7 +2781,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             @Override
             public long activationDeadline(String meshName) {
                 long started = instanceSpotActivationClock.millis();
-                return started + requestTimeoutOf(resolveObjectMesh(meshName)).toMillis();
+                Duration timeout;
+                try {
+                    // Existing Ready Instance Spots ignore missing/ambiguous inMesh (§4.1 step 4).
+                    timeout = requestTimeoutOf(resolveObjectMesh(meshName));
+                } catch (ZLinkFrameworkException unresolved) {
+                    timeout = defaultRequestTimeout;
+                }
+                return started + timeout.toMillis();
             }
 
             @Override

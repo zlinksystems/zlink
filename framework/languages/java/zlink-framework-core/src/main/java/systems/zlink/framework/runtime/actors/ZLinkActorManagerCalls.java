@@ -5,6 +5,7 @@ import systems.zlink.framework.actors.ZLinkActorCreateCall;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorGetOrCreateCall;
 import systems.zlink.framework.actors.ZLinkActorManager;
+import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -19,14 +20,20 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 public final class ZLinkActorManagerCalls implements ZLinkActorManager {
     private final Supplier<ZLinkActorRuntime> access;
     private final Duration defaultTimeout;
+    private final UnaryOperator<String> selectMesh;
 
-    public ZLinkActorManagerCalls(Supplier<ZLinkActorRuntime> access, Duration defaultTimeout) {
+    public ZLinkActorManagerCalls(
+            Supplier<ZLinkActorRuntime> access,
+            Duration defaultTimeout,
+            UnaryOperator<String> selectMesh) {
         this.access = access;
         this.defaultTimeout = defaultTimeout;
+        this.selectMesh = selectMesh;
     }
 
     public ZLinkActorCreateCall create(String actorId, String actorType) {
@@ -55,7 +62,11 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
             java.util.function.Function<ZLinkActorRuntime, CompletionStage<T>> operation) {
         CompletionStage<T> result;
         try {
-            result = operation.apply(access.get());
+            ZLinkActorRuntime live = access.get();
+            if (live == null) {
+                throw new ZLinkConfigurationException("Actor runtime is not configured");
+            }
+            result = operation.apply(live);
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);
         }
@@ -82,7 +93,9 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
         @Override
         public void run() {
             runtime = access.get();
-            runtime.locations.ensureOwnerAdmissionOpen();
+            if (runtime != null) {
+                runtime.locations.ensureOwnerAdmissionOpen();
+            }
         }
 
         private final String actorId;
@@ -138,13 +151,33 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
         }
 
         private CompletionStage<ZLinkActorCreateResult> startOperation() {
+            ZLinkActorRuntime.requireActorId(actorId);
             CompletionStage<ZLinkActorCreateResult> failure =
                     systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.beginOneWay(
                             submitted, this);
-            return failure != null
-                    ? failure
-                    : runtime.submitCreate(
-                            actorId, actorType, request, getOrCreate, selectedMesh, timeout);
+            if (failure != null) {
+                return failure;
+            }
+            if (runtime != null) {
+                CompletionStage<ZLinkActorCreateResult> rejected =
+                        runtime.rejectionIfNotAcceptingCreation();
+                if (rejected != null) {
+                    return rejected;
+                }
+            }
+            String resolvedMesh;
+            try {
+                resolvedMesh = selectMesh.apply(selectedMesh);
+                if (runtime == null) {
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                            "Actor runtime is not configured");
+                }
+            } catch (ZLinkFrameworkException configError) {
+                return CompletableFuture.failedFuture(configError);
+            }
+            return runtime.submitCreate(
+                    actorId, actorType, request, getOrCreate, resolvedMesh, timeout);
         }
 
         final CompletionStage<ZLinkActorCreateResult> yieldOperation() {
