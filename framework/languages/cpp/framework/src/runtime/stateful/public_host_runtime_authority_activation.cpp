@@ -6,6 +6,7 @@
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/session_binding_diagnostics.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
@@ -47,6 +48,14 @@ namespace
 constexpr std::chrono::hours instance_activation_recovery_retention{24};
 }
 
+// Lives until its input is on the Spot's queue or is refused.
+struct public_host_runtime_t::instance_spot_entry_t
+{
+    ~instance_spot_entry_t () { entered.complete (); }
+
+    detail::lane_completion_waiter_t entered;
+};
+
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
   std::shared_ptr<protocol::instance_activation_recovery_t> owned_command,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
@@ -62,7 +71,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     std::shared_ptr<stateful::relocation_store_port_t> instance_relocations;
     std::shared_ptr<const instance_spot_activation_materializer_t> instance_materializer;
     std::function<std::optional<location_owner_token_t> ()> instance_owner_resolver;
+    bool follows_entry = false;
     co_await _lifecycle_configuration_lane.run_task ([&] {
+        const auto last = _instance_spot_entries.find (request.target.spot_id);
+        follows_entry = last != _instance_spot_entries.end () && !last->second.expired ();
         store = _user_spot_store;
         instance_relocations = _instance_spot_relocations;
         instance_materializer = _instance_spot_materializer;
@@ -223,7 +235,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                                std::decay_t<decltype (resume_missing)> resume_missing,
                                std::function<void ()> accept_activation,
                                std::decay_t<decltype (accepted_activation)> accepted_activation,
-                               std::decay_t<decltype (reply_terminal)> reply_terminal)
+                               std::decay_t<decltype (reply_terminal)> reply_terminal,
+                               std::optional<task_t<void>> predecessor,
+                               std::shared_ptr<instance_spot_entry_t> entry)
         {
             auto activation_terminal = std::make_shared<activation_terminal_t> ();
             bool prepared = false;
@@ -237,6 +251,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             catch (...) {
                 preparation_error = std::current_exception ();
             }
+            // Preparations can end in any order; the inputs enter in the order they
+            // arrived (Spot address messaging §4.2).
+            if (predecessor)
+                co_await std::move (*predecessor);
             if (!prepared) {
                 co_await activation_terminal->finish (false);
                 if (preparation_error)
@@ -250,6 +268,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             auto running = std::make_shared<task_t<instance_spot_activation_result_t>> (
               instance_materializer->dispatch (owned_command, resume_missing,
                                                std::move (accept_activation)));
+            entry.reset ();
             detail::observe_task_terminal (
               *running, [running, reply_terminal, activation_terminal, accepted_activation] (
                           const result_t<instance_spot_activation_result_t> &result) {
@@ -290,7 +309,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
              std::decay_t<decltype (slot)> slot,
              std::decay_t<decltype (mailbox_record)> mailbox_record,
              authority_read_result_t current,
-             std::optional<instance_spot_authority_payload_t> ready_state)
+             std::optional<instance_spot_authority_payload_t> ready_state,
+             bool follows_entry)
         {
             auto &request = owned_command->activation;
 
@@ -379,7 +399,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 }
                 // The Ready authority may already name a successor while its initializer
                 // is running. The existing lifecycle preparation owns that application's FIFO.
-                if (slot && self->_stateful_dispatch && self->_relocation_gate
+                // An input that is still being materialized enters before this one.
+                if (slot && !follows_entry && self->_stateful_dispatch && self->_relocation_gate
                     && self->_relocation_resume
                     && ready_state->state == instance_spot_authority_state_t::ready
                     && instance_materializer->matches_local
@@ -394,12 +415,22 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     }
                     co_return true;
                 }
+                auto entry = std::make_shared<instance_spot_entry_t> ();
+                std::optional<task_t<void>> predecessor;
+                co_await self->_lifecycle_configuration_lane.run_task ([&] {
+                    std::erase_if (self->_instance_spot_entries,
+                                   [] (const auto &item) { return item.second.expired (); });
+                    auto &last = self->_instance_spot_entries[request.target.spot_id];
+                    if (const auto previous = last.lock ())
+                        predecessor = previous->entered.task ();
+                    last = entry;
+                });
                 const auto materialize = [&] {
-                    return dispatch_materialized (instance_materializer, owned_command, *snapshot,
-                                                  ready_state->state
-                                                    == instance_spot_authority_state_t::closing,
-                                                  resume_missing, accept_activation (*snapshot),
-                                                  accepted_activation, reply_terminal);
+                    return dispatch_materialized (
+                      instance_materializer, owned_command, *snapshot,
+                      ready_state->state == instance_spot_authority_state_t::closing,
+                      resume_missing, accept_activation (*snapshot), accepted_activation,
+                      reply_terminal, std::move (predecessor), std::move (entry));
                 };
                 if (slot) {
                     // Preparation can wait for an initializer. Transfer the input before
@@ -435,7 +466,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         return join_existing_instance_t::run (
           lifetime, owned_command, instance_metric, reply_terminal, instance_materializer,
           resume_missing, accept_activation, accepted_activation, reject_activation, slot,
-          mailbox_record, current, std::move (ready_state));
+          mailbox_record, current, std::move (ready_state), follows_entry);
     };
     authority_read_result_t current;
     if (previous_admission) {

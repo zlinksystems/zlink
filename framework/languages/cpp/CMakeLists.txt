@@ -2398,6 +2398,23 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     RESOURCE_LOCK zlink_cpp_heavy_runtime
     TIMEOUT 120)
 
+  add_zlink_framework_test(test_cpp_framework_instance_spot_arrival_order
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_arrival_order.cpp
+    "framework-unit;framework-contract;spot" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_instance_spot_arrival_order)
+  target_include_directories(test_cpp_framework_instance_spot_arrival_order PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_instance_spot_arrival_order
+    zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_instance_spot_arrival_order PRIVATE
+    opentelemetry-cpp::metrics)
+  # Each case starts its own two hosts.
+  set_tests_properties(test_cpp_framework_instance_spot_arrival_order PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime
+    TIMEOUT 120)
+
   add_zlink_framework_test(test_cpp_framework_spotwide_target_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spotwide_target_admission.cpp
     "framework-unit;relocation;admission" unit)
@@ -5563,4 +5580,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
       LABELS "framework-unit;framework-foundation;execution"
       TIMEOUT 60)
   endforeach()
+endif()
+
+# TEMPORARY REVERTS ORDER
+if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  set(REVERTO_NAMES 00-authority 00-batch 00-activation r1-cold-does-not-join r2-pump-does-not-wait r3-ready-does-not-join r4-before-the-fix r4a-no-wait-for-predecessor r4b-direct-path-passes)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/revert-tmp-order/reverts.cmake)
 endif()

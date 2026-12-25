@@ -1237,6 +1237,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::shared_ptr<const instance_spot_activation_materializer_t> _instance_spot_materializer;
     std::map<std::string, std::shared_ptr<instance_activation_operation_t>>
       _instance_spot_activation_admissions;
+    // The last input of each Spot that a materialization still has to put on the Spot's queue.
+    struct instance_spot_entry_t;
+    std::map<std::string, std::weak_ptr<instance_spot_entry_t>> _instance_spot_entries;
     std::shared_ptr<stateful::relocation_store_port_t> _instance_spot_relocations;
     std::function<std::optional<location_owner_token_t> ()> _instance_spot_owner;
     std::function<std::optional<location_owner_token_t> ()> _session_route_owner_resolver;
