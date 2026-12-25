@@ -6721,12 +6721,16 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         this.options.localDescriptor?.(this.meshName)
       )!;
       const spotIdentity = targetMembership.actorSpotId;
-      const spot =
-        hidden.get(membership.spotKey)?.activation ??
-        this.requireSpotManager().resolveRelocationActivation(
+      let spot = hidden.get(membership.spotKey)?.activation;
+      if (spot === undefined) {
+        const relocatedSpot = this.requireSpotManager().resolveRelocationActivation(
           this.meshName,
           spotIdentity as RoutingId
         );
+        if (relocatedSpot?.objectGeneration === membership.spotObjectGeneration) {
+          spot = relocatedSpot;
+        }
+      }
       if (actor === undefined) throw new Error('Relocation membership Actor staging is missing.');
       const state = this.requireActorManager().getState(actor.context.actorId)!;
       if (targetMembership.actorSpotKind === ZLinkSpotKind.Entry) {
