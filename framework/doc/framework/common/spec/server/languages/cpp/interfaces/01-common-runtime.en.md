@@ -594,8 +594,9 @@ calling `value()` on its failed result rethrows the stored exception.
   owner lease), that request ends with `shutting_down`. A C++ server call has
   no cancellation argument, so this case isn't delivered as
   `operation_canceled`. It doesn't mean that the target didn't run the request.
-  The request metric's `outcome` is `shutdown` if the host is shutting down and
-  `failed` otherwise.
+  As [Runtime metrics](../../../06-observability/02-runtime-metrics.en.md)
+  defines, the request metric's `outcome` is `shutdown` if runtime shutdown
+  ended the request, and `failed` if it ended on a live host.
 
 `result_t` holds the failure's original exception. `exception()` returns
 that exception on failure and an empty pointer on success. `error()` points
