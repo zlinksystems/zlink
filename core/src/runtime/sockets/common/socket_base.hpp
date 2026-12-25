@@ -444,6 +444,12 @@ class socket_base_t : public own_t,
       uint64_t transport_pair_generation_) const;
     int test_process_commands_only ();
     uint32_t test_command_waiter_count ();
+    //  Counts the submitters that sleep on the submit progress condition.
+    uint32_t test_submit_progress_sleeper_count ()
+    {
+        scoped_lock_t lock (submit_progress_runtime ().sync);
+        return submit_progress_runtime ().test_sleepers;
+    }
     //  Publishes receive progress that enqueues no mailbox command.
     void test_publish_receive_progress ();
     //  Reads the pipe's send-blocker causes without evaluating - and therefore
@@ -1555,18 +1561,19 @@ class socket_base_t : public own_t,
       void *admission_observer_userdata_,
       request_submit_selection_t *selection_out_,
       std::optional<socket_public_send_scope_t> &send_scope_);
+    int commit_request_submit_target (request_submit_selection_t *selection_);
     int prepare_request_submit_target (
       const zlink_routing_id_t *target_rid_or_null_,
-      request_admission_fast_result_t fast_result_,
       submit_timeout_budget_t &timeout_,
       request_submit_selection_t *selection_,
-      routed_send_target_key_t *target_out_);
+      bool *owner_progress_held_);
     int wait_for_request_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
-      const routed_send_target_key_t &target_,
+      const request_submit_selection_t &selection_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
-      submit_timeout_budget_t &timeout_);
+      submit_timeout_budget_t &timeout_,
+      bool *owner_progress_held_);
     static void reaper_mailbox_handler (void *arg_);
     static void reaper_mailbox_pre_post (void *arg_);
     static void async_mailbox_handler (void *arg_);

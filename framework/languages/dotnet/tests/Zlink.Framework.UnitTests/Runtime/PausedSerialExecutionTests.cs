@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace Zlink.Framework.UnitTests;
 
 public sealed class PausedSerialExecutionTests
@@ -394,6 +396,100 @@ public sealed class PausedSerialExecutionTests
             queue.GateOperation = null;
             status = ZLinkObjectExecutionStatus.Allowed;
             queue.NotifyReadiness();
+        }
+    }
+
+    [Fact]
+    public async Task A_queue_that_opens_during_selection_starts_its_first_item_first()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        var order = new ConcurrentQueue<int>();
+        ZLinkSerialWorkItem? first = null;
+        var ready = false;
+        var open = false;
+        await using var queue = new ZLinkSerialExecutionQueue(
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            errors,
+            CancellationToken.None,
+            ZLinkExecutionLanePolicy.Default,
+            applicationStartAllowed: item =>
+            {
+                var allowed = Volatile.Read(ref open);
+                // The queue opens right after its first item was held.
+                if (Volatile.Read(ref ready) && ReferenceEquals(item, Volatile.Read(ref first)))
+                    Volatile.Write(ref open, true);
+                return allowed;
+            },
+            sharedGate: true
+        );
+        Assert.Equal(ZLinkSerialPostAdmission.Accepted, Post(1, out var head));
+        Volatile.Write(ref first, head);
+        Assert.Equal(ZLinkSerialPostAdmission.Accepted, Post(2, out var second));
+
+        Volatile.Write(ref ready, true);
+        queue.NotifyReadiness();
+
+        await Task.WhenAll(head.Completion, second.Completion).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { 1, 2 }, order);
+
+        ZLinkSerialPostAdmission Post(int number, out ZLinkSerialWorkItem item) =>
+            queue.TryPostApplicationWithAdmission(
+                _ =>
+                {
+                    order.Enqueue(number);
+                    return ValueTask.CompletedTask;
+                },
+                false,
+                out item
+            );
+    }
+
+    // The third item, a mailbox, needs no opened queue, so a scan can end there after both others
+    // were held.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task A_queue_that_opens_at_any_question_selects_its_first_item_first(int question)
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
+        var asked = 0;
+        await using var queue = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None,
+            ZLinkExecutionLanePolicy.Default,
+            applicationStartAllowed: item => !item.ReservationHeld || ++asked > question,
+            sharedGate: true
+        );
+        await using var member = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None,
+            ZLinkExecutionLanePolicy.Default,
+            sharedOwner: queue
+        );
+        // No consumer runs here: the test is the only one to select.
+        var pending = queue._applicationQueue;
+        var first = new ZLinkSerialWorkItem(static _ => ValueTask.CompletedTask);
+        var second = new ZLinkSerialWorkItem(static _ => ValueTask.CompletedTask);
+        var mailbox = new ZLinkSerialWorkItem(member);
+        pending.Enqueue(first);
+        pending.Enqueue(second);
+        pending.Enqueue(mailbox);
+        try
+        {
+            Assert.True(queue.TryDequeueNextUnderLock(out var selected));
+            Assert.NotSame(second, selected);
+            if (ReferenceEquals(selected, mailbox))
+                Assert.True(queue.TryDequeueNextUnderLock(out selected));
+            Assert.Same(first, selected);
+        }
+        finally
+        {
+            pending.Clear();
         }
     }
 

@@ -11,10 +11,14 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -24,6 +28,8 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger(ZLinkChannelReceiveLoops.class.getName());
     private static final Duration RECEIVE_POLL_TIMEOUT = Duration.ofMillis(250);
     private static final long[] LOOP_FAILURE_BACKOFF_MILLIS = {10L, 20L, 50L, 100L};
+    private static final long REPLY_RETRY_MILLIS =
+            ZLinkClientServerReplyQueue.RETRY_INTERVAL.toMillis();
     private static final long NO_RECORD = -1L;
     private final ZLinkApplicationJobQueue applicationJobQueue;
     private final Object backoffMonitor = new Object();
@@ -60,7 +66,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             ZLinkBackendRouterSocket router,
             RequestHandler dispatch,
             Consumer<Throwable> reportFailure) {
-        startRequest(router, null, dispatch, reportFailure);
+        startRequest(router, null, null, dispatch, reportFailure);
     }
 
     void startRequest(
@@ -68,7 +74,17 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             Consumer<ZLinkBackendSocketMonitorEvent> onMonitorEvent,
             RequestHandler dispatch,
             Consumer<Throwable> reportFailure) {
-        start(
+        startRequest(router, null, onMonitorEvent, dispatch, reportFailure);
+    }
+
+    /** {@code replies} are the replies of this socket that wait for send space, or null. */
+    void startRequest(
+            ZLinkBackendRouterSocket router,
+            ZLinkClientServerReplyQueue replies,
+            Consumer<ZLinkBackendSocketMonitorEvent> onMonitorEvent,
+            RequestHandler dispatch,
+            Consumer<Throwable> reportFailure) {
+        ReceiveLoop loop =
                 new ReceiveLoop(reportFailure) {
                     private Received spare = new Received();
 
@@ -88,8 +104,16 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
                     @Override
                     boolean waitForReadable() {
-                        boolean ready = router.waitForReadable(RECEIVE_POLL_TIMEOUT);
+                        boolean ready =
+                                router.waitForReadable(
+                                        replies == null
+                                                ? RECEIVE_POLL_TIMEOUT
+                                                : replies.pollTimeout(RECEIVE_POLL_TIMEOUT));
                         drainMonitor();
+                        retryReplies();
+                        if (replies != null) {
+                            replies.refreshArrival();
+                        }
                         return ready;
                     }
 
@@ -97,6 +121,28 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                     void batchBoundary() {
                         dispatch.flushBatch();
                         drainMonitor();
+                    }
+
+                    @Override
+                    boolean repliesWait() {
+                        return replies != null && replies.hasWaiting();
+                    }
+
+                    @Override
+                    void retryReplies() {
+                        if (replies != null) {
+                            replies.retry(router.sendReady());
+                        }
+                    }
+
+                    @Override
+                    void setReadableEnabled(boolean enabled) {
+                        router.setReadableEnabled(enabled);
+                    }
+
+                    @Override
+                    void endPoll() {
+                        router.wakeReceiveOwner();
                     }
 
                     @Override
@@ -146,7 +192,11 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                     void onTurnClosed() {
                         spare.close();
                     }
-                });
+                };
+        if (replies != null) {
+            replies.onFirstWaiting(loop::replyBeganToWait);
+        }
+        start(loop);
     }
 
     void startRoute(
@@ -228,22 +278,118 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
     private void start(ReceiveLoop loop) {
         receiveLoops.add(loop);
-        executor.execute(loop);
+        loop.execute(loop);
     }
 
     /**
      * One socket's receive owner. It runs as a sequence of turns on {@link #executor}; exactly one
      * turn runs at a time. A turn ends when no permit is free: the Application Job Queue grant
      * starts the next turn with that permit, so no thread waits for capacity.
+     *
+     * <p>Replies that wait for send space still need the owner while it has no permit, because they
+     * can be what holds the job memory at its limit. They get a turn of their own that receives
+     * nothing and ends when the permit arrives.
      */
-    private abstract class ReceiveLoop implements Runnable {
+    private abstract class ReceiveLoop implements Runnable, Executor {
         private final Consumer<Throwable> reportFailure;
         private final AtomicReference<CompletableFuture<ZLinkApplicationJobQueue.Permit>>
                 pendingAcquire = new AtomicReference<>();
+        // Turns that follow the running one. Guarded by itself, with turnRunning.
+        private final ArrayDeque<Runnable> nextTurns = new ArrayDeque<>();
+        private boolean turnRunning;
+        // The last receive turn ended without a permit. Pairs with the count of waiting replies:
+        // this turn writes the flag and then reads the count, a reply does the reverse.
+        private volatile boolean parked;
         private Thread ownerThread;
 
         private ReceiveLoop(Consumer<Throwable> reportFailure) {
             this.reportFailure = reportFailure;
+        }
+
+        /** Runs the turns of this owner one after the other. */
+        @Override
+        public final void execute(Runnable turn) {
+            synchronized (nextTurns) {
+                if (turnRunning) {
+                    nextTurns.addLast(turn);
+                } else {
+                    executor.execute(() -> runTurns(turn));
+                    turnRunning = true;
+                    return;
+                }
+            }
+            // The running turn may poll for the waiting replies.
+            if (repliesWait()) {
+                endPoll();
+            }
+        }
+
+        private void runTurns(Runnable first) {
+            Runnable turn = first;
+            while (turn != null) {
+                try {
+                    turn.run();
+                } catch (RuntimeException failure) {
+                    reportFailureSafely(failure);
+                }
+                synchronized (nextTurns) {
+                    turn = nextTurns.pollFirst();
+                    turnRunning = turn != null;
+                }
+            }
+        }
+
+        /** Called by the thread whose reply is the first to wait. */
+        final void replyBeganToWait() {
+            endPoll();
+            synchronized (backoffMonitor) {
+                backoffMonitor.notifyAll();
+            }
+            if (parked) {
+                startReplyTurn();
+            }
+        }
+
+        private void startReplyTurn() {
+            try {
+                execute(this::runReplyTurn);
+            } catch (RejectedExecutionException closing) {
+                // The channel runtime drops the waiting replies after this owner ended.
+            }
+        }
+
+        private void runReplyTurn() {
+            ownerThread = Thread.currentThread();
+            if (!waitsForPermit() || !repliesWait()) {
+                return;
+            }
+            int consecutiveFailures = 0;
+            setReadableEnabled(false);
+            try {
+                while (!closed && waitsForPermit() && repliesWait()) {
+                    try {
+                        waitForReadable();
+                        consecutiveFailures = 0;
+                    } catch (RuntimeException error) {
+                        if (closed) {
+                            return;
+                        }
+                        reportFailureSafely(error);
+                        consecutiveFailures =
+                                Math.min(
+                                        consecutiveFailures + 1,
+                                        LOOP_FAILURE_BACKOFF_MILLIS.length);
+                        backoffAfterFailure(consecutiveFailures);
+                    }
+                }
+            } finally {
+                setReadableEnabled(true);
+            }
+        }
+
+        private boolean waitsForPermit() {
+            var acquisition = pendingAcquire.get();
+            return acquisition != null && !acquisition.isDone();
         }
 
         @Override
@@ -258,6 +404,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             // The previous turn handed ownership over through the queue grant and the executor,
             // and it touches nothing after it returned the permit wait to the queue.
             ownerThread = Thread.currentThread();
+            parked = false;
             ZLinkApplicationJobQueue.Permit first = granted;
             int consecutiveFailures = 0;
             try {
@@ -273,6 +420,10 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         ZLinkApplicationJobQueue.Permit batchFirst = first;
                         first = null;
                         if (!receiveBatch(batchFirst)) {
+                            parked = true;
+                            if (repliesWait()) {
+                                startReplyTurn();
+                            }
                             return;
                         }
                         consecutiveFailures = 0;
@@ -316,15 +467,25 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                             Math.min(
                                     consecutiveFailures - 1,
                                     LOOP_FAILURE_BACKOFF_MILLIS.length - 1)];
-            synchronized (backoffMonitor) {
-                if (closed) {
-                    return;
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs);
+            long remainingMs = delayMs;
+            while (remainingMs > 0L) {
+                synchronized (backoffMonitor) {
+                    if (closed) {
+                        return;
+                    }
+                    try {
+                        backoffMonitor.wait(
+                                repliesWait()
+                                        ? Math.min(remainingMs, REPLY_RETRY_MILLIS)
+                                        : remainingMs);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                 }
-                try {
-                    backoffMonitor.wait(delayMs);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                }
+                retryReplies();
+                remainingMs = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime());
             }
         }
 
@@ -405,6 +566,16 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
         void onTurnClosed() {}
 
+        boolean repliesWait() {
+            return false;
+        }
+
+        void retryReplies() {}
+
+        void setReadableEnabled(boolean enabled) {}
+
+        void endPoll() {}
+
         abstract boolean waitForReadable();
 
         /** Receives and dispatches one record, returning its budget bytes or NO_RECORD. */
@@ -418,7 +589,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
     private ZLinkApplicationJobQueue.Permit reserveBeforeReceive(ReceiveLoop loop) {
         ZLinkApplicationJobQueue.Permit permit =
                 applicationJobQueue.acquireOrResume(
-                        executor,
+                        loop,
                         loop::runTurn,
                         loop.pendingAcquire,
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
