@@ -1036,6 +1036,52 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
     }
 
+    /**
+     * When the accepting target finishes {@code Shutdown} and leaves {@code Serving} before the
+     * sender reads the target descriptor in {@code prepareDirectJoin}, the accepted Join fails with
+     * {@code Unavailable} rather than {@code InternalFailure} (error model §5).
+     */
+    @Test
+    void acceptedJoinWhoseTargetFinishesShutdownBeforeDescriptorReadFailsUnavailable()
+            throws Exception {
+        try (var hosts = new Hosts()) {
+            String room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            String incoming = hosts.createOnTarget(Kind.ACTOR, "incoming", "");
+
+            var joinAdmission = gate("join:" + room);
+            var acceptedJoin = hosts.beginJoinFromTarget(incoming, room);
+            await(joinAdmission.entered);
+
+            var relocation = hosts.relocate(WAIT);
+            awaitCondition(hosts::allAdmissionsClosed);
+
+            var shutdown = hosts.source.shutdown(WAIT).toCompletableFuture();
+            var blocked = await(relocation);
+            assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, blocked.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED, blocked.reason());
+
+            var beforePrepare = hosts.holdBeforePrepareOnTarget(incoming);
+            joinAdmission.release.complete(null);
+            await(beforePrepare.entered);
+
+            await(shutdown);
+            assertEquals(ZLinkFrameworkRuntimeState.STOPPED, hosts.source.status().state());
+            assertTrue(hosts.sourceDescriptorState().isEmpty());
+
+            beforePrepare.release.complete(null);
+            var joinCompletion = await(acceptedJoin);
+            var failedAccepted =
+                    assertInstanceOf(
+                            ZLinkActorJoinCompletion.Failed.class,
+                            joinCompletion,
+                            () ->
+                                    "expected terminal failure after target shutdown: "
+                                            + joinCompletion);
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failedAccepted.kind());
+            assertEquals(TARGET, hosts.owner(Kind.ACTOR, incoming));
+        }
+    }
+
     private static void assertStateDidNotRegress(
             java.util.List<ZLinkFrameworkRuntimeState> observedStates) {
         boolean sawDraining = false;
