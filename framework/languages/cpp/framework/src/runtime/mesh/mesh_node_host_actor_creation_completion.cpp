@@ -87,8 +87,7 @@ task_t<std::optional<pending_object_creation_t>>
 read_actor_creation_reservation (location_repository_t &store,
                                  const protocol::actor_create_header_t &request)
 {
-    const auto read =
-      co_await store.read_actor_creation_authority (actor_authority_key (request.actor_id));
+    const auto read = co_await store.read_authority (actor_authority_key (request.actor_id));
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::actor
         || snapshot->allocation.state != placement_allocation_state_t::reserved

@@ -27,7 +27,7 @@ flowchart LR
   townA -->|relocation| townB
   townB -->|GetOrCreate| instanceA
   instanceA <-->|relocation| instanceB
-  townB -->|Location / lease| location[(Redis)]
+  townB -->|Location / lease| location[(Location server)]
 ```
 
 ## 준비와 빌드
@@ -47,7 +47,7 @@ Docker와 Compose v2로 Linux 컨테이너를 실행합니다. Windows에서는 
 
 ## 로컬 서버
 
-프로젝트 루트에서 실행합니다. Redis는 Docker에서 실행합니다.
+프로젝트 루트에서 실행합니다. Location 서버는 Docker에서 실행합니다.
 
 ```sh
 ./run-server.sh
@@ -57,7 +57,7 @@ Docker와 Compose v2로 Linux 컨테이너를 실행합니다. Windows에서는 
 .\run-server.cmd
 ```
 
-Java 배포본을 빌드한 후 Redis와 노드를 시작합니다. `Server ready:` 뒤에 나온 WebSocket 주소로 클라이언트를 접속시킵니다. 서버는 전경에서 실행되며 Ctrl+C로 노드와 Redis를 종료합니다. 같은 프로젝트에서 이미 서버가 실행 중이면 두 번째 시작을 거부합니다.
+Java 배포본을 빌드한 후 Location 서버와 노드를 시작합니다. `Server ready:` 뒤에 나온 WebSocket 주소로 클라이언트를 접속시킵니다. 서버는 전경에서 실행되며 Ctrl+C로 노드와 Location 서버를 종료합니다. 같은 프로젝트에서 이미 서버가 실행 중이면 두 번째 시작을 거부합니다.
 
 별도 터미널에서 `./run-e2e.sh` 또는 `.\run-e2e.cmd`를 실행합니다. 서버가 실행 중이면 `.logs/server.json`으로 주소를 찾고 `Using the running server`를 출력한 뒤 연결합니다. 서버가 멈춰 있으면 격리된 Docker 환경을 시작합니다. 자동 연결 시 play 노드의 drain과 교체가 필요한 `update`를 건너뜁니다.
 
@@ -69,7 +69,7 @@ Java 배포본을 빌드한 후 Redis와 노드를 시작합니다. `Server read
 
 Session의 `players` STREAM 리스너에 접속합니다. 기본 설정은 `ws://127.0.0.1:0`이며 포트 0은 운영체제가 가용 포트를 고르게 합니다. `READY`의 `streamEndpoint`가 실제 주소입니다. 브라우저, Unity WebGL, Cocos Creator 웹 클라이언트는 WebSocket 루트 경로(`/`)를 사용할 수 있습니다. HTTPS 페이지에서는 접근 가능한 `wss://` 주소를 사용합니다.
 
-루프백 주소는 같은 호스트나 네트워크 네임스페이스에서 사용할 수 있습니다. 배포 시 접근 가능한 인터페이스에 바인딩하고 클라이언트에 포트를 노출합니다. RouteMesh와 Redis에는 서버 내부 주소를 사용합니다.
+루프백 주소는 같은 호스트나 네트워크 네임스페이스에서 사용할 수 있습니다. 배포 시 접근 가능한 인터페이스에 바인딩하고 클라이언트에 포트를 노출합니다. RouteMesh와 Location 서버에는 서버 내부 주소를 사용합니다.
 
 ### 첫 패킷
 
@@ -156,7 +156,7 @@ public final class ConnectOnce {
 | `reconnect` | 재접속 후 새 Session에서 Actor 식별자와 게임 상태를 확인합니다. |
 | `update` | 노드 drain과 상태 재배치, 기존 Session 유지, 교체 노드의 새 요청 처리를 확인합니다. |
 
-실행기는 선택한 시나리오별로 제목과 통과·실패를 출력하고 마지막 줄에 `Scenarios: k/n passed`를 표시합니다. 실패 시 상세 로그 경로를 함께 출력합니다. 구조만 검사할 때는 `--check-structure`를 사용합니다. 호스트 프로세스 디버깅은 서버를 종료한 후 `--local` 또는 `-Local`로 실행합니다. `--no-build` 또는 `-NoBuild`로 기존 배포본을 재사용할 수 있습니다. 격리 실행은 고유한 Redis 키와 가용 포트를 사용하며 실행기 소유 리소스를 종료 시 정리합니다.
+실행기는 선택한 시나리오별로 제목과 통과·실패를 출력하고 마지막 줄에 `Scenarios: k/n passed`를 표시합니다. 실패 시 상세 로그 경로를 함께 출력합니다. 구조만 검사할 때는 `--check-structure`를 사용합니다. 호스트 프로세스 디버깅은 서버를 종료한 후 `--local` 또는 `-Local`로 실행합니다. `--no-build` 또는 `-NoBuild`로 기존 배포본을 재사용할 수 있습니다. 격리 실행은 별도의 Location 서버와 가용 포트를 사용하며 실행기 소유 리소스를 종료 시 정리합니다.
 
 ## 파티와 Dungeon
 
@@ -176,7 +176,7 @@ Framework 0.34.2와 binding 1.26.0을 사용합니다. 실패하면 첫 노드 s
 
 ## 배포 순서
 
-Redis, townA, townB, 두 Dungeon 노드, Session 순서로 시작합니다. 각 Town의 stable-type 용량을 배정된 고정 Town 수와 일치시키고 `READY`를 기다립니다. 격리 E2E의 Dungeon 용량은 노드당 하나입니다. 각 노드에 실제 접속 가능한 Redis 주소와 배포용 키 접두어를 지정합니다. 각 역할의 `server/<role>/build/install/<role>/bin/` 실행기에 설정 파일을 전달합니다. Windows 실행기 확장자는 `.bat`입니다.
+Location 서버, townA, townB, 두 Dungeon 노드, Session 순서로 시작합니다. 각 Town의 stable-type 용량을 배정된 고정 Town 수와 일치시키고 `READY`를 기다립니다. 격리 E2E의 Dungeon 용량은 노드당 하나입니다. 각 노드의 `locationEndpoint`에 실제 접속 가능한 Location 서버 주소를, `locationNamespace`에 서버와 같은 namespace를 지정합니다. 서버의 기본 namespace는 `zlink`입니다. 각 역할의 `server/<role>/build/install/<role>/bin/` 실행기에 설정 파일을 전달합니다. Windows 실행기 확장자는 `.bat`입니다.
 
 계획된 교체 시 노드 표준 입력에 `drain`을 보내고 `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 확인합니다. `shutdown` 뒤 `STOPPED`와 정상 종료를 확인한 다음 교체 노드를 시작합니다.
 

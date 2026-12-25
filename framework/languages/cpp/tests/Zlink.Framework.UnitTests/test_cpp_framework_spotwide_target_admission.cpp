@@ -15,6 +15,7 @@
 
 #include <future>
 #include <gtest/gtest.h>
+#include <ostream>
 
 namespace
 {
@@ -206,6 +207,38 @@ struct delivery_case_t
     bool request;
     delivery_transition_t transition;
 };
+
+void PrintTo (const delivery_case_t &value, std::ostream *os)
+{
+    if (!os)
+        return;
+    const char *kind = "unknown";
+    switch (value.kind) {
+        case sf::object_kind_t::actor:
+            kind = "actor";
+            break;
+        case sf::object_kind_t::user_spot:
+            kind = "user_spot";
+            break;
+        case sf::object_kind_t::instance_spot:
+            kind = "instance_spot";
+            break;
+    }
+    const char *transition = "unknown";
+    switch (value.transition) {
+        case delivery_transition_t::reconciled_before_commit:
+            transition = "reconciled_before_commit";
+            break;
+        case delivery_transition_t::committed_before_authority_check:
+            transition = "committed_before_authority_check";
+            break;
+        case delivery_transition_t::authority_before_commit:
+            transition = "authority_before_commit";
+            break;
+    }
+    *os << "{kind=" << kind << ", request=" << (value.request ? "true" : "false")
+        << ", transition=" << transition << '}';
+}
 
 class RelocationTargetDelivery : public testing::TestWithParam<delivery_case_t>
 {
