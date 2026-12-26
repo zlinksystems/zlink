@@ -40,7 +40,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { encodeFrameworkPayloadMessage, selectSerializer } from '../messaging/payload-codec';
-import { deferActorJoin } from './actor-join-deferred-scope';
+import { deferActorJoin, ensureActorJoinScope } from './actor-join-deferred-scope';
 import {
   ZLINK_ACTOR_LIFECYCLE_SNAPSHOT,
   type ZLinkActorLifecycleSnapshotSource
@@ -235,6 +235,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
       );
     }
     this.deferred = true;
+    ensureActorJoinScope();
     const deadline = createDeferredJoinDeadline(this.timeoutMs);
     const sourceNodeRid = this.state.nativeActorRef?.nodeRid;
     const requestMessage = encodeJoinRequest(
@@ -244,14 +245,14 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
       this.messageSerializers,
       this.spotId
     );
+    const operationId = createJoinOperationId();
     try {
-      claimDeferredJoin(this.state);
+      claimDeferredJoin(this.state, operationId);
     } catch (error) {
       deadline.close();
       requestMessage.close();
       throw error;
     }
-    const operationId = createJoinOperationId();
     let discarded = false;
     let prepared = false;
     let pendingJoin:
@@ -259,10 +260,10 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
     const discard = async (): Promise<void> => {
       if (discarded) return;
       discarded = true;
-      this.state.endDeferredJoin();
       try {
-        await this.coordinator.abortDeferredJoin?.(this.actor, this.state);
+        if (prepared) await this.coordinator.abortDeferredJoin?.(this.actor, this.state);
       } finally {
+        this.state.endDeferredJoin(operationId);
         deadline.close();
         requestMessage.close();
       }
@@ -272,11 +273,10 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
         prepare: async () => {
           if (prepared) return;
           prepared = true;
-          this.state.endDeferredJoin();
           try {
             // The provisional ingress fence is installed only after the
-            // handler terminal. Target admission starts before reply encoding,
-            // while completion and finalization remain in execute().
+            // handler terminal and successful reply encoding. Completion and
+            // finalization remain in execute().
             this.coordinator.beginDeferredJoin?.(this.actor, this.state);
             pendingJoin = this.coordinator.joinSpot(
               this.actor,
@@ -298,73 +298,46 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
         },
         discard,
         execute: async () => {
-          let result: import('./actor-runtime-contracts').ZLinkActorJoinRuntimeResult<Message>;
           try {
-            const pending =
-              pendingJoin ??
-              this.coordinator.joinSpot(
-                this.actor,
-                this.state,
-                this.spotId,
-                requestMessage,
-                remainingJoinTimeout(deadline.atMs),
-                deadline.signal,
-                operationId,
-                deadline.atMs
-              );
-            result =
-              this.turn === undefined
-                ? await pending
-                : await this.turn.yieldFrameworkPromise(pending);
-          } catch (error) {
-            this.state.endDeferredJoin();
-            await this.coordinator
-              .abortDeferredJoin?.(this.actor, this.state)
-              .catch(() => undefined);
-            await notifyJoinFailure(this.actor, operationId, error, this.coordinator);
-            return;
-          } finally {
-            deadline.close();
-            requestMessage.close();
-          }
-          if (result.sourceCleanup !== undefined) {
+            let result: import('./actor-runtime-contracts').ZLinkActorJoinRuntimeResult<Message>;
             try {
-              await completeRelayedJoin(
-                result.sourceCleanup,
-                this.turn,
-                this.actor,
-                operationId,
-                this.coordinator
-              );
+              const pending =
+                pendingJoin ??
+                this.coordinator.joinSpot(
+                  this.actor,
+                  this.state,
+                  this.spotId,
+                  requestMessage,
+                  remainingJoinTimeout(deadline.atMs),
+                  deadline.signal,
+                  operationId,
+                  deadline.atMs
+                );
+              result =
+                this.turn === undefined
+                  ? await pending
+                  : await this.turn.yieldFrameworkPromise(pending);
+            } catch (error) {
+              await this.coordinator
+                .abortDeferredJoin?.(this.actor, this.state)
+                .catch(() => undefined);
+              await notifyJoinFailure(this.actor, operationId, error, this.coordinator);
+              return;
             } finally {
-              this.state.endDeferredJoin();
+              deadline.close();
+              requestMessage.close();
             }
-            return;
-          }
-          if (
-            !result.accepted ||
-            sourceNodeRid === undefined ||
-            result.actor === undefined ||
-            routingIdsEqual(sourceNodeRid, result.actor.nodeRid)
-          ) {
-            await notifyJoinCompletion(
+            await settleDeferredJoin(
+              sourceNodeRid,
+              this.turn,
               this.actor,
               operationId,
               result,
               this.coordinator,
               this.messageSerializers
             );
-          } else {
-            result.reply?.close();
-          }
-          const finalization = result.finalizeDeferredJoin?.();
-          if (finalization !== undefined) {
-            // Releasing a rejected provisional handoff can enqueue source
-            // backlog behind this same Spot turn. Yield the lifecycle boundary
-            // so replay can run without overtaking the completion callback.
-            await (this.turn === undefined
-              ? finalization
-              : this.turn.yieldFrameworkPromise(finalization));
+          } finally {
+            this.state.endDeferredJoin(operationId);
           }
         }
       });
@@ -401,6 +374,7 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
       );
     }
     this.deferred = true;
+    ensureActorJoinScope();
     const deadline = createDeferredJoinDeadline(this.timeoutMs);
     const sourceNodeRid = this.state.nativeActorRef?.nodeRid;
     const requestMessage = encodeJoinRequest(
@@ -409,14 +383,14 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
       this.request,
       this.messageSerializers
     );
+    const operationId = createJoinOperationId();
     try {
-      claimDeferredJoin(this.state);
+      claimDeferredJoin(this.state, operationId);
     } catch (error) {
       deadline.close();
       requestMessage.close();
       throw error;
     }
-    const operationId = createJoinOperationId();
     let discarded = false;
     let prepared = false;
     let pendingJoin:
@@ -424,10 +398,10 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
     const discard = async (): Promise<void> => {
       if (discarded) return;
       discarded = true;
-      this.state.endDeferredJoin();
       try {
-        await this.coordinator.abortDeferredJoin?.(this.actor, this.state);
+        if (prepared) await this.coordinator.abortDeferredJoin?.(this.actor, this.state);
       } finally {
+        this.state.endDeferredJoin(operationId);
         deadline.close();
         requestMessage.close();
       }
@@ -437,7 +411,6 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
         prepare: async () => {
           if (prepared) return;
           prepared = true;
-          this.state.endDeferredJoin();
           try {
             this.coordinator.beginDeferredJoin?.(this.actor, this.state);
             pendingJoin = this.coordinator.joinEntrySpot(
@@ -460,70 +433,46 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
         },
         discard,
         execute: async () => {
-          let result: import('./actor-runtime-contracts').ZLinkActorJoinRuntimeResult<Message>;
           try {
-            const pending =
-              pendingJoin ??
-              this.coordinator.joinEntrySpot(
-                this.actor,
-                this.state,
-                undefined,
-                requestMessage,
-                remainingJoinTimeout(deadline.atMs),
-                deadline.signal,
-                operationId,
-                deadline.atMs
-              );
-            result =
-              this.turn === undefined
-                ? await pending
-                : await this.turn.yieldFrameworkPromise(pending);
-          } catch (error) {
-            this.state.endDeferredJoin();
-            await this.coordinator
-              .abortDeferredJoin?.(this.actor, this.state)
-              .catch(() => undefined);
-            await notifyJoinFailure(this.actor, operationId, error, this.coordinator);
-            return;
-          } finally {
-            deadline.close();
-            requestMessage.close();
-          }
-          if (result.sourceCleanup !== undefined) {
+            let result: import('./actor-runtime-contracts').ZLinkActorJoinRuntimeResult<Message>;
             try {
-              await completeRelayedJoin(
-                result.sourceCleanup,
-                this.turn,
-                this.actor,
-                operationId,
-                this.coordinator
-              );
+              const pending =
+                pendingJoin ??
+                this.coordinator.joinEntrySpot(
+                  this.actor,
+                  this.state,
+                  undefined,
+                  requestMessage,
+                  remainingJoinTimeout(deadline.atMs),
+                  deadline.signal,
+                  operationId,
+                  deadline.atMs
+                );
+              result =
+                this.turn === undefined
+                  ? await pending
+                  : await this.turn.yieldFrameworkPromise(pending);
+            } catch (error) {
+              await this.coordinator
+                .abortDeferredJoin?.(this.actor, this.state)
+                .catch(() => undefined);
+              await notifyJoinFailure(this.actor, operationId, error, this.coordinator);
+              return;
             } finally {
-              this.state.endDeferredJoin();
+              deadline.close();
+              requestMessage.close();
             }
-            return;
-          }
-          if (
-            !result.accepted ||
-            sourceNodeRid === undefined ||
-            result.actor === undefined ||
-            routingIdsEqual(sourceNodeRid, result.actor.nodeRid)
-          ) {
-            await notifyJoinCompletion(
+            await settleDeferredJoin(
+              sourceNodeRid,
+              this.turn,
               this.actor,
               operationId,
               result,
               this.coordinator,
               this.messageSerializers
             );
-          } else {
-            result.reply?.close();
-          }
-          const finalization = result.finalizeDeferredJoin?.();
-          if (finalization !== undefined) {
-            await (this.turn === undefined
-              ? finalization
-              : this.turn.yieldFrameworkPromise(finalization));
+          } finally {
+            this.state.endDeferredJoin(operationId);
           }
         }
       });
@@ -604,8 +553,11 @@ function validateJoinTimeout(timeoutMs: number): number {
   return rounded;
 }
 
-function claimDeferredJoin(state: ZLinkActorRuntimeState): void {
-  if (!state.tryBeginDeferredJoin()) {
+function claimDeferredJoin(
+  state: ZLinkActorRuntimeState,
+  operationId: ReturnType<typeof createJoinOperationId>
+): void {
+  if (!state.tryBeginDeferredJoin(operationId)) {
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.ActorMoving,
       `Actor '${state.actorId}' already has a pending membership transition.`,
@@ -653,6 +605,41 @@ function createDeferredJoinDeadline(timeoutMs: number): {
 
 function createJoinOperationId(): { readonly high: bigint; readonly low: bigint } {
   return createRandomOperationIdentity();
+}
+
+async function settleDeferredJoin(
+  sourceNodeRid: RoutingId | undefined,
+  turn: ZLinkSpotSerialTurn | undefined,
+  actor: ZLinkActor,
+  operationId: { readonly high: bigint; readonly low: bigint },
+  result: import('./actor-runtime-contracts').ZLinkActorJoinRuntimeResult<Message>,
+  coordinator: ZLinkActorJoinCoordinator,
+  messageSerializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+): Promise<void> {
+  if (result.sourceCleanup !== undefined) {
+    await completeRelayedJoin(result.sourceCleanup, turn, actor, operationId, coordinator);
+    return;
+  }
+  try {
+    if (
+      !result.accepted ||
+      sourceNodeRid === undefined ||
+      result.actor === undefined ||
+      routingIdsEqual(sourceNodeRid, result.actor.nodeRid)
+    ) {
+      await notifyJoinCompletion(actor, operationId, result, coordinator, messageSerializers);
+    } else {
+      result.reply?.close();
+    }
+  } finally {
+    const finalization = result.finalizeDeferredJoin?.();
+    if (finalization !== undefined) {
+      // Releasing a rejected provisional handoff can enqueue source
+      // backlog behind this same Spot turn. Yield the lifecycle boundary
+      // so replay can run without overtaking the completion callback.
+      await (turn === undefined ? finalization : turn.yieldFrameworkPromise(finalization));
+    }
+  }
 }
 
 async function notifyJoinCompletion(

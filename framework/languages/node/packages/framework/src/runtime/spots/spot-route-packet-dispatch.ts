@@ -45,6 +45,7 @@ import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
 import { REMOTE_ACTOR_JOIN_PACKET } from './spot-remote-codec';
 import { appendRouteReplyParts, hasReplyToken, submitRouteReply } from './spot-route-replies';
+import { runSpotHandlerWithDeferredJoins } from '../actors/actor-join-deferred-scope';
 import { reportSpotPacketFailure } from './spot-packet-terminal';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 
@@ -152,7 +153,7 @@ export class ZLinkSpotRoutePacketDispatch {
       receivedAt
     };
     try {
-      let response: unknown;
+      let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
       const applicationClaim = this.options.claimApplicationWork?.();
       try {
         await runWithFlow(inboundFlow, () =>
@@ -166,7 +167,7 @@ export class ZLinkSpotRoutePacketDispatch {
               this.channelCodecs(),
               resolveMessageTypeForDecode(registrations[0]?.messageType)
             );
-            for (const registration of registrations) {
+            for (const [index, registration] of registrations.entries()) {
               const handler = await resolveLifecycleHandler(
                 spot,
                 registration.handlerType as Type<
@@ -176,20 +177,27 @@ export class ZLinkSpotRoutePacketDispatch {
                 this.options.providerResolver
               );
               releaseApplicationJobPermitBeforeHandler();
-              response = await handler.handle(spot, payload, context);
+              await runSpotHandlerWithDeferredJoins(
+                spot,
+                () => handler.handle(spot, payload, context),
+                (response) => {
+                  if (replyable && index === registrations.length - 1) {
+                    reply = encodeChannelReplyParts(
+                      envelope.header,
+                      response,
+                      this.channelCodecs()
+                    );
+                  }
+                }
+              );
             }
           })
         );
       } finally {
         applicationClaim?.close();
       }
-      if (replyable) {
-        submitRouteReply(
-          appendRouteReplyParts(
-            received.reply(),
-            encodeChannelReplyParts(envelope.header, response, this.channelCodecs())
-          )
-        );
+      if (reply !== undefined) {
+        submitRouteReply(appendRouteReplyParts(received.reply(), reply));
       }
       return true;
     } catch (error) {
@@ -273,11 +281,11 @@ export class ZLinkSpotRoutePacketDispatch {
       undefined
     );
     try {
-      let response: unknown;
+      let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
       await runWithFlow(inboundFlow, () =>
         this.options.serial.execute(async () => {
           const spot = this.options.getTarget();
-          for (const registration of registrations) {
+          for (const [index, registration] of registrations.entries()) {
             validateJsonDecodeType(resolveMessageTypeForDecode(registration.messageType));
             const handler = await resolveLifecycleHandler(
               spot,
@@ -295,17 +303,20 @@ export class ZLinkSpotRoutePacketDispatch {
               receivedAt
             };
             releaseApplicationJobPermitBeforeHandler();
-            response = await handler.handle(spot, envelope.payload, handlerContext);
+            await runSpotHandlerWithDeferredJoins(
+              spot,
+              () => handler.handle(spot, envelope.payload, handlerContext),
+              (response) => {
+                if (replyable && index === registrations.length - 1) {
+                  reply = encodeChannelReplyParts(envelope, response, this.channelCodecs());
+                }
+              }
+            );
           }
         })
       );
-      if (replyable) {
-        submitRouteReply(
-          appendRouteReplyParts(
-            received.reply(),
-            encodeChannelReplyParts(envelope, response, this.channelCodecs())
-          )
-        );
+      if (reply !== undefined) {
+        submitRouteReply(appendRouteReplyParts(received.reply(), reply));
       }
     } catch (error) {
       reportSpotPacketFailure(

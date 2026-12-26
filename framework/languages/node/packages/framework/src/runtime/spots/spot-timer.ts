@@ -1,3 +1,4 @@
+import { runSpotHandlerWithDeferredJoins } from '../actors/actor-join-deferred-scope';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import type {
   SpotId,
@@ -413,7 +414,11 @@ export class ZLinkSpotTimerRegistry {
                   return undefined;
                 callbackStarted = true;
                 return runInTurn(() =>
-                  runWithFlow(timerFlow, () => binding.handler.handle(binding.spot, tick))
+                  runWithFlow(timerFlow, () =>
+                    runSpotHandlerWithDeferredJoins(binding.spot, () =>
+                      binding.handler.handle(binding.spot, tick)
+                    )
+                  )
                 );
               });
             await runOutsideZLinkActorExecution(async () => {

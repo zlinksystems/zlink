@@ -2247,17 +2247,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         this.discardSpotSeal(meshName, activation, spotCapture, spotMessageFollowSeal)
     };
     const actorUnits = liveActorStates.map((state) =>
-      this.actorCaptureUnit(
-        state,
-        actorAuthorities.get(state.actorId)!,
-        sessions,
-        false,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        false
-      )
+      this.actorCaptureUnit(state, actorAuthorities.get(state.actorId)!, sessions, false)
     );
     const memberships = liveActorStates.map((state) => ({
       actorKey: encodeAuthorityKey('actor', state.actorId).value,
@@ -2429,6 +2419,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const membershipSpotId =
       targetMembership?.spotId ?? ((target.entrySpotId ?? String(target.rid)) as RoutingId);
     const aggregateId = aggregateIdOverride ?? this.reserveRelocationId();
+    const profile = this.sourceActorJoinProfiles.get(aggregateId);
     const unit = this.actorCaptureUnit(
       state,
       authority,
@@ -2438,7 +2429,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       meshName,
       targetMembership,
       relocationWireId(aggregateId),
-      retainSourceForActorJoin
+      profile?.operationId
     );
     const membership: ServiceRelocationMembership = {
       actorKey: encodeAuthorityKey('actor', state.actorId).value,
@@ -2491,7 +2482,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         { actorId: state.actorId },
         this.options.diagnosticLease?.()
       );
-      const profile = this.sourceActorJoinProfiles.get(aggregateId);
       const sourceMembership =
         profile === undefined ? undefined : previousActorMembership(authority);
       if (profile !== undefined && sourceMembership !== undefined) {
@@ -2745,8 +2735,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     meshName?: string,
     targetMembership?: ZLinkSpotRouteTarget,
     sessionRelocation?: ServiceWireOperationId,
-    retainSourceForActorJoin = false
+    joinId?: SourceActorJoinProfile['operationId']
   ): ServiceRelocationCaptureUnit {
+    const retainSourceForActorJoin = joinId !== undefined;
     const registration = this.actorRegistration(
       state.meshName ?? meshName ?? '',
       state.actorType ?? authority.allocation.stableType
@@ -2790,7 +2781,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                   signal,
                   true,
                   sessionRelocation,
-                  target
+                  target,
+                  joinId
                 )
               };
               break;

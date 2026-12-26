@@ -1,3 +1,4 @@
+import { runSpotHandlerWithDeferredJoins } from '../actors/actor-join-deferred-scope';
 import { runOutsideZLinkActorExecution } from '../actors/actor-execution-context';
 import type {
   RoutingId,
@@ -101,13 +102,21 @@ export class ZLinkRoutedSpotPacketDispatch {
     return (await this.dispatch(spotId, packetName, () => request, context, true)) as TReply;
   }
 
-  async requestEncoded<TReply>(
+  async requestEncoded<TReply, TPrepared = TReply>(
     spotId: RoutingId,
     packetName: string | undefined,
     decodePayload: (messageType?: Type) => unknown,
-    context: ZLinkRoutedSpotPacketContext
-  ): Promise<TReply> {
-    return (await this.dispatch(spotId, packetName, decodePayload, context, true)) as TReply;
+    context: ZLinkRoutedSpotPacketContext,
+    prepareReply?: (response: TReply) => TPrepared
+  ): Promise<TPrepared> {
+    return (await this.dispatch(
+      spotId,
+      packetName,
+      decodePayload,
+      context,
+      true,
+      prepareReply as ((response: unknown) => unknown) | undefined
+    )) as TPrepared;
   }
 
   private async dispatch(
@@ -115,7 +124,8 @@ export class ZLinkRoutedSpotPacketDispatch {
     packetName: string | undefined,
     decodePayload: (messageType?: Type) => unknown,
     context: ZLinkRoutedSpotPacketContext,
-    returnResponse: boolean
+    returnResponse: boolean,
+    prepareReply?: (response: unknown) => unknown
   ): Promise<unknown> {
     const receivedAt = new Date();
     const activation =
@@ -144,6 +154,7 @@ export class ZLinkRoutedSpotPacketDispatch {
     }
 
     let response: unknown;
+    let preparedReply: unknown;
     let detached = false;
     let resolveFirstHandlerTurn: (() => void) | undefined;
     let rejectFirstHandlerTurn: ((error: unknown) => void) | undefined;
@@ -219,7 +230,7 @@ export class ZLinkRoutedSpotPacketDispatch {
                 : zlinkMessageMetadata(context.metadata),
             receivedAt
           };
-          for (const registration of currentRegistrations) {
+          for (const [index, registration] of currentRegistrations.entries()) {
             const handler = await resolveLifecycleHandler(
               current.spot,
               registration.handlerType as Type<
@@ -232,7 +243,16 @@ export class ZLinkRoutedSpotPacketDispatch {
             resolveFirstHandlerTurn?.();
             resolveFirstHandlerTurn = undefined;
             releaseApplicationJobPermitBeforeHandler();
-            response = await handler.handle(current.spot, payload, handlerContext);
+            await runSpotHandlerWithDeferredJoins(
+              current.spot,
+              () => handler.handle(current.spot, payload, handlerContext),
+              (result) => {
+                response = result;
+                if (prepareReply !== undefined && index === currentRegistrations.length - 1) {
+                  preparedReply = prepareReply(result);
+                }
+              }
+            );
           }
         } catch (error) {
           rejectFirstHandlerTurn?.(error);
@@ -314,7 +334,7 @@ export class ZLinkRoutedSpotPacketDispatch {
     } finally {
       if (!detached) applicationClaim?.close();
     }
-    return returnResponse ? response : undefined;
+    return returnResponse ? (prepareReply === undefined ? response : preparedReply) : undefined;
   }
 
   private reportFailure(

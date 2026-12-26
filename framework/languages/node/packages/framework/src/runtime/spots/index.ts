@@ -2147,15 +2147,13 @@ export class DefaultZLinkSpotManager {
               `Unsupported MeshNode Spot record kind '${record.kind}'.`
             );
           }
-          const response = await this.routedSpotPackets.requestEncoded(
-            spotId,
-            packetName,
-            decodePayload,
-            context
+          const response = await this.routedSpotPackets.requestEncoded<
+            unknown,
+            ReturnType<typeof encodeChannelReplyParts>
+          >(spotId, packetName, decodePayload, context, (reply) =>
+            encodeChannelReplyParts(envelope.header, reply, codecs)
           );
-          requireMeshSpotReply(
-            record.reply(encodeChannelReplyParts(envelope.header, response, codecs))
-          );
+          requireMeshSpotReply(record.reply(response));
         });
       await (admit === undefined
         ? dispatch()

@@ -7,7 +7,8 @@ const {
 } = require('../../packages/framework/dist/runtime/actors/actor-context');
 const {
   deferActorJoin,
-  runActorHandlerWithDeferredJoins
+  runActorHandlerWithDeferredJoins,
+  runSpotHandlerWithDeferredJoins
 } = require('../../packages/framework/dist/runtime/actors/actor-join-deferred-scope');
 const {
   ZLinkSpotActorPacketDispatch
@@ -24,6 +25,28 @@ const {
   ZLinkSpotSerialTurnExecutor
 } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
 const {
+  ZLinkSpotRoutePacketDispatch
+} = require('../../packages/framework/dist/runtime/spots/spot-route-packet-dispatch');
+const {
+  ZLinkRoutedSpotPacketDispatch
+} = require('../../packages/framework/dist/runtime/spots/spot-routed-spot-packet-dispatch');
+const {
+  ZLinkSpotSubscriptionDispatch
+} = require('../../packages/framework/dist/runtime/spots/spot-subscription-dispatch');
+const {
+  ZLinkSpotTimerRegistry
+} = require('../../packages/framework/dist/runtime/spots/spot-timer');
+const {
+  encodeChannelEnvelopeParts,
+  newChannelCorrelationId
+} = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+const {
+  SPOT_DIRECT_ENVELOPE
+} = require('../../packages/framework/dist/runtime/channels/spot-direct-envelope');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 
@@ -37,13 +60,13 @@ function actorHarness(events, completionResult = { accepted: true }, options = {
     generation: 7n
   };
   const coordinator = {
-    async joinSpot(actor, runtimeState, spotId, request, timeoutMs) {
+    async joinSpot(actor, runtimeState, spotId, request, timeoutMs, signal, operationId) {
       if (options.observeJoin === undefined) {
         events.push(
           `join:${actor.actorId}:${runtimeState.actorId}:${spotId}:${request.data()}:${timeoutMs}`
         );
       } else {
-        options.observeJoin(actor, runtimeState, spotId, request, timeoutMs);
+        options.observeJoin(actor, runtimeState, spotId, request, timeoutMs, operationId);
       }
       return {
         ...completionResult,
@@ -72,6 +95,267 @@ function actorHarness(events, completionResult = { accepted: true }, options = {
   };
   state.bindActor(actor, context);
   return { actor, context, state };
+}
+
+function spotRequest(spot, handle) {
+  class Move {
+    handle(target) {
+      return handle(target);
+    }
+  }
+  const activation = {
+    spotId: 'source',
+    spot,
+    serial: new ZLinkSpotSerialTurnExecutor(true, 'source'),
+    handlers: {
+      snapshot: () => [{ kind: 'packet', packetName: 'Move', handlerType: Move }]
+    }
+  };
+  const dispatch = new ZLinkRoutedSpotPacketDispatch({ resolveActivation: () => activation });
+  return dispatch.request('source', 'Move', {}, { channelName: 'game' });
+}
+
+for (const kind of ['User', 'Entry']) {
+  const spot = (member) => ({
+    context: kind === 'User' ? { leaveActor() {} } : { destroyActor() {} },
+    member
+  });
+
+  for (const surface of ['packet', 'request', 'direct request', 'subscription', 'timer']) {
+    test(`${kind} Spot ${surface} activates a member Join after the handler resolves`, async () => {
+      const events = [];
+      const { actor, state } = actorHarness(
+        events,
+        { accepted: true },
+        { observeJoin: () => events.push('join') }
+      );
+      const target = spot(actor);
+      class Move {
+        async handle(owner) {
+          await Promise.resolve();
+          owner.member.context.joinSpot('room-b').defer();
+          await Promise.resolve();
+          events.push('returned');
+          return 'ok';
+        }
+      }
+      const serial = new ZLinkSpotSerialTurnExecutor(true, 'source');
+      if (surface === 'request') {
+        assert.equal(await spotRequest(target, (owner) => new Move().handle(owner)), 'ok');
+      } else if (surface === 'timer') {
+        let fire;
+        let finish;
+        const dispatched = new Promise((resolve) => {
+          finish = resolve;
+        });
+        const clock = {
+          now: () => 0,
+          utcNow: () => 1000,
+          setTimeout(callback) {
+            fire = callback;
+            return callback;
+          },
+          clearTimeout() {}
+        };
+        const timers = new ZLinkSpotTimerRegistry(
+          undefined,
+          () => false,
+          undefined,
+          undefined,
+          (_name, operation) => {
+            const turn = serial.execute(operation);
+            finish(turn);
+            return turn;
+          },
+          undefined,
+          clock
+        );
+        try {
+          await timers.add('move', 100, undefined, Move, serial, target);
+          fire();
+          await dispatched;
+        } finally {
+          await timers.dispose();
+        }
+      } else {
+        const publish = surface === 'subscription';
+        const direct = surface === 'direct request';
+        const parts = direct
+          ? [
+              ZLinkBufferMessage.from(
+                JSON.stringify({
+                  marker: SPOT_DIRECT_ENVELOPE,
+                  kind: 1,
+                  channelName: 'game',
+                  packetName: 'Move',
+                  correlationId: newChannelCorrelationId(),
+                  payload: { room: 'room-b' }
+                })
+              )
+            ]
+          : encodeChannelEnvelopeParts(
+              publish ? 4 : 3,
+              'game',
+              'Move',
+              { room: 'room-b' },
+              undefined,
+              publish ? 'rooms' : undefined,
+              undefined,
+              undefined,
+              false
+            ).map((part) => ZLinkBufferMessage.from(part));
+        const options = { serial, getTarget: () => target };
+        if (publish) {
+          const dispatch = new ZLinkSpotSubscriptionDispatch(options);
+          dispatch.configure([
+            {
+              kind: 'subscribe',
+              channelName: 'game',
+              topic: 'rooms',
+              handlerType: Move,
+              messageType: Object
+            }
+          ]);
+          await dispatch.dispatchRecord('rooms', parts, null);
+        } else {
+          const dispatch = new ZLinkSpotRoutePacketDispatch({
+            ...options,
+            nativeSpotId: 'source',
+            packetHandlers: new Map([['Move', [{ handlerType: Move, messageType: Object }]]])
+          });
+          const reply = {
+            message() {
+              return reply;
+            },
+            submit() {
+              events.push('reply');
+            }
+          };
+          await dispatch.dispatch({
+            parts,
+            routingId: 'peer',
+            replyToken: direct ? 7n : null,
+            reply: () => reply
+          });
+        }
+      }
+      assert.deepEqual(events, [
+        'returned',
+        'join',
+        'completion:accepted:7',
+        ...(surface === 'direct request' ? ['reply'] : [])
+      ]);
+      assert.equal(state.hasPendingMembershipTransition, false);
+    });
+  }
+}
+
+test('a rejected Spot handler discards its Join and permits a new registration', async () => {
+  const events = [];
+  const { actor, state } = actorHarness(events);
+  const spot = { context: { leaveActor() {} }, member: actor };
+  await assert.rejects(
+    spotRequest(spot, async (owner) => {
+      owner.member.context.joinSpot('room-a').defer();
+      throw new Error('handler failed');
+    }),
+    /handler failed/
+  );
+  assert.deepEqual(events, []);
+  assert.equal(state.hasPendingMembershipTransition, false);
+  await spotRequest(spot, () => actor.context.joinSpot('room-b').defer());
+  assert.equal(events.at(-1), 'completion:accepted:7');
+});
+
+test('Instance Spot handlers cannot register a Join', async () => {
+  const { context, state } = actorHarness([]);
+  await assert.rejects(
+    spotRequest({ context: { close() {} } }, () => context.joinSpot('room-a').defer()),
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  assert.equal(state.hasPendingMembershipTransition, false);
+});
+
+test('onJoinCompleted cannot defer or prevent the next Actor from completing', async () => {
+  const events = [];
+  const first = actorHarness(events);
+  const second = actorHarness(events, { accepted: true }, { actorId: 'bob' });
+  let failure;
+  first.actor.onJoinCompleted = async () => {
+    try {
+      second.context.joinSpot('forbidden').defer();
+    } catch (error) {
+      failure = error;
+      throw error;
+    }
+  };
+  await spotRequest({ context: { leaveActor() {} } }, () => {
+    first.context.joinSpot('room-a').defer();
+    second.context.joinSpot('room-b').defer();
+  });
+  assert.equal(failure?.kind, framework.ZLinkFrameworkErrorKind.InvalidOperation);
+  assert.equal(first.state.hasPendingMembershipTransition, false);
+  assert.equal(second.state.hasPendingMembershipTransition, false);
+  assert.equal(events.at(-1), 'completion:accepted:7');
+});
+
+for (const accepted of [true, false]) {
+  test(`a second Spot Join is unavailable during completion (accepted=${accepted})`, async () => {
+    const events = [];
+    const { actor, context, state } = actorHarness(
+      events,
+      {
+        accepted,
+        async finalizeDeferredJoin() {
+          events.push(state.hasPendingMembershipTransition);
+        }
+      },
+      {
+        observeJoin(actor, runtimeState, spotId, request, timeoutMs, operationId) {
+          runtimeState.beginMove(operationId);
+          runtimeState.endMove();
+        }
+      }
+    );
+    const source = { context: { leaveActor() {} } };
+    const entry = { context: { destroyActor() {} } };
+    let entered;
+    let release;
+    const started = new Promise((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    actor.onJoinCompleted = async () => {
+      entered();
+      await gate;
+      throw new Error('completion failed');
+    };
+    const first = spotRequest(source, () => context.joinSpot('room-a').defer());
+    const next = () => spotRequest(entry, () => context.joinSpot('room-b').defer());
+    try {
+      await Promise.race([started, first]);
+      assert.equal(state.hasPendingMembershipTransition, true);
+      assert.throws(
+        () => state.beginMove(),
+        (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+      );
+      await assert.rejects(
+        next(),
+        (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+      );
+    } finally {
+      release();
+      await first;
+    }
+    assert.equal(events.at(-1), true);
+    assert.equal(state.hasPendingMembershipTransition, false);
+    actor.onJoinCompleted = async () => events.push('completed');
+    await next();
+    assert.deepEqual(events.slice(-2), ['completed', true]);
+    assert.equal(state.hasPendingMembershipTransition, false);
+  });
 }
 
 test('one handler completes 65 deferred Actor Joins whose requests total more than 8 MiB', async () => {
@@ -866,6 +1150,233 @@ test('deferred Actor Join is discarded when the handler fails', async () => {
   assert.deepEqual(events, []);
 });
 
+test('synchronous Actor handler seals its Join scope before queued microtasks', async () => {
+  const events = [];
+  const { context, state } = actorHarness(events);
+  let deferredError;
+
+  await runActorHandlerWithDeferredJoins(() => {
+    queueMicrotask(() => {
+      try {
+        context.joinSpot('room-a').defer();
+      } catch (error) {
+        deferredError = error;
+      }
+    });
+    return 'done';
+  });
+
+  assert.equal(deferredError?.kind, framework.ZLinkFrameworkErrorKind.InvalidOperation);
+  assert.equal(state.hasPendingMembershipTransition, false);
+  assert.deepEqual(events, []);
+});
+
+test('synchronous Spot handler seals its Join scope before queued microtasks', async () => {
+  const events = [];
+  const { actor, state } = actorHarness(events);
+  let deferredError;
+
+  await runSpotHandlerWithDeferredJoins(
+    { context: { leaveActor() {} }, member: actor },
+    () => {
+      queueMicrotask(() => {
+        try {
+          actor.context.joinSpot('room-a').defer();
+        } catch (error) {
+          deferredError = error;
+        }
+      });
+      return 'done';
+    }
+  );
+
+  assert.equal(deferredError?.kind, framework.ZLinkFrameworkErrorKind.InvalidOperation);
+  assert.equal(state.hasPendingMembershipTransition, false);
+  assert.deepEqual(events, []);
+});
+
+test('Spot result reads a non-thenable then getter once and activates its Join', async () => {
+  const events = [];
+  const { context, state } = actorHarness(events);
+  let thenReads = 0;
+
+  await runSpotHandlerWithDeferredJoins({ context: { leaveActor() {} } }, () => {
+    context.joinSpot('room-a').defer();
+    return {
+      get then() {
+        thenReads += 1;
+        if (thenReads > 1) throw new Error('then getter read more than once');
+        return undefined;
+      }
+    };
+  });
+
+  assert.equal(thenReads, 1);
+  await waitForEvents(events, 2);
+  const [join, completion] = events;
+  assert.match(join, /^join:alice:alice:room-a::\d+$/);
+  assert.equal(completion, 'completion:accepted:7');
+  assert.equal(state.hasPendingMembershipTransition, false);
+});
+
+test('Spot reply preparation failure discards its Join and releases the claim', async () => {
+  const events = [];
+  const { actor, state } = actorHarness(events);
+
+  await assert.rejects(
+    runSpotHandlerWithDeferredJoins(
+      { context: { leaveActor() {} }, member: actor },
+      () => {
+        actor.context.joinSpot('room-a').defer();
+        return 'reply';
+      },
+      async () => {
+        throw new Error('reply encoding failed');
+      }
+    ),
+    /reply encoding failed/
+  );
+
+  assert.equal(state.hasPendingMembershipTransition, false);
+  assert.deepEqual(events, []);
+});
+
+test('Mesh Spot request reply encoding failure discards its Join and releases the claim', async () => {
+  const events = [];
+  const { actor, state } = actorHarness(events);
+  class MeshSpotRequestHandler {
+    handle() {
+      actor.context.joinSpot('room-a').defer();
+      return {
+        toJSON() {
+          throw new Error('reply encoding failed');
+        }
+      };
+    }
+  }
+  const spot = { context: { leaveActor() {} }, member: actor };
+  const activation = {
+    spotId: 'mesh-spot',
+    spot,
+    serial: new ZLinkSpotSerialTurnExecutor(true, 'mesh-spot'),
+    handlers: {
+      snapshot: () => [
+        { kind: 'packet', packetName: 'MeshSpotRequest', handlerType: MeshSpotRequestHandler }
+      ]
+    }
+  };
+  const dispatch = new ZLinkRoutedSpotPacketDispatch({ resolveActivation: () => activation });
+
+  await assert.rejects(
+    dispatch.requestEncoded(
+      'mesh-spot',
+      'MeshSpotRequest',
+      () => ({}),
+      { channelName: 'mesh' },
+      (response) => JSON.stringify(response)
+    ),
+    /reply encoding failed/
+  );
+
+  assert.equal(state.hasPendingMembershipTransition, false);
+  assert.deepEqual(events, []);
+});
+
+test('synchronous Spot handler failure discards its Join and releases the claim', async () => {
+  const events = [];
+  const { actor, state } = actorHarness(events);
+
+  await assert.rejects(
+    runSpotHandlerWithDeferredJoins(
+      { context: { leaveActor() {} }, member: actor },
+      () => {
+        actor.context.joinSpot('room-a').defer();
+        throw new Error('handler failed');
+      }
+    ),
+    /handler failed/
+  );
+
+  assert.equal(state.hasPendingMembershipTransition, false);
+  assert.deepEqual(events, []);
+});
+
+test('callable thenable Spot handler rejection discards its Join and releases the claim', async () => {
+  const events = [];
+  const { actor, state } = actorHarness(events);
+  let rejectHandler;
+  const thenable = Object.assign(() => {}, {
+    then(_resolve, reject) {
+      rejectHandler = reject;
+    }
+  });
+
+  const pending = runSpotHandlerWithDeferredJoins(
+    { context: { leaveActor() {} }, member: actor },
+    () => {
+      actor.context.joinSpot('room-a').defer();
+      return thenable;
+    }
+  );
+
+  assert.equal(state.hasPendingMembershipTransition, true);
+  assert.deepEqual(events, []);
+  await Promise.resolve();
+  rejectHandler(new Error('handler failed'));
+
+  await assert.rejects(pending, /handler failed/);
+  assert.equal(state.hasPendingMembershipTransition, false);
+  assert.deepEqual(events, []);
+});
+
+test('a throwing then getter immediately discards the Join and releases the claim', async () => {
+  const events = [];
+  const { context, state } = actorHarness(events);
+  const failure = new Error('then getter failed');
+  let reads = 0;
+  const pending = runSpotHandlerWithDeferredJoins({ context: { leaveActor() {} } }, () => {
+    context.joinSpot('room-a').defer();
+    return {
+      get then() {
+        reads += 1;
+        throw failure;
+      }
+    };
+  });
+  assert.equal(state.hasPendingMembershipTransition, false);
+  await assert.rejects(pending, failure);
+  assert.equal(reads, 1);
+  assert.deepEqual(events, []);
+});
+
+test('a thenable handler reads its then getter once and discards its Join on rejection', async () => {
+  const events = [];
+  const { actor, state } = actorHarness(events);
+  let thenReads = 0;
+  const thenable = {
+    get then() {
+      thenReads += 1;
+      if (thenReads > 1) return undefined;
+      return (_resolve, reject) => reject(new Error('handler failed'));
+    }
+  };
+
+  await assert.rejects(
+    runSpotHandlerWithDeferredJoins(
+      { context: { leaveActor() {} }, member: actor },
+      () => {
+        actor.context.joinSpot('room-a').defer();
+        return thenable;
+      }
+    ),
+    /handler failed/
+  );
+
+  assert.equal(thenReads, 1);
+  assert.equal(state.hasPendingMembershipTransition, false);
+  assert.deepEqual(events, []);
+});
+
 test('Actor Join defer rejects detached use, duplicate terminal, and a second pending transition', async () => {
   const events = [];
   const { context, state } = actorHarness(events);
@@ -942,6 +1453,7 @@ for (const entry of [false, true]) {
     test(`Join completion owner: entry=${entry}, relayReady=${relayReady}`, async () => {
       const source = [];
       const target = [];
+      let pendingDuringFailure;
       let discarded = 0;
       const failure = new Error('source authority Missing');
       const state = new ZLinkActorRuntimeState('join-completion-owner');
@@ -970,12 +1482,14 @@ for (const entry of [false, true]) {
         context,
         onJoinCompleted: async (value) => {
           source.push(value);
+          pendingDuringFailure = state.hasPendingMembershipTransition;
         }
       };
       state.bindActor(actor, context);
       await runActorHandlerWithDeferredJoins(() => {
         (entry ? context.joinEntrySpot() : context.joinSpot('target')).defer();
       });
+      assert.equal(state.hasPendingMembershipTransition, false);
       if (relayReady) {
         assert.deepEqual(source, []);
         assert.deepEqual(target, [{ status: 'accepted' }]);
@@ -983,6 +1497,7 @@ for (const entry of [false, true]) {
       } else {
         assert.equal(source.length, 1);
         assert.equal(source[0].status, 'failed');
+        assert.equal(pendingDuringFailure, true);
         assert.deepEqual(target, []);
         assert.equal(discarded, 0);
       }
