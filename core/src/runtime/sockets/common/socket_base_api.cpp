@@ -469,6 +469,12 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
                     reject_pipes[2] = pair.completion;
                 } else {
                     pair.ready = true;
+                    uint32_t advertised_weight = 100;
+                    if (pair.application->local_advertised_peer_weight (
+                          &advertised_weight))
+                        pair.local_peer_weight_advertised = advertised_weight;
+                    else
+                        pair.local_peer_weight_advertised = 100;
                     ready_connection_id = application_connection_id;
                     pair.application->set_transport_pair_completion_pipe (
                       pair.expected_lane_count == 2u ? pair.completion : NULL);
