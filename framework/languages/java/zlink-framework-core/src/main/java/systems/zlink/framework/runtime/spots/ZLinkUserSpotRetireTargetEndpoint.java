@@ -60,7 +60,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -1616,7 +1615,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
         var participant = request.participants().getFirst();
         var preparedAuthority = target.authority().prepared().get();
         var targetOwner = preparedAuthority.request().targetOwner();
-        var generations = new AtomicReference<Map<String, Long>>(Map.of());
         var targetOwnerGeneration = new AtomicLong();
         boolean normalizeBeforeOpen = completions != null && completions.acceptedRows().isEmpty();
         Supplier<CompletionStage<Void>> normalize =
@@ -1634,7 +1632,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 .thenCompose(
                         snapshots -> {
                             Map<String, Long> ownerGenerations = ownerGenerations(snapshots);
-                            generations.set(ownerGenerations);
                             origins.remember(request, ownerGenerations);
                             actorStaging.setCommittedAuthority(
                                     target.staged(), snapshots.get(participant.authorityKey()));
@@ -1673,6 +1670,14 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                         .thenCompose(
                                                                 prepared ->
                                                                         ZLinkSerialExecutionQueue
+                                                                                .yieldCurrent(
+                                                                                        switchSessionRoutes(
+                                                                                                target
+                                                                                                        .request(),
+                                                                                                ownerGenerations)))
+                                                        .thenCompose(
+                                                                switched ->
+                                                                        ZLinkSerialExecutionQueue
                                                                                 .manageCurrent(
                                                                                         actorJoin
                                                                                                 .notifyTargetJoined(
@@ -1704,9 +1709,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                 }
                             }
                             Supplier<CompletionStage<Void>> finishPublication =
-                                    () ->
-                                            finishDirectJoinPublication(
-                                                    request, target, generations.get(), failure);
+                                    () -> finishDirectJoinPublication(request, target, failure);
                             if (failure != null) {
                                 return finishPublication.get();
                             }
@@ -1725,15 +1728,13 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private CompletionStage<Void> finishDirectJoinPublication(
             ZLinkSpotRetireControl.StageRequest request,
             ActorTargetStage target,
-            Map<String, Long> generations,
             Throwable joinedFailure) {
         return actorJoin
                 .notifyTargetCompletion(target.directAdmission(), target.staged(), joinedFailure)
                 .thenCompose(
                         ignored ->
                                 joinedFailure == null
-                                        ? ZLinkSerialExecutionQueue.yieldCurrent(
-                                                switchSessionRoutes(target.request(), generations))
+                                        ? CompletableFuture.completedFuture(null)
                                         : CompletableFuture.failedFuture(joinedFailure))
                 .thenRun(() -> openActorAdmission(request, target));
     }
