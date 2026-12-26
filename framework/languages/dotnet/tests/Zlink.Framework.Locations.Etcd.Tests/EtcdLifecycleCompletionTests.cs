@@ -47,7 +47,9 @@ public sealed class EtcdLifecycleCompletionTests(EtcdRuntimeTestFixture etcd)
     private async Task VerifyCompletionAsync(Operation operation)
     {
         Skip.IfNot(etcd.Available, etcd.SkipReason);
-        await using var store = etcd.CreateStore();
+        var ns = $"lifecycle-{Guid.NewGuid():N}";
+        etcd.Server.Clock(ns: ns);
+        await using var store = etcd.Server.CreateStore(ns);
         using var probe = new CompletionProbe();
         var services = new ServiceCollection();
         services.AddSingleton(probe);
