@@ -126,4 +126,269 @@ public sealed partial class LocationLifecycleTests
         Assert.Equal("Transient location store read failure.", failure.Message);
         Assert.Equal(1, readAttempts);
     }
+
+    [Fact]
+    public async Task Adopt_committed_actor_authority_stops_on_invalid_operation_exception()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
+        var readAttempts = 0;
+        var expected = new InvalidOperationException("Store provider is in an invalid state.");
+
+        controlled.AfterRead = _ =>
+        {
+            Interlocked.Increment(ref readAttempts);
+            throw expected;
+        };
+
+        var actual = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            node
+                .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                    ActorId,
+                    ActorType,
+                    actorRef,
+                    deactivate: null
+                )
+                .AsTask()
+        );
+
+        Assert.Same(expected, actual);
+        Assert.Equal(1, readAttempts);
+        Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+    }
+
+    [Fact]
+    public async Task Adopt_committed_actor_authority_stops_on_object_disposed_exception()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
+        var readAttempts = 0;
+        var expected = new ObjectDisposedException("location-store");
+
+        controlled.AfterRead = _ =>
+        {
+            Interlocked.Increment(ref readAttempts);
+            throw expected;
+        };
+
+        var actual = await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+            node
+                .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                    ActorId,
+                    ActorType,
+                    actorRef,
+                    deactivate: null
+                )
+                .AsTask()
+        );
+
+        Assert.Same(expected, actual);
+        Assert.Equal(1, readAttempts);
+        Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+    }
+
+    [Fact]
+    public async Task Adopt_committed_actor_authority_rejects_found_snapshot_after_lease_loss()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
+        var readEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var readAttempts = 0;
+
+        controlled.AfterRead = async _ =>
+        {
+            Interlocked.Increment(ref readAttempts);
+            readEntered.TrySetResult();
+            await releaseRead.Task;
+        };
+
+        var adopt = node
+            .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                ActorId,
+                ActorType,
+                actorRef,
+                deactivate: null
+            )
+            .AsTask();
+        await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        node.Runtime.ExecutionRight.LeaseLost(node.Runtime.OwnerToken);
+        releaseRead.SetResult();
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => adopt);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.Equal(1, readAttempts);
+        Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+    }
+
+    [Fact]
+    public async Task Adopt_committed_actor_authority_rejects_found_snapshot_after_stop()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
+        var readEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var readAttempts = 0;
+
+        controlled.AfterRead = async _ =>
+        {
+            Interlocked.Increment(ref readAttempts);
+            readEntered.TrySetResult();
+            await releaseRead.Task;
+        };
+
+        var adopt = node
+            .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                ActorId,
+                ActorType,
+                actorRef,
+                deactivate: null
+            )
+            .AsTask();
+        await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await node.ActorOwnership.PauseBackgroundWorkAsync();
+        releaseRead.SetResult();
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => adopt);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        Assert.Equal(1, readAttempts);
+        Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+    }
+
+    [Fact]
+    public async Task Adopt_committed_actor_authority_rejects_found_snapshot_after_caller_cancellation()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
+        using var cancellation = new CancellationTokenSource();
+        var readEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var readAttempts = 0;
+
+        controlled.AfterRead = async _ =>
+        {
+            Interlocked.Increment(ref readAttempts);
+            readEntered.TrySetResult();
+            await releaseRead.Task;
+        };
+
+        var adopt = node
+            .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                ActorId,
+                ActorType,
+                actorRef,
+                deactivate: null,
+                cancellation.Token
+            )
+            .AsTask();
+        await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        releaseRead.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => adopt);
+        Assert.Equal(1, readAttempts);
+        Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+    }
+
+    [Fact]
+    public async Task Adopt_committed_actor_authority_rejects_reusing_tracked_actor_after_lease_loss()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
+
+        await node.ActorOwnership.AdoptCommittedActorAuthorityAsync(
+            ActorId,
+            ActorType,
+            actorRef,
+            deactivate: null
+        );
+        Assert.True(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+
+        var readEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        controlled.AfterRead = async _ =>
+        {
+            readEntered.TrySetResult();
+            await releaseRead.Task;
+        };
+
+        var adopt = node
+            .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                ActorId,
+                ActorType,
+                actorRef,
+                deactivate: null
+            )
+            .AsTask();
+        await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        node.Runtime.ExecutionRight.LeaseLost(node.Runtime.OwnerToken);
+        releaseRead.SetResult();
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => adopt);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+    }
+
+    [Fact]
+    public async Task Adopt_committed_actor_authority_reports_shutting_down_when_stopped_during_retry_delay()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
+        var readAttempts = 0;
+        var transientFailed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        controlled.AfterRead = _ =>
+        {
+            Interlocked.Increment(ref readAttempts);
+            transientFailed.TrySetResult();
+            throw new IOException("Transient location store read failure.");
+        };
+
+        var adopt = node
+            .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                ActorId,
+                ActorType,
+                actorRef,
+                deactivate: null
+            )
+            .AsTask();
+        await transientFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await node.ActorOwnership.PauseBackgroundWorkAsync();
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => adopt);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        Assert.Equal(1, readAttempts);
+        Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+    }
 }

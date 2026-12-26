@@ -71,6 +71,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private readonly ZLinkFrameworkActorFacade _actors;
     internal readonly ZLinkActorSessionManager _actorSessionManager;
     private readonly ZLinkActorHandoffAdmissions _actorHandoffAdmissions;
+    internal ZLinkActorHandoffAdmissions ActorHandoffAdmissions => _actorHandoffAdmissions;
     private readonly IZLinkBackendAdapterFactory _backendAdapterFactory;
     private readonly ZLinkLocationAutoConnectHost? _autoConnect;
     private readonly ZLinkChannelRuntimeManager _channels;

@@ -1016,11 +1016,26 @@ internal sealed partial class ZLinkFrameworkRuntime
                 spotId,
                 durable.Recovery
             );
-            await AdoptCommittedActorAuthorityForHandoffAsync(
-                    actorState,
-                    committedAuthority.Snapshot
-                )
-                .ConfigureAwait(false);
+            try
+            {
+                await AdoptCommittedActorAuthorityForHandoffAsync(
+                        actorState,
+                        committedAuthority.Snapshot
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                await _actorHandoffAdmissions
+                    .RecordJoinOutcomeAsync(
+                        request,
+                        spotId,
+                        reply,
+                        Registration.DefaultRequestTimeout
+                    )
+                    .ConfigureAwait(false);
+                throw;
+            }
             try
             {
                 await CompleteTransferredActorTargetLifecycleAsync(
@@ -1189,8 +1204,18 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
-        await AdoptCommittedActorAuthorityForHandoffAsync(actorState, committedAuthority)
-            .ConfigureAwait(false);
+        try
+        {
+            await AdoptCommittedActorAuthorityForHandoffAsync(actorState, committedAuthority)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await _actorHandoffAdmissions
+                .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
+                .ConfigureAwait(false);
+            throw;
+        }
         try
         {
             await CompleteTransferredActorTargetLifecycleAsync(

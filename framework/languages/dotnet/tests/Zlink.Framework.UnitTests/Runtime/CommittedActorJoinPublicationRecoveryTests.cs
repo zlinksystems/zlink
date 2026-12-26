@@ -11,6 +11,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
@@ -66,16 +67,161 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         var shared = new ZLinkInMemoryProviderLocationStore();
         var relocations = new SynchronizedRelocationStore();
         var injected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var state = new RecoveryState { OnJoinCompleted = (_, c) => completion.TrySetResult(c) };
+        var joinedCount = 0;
+        var completionCount = 0;
+        var readsAfterCommitAtJoin = -1;
+        var ownedAtJoin = false;
+        var faultFiredAfterJoin = false;
+        ZLinkFrameworkRuntime? targetRuntime = null;
         var targetStore = new PostCommitFaultStore(
             shared,
             actorRow,
             failReadAfterCommit,
             static () => new IOException("Transient location store failure."),
-            injected
+            injected,
+            joined
+        );
+        var state = new RecoveryState
+        {
+            OnJoinedActor = async nodeName =>
+            {
+                if (!string.Equals(nodeName, "target", StringComparison.Ordinal))
+                    return;
+                Interlocked.Increment(ref joinedCount);
+                Volatile.Write(ref readsAfterCommitAtJoin, targetStore.ReadsAfterCommit);
+                ownedAtJoin =
+                    targetRuntime?.LocationLifecycle is { } lifecycle
+                    && await lifecycle.ActorOwnership.OwnsActorAsync(
+                        ZLinkActorId.FromBoundary(actorId, nameof(actorId))
+                    );
+                joined.TrySetResult();
+            },
+            OnJoinCompleted = (_, c) =>
+            {
+                Interlocked.Increment(ref completionCount);
+                completion.TrySetResult(c);
+            },
+        };
+
+        await using var source = await RecoveryHost.StartAsync(
+            "source",
+            shared,
+            relocations,
+            state,
+            hostsRoom: false
+        );
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .Create(actorId, ActorType)
+                .InMesh(MeshName)
+                .Async()
+        );
+        Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
+
+        await using var target = await RecoveryHost.StartAsync(
+            "target",
+            targetStore,
+            relocations,
+            state,
+            hostsRoom: true
+        );
+        targetRuntime = target.Runtime;
+        await WaitForPeersAsync(source, target);
+
+        var room = await target
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(roomId, SpotType)
+            .InMesh(MeshName)
+            .Async();
+        Assert.Equal(target.LocalNodeRid, room.Spot.NodeRid);
+
+        var scheduled = await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new MoveActor(roomId, Wait))
+            .Timeout(Wait)
+            .Async<string>();
+        Assert.Equal("scheduled", scheduled);
+
+        await joined.Task.WaitAsync(Wait);
+        Assert.Equal(0, Volatile.Read(ref readsAfterCommitAtJoin));
+        Assert.True(ownedAtJoin);
+
+        await injected.Task.WaitAsync(Wait);
+        faultFiredAfterJoin = targetStore.FaultFiredAfterJoin;
+        if (failReadAfterCommit)
+            Assert.True(faultFiredAfterJoin);
+
+        var received = await completion.Task.WaitAsync(Wait);
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(received);
+
+        var probe = await target
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new ProbeActor(7))
+            .Timeout(Wait)
+            .Async<int>();
+        Assert.Equal(7, probe);
+
+        await WaitUntilAsync(
+            async () =>
+            {
+                var read = await shared.ReadAsync(actorRow);
+                return read is ZLinkStoreReadResult.Found found
+                    && RelocationPhase(found.Value.Bytes) is null;
+            },
+            "Actor relocation phase did not normalize after post-commit recovery."
+        );
+        Assert.Equal(1, Volatile.Read(ref joinedCount));
+        Assert.Equal(1, Volatile.Read(ref completionCount));
+    }
+
+    [Fact]
+    public async Task Post_commit_adoption_failure_recovers_on_reconcile_without_leaking_stage_or_callbacks()
+    {
+        var actorId = $"jp-actor-{Guid.NewGuid():N}";
+        var roomId = $"jp-room-{Guid.NewGuid():N}";
+        var actorRow = ActorMetaKey(actorId);
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        var relocations = new SynchronizedRelocationStore();
+        var pausedAfterCommit = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var joinedCount = 0;
+        var completionCount = 0;
+        ZLinkFrameworkRuntime? targetRuntime = null;
+        var state = new RecoveryState
+        {
+            OnJoinedActor = nodeName =>
+            {
+                if (string.Equals(nodeName, "target", StringComparison.Ordinal))
+                    Interlocked.Increment(ref joinedCount);
+                return ValueTask.CompletedTask;
+            },
+            OnJoinCompleted = (_, c) =>
+            {
+                Interlocked.Increment(ref completionCount);
+                completion.TrySetResult(c);
+            },
+        };
+        var targetStore = new PostCommitFaultStore(
+            shared,
+            actorRow,
+            failReadAfterCommit: false,
+            static () => new IOException("Unused"),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            onCommitted: async () =>
+            {
+                await targetRuntime!.LocationLifecycle!.ActorOwnership.PauseBackgroundWorkAsync();
+                pausedAfterCommit.TrySetResult();
+            }
         );
 
         await using var source = await RecoveryHost.StartAsync(
@@ -101,6 +247,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             state,
             hostsRoom: true
         );
+        targetRuntime = target.Runtime;
         await WaitForPeersAsync(source, target);
 
         var room = await target
@@ -117,7 +264,53 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             .Async<string>();
         Assert.Equal("scheduled", scheduled);
 
-        await injected.Task.WaitAsync(Wait);
+        await pausedAfterCommit.Task.WaitAsync(Wait);
+        var standalone = target.Runtime.StandaloneActorRelocationRuntime;
+        await WaitUntilAsync(
+            async () =>
+            {
+                if (standalone._targetAttempts.Values.FirstOrDefault()?.Stage is not { } s)
+                    return false;
+                if (!s.AuthorityPublished || s.RemoteJoinRequest is null)
+                    return false;
+                var recorded = await target.Runtime.ActorHandoffAdmissions.TryGetJoinOutcomeAsync(
+                    s.RemoteJoinRequest,
+                    s.RemoteJoinRecovery!.TargetSpotId
+                );
+                return recorded is { Accepted: true };
+            },
+            "Committed target stage or accepted join outcome was not recorded after adoption failure."
+        );
+
+        var stage = Assert.Single(standalone._targetAttempts.Values).Stage!;
+        Assert.True(stage.AuthorityPublished);
+        Assert.Equal(0, Volatile.Read(ref joinedCount));
+        Assert.Equal(0, Volatile.Read(ref completionCount));
+        Assert.False(
+            await target.Runtime.LocationLifecycle!.ActorOwnership.OwnsActorAsync(
+                ZLinkActorId.FromBoundary(actorId, nameof(actorId))
+            )
+        );
+
+        var completionRequest = ZLinkFrameworkRuntime.CreateCanonicalRoutedActorCompletion(
+            stage.RemoteJoinRequest!,
+            stage.RemoteJoinRecovery!.TargetSpotId,
+            stage.RemoteJoinRecovery
+        );
+        Assert.True(
+            await target.Runtime.ActorHandoffAdmissions.TryBeginCompletionAsync(
+                completionRequest,
+                stage.RemoteJoinRecovery.TargetSpotId
+            )
+        );
+        await target.Runtime.ActorHandoffAdmissions.CancelCompletionAsync(
+            completionRequest,
+            stage.RemoteJoinRecovery.TargetSpotId
+        );
+
+        await target.Runtime.LocationLifecycle.ActorOwnership.ResumeBackgroundWorkAsync();
+        await standalone.ReconcilePublishedTargetAsync(stage.Prepare, CancellationToken.None);
+
         var received = await completion.Task.WaitAsync(Wait);
         Assert.IsType<ZLinkActorJoinCompletion.Accepted>(received);
 
@@ -133,10 +326,18 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             {
                 var read = await shared.ReadAsync(actorRow);
                 return read is ZLinkStoreReadResult.Found found
-                    && RelocationPhase(found.Value.Bytes) is null;
+                    && RelocationPhase(found.Value.Bytes) is null
+                    && standalone._targetAttempts.IsEmpty;
             },
-            "Actor relocation phase did not normalize after post-commit recovery."
+            "Actor relocation stage or authority row did not settle after reconciliation."
         );
+        Assert.True(
+            await target.Runtime.LocationLifecycle.ActorOwnership.OwnsActorAsync(
+                ZLinkActorId.FromBoundary(actorId, nameof(actorId))
+            )
+        );
+        Assert.Equal(1, Volatile.Read(ref joinedCount));
+        Assert.Equal(1, Volatile.Read(ref completionCount));
     }
 
     [Fact]
@@ -173,13 +374,18 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 active.Token
             )
         );
-        Assert.True(
+        Assert.False(
             ZLinkLocationStoreFailure.IsTransientReadFailure(
-                new InvalidOperationException("Provider unavailable."),
+                new InvalidOperationException("Provider in invalid state."),
                 active.Token
             )
         );
-
+        Assert.False(
+            ZLinkLocationStoreFailure.IsTransientReadFailure(
+                new ObjectDisposedException("location-store"),
+                active.Token
+            )
+        );
         Assert.False(
             ZLinkLocationStoreFailure.IsTransientReadFailure(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, "Corrupt row."),
@@ -261,6 +467,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
 
     private sealed class RecoveryState
     {
+        public Func<string, ValueTask>? OnJoinedActor { get; init; }
         public Action<string, ZLinkActorJoinCompletion>? OnJoinCompleted { get; init; }
     }
 
@@ -363,7 +570,8 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         ) => ValueTask.FromResult(request.Value);
     }
 
-    private sealed class RecoveryRoom(IZLinkSpotContext context) : IZLinkSpot<RecoveryPlayer>
+    private sealed class RecoveryRoom(IZLinkSpotContext context, RecoveryState state, HostNode node)
+        : IZLinkSpot<RecoveryPlayer>
     {
         public IZLinkSpotContext Context { get; } = context;
 
@@ -381,7 +589,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept(request));
 
         public ValueTask OnJoinedActorAsync(RecoveryPlayer actor, CancellationToken ct) =>
-            ValueTask.CompletedTask;
+            state.OnJoinedActor?.Invoke(node.Name) ?? ValueTask.CompletedTask;
 
         public ValueTask OnLeaveActorAsync(RecoveryPlayer actor, CancellationToken ct) =>
             ValueTask.CompletedTask;
@@ -404,26 +612,34 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         ZLinkStoreKey actorRow,
         bool failReadAfterCommit,
         Func<Exception> createFailure,
-        TaskCompletionSource injected
+        TaskCompletionSource injected,
+        TaskCompletionSource joined,
+        Func<ValueTask>? onCommitted = null
     ) : IZLinkLocationStore
     {
         private int _targetCommitted;
         private int _faultFired;
+        private int _readsAfterCommit;
+        private int _faultFiredAfterJoin;
+
+        public int ReadsAfterCommit => Volatile.Read(ref _readsAfterCommit);
+        public bool FaultFiredAfterJoin => Volatile.Read(ref _faultFiredAfterJoin) == 1;
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
             CancellationToken ct = default
         )
         {
-            if (
-                failReadAfterCommit
-                && key == actorRow
-                && Volatile.Read(ref _targetCommitted) == 1
-                && Interlocked.CompareExchange(ref _faultFired, 1, 0) == 0
-            )
+            if (key == actorRow && Volatile.Read(ref _targetCommitted) == 1)
             {
-                injected.TrySetResult();
-                return ValueTask.FromException<ZLinkStoreReadResult>(createFailure());
+                Interlocked.Increment(ref _readsAfterCommit);
+                if (failReadAfterCommit && Interlocked.CompareExchange(ref _faultFired, 1, 0) == 0)
+                {
+                    if (joined.Task.IsCompletedSuccessfully)
+                        Volatile.Write(ref _faultFiredAfterJoin, 1);
+                    injected.TrySetResult();
+                    return ValueTask.FromException<ZLinkStoreReadResult>(createFailure());
+                }
             }
             return inner.ReadAsync(key, ct);
         }
@@ -440,7 +656,8 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                     var phase = RelocationPhase(put.Bytes);
                     var versioned = HasVersionCondition(request, actorRow);
                     if (
-                        !failReadAfterCommit
+                        onCommitted is null
+                        && !failReadAfterCommit
                         && phase is null
                         && versioned
                         && Volatile.Read(ref _targetCommitted) == 1
@@ -450,14 +667,15 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                         injected.TrySetResult();
                         throw createFailure();
                     }
-                    if (
-                        (failReadAfterCommit ? phase == "committed" : phase is not null)
-                        && versioned
-                    )
+                    if (phase == "committed" && versioned)
                     {
                         var result = await inner.WriteAsync(request, ct);
                         if (result is ZLinkStoreWriteResult.Applied)
-                            Volatile.Write(ref _targetCommitted, 1);
+                        {
+                            var first = Interlocked.Exchange(ref _targetCommitted, 1) == 0;
+                            if (first && onCommitted is not null)
+                                await onCommitted();
+                        }
                         return result;
                     }
                 }

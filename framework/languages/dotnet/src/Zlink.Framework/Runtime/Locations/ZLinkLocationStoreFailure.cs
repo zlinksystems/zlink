@@ -100,16 +100,10 @@ internal static class ZLinkLocationStoreFailure
                         or ZLinkFrameworkErrorKind.DeadlineExceeded,
                 };
 
-    // A failed authority read can be retried after transient unavailability,
-    // never on cancellation or permanent framework errors.
+    // A failed authority read can be retried only after transient unavailability,
+    // never on cancellation, disposal, or permanent errors.
     internal static bool IsTransientReadFailure(
         Exception error,
         CancellationToken cancellationToken
-    ) =>
-        !cancellationToken.IsCancellationRequested
-        && error is not OperationCanceledException
-        && (
-            IsUnavailable(error, cancellationToken)
-            || (IsIndeterminate(error, cancellationToken) && error is not ZLinkFrameworkException)
-        );
+    ) => IsUnavailable(error, cancellationToken);
 }

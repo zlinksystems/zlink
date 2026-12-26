@@ -2764,6 +2764,23 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         is (Pb.RelocationPhase.Committed or Pb.RelocationPhase.Activating)
                     )
                     {
+                        if (
+                            stage.RemoteJoinRequest is { } pendingRequest
+                            && stage.RemoteJoinRecovery is { } pendingRecovery
+                        )
+                        {
+                            await ReconcileDirectRemoteJoinAsync(
+                                    key,
+                                    lease.Slot,
+                                    stage,
+                                    pendingRequest,
+                                    pendingRecovery,
+                                    found.Snapshot,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                            return;
+                        }
                         await ActivatePublishedTargetCoreAsync(stage, cancellationToken)
                             .ConfigureAwait(false);
                         await FinishTargetStageAsync(key, lease.Slot, stage, cancellationToken)
@@ -2784,14 +2801,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         stage.RemoteJoinRequest is { } request
                         && stage.RemoteJoinRecovery is { } recovery
                     )
-                        await CompleteDirectRemoteJoinTargetAsync(
+                        await ReconcileDirectRemoteJoinAsync(
                                 key,
                                 lease.Slot,
                                 stage,
                                 request,
                                 recovery,
-                                cancellationToken,
-                                static () => { }
+                                found.Snapshot,
+                                cancellationToken
                             )
                             .ConfigureAwait(false);
                     else
@@ -2804,6 +2821,48 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         {
             CloseTargetAttemptIfEmpty(key, lease.Slot);
         }
+    }
+
+    private async ValueTask ReconcileDirectRemoteJoinAsync(
+        AttemptKey key,
+        AttemptSlot slot,
+        TargetStage stage,
+        ZLinkRemoteActorJoinRequest request,
+        ZLinkActorRelocationRecoveryRecord recovery,
+        ZLinkAuthoritySnapshot committedAuthority,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!stage.ActorState.Handoff.IsJoinedNotificationCompleted(request.HandoffId))
+        {
+            var lifecycleCompleted = await runtime
+                .CompleteCanonicalRoutedActorJoinLifecycleAsync(
+                    recovery.TargetSpotId,
+                    stage.ActorState,
+                    request,
+                    recovery,
+                    stage.PreviousMembership,
+                    stage.TargetAuthorityOwnerGeneration,
+                    cancellationToken,
+                    committedAuthority
+                )
+                .ConfigureAwait(false);
+            if (!lifecycleCompleted)
+            {
+                RemoveTargetStage(key, slot, stage);
+                return;
+            }
+        }
+        await CompleteDirectRemoteJoinTargetAsync(
+                key,
+                slot,
+                stage,
+                request,
+                recovery,
+                cancellationToken,
+                static () => { }
+            )
+            .ConfigureAwait(false);
     }
 
     internal static bool IsExactSteadyTarget(
