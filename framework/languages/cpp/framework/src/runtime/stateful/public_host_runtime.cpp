@@ -625,7 +625,14 @@ void public_host_runtime_t::start ()
     detail::task_result_access_t::read (population_metrics).value ();
 }
 
-void public_host_runtime_t::close () noexcept
+void public_host_runtime_t::disable_shutdown_linger () noexcept
+{
+    if (_transport)
+        _transport->disable_shutdown_linger ();
+}
+
+void public_host_runtime_t::close (
+  std::optional<std::chrono::steady_clock::time_point> shutdown_deadline) noexcept
 {
     bool closing_started = false;
     std::function<void ()> maintenance_closing;
@@ -661,7 +668,7 @@ void public_host_runtime_t::close () noexcept
         _session_journal_terminals.clear ();
     });
     _sessions.drop_held_relays (message_flow_reason_t::shutdown);
-    _options.mesh.runtime_failures->capture ([&] { _transport->close (); });
+    _options.mesh.runtime_failures->capture ([&] { _transport->close (shutdown_deadline); });
     (void) _objects.retire_population_metrics_async ();
     _local_dispatch_completion_lane.run_sync ([&] { _local_application_dispatches.clear (); });
     _lifecycle_configuration_lane.run_sync ([&] {
@@ -778,6 +785,16 @@ node_status_t public_host_runtime_t::status () const
 std::size_t public_host_runtime_t::pending_operation_count () const noexcept
 {
     return _transport->pending_operation_count ()
+           + _relocation_session_terminal_lane.run_sync ([this] {
+                 return std::count_if (
+                   _relocation_target_attempts.begin (), _relocation_target_attempts.end (),
+                   [] (const auto &item) { return !relocation_target_terminal (item.second); });
+             });
+}
+
+std::size_t public_host_runtime_t::pending_drain_operation_count () const noexcept
+{
+    return _transport->pending_drain_operation_count ()
            + _relocation_session_terminal_lane.run_sync ([this] {
                  return std::count_if (
                    _relocation_target_attempts.begin (), _relocation_target_attempts.end (),

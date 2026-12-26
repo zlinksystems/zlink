@@ -196,6 +196,24 @@ void mesh_node_host_service_t::request_stop () noexcept
         _application_jobs->stop ();
 }
 
+void mesh_node_host_service_t::begin_drain (std::chrono::steady_clock::time_point deadline) noexcept
+{
+    std::lock_guard lock (_dispatch_gate_mutex);
+    if (!_linger_disabled)
+        _shutdown_deadline = deadline;
+}
+
+void mesh_node_host_service_t::force_close_sessions () noexcept
+{
+    {
+        std::lock_guard lock (_dispatch_gate_mutex);
+        _shutdown_deadline.reset ();
+        _linger_disabled = true;
+    }
+    for (auto &node : _nodes)
+        _runtime_failures->capture ([&] { node->disable_shutdown_linger (); });
+}
+
 void mesh_node_host_service_t::seal_application_dispatch () noexcept
 {
     {
@@ -289,8 +307,14 @@ void mesh_node_host_service_t::stop () noexcept
         _changed_mesh_descriptors.clear ();
         _location_runtime = nullptr;
     }
+    std::optional<std::chrono::steady_clock::time_point> shutdown_deadline;
+    {
+        std::lock_guard lock (_dispatch_gate_mutex);
+        if (!_linger_disabled)
+            shutdown_deadline = _shutdown_deadline;
+    }
     for (auto &node : _nodes) {
-        _runtime_failures->capture ([&] { node->stop (); });
+        _runtime_failures->capture ([&] { node->stop (shutdown_deadline); });
         if (_listener_statuses)
             _runtime_failures->capture ([&] {
                 _listener_statuses->remove (listener_kind_t::route_mesh, node->mesh_name ());

@@ -22,6 +22,7 @@
 #include <zlink/framework/contracts/configuration/module.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -130,6 +131,16 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
 
     bool participates_in_drain_propagation () const noexcept override { return true; }
 
+    void begin_drain (std::chrono::steady_clock::time_point deadline) noexcept override
+    {
+        set_shutdown_deadline (deadline);
+    }
+
+    void force_close_sessions () noexcept override
+    {
+        _forced_shutdown.store (true, std::memory_order_release);
+    }
+
     void seal_application_dispatch () noexcept override
     {
         if (_client_server && _client_server_started)
@@ -141,7 +152,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override
     {
-        _shutdown_deadline = deadline;
+        set_shutdown_deadline (deadline);
         const bool client_server_drained =
           !_client_server || !_client_server_started
           || _client_server->wait_for_accepted_callbacks_until (deadline);
@@ -276,7 +287,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 auto finished =
                   detail::observe_task_result_for (_loop_finished->task (), remaining, {});
                 if (!finished) {
-                    if (!_shutdown_deadline)
+                    if (!current_shutdown_deadline ())
                         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                                      "Location coordinator stop timed out");
                     // Host relocation §14: an expired Shutdown deadline forces the stop and is
@@ -331,10 +342,30 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         std::optional<std::chrono::steady_clock::time_point> recovery_started_at;
     };
 
+    void set_shutdown_deadline (std::chrono::steady_clock::time_point deadline) noexcept
+    {
+        std::lock_guard lock (_shutdown_deadline_mutex);
+        _shutdown_deadline = deadline;
+    }
+
+    std::optional<std::chrono::steady_clock::time_point> current_shutdown_deadline () const noexcept
+    {
+        std::lock_guard lock (_shutdown_deadline_mutex);
+        return _shutdown_deadline;
+    }
+
+    bool is_graceful_host_shutdown () const noexcept
+    {
+        if (_forced_shutdown.load (std::memory_order_acquire))
+            return false;
+        const auto deadline = current_shutdown_deadline ();
+        return deadline && std::chrono::steady_clock::now () < *deadline;
+    }
+
     std::chrono::steady_clock::time_point stop_deadline () const
     {
-        if (_shutdown_deadline)
-            return *_shutdown_deadline;
+        if (const auto deadline = current_shutdown_deadline ())
+            return *deadline;
         return std::chrono::steady_clock::now ()
                + (_runtime ? _runtime->options ().owner_lease_renew_timeout
                            : std::chrono::milliseconds::zero ());
@@ -372,6 +403,13 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
 
     void disconnect_active_targets () noexcept
     {
+        // Normal host Shutdown lets socket close drop peer routes instead of
+        // disconnecting peers one by one (05-transport-liveness.ko.md §7).
+        if (is_graceful_host_shutdown ()) {
+            for (auto &loop : _loops)
+                loop.active.clear ();
+            return;
+        }
         for (auto &loop : _loops) {
             std::erase_if (loop.active, [&] (const auto &entry) {
                 return _runtime_failures->capture (
@@ -485,10 +523,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             if (!node || node->mesh_name () != route.router_channel_id ())
                 continue;
             node->forget_peer (target.node_rid, target.endpoint);
-            if (automatic)
+            if (automatic && !service->is_graceful_host_shutdown ())
                 node->disconnect_peer (target.node_rid, target.endpoint, true);
         }
-        if (automatic)
+        if (automatic && !service->is_graceful_host_shutdown ())
             (void) route.disconnect (target.node_rid, target.endpoint);
     }
 
@@ -526,7 +564,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 continue;
             if (remove) {
                 co_await node->forget_peer_async (target.node_rid, target.endpoint);
-                if (automatic)
+                if (automatic && !service->is_graceful_host_shutdown ())
                     co_await node->disconnect_peer_async (target.node_rid, target.endpoint, true);
             } else {
                 // Manual routes still refresh admission, but retain their pipe.
@@ -540,10 +578,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             }
         }
         if (automatic) {
-            if (remove)
-                (void) co_await route->disconnect_async (target.node_rid, target.endpoint);
-            else
+            if (remove) {
+                if (!service->is_graceful_host_shutdown ())
+                    (void) co_await route->disconnect_async (target.node_rid, target.endpoint);
+            } else {
                 (void) co_await route->connect_async (target.node_rid, target.endpoint);
+            }
         }
     }
 
@@ -880,7 +920,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     continue;
                 co_await connect (state, target);
                 if (_stop_requested.stop_requested ()) {
-                    _runtime_failures->capture ([&] { loop.disconnect_target_sync (target); });
+                    if (!is_graceful_host_shutdown ())
+                        _runtime_failures->capture ([&] { loop.disconnect_target_sync (target); });
                     co_return;
                 }
                 loop.active[key] = target;
@@ -1003,7 +1044,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             if (!loop.active.contains (key)) {
                 co_await connect (state, target);
                 if (_stop_requested.stop_requested ()) {
-                    _runtime_failures->capture ([&] { loop.disconnect_target_sync (target); });
+                    if (!is_graceful_host_shutdown ())
+                        _runtime_failures->capture ([&] { loop.disconnect_target_sync (target); });
                     co_return;
                 }
                 loop.active[key] = target;
@@ -1018,9 +1060,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         return task_t<void> (result_t<void>::success ());
     }
 
-    static task_t<void> disconnect (loop_t *loop, target_t target)
+    task_t<void> disconnect (loop_t *loop, target_t target) const
     {
-        if (loop->disconnect_target)
+        if (loop->disconnect_target && !is_graceful_host_shutdown ())
             return loop->disconnect_target (std::move (target));
         return task_t<void> (result_t<void>::success ());
     }
@@ -1039,7 +1081,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     live_location_reader_t *_live_store = nullptr;
     store_location_resolvers_t *_route_cache = nullptr;
     const detail::delay_owner_t *_shutdown_delays = nullptr;
+    mutable std::mutex _shutdown_deadline_mutex;
     std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
+    std::atomic_bool _forced_shutdown{false};
     std::stop_source _stop_requested;
     std::shared_ptr<task_completion_source_t<void>> _loop_finished;
     task_completion_source_t<bool> _startup_publication;
