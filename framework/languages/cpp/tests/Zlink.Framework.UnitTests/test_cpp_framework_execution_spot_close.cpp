@@ -574,6 +574,87 @@ bool verify_relocation_out_close_returns_spot_moving ()
                 return false;
             }
         }
+
+        // Case 3: relocation_out close holds close_reservation while step 1 is pending.
+        {
+            using commit_t = runtime::host::spot_close_commit_t;
+            auto [node, executor, state] = make_detached_spot (
+              domain, std::string ("reloc-out-reserved-") + label, std::string ("type-") + label);
+            auto step = std::make_shared<task_completion_source_t<commit_t>> ();
+            std::promise<void> step_started;
+            auto started = step_started.get_future ();
+            std::promise<result_t<bool>> reloc_done;
+            auto reloc_result = reloc_done.get_future ();
+            scope_exit_t drain_on_exit ([&] {
+                (void) step->complete (result_t<commit_t>::success (
+                  commit_t{result_t<bool>::success (true),
+                           [] { return task_t<bool> (result_t<bool>::success (true)); }}));
+                state->drain_serial ();
+            });
+
+            state->close_now (
+              [step, &step_started] {
+                  step_started.set_value ();
+                  return step->task ();
+              },
+              [&reloc_done] (result_t<bool> result) { reloc_done.set_value (std::move (result)); },
+              {}, spot_close_reason_t::relocation_out, {},
+              std::chrono::system_clock::time_point::max (), {}, framework_error_kind_t::not_found);
+            if (started.wait_for (5s) != std::future_status::ready) {
+                std::cerr << label << " relocation_out close_now step 1 did not start\n";
+                return false;
+            }
+            const bool reserved_without_closed =
+              node->lane
+                .run ([&] { return state->close_reservation != 0 && !state->closed.has_value (); })
+                .get ();
+            if (!reserved_without_closed) {
+                std::cerr << label << " relocation_out close_now did not hold open reservation\n";
+                return false;
+            }
+
+            auto public_context = spot_context_access_t::create (state);
+            auto close_task = public_context.close ();
+            if (!close_task.await_ready () || !is_spot_moving (close_task.result ())) {
+                std::cerr << label
+                          << " close() during reserved relocation_out returned unexpected result\n";
+                return false;
+            }
+
+            std::promise<result_t<bool>> explicit_done;
+            auto explicit_result = explicit_done.get_future ();
+            state->request_close (
+              {},
+              [&explicit_done] (result_t<bool> result) {
+                  explicit_done.set_value (std::move (result));
+              },
+              spot_close_reason_t::explicit_close);
+            if (explicit_result.wait_for (0ms) != std::future_status::ready
+                || !is_spot_moving (explicit_result.get ())) {
+                std::cerr << label
+                          << " request_close(explicit_close) during reserved relocation_out "
+                             "failed\n";
+                return false;
+            }
+            if (reloc_result.wait_for (0ms) != std::future_status::timeout) {
+                std::cerr << label << " relocation_out close_now finished before step 1 resumed\n";
+                return false;
+            }
+
+            (void) step->complete (result_t<commit_t>::success (
+              commit_t{result_t<bool>::success (true),
+                       [] { return task_t<bool> (result_t<bool>::success (true)); }}));
+            if (reloc_result.wait_for (5s) != std::future_status::ready) {
+                std::cerr << label << " relocation_out close_now did not complete after resume\n";
+                return false;
+            }
+            const auto completed = reloc_result.get ();
+            state->drain_serial ();
+            if (!completed || !completed.value ()) {
+                std::cerr << label << " relocation_out close_now returned unexpected result\n";
+                return false;
+            }
+        }
         return true;
     };
 

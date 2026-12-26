@@ -110,7 +110,10 @@ void spot_context_state_t::close_now (
                 return result;
             result.path = close_path_t::start;
             result.kind = metric_spot_kind (*this);
-            result.token = reserve_close_core (*owner, close_reservation_kind_t::explicit_close);
+            result.token =
+              reserve_close_core (*owner, reason == spot_close_reason_t::relocation_out
+                                            ? close_reservation_kind_t::relocation_out
+                                            : close_reservation_kind_t::explicit_close);
             if (reason == spot_close_reason_t::host_shutdown) {
                 result.authority_begin = local_close_step ();
             } else if (is_instance_spot () && owner->begin_instance_spot_close) {
