@@ -889,6 +889,17 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
                     std::stop_token cleanup_cancellation,
                     framework_error_kind_t member_disposal);
 
+    /* Moving a Spot out preserves its incarnation on the target owner, so a
+     * non-shutdown Close conflict is Unavailable(SPOT_MOVING) rather than
+     * false (Spot address messaging §7.1, §9). Runs on the owner lane. */
+    bool is_relocation_out_close_conflict_core (spot_close_reason_t reason) const noexcept
+    {
+        return reason != spot_close_reason_t::host_shutdown
+               && closed == spot_close_reason_t::relocation_out;
+    }
+
+    framework_exception_t make_relocation_out_close_failure () const;
+
     /* Runs a Close on this Spot's lifecycle lane after the lifecycle work
      * accepted before it (Spot address messaging §7). */
     void request_close (service::spot_close_begin_t begin,
@@ -1110,6 +1121,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     enum class close_path_t
     {
         not_executed, // not the current activation or has Actor membership: `false`
+        moving,       // relocation_out already moved this incarnation: Unavailable(SPOT_MOVING)
         start,        // steps 1-4
         failed        // a prior Close sealed this activation but failed
     };

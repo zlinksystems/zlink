@@ -690,10 +690,13 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
     {
         joined,
         detached,
+        moving,
         submit
     };
     // A Close registration stays eligible for joins through local detachment.
-    const auto submission = state_sync ([this, report] {
+    const auto submission = state_sync ([this, report, reason] {
+        if (is_relocation_out_close_conflict_core (reason))
+            return close_submission_t::moving;
         if (merge_into_running_close_core (
               [report] (result_t<bool> result) { (*report) (std::move (result)); }))
             return close_submission_t::joined;
@@ -701,6 +704,10 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
     });
     if (submission == close_submission_t::joined)
         return;
+    if (submission == close_submission_t::moving) {
+        (*report) (detail::result_access_t::failure<bool> (make_relocation_out_close_failure ()));
+        return;
+    }
     if (submission == close_submission_t::detached) {
         (*report) (result_t<bool>::success (false));
         return;

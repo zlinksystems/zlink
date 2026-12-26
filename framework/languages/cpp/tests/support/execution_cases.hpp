@@ -103,6 +103,7 @@ bool verify_idle_instance_spot_eviction_closes_local_context ();
 bool verify_explicit_instance_spot_close_releases_authority_after_callback ();
 bool verify_close_terminal_for_operational_boundary ();
 bool verify_spot_close_returns_turn_while_store_step_is_pending ();
+bool verify_relocation_out_close_returns_spot_moving ();
 
 bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane = false);
 bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ();
