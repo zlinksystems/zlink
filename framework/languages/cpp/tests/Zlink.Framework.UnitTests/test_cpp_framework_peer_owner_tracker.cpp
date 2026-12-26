@@ -374,7 +374,7 @@ TEST (PeerOwnerTracker, MultiPageMeshListUsesFirstPageOrder)
     raw_store.on_scan = [page1_desc, page2_desc] (store_scan_request_t request) {
         store_scan_page_t page;
         page.store_now = at_sec (10);
-        if (!request.prefix.value.starts_with (store_observation_t::mesh_node_prefix))
+        if (!request.prefix.starts_with (store_observation_t::mesh_node_prefix))
             return ready_task<store_scan_result_t> (std::move (page));
         if (!request.cursor) {
             page.items.push_back (
@@ -943,7 +943,7 @@ TEST (PeerOwnerTracker, RealProviderObservation_LeaseTokenMismatchRereadsDescrip
     raw_store.on_scan = [peer, &descriptor_scans] (store_scan_request_t request) {
         store_scan_page_t page;
         page.store_now = at_sec (10);
-        if (!request.prefix.value.starts_with (store_observation_t::mesh_node_prefix))
+        if (!request.prefix.starts_with (store_observation_t::mesh_node_prefix))
             return ready_task<store_scan_result_t> (std::move (page));
         descriptor_scans.fetch_add (1, std::memory_order_relaxed);
         page.items.push_back (
