@@ -516,6 +516,12 @@ the four languages. The four languages use the same proto copy kept once in the 
 - **Any other write whose result wasn't received isn't sent again.** That the connection moved to
   another endpoint or that re-authentication succeeded isn't evidence that the earlier write wasn't
   applied. That operation ends with commit status unknown, as in [§10](#10-result-loss-and-errors).
+- **The interval for reconnecting a lost connection is at most 1 second per endpoint.** After a
+  connection is refused or lost, the provider tries to connect again within 1 second, and the interval
+  doesn't grow while attempts keep failing. The ±20% jitter gRPC adds to the interval is allowed. By
+  default gRPC lengthens the interval after each failure, up to 120 seconds, and fails calls
+  immediately in between. Left as is, owner lease renewal would keep failing even after the Location
+  server came back. This rule covers only the connection, and failed calls aren't sent again.
 - **Errors are classified by the gRPC status code together with the status description,** because
   etcd uses the same code for different errors. This table owns the error classification, and §6, §7,
   and §10 use its results.
@@ -596,6 +602,7 @@ provider.
 - Even if the leader is stopped right after a commit, a change that received `Applied` is read with the same version from the new leader.
 - If the leader is stopped before the result is received, the operation ends with commit status unknown, and whether it applied can be decided with a direct read and the version.
 - If the provider reaches only a member separated from the majority, read and commit return a Store failure and don't return an old value as success.
+- If an endpoint refuses connections for 60 seconds while the same provider instance keeps sending reads, and the endpoint then accepts connections again, a read on that instance succeeds within 2 seconds.
 - In a cluster whose quota is full, a write ends as a Store failure and isn't returned as `Conflict` or `Applied`.
 
 **Snapshot and cleanup**

@@ -438,6 +438,10 @@ cluster ID·오류 설명을 버리는 변환을 각자 가지고 있어, 네 �
 - **그 밖에 결과를 받지 못한 쓰기는 다시 보내지 않는다.** 연결이 다른 endpoint로 바뀌었거나 재인증에
   성공했다는 사실은 이전 쓰기가 적용되지 않았다는 근거가 아니다. 그 operation은
   [§10](#10-결과-유실과-오류)대로 commit 여부 불명으로 끝난다.
+- **끊긴 연결을 다시 잇는 간격은 endpoint마다 최대 1초다.** 연결이 거부되거나 끊기면 1초 안에 다시 연결을
+  시도하며, 실패가 이어져도 간격을 늘리지 않는다. gRPC가 간격에 더하는 ±20%의 흔들림은 허용한다. gRPC의 기본 동작은
+  실패할 때마다 간격을 최대 120초까지 늘리고 그 사이의 호출을 바로 실패시킨다. 그대로 두면 Location 서버가
+  돌아온 뒤에도 owner lease 갱신이 계속 실패한다. 이 규칙은 연결만 다루며, 실패한 호출을 다시 보내지 않는다.
 - **오류는 gRPC status code와 status 설명을 함께 보고 분류한다.** etcd는 서로 다른 오류에 같은 code를
   쓰기 때문이다. 이 표가 오류 분류를 소유하며 §6·§7·§10은 분류 결과를 사용한다.
 
@@ -514,6 +518,7 @@ bytes와 Location 서버의 실행·중지 — 만으로 다음을 확인한다.
 - Leader를 commit 직후 종료해도 `Applied`를 받은 변경이 새 leader에서 같은 version으로 읽힌다.
 - 결과를 받기 전에 leader를 종료하면 commit 여부 불명으로 끝나고, 직접 읽기와 version으로 적용 여부를 판정할 수 있다.
 - Provider가 과반수에서 떨어진 member에만 닿으면 read와 commit이 Store failure를 반환하고 오래된 값을 성공으로 반환하지 않는다.
+- Endpoint가 60초 동안 연결을 거부하고 그동안 같은 provider instance로 read를 계속 보낸 뒤 endpoint가 다시 연결을 받으면, 그 instance의 read가 2초 안에 성공한다.
 - Quota를 채운 cluster에서 쓰기가 Store failure로 끝나고 `Conflict`나 `Applied`로 반환되지 않는다.
 
 **Snapshot과 정리**
