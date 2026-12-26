@@ -27,12 +27,7 @@ const {
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 
 const LEASE_TTL_MS = 1000;
-const schema = JSON.parse(
-  fs.readFileSync(
-    schemaPath('service-wire-v1.schema.json'),
-    'utf8'
-  )
-);
+const schema = JSON.parse(fs.readFileSync(schemaPath('service-wire-v1.schema.json'), 'utf8'));
 const fixture = JSON.parse(
   fs.readFileSync(
     path.resolve(__dirname, '../../../../runtime/protocol/fixtures/source-request-owner.json'),
@@ -55,26 +50,35 @@ for (const scenario of fixture.cases) {
       ownerId,
       leaseGeneration
     };
-    let nowMs = 1;
-    let fetchedAtMs = nowMs;
+    const baseStoreMs = Date.parse('2026-10-19T00:00:00.000Z');
+    let confirmedStoreMs = baseStoreMs;
+    let storeNowMs = baseStoreMs;
     let descriptorReads = 0;
     const resolver = new ZLinkRequestSourceResolver({
-      monotonicNowMs: () => nowMs,
-      listLiveMeshNodes: async () => {
+      listMeshNodes: async () => {
         descriptorReads += 1;
-        fetchedAtMs = nowMs;
         return scenario.stored ? [descriptor] : [];
       },
-      remainingOwnerTokenLeaseMs: async (owner) =>
-        owner.ownerId === ownerId && owner.leaseGeneration === leaseGeneration
-          ? Math.max(0, LEASE_TTL_MS - (nowMs - fetchedAtMs))
-          : 0
+      readOwnerLease: async (id) =>
+        id === ownerId
+          ? {
+              kind: 'found',
+              token: { ownerId, leaseGeneration },
+              leaseExpiresAt: new Date(baseStoreMs + LEASE_TTL_MS),
+              storeNow: new Date(storeNowMs)
+            }
+          : { kind: 'missing' },
+      hasStoreTimeReached: (storeTime) => confirmedStoreMs >= storeTime.getTime()
     });
     if (scenario.polled) {
       // The auto-connect poll observes the live descriptors.
       await resolver.observeLiveDescriptors(meshName, [descriptor]);
     }
-    if (!scenario.leaseLive) nowMs += LEASE_TTL_MS * 2;
+    if (!scenario.leaseLive) {
+      const expired = baseStoreMs + LEASE_TTL_MS * 2;
+      confirmedStoreMs = expired;
+      storeNowMs = expired;
+    }
 
     const recorded = await resolver.accept(meshName, nodeRid, nodeGeneration, nodeRidStorageHex);
 
@@ -204,7 +208,11 @@ test('SourceRequestOwner uses received RID bytes instead of its display string',
     );
     return { ownerId: 'owner', leaseGeneration: 3n, nodeRid: rid, nodeGeneration: generation };
   });
-  const ingress = { sourceRoutingId: 'display', sourceNodeGeneration: 5n, sourceRoute: Buffer.from('ff00', 'hex') };
+  const ingress = {
+    sourceRoutingId: 'display',
+    sourceNodeGeneration: 5n,
+    sourceRoute: Buffer.from('ff00', 'hex')
+  };
   assert.equal(
     await runtime.prepareDispatch({ ingress, stateful: {} }, new AbortController().signal),
     true
@@ -233,7 +241,9 @@ const {
 const {
   encodeActorHeader
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const {
+  decodeRouteMeshIngress
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 
 test('Spot and Actor source preparation adds no per-record dispatch closures', () => {
   const records = [];
@@ -322,7 +332,11 @@ test('SourceRequestOwner reports typed Store failure and retains its cause', asy
   runtime.setRequestSourceAcceptance((rid, generation, storageKey, signal) =>
     resolver.accept('mesh', rid, generation, storageKey, signal)
   );
-  const payload = { packetName: 'Probe', contentType: 'application/json', payload: Buffer.from('{}') };
+  const payload = {
+    packetName: 'Probe',
+    contentType: 'application/json',
+    payload: Buffer.from('{}')
+  };
   const parts = [
     encodeActorHeader(
       'actorRequest',
@@ -332,7 +346,12 @@ test('SourceRequestOwner reports typed Store failure and retains its cause', asy
         authorityOwnerGeneration: 1n,
         ownerLeaseGeneration: 1n
       },
-      1n, undefined, undefined, undefined, 0, payload
+      1n,
+      undefined,
+      undefined,
+      undefined,
+      0,
+      payload
     ),
     payload.payload
   ];
@@ -413,15 +432,19 @@ test('Spot dispatch reports one dropped send and replies once to a rejected requ
     { captureEnabled: () => true, report: (event) => events.push(event) },
     'mesh'
   );
-  const prepare = (stateful) => runtime.prepareDispatch(
-    { ingress: { sourceRoutingId: 'sender', sourceNodeGeneration: 5n }, stateful },
-    new AbortController().signal
-  );
+  const prepare = (stateful) =>
+    runtime.prepareDispatch(
+      { ingress: { sourceRoutingId: 'sender', sourceNodeGeneration: 5n }, stateful },
+      new AbortController().signal
+    );
 
-  assert.equal(await prepare({
-    receiveKind: ReceiveKind.SpotRequest,
-    reply: (...reply) => replies.push(reply)
-  }), false);
+  assert.equal(
+    await prepare({
+      receiveKind: ReceiveKind.SpotRequest,
+      reply: (...reply) => replies.push(reply)
+    }),
+    false
+  );
   assert.equal(replies.length, 1);
   assert.equal(events.length, 0, 'request diagnostics stay at baseline');
 
@@ -431,3 +454,118 @@ test('Spot dispatch reports one dropped send and replies once to a rejected requ
   assert.equal(events[0].sourceRid, 'sender');
   assert.match(events[0].error.message, /no live MeshNode descriptor/);
 });
+
+const {
+  ZLinkExecutionRight
+} = require('../../packages/framework/dist/runtime/locations/execution-right');
+
+const STORE_ID = '01'.repeat(16);
+const STORE_NOW_MS = Date.parse('2026-10-19T00:00:00.000Z');
+
+for (const scenario of fixture.rememberedOwnerCases) {
+  test(`RememberedOwner ${scenario.name}`, async () => {
+    const meshName = fixture.meshName;
+    const nodeRid = fixture.peer.nodeRid;
+    const nodeRidStorageHex = encodeRoutingIdStorageHex(nodeRid);
+    const nodeGeneration = BigInt(fixture.peer.nodeGeneration);
+    const ownerId = fixture.descriptor.ownerId;
+    const leaseGeneration = BigInt(fixture.descriptor.leaseGeneration);
+    const descriptor = {
+      meshName,
+      rid: nodeRid,
+      lifecycleGeneration: nodeGeneration,
+      ownerId,
+      leaseGeneration
+    };
+
+    let localMs = 0;
+    const right = new ZLinkExecutionRight({
+      clock: { monotonicMs: () => localMs, wallMs: () => localMs },
+      renewIntervalMs: 5_000,
+      renewTimeoutMs: 3_000,
+      isolationTimeoutMs: 60_000,
+      hostsObjects: true,
+      onChanged: () => {}
+    });
+    right.storeIdentified(STORE_ID);
+    right.storeAnswered({ storeId: STORE_ID, storeNow: new Date(STORE_NOW_MS) });
+
+    let storeNowMs = STORE_NOW_MS;
+    let leaseLive = true;
+    let failStore = false;
+    let descriptorReads = 0;
+    const storeError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.Unavailable,
+      'store down'
+    );
+    const resolver = new ZLinkRequestSourceResolver({
+      listMeshNodes: async () => {
+        descriptorReads += 1;
+        if (failStore) throw storeError;
+        return [descriptor];
+      },
+      readOwnerLease: async (id) => {
+        if (failStore) throw storeError;
+        if (!leaseLive || id !== ownerId) return { kind: 'missing' };
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration },
+          leaseExpiresAt: new Date(STORE_NOW_MS + LEASE_TTL_MS),
+          storeNow: new Date(storeNowMs)
+        };
+      },
+      hasStoreTimeReached: (storeTime) => right.hasStoreTimeReached(storeTime),
+      monotonicNowMs: () => localMs
+    });
+
+    const expected = { ownerId, leaseGeneration, nodeRid, nodeGeneration };
+    assert.deepEqual(
+      await resolver.accept(meshName, nodeRid, nodeGeneration, nodeRidStorageHex),
+      expected
+    );
+    descriptorReads = 0;
+
+    if (scenario.localClockAdvanced) {
+      // Local time alone never confirms a Store time (§5.1).
+      localMs += LEASE_TTL_MS * 2;
+    }
+    if (scenario.storeTimeReachedExpiry) {
+      const expired = new Date(STORE_NOW_MS + LEASE_TTL_MS);
+      right.storeAnswered({ storeId: STORE_ID, storeNow: expired });
+      storeNowMs = expired.getTime();
+    }
+    if (scenario.descriptorTokenChanged) {
+      const next = { ...descriptor, leaseGeneration: leaseGeneration + 1n };
+      failStore = true;
+      const order = resolver.beginRead();
+      resolver.observeDescriptors(meshName, order, [next]);
+    }
+    if (scenario.storeCommunicationFailure) {
+      failStore = true;
+    }
+    if (scenario.leaseMissing) {
+      leaseLive = false;
+      const order = resolver.beginRead();
+      resolver.observeDescriptors(meshName, order, [descriptor]);
+      resolver.onOwnerLeaseRead(ownerId, order, { kind: 'missing' });
+    }
+
+    if (scenario.retained) {
+      assert.deepEqual(
+        await resolver.accept(meshName, nodeRid, nodeGeneration, nodeRidStorageHex),
+        expected
+      );
+      assert.equal(descriptorReads, 0);
+    } else if (scenario.descriptorTokenChanged) {
+      await assert.rejects(
+        () => resolver.accept(meshName, nodeRid, nodeGeneration, nodeRidStorageHex),
+        (error) => error === storeError
+      );
+    } else {
+      assert.equal(
+        await resolver.accept(meshName, nodeRid, nodeGeneration, nodeRidStorageHex),
+        undefined
+      );
+    }
+  });
+}

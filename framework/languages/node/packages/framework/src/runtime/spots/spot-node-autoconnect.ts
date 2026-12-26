@@ -13,6 +13,8 @@ import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 import { toBackendRoutingId as toBackendRoutingId } from '../routing-id';
 import { discoveryAvailabilityForRuntimeState } from '../foundation/runtime-state-projections';
 import { MeshPeerRuntimeState } from '../foundation/service-runtime-contracts';
+import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
+import { listAllMeshNodeDescriptors } from '../locations/location-store-pages';
 import {
   ZLinkLocationRuntime,
   ZLinkOwnerLeaseTracker,
@@ -21,7 +23,8 @@ import {
   type ZLinkAutoConnectLocal,
   type ZLinkAutoConnectTarget,
   type ZLinkLocationEventSink,
-  type ZLinkLocationRuntimeStores
+  type ZLinkLocationRuntimeStores,
+  type ZLinkRequestSourceFence
 } from '../locations';
 
 export interface ZLinkSpotNodeLocationAutoConnectContext {
@@ -51,16 +54,26 @@ export function createSpotNodeLocationAutoConnectContext(
   stores: ZLinkLocationRuntimeStores,
   options: ZLinkLocationOptionOverrides,
   events?: ZLinkLocationEventSink,
-  observeLiveDescriptors?: ObserveLiveDescriptors
+  observeLiveDescriptors?: ObserveLiveDescriptors,
+  localOwner?: (meshName: string) => ZLinkRequestSourceFence | undefined
 ): ZLinkSpotNodeLocationAutoConnectContext {
+  const hasStoreTimeReached = (storeTime: Date) => runtime.hasStoreTimeReached(storeTime);
   const leaseTracker = new ZLinkOwnerLeaseTracker({
     store: stores.ownerLeaseStore,
-    options
+    options,
+    hasStoreTimeReached
   });
   const requestSources = new ZLinkRequestSourceResolver({
-    listLiveMeshNodes: (meshName, signal) => runtime.listLiveMeshNodes(meshName, signal),
-    remainingOwnerTokenLeaseMs: (owner, signal) => runtime.remainingOwnerTokenLeaseMs(owner, signal)
+    listMeshNodes: async (meshName, signal) =>
+      (await listAllMeshNodeDescriptors(stores.locationStore, meshName, signal)).map((row) => ({
+        ...row,
+        endpoint: normalizeEndpoint(row.endpoint)
+      })),
+    readOwnerLease: (ownerId, signal) => stores.ownerLeaseStore.readOwnerLease(ownerId, signal),
+    hasStoreTimeReached,
+    ...(localOwner === undefined ? {} : { localOwner })
   });
+  stores.locationStore.setPeerOwnerReadObserver?.(requestSources);
   return {
     runtime,
     stores,
