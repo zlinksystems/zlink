@@ -1677,22 +1677,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         && stage.RemoteJoinRecovery is { } remoteJoinRecovery
                     )
                     {
-                        var lifecycleCompleted = await runtime
-                            .CompleteCanonicalRoutedActorJoinLifecycleAsync(
-                                remoteJoinRecovery.TargetSpotId,
-                                stage.ActorState,
-                                remoteJoinRequest,
-                                remoteJoinRecovery,
-                                stage.PreviousMembership,
-                                stage.TargetAuthorityOwnerGeneration,
-                                cutoverToken
-                            )
-                            .ConfigureAwait(false);
-                        if (!lifecycleCompleted)
-                        {
-                            RemoveTargetStage(key, lease.Slot, stage);
-                            return;
-                        }
+                        var lifecycleCompleted = true;
                         await CompleteDirectRemoteJoinTargetAsync(
                                 key,
                                 lease.Slot,
@@ -1700,9 +1685,26 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                                 remoteJoinRequest,
                                 remoteJoinRecovery,
                                 cutoverToken,
-                                RecordDispatchOpened
+                                RecordDispatchOpened,
+                                async () =>
+                                {
+                                    lifecycleCompleted = await runtime
+                                        .CompleteCanonicalRoutedActorJoinLifecycleAsync(
+                                            remoteJoinRecovery.TargetSpotId,
+                                            stage.ActorState,
+                                            remoteJoinRequest,
+                                            remoteJoinRecovery,
+                                            stage.PreviousMembership,
+                                            stage.TargetAuthorityOwnerGeneration,
+                                            cutoverToken
+                                        )
+                                        .ConfigureAwait(false);
+                                    return lifecycleCompleted;
+                                }
                             )
                             .ConfigureAwait(false);
+                        if (!lifecycleCompleted)
+                            RemoveTargetStage(key, lease.Slot, stage);
                     }
                     else
                     {
@@ -2500,7 +2502,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkRemoteActorJoinRequest request,
         ZLinkActorRelocationRecoveryRecord recovery,
         CancellationToken cancellationToken,
-        Action dispatchOpened
+        Action dispatchOpened,
+        Func<ValueTask<bool>>? completeTargetLifecycle = null
     )
     {
         var owner = new ZLinkLocationOwnerToken(
@@ -2573,7 +2576,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 },
                 cancellationToken,
                 dispatchOpened,
-                () => RemoveTargetStage(key, slot, stage)
+                () => RemoveTargetStage(key, slot, stage),
+                completeTargetLifecycle
             )
             .ConfigureAwait(false);
     }

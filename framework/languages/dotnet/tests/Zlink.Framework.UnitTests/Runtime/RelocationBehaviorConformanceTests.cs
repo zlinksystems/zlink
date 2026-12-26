@@ -5367,6 +5367,13 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource SessionRouteStarted { get; } = Signal();
     internal TaskCompletionSource SessionRouteCompleted { get; } = Signal();
     internal Action<RoutingId, Guid>? OnSessionRelocationCompleted { get; set; }
+    internal Func<
+        IZLinkBackendSessionRelocationBarrier,
+        RoutingId,
+        ZLinkServiceWireCodec.SessionRelocationRouteRecord,
+        CancellationToken,
+        ValueTask?
+    >? OnRouteSessionRelocation { get; set; }
     internal long ReadyReplyTimestamp;
     internal Pb.BoundSessionSend? RemoteSessionPush;
     internal RoutingId RemoteSessionPushTarget;
@@ -5801,9 +5808,19 @@ internal sealed class CanonicalRelocationTransportProbe
     {
         SessionRoute = route;
         SessionRouteStarted.TrySetResult();
-        await transport
-            .RouteSessionRelocationAsync(targetNodeRid, route, cancellationToken)
-            .ConfigureAwait(false);
+        if (
+            OnRouteSessionRelocation?.Invoke(transport, targetNodeRid, route, cancellationToken) is
+            { } overridden
+        )
+        {
+            await overridden.ConfigureAwait(false);
+        }
+        else
+        {
+            await transport
+                .RouteSessionRelocationAsync(targetNodeRid, route, cancellationToken)
+                .ConfigureAwait(false);
+        }
         SessionRouteCompleted.TrySetResult();
     }
 

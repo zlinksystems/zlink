@@ -196,6 +196,8 @@
         <Compile Include="Runtime/ActorHandoffDrainTests.cs"/>
         <Compile Include="Runtime/JoinCallbackSendTests.cs"/>
         <Compile Include="Runtime/JoinPostCommitCallbackFailureTests.cs"/>
+        <Compile Include="Runtime/SessionRouteBeforeCallbacksTests.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionRouteOrder.cs"/>
         <Compile Include="Runtime/JoinCommitGenerationTests.cs"/>
         <Compile Include="Runtime/RemoteActorSourceLeaveTests.cs"/>
         <Compile Include="Runtime/ActorJoinPrewarmRegistryTests.cs"/>
