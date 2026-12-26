@@ -937,7 +937,7 @@ public sealed partial class RegressionTests
             shellHelper,
             StringComparison.Ordinal
         );
-        Assert.Contains("  exit 137\n}", shellHelper, StringComparison.Ordinal);
+        Assert.Contains("  return 137\n}", shellHelper, StringComparison.Ordinal);
         Assert.Contains(
             "zlink_sample_exit_trap() {\n  zlink_sample_teardown \"$?\" || exit $?\n}",
             shellHelper,
@@ -951,15 +951,19 @@ public sealed partial class RegressionTests
         );
         Assert.Contains("Failed to remove Redis container", shellHelper, StringComparison.Ordinal);
         Assert.Contains(
-            "  zlink_sample_assert_graceful_teardown\n  return \"${status}\"",
+            "  zlink_sample_assert_graceful_teardown || forced_status=$?",
             shellHelper,
             StringComparison.Ordinal
         );
+        Assert.Contains("  return \"${status}\"", shellHelper, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "ZLINK_SAMPLE_TEARDOWN_STATUS_FILE",
             shellHelper,
             StringComparison.Ordinal
         );
+
+        AssertSampleTeardownExitStatusPreservesOriginalFailure(1, 1);
+        AssertSampleTeardownExitStatusPreservesOriginalFailure(0, 137);
 
         var shellRunners = Directory
             .EnumerateFiles(samplesRoot, "run_sample.sh", SearchOption.AllDirectories)
@@ -1057,6 +1061,35 @@ public sealed partial class RegressionTests
             cleanup,
             StringComparison.Ordinal
         );
+    }
+
+    private static void AssertSampleTeardownExitStatusPreservesOriginalFailure(
+        int runStatus,
+        int expectedExitStatus
+    )
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        const string script = """
+            source ./redis-common.sh
+            cleanup() { return 0; }
+            ZLINK_SAMPLE_FORCED_TEARDOWN_ROLES=("Sample role worker (pid 123) exited during cleanup with status 137 (SIGKILL).")
+            zlink_sample_teardown "$1"
+            """;
+        using var process = System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo("bash")
+            {
+                WorkingDirectory = Path.Combine(ResolveDotnetRoot(), "samples"),
+                ArgumentList = { "-c", script, "test", runStatus.ToString() },
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            }
+        )!;
+        var standardError = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.Equal(expectedExitStatus, process.ExitCode);
+        Assert.Contains("status 137 (SIGKILL)", standardError, StringComparison.Ordinal);
     }
 
     [Fact]
