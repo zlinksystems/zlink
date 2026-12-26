@@ -18,9 +18,10 @@
 #include <zlink/stream_connector.hpp>
 #include <zlink/stream_connector/codecs/auto_codec.hpp>
 
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
-#include "runtime/locations/location_runtime.hpp"
 
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>
