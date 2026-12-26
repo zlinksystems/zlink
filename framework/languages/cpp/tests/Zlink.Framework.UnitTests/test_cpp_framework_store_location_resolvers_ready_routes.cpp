@@ -523,11 +523,13 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyRouteCacheDoesNotOutliveOwnerAd
     location_options_t options;
     options.route_cache_max_age = std::chrono::seconds (5);
     test_location_repository_t store;
-    store_location_resolvers_t resolvers (store, options);
-    const auto admission_read_at = std::chrono::steady_clock::now ();
-    const auto owner_admission_lifetime = std::chrono::milliseconds (200);
-    const auto owner_admission_deadline = admission_read_at + owner_admission_lifetime;
-    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    namespace rt = zlink::framework::runtime;
+    using access = rt::auto_connect_cache_test_access_t;
+    const auto expires_at = std::chrono::system_clock::time_point{std::chrono::seconds (100)};
+    auto confirmed = expires_at - std::chrono::milliseconds (1);
+    rt::live_location_reader_t reader (store, options);
+    reader.configure_confirmed_store_time ([&] { return std::optional{confirmed}; });
+    store_location_resolvers_t resolvers (reader, options);
 
     zlink::framework::runtime::spot_address_t address{
       "mesh-a", zlink::routing_id_t::from ("node-a"), "spot-deadline", 1};
@@ -535,11 +537,11 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyRouteCacheDoesNotOutliveOwnerAd
     address.object_generation = 1;
     address.authority_owner_generation = 1;
     address.owner = {"owner-a", 1};
-    const auto cache_expiry =
-      zlink::framework::runtime::auto_connect_cache_test_access_t::cache_expiry (
-        resolvers, "spot-deadline", std::move (address), owner_admission_deadline);
-
-    EXPECT_LE (cache_expiry, owner_admission_deadline);
+    ASSERT_TRUE (access::cache_spot (resolvers, "spot-deadline", std::move (address), expires_at));
+    ASSERT_TRUE (access::has_live_spot (resolvers, "spot-deadline"));
+    confirmed = expires_at;
+    EXPECT_FALSE (access::has_live_spot (resolvers, "spot-deadline"));
+    EXPECT_EQ (std::get<0> (access::recovery_snapshot (resolvers)), 0U);
 }
 
 TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsByKey)

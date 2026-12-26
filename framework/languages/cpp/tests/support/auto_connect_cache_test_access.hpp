@@ -45,24 +45,22 @@ struct auto_connect_cache_test_access_t
           [&] { return cache._actor_routes.in_flight_attempt_count (); });
     }
 
-    static std::chrono::steady_clock::time_point
-    cache_expiry (store_location_resolvers_t &resolver,
-                  std::string key,
-                  spot_address_t address,
-                  std::chrono::steady_clock::time_point owner_admission_deadline)
+    static bool cache_spot (store_location_resolvers_t &resolver,
+                            std::string key,
+                            spot_address_t address,
+                            std::chrono::system_clock::time_point expires_at)
     {
-        const auto route_key = key;
-        const auto remaining = std::chrono::duration_cast<std::chrono::system_clock::duration> (
-          owner_admission_deadline - std::chrono::steady_clock::now ());
-        const auto recovery_gen = resolver.current_recovery_generation_owned ();
-        resolver
+        const auto generation = resolver.current_recovery_generation_owned ();
+        return resolver
           .cache_ready_route (resolver._spot_routes, std::move (key), std::move (address),
-                              std::chrono::system_clock::now () + remaining, recovery_gen, 0)
-          .result ();
-        auto &meta = resolver._spot_routes.at_for_test (route_key).meta;
-        if (meta.soft_expires_at > owner_admission_deadline)
-            meta.soft_expires_at = owner_admission_deadline;
-        return meta.soft_expires_at;
+                              expires_at, generation, owner_lease_read_order_t::begin (0).sequence)
+          .result ()
+          .value ();
+    }
+
+    static bool has_live_spot (store_location_resolvers_t &resolver, std::string_view key)
+    {
+        return resolver.find_cached_route (resolver._spot_routes, key).has_value ();
     }
 
     // Expires the cached route now and returns the expiry it was stored with.

@@ -463,8 +463,7 @@ TEST (RememberedPeerOwner, ExpiredRouteCache_RetainsKnownTargetsAndPreservesOneW
     EXPECT_EQ (fw::detail::failure_kind (unknown), fw::framework_error_kind_t::unavailable);
 }
 
-TEST (RememberedPeerOwner,
-      ExpiredRouteCache_RealActorClientPreservesOneWayOrderAndLateShutdownSafety)
+TEST (RememberedPeerOwner, ExpiredRouteCache_RealActorClientPreservesOneWayOrderDuringOutage)
 {
     controllable_repository_t store;
     const auto core_context = std::make_shared<zlink::context_t> ();
@@ -577,9 +576,9 @@ TEST (RememberedPeerOwner,
       client->send (fw::actor_id_t ("actor-order"), std::string ("warmup")).async ().result ());
     ASSERT_EQ (collect_actor_payloads (1, 2s), std::vector<std::string>{"warmup"});
 
-    // Expire route cache, hold the first background revalidation, and send 5 numbered one-ways.
+    // The first failed read establishes the outage for the following sends.
     std::this_thread::sleep_for (80ms);
-    store.hold_all (true);
+    store.fail_all (true);
     store.reset_counts ();
     for (int seq = 1; seq <= 5; ++seq) {
         ASSERT_TRUE (
@@ -589,29 +588,26 @@ TEST (RememberedPeerOwner,
     // Verify no duplicate/extra frame arrives after the 5 sequential sends.
     EXPECT_TRUE (collect_actor_payloads (1, 20ms).empty ());
     EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
-    EXPECT_EQ (store.failed_reads.load (std::memory_order_relaxed), 0);
+    EXPECT_EQ (store.failed_reads.load (std::memory_order_relaxed), 1);
 
-    // Destroy client and reader handle while the background revalidation is still held, then
-    // release the Store read and wait for actual background completion and reader release.
-    std::weak_ptr<fw::actor_client_t> weak_client = client;
+    // A pending foreground send owns its reader even after the caller drops the client.
+    store.fail_all (false);
+    store.hold_all (true);
+    auto pending = client->send (fw::actor_id_t ("actor-late"), std::string ("late")).async ();
     std::weak_ptr<rt::live_location_reader_t> weak_reader = reader;
-    source->stop ();
-    target->stop ();
     client.reset ();
     reader.reset ();
-    EXPECT_TRUE (weak_client.expired ());
     EXPECT_FALSE (weak_reader.expired ());
     store.hold_all (false);
-    ASSERT_TRUE (store.wait_for_held_completed (1, 2s));
-    const auto reader_deadline = std::chrono::steady_clock::now () + 2s;
-    while (!weak_reader.expired () && std::chrono::steady_clock::now () < reader_deadline)
-        std::this_thread::sleep_for (1ms);
-    EXPECT_TRUE (weak_reader.expired ());
-    EXPECT_EQ (store.failed_reads.load (std::memory_order_relaxed), 0);
+    EXPECT_FALSE (pending.result ().has_value ());
+    EXPECT_TRUE (store.wait_for_held_completed (1, 2s));
+    EXPECT_TRUE (collect_actor_payloads (1, 20ms).empty ());
+    source->stop ();
+    target->stop ();
 }
 
 TEST (RememberedPeerOwner,
-      ExpiredRouteCache_ActorNewAuthorityPendingLeaseAndImmediateMissingBlockOldRoute)
+      ExpiredRouteCache_FirstOneWayReachesNewOwnerAfterForwardingExpires)
 {
     controllable_repository_t store;
     const auto core_context = std::make_shared<zlink::context_t> ();
@@ -767,23 +763,17 @@ TEST (RememberedPeerOwner,
                                                          desc_b.lifecycle_generation, owner_b}}});
 
     store.hold_leases (true);
-    const auto first_after_move =
-      client->send (fw::actor_id_t ("actor-move"), std::string ("after-move-1")).async ().result ();
-    EXPECT_FALSE (first_after_move.has_value ());
+    auto first_after_move =
+      client->send (fw::actor_id_t ("actor-move"), std::string ("after-move-1")).async ();
     EXPECT_TRUE (collect (target_a, 1, 30ms).empty ());
-
-    // Subsequent send must NOT route to old target A while B's lease read is still held.
-    auto second_after_move =
-      client->send (fw::actor_id_t ("actor-move"), std::string ("after-move-2")).async ();
-    EXPECT_TRUE (collect (target_a, 1, 30ms).empty ());
-
-    // Release B's lease hold; subsequent send delivers to B and target A stays empty.
+    EXPECT_TRUE (collect (target_b, 1, 30ms).empty ());
     store.hold_leases (false);
-    ASSERT_TRUE (second_after_move.result ().has_value ());
-    EXPECT_EQ (collect (target_b, 1, 2s), std::vector<std::string>{"after-move-2"});
+    EXPECT_TRUE (store.wait_for_held_completed (1, 2s));
+    ASSERT_TRUE (first_after_move.result ().has_value ());
+    EXPECT_EQ (collect (target_b, 1, 2s), std::vector<std::string>{"after-move-1"});
     EXPECT_TRUE (collect (target_a, 1, 20ms).empty ());
 
-    // Immediate Missing response during background revalidation must block the first send.
+    // A missing authority blocks the first send after expiry.
     std::this_thread::sleep_for (80ms);
     const auto deleted = store
                            .compare_exchange_authority (rt::actor_authority_key ("actor-move"), "2",

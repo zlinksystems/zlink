@@ -295,6 +295,7 @@ class actor_client_impl_t final : public actor_client_t,
                               message_t message,
                               const actor_send_call_t::metadata_map_t &metadata) override
     {
+        const auto lifetime = shared_from_this ();
         /* Frame-owned metadata copy before the first suspension: the reference
          * belongs to a caller-owned call object that can unwind while the
          * route lookup is suspended. */
@@ -302,7 +303,7 @@ class actor_client_impl_t final : public actor_client_t,
         if (!first_mesh_node ())
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "actor send requires a running MeshNode");
-        auto actor = co_await await_result (resolve_actor (std::string (actor_id.value ()), true));
+        auto actor = co_await await_result (resolve_actor (std::string (actor_id.value ())));
         if (!actor) {
             const auto failed =
               detail::propagate_failure<void> (actor, "actor route was not found");
@@ -425,111 +426,6 @@ class actor_client_impl_t final : public actor_client_t,
                || cached.owner.lease_generation != snapshot.owner.lease_generation;
     }
 
-    struct bg_revalidation_guard_t
-    {
-        const std::weak_ptr<actor_client_impl_t> &weak_self;
-        const std::string &actor_id;
-        const route_revalidation_handle_t &handle;
-
-        ~bg_revalidation_guard_t () noexcept
-        {
-            if (!handle)
-                return;
-            if (const auto self = weak_self.lock ())
-                self->release_retry (actor_id, handle);
-        }
-    };
-
-    static task_t<void> revalidate_actor_bg (std::weak_ptr<actor_client_impl_t> weak_self,
-                                             std::shared_ptr<live_location_reader_t> owned_store,
-                                             std::string actor_id,
-                                             resolved_actor_t retained,
-                                             route_revalidation_handle_t handle)
-    {
-        bg_revalidation_guard_t guard{weak_self, actor_id, handle};
-        const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
-        std::optional<task_t<authority_read_result_t>> read_task;
-        {
-            const auto self = weak_self.lock ();
-            if (!self || self->_stopping.load (std::memory_order_acquire))
-                co_return;
-            read_task.emplace (
-              self->_store->read_authority (actor_authority_key (actor_id), read_sequence));
-        }
-        auto read = co_await await_result (std::move (*read_task));
-        if (!read.has_value ()) {
-            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
-                if (const auto self = weak_self.lock ();
-                    self && !self->_stopping.load (std::memory_order_acquire)) {
-                    self->record_retry_failed (actor_id, handle);
-                }
-            }
-            co_return;
-        }
-        const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
-        const bool saw_new_authority =
-          snapshot && is_different_authority (retained, handle.store_version, *snapshot);
-        const auto projection =
-          snapshot && snapshot->allocation.state == placement_allocation_state_t::active
-              && snapshot->allocation.object_kind == placement_object_kind_t::actor
-            ? zlink::framework::runtime::decode_actor_authority_payload (
-                snapshot->payload, snapshot->object_generation, actor_id)
-            : std::nullopt;
-        if (!projection || projection->spot_id.empty ()) {
-            if (const auto self = weak_self.lock ();
-                self && !self->_stopping.load (std::memory_order_acquire)) {
-                (void) self->observe_route_version (actor_id, handle.recovery_generation,
-                                                    std::nullopt, read_sequence);
-            }
-            co_return;
-        }
-        auto resolved =
-          resolved_actor_t{projection->actor,
-                           projection->actor,
-                           snapshot->allocation.target.node_lifecycle_generation,
-                           projection->spot_id,
-                           snapshot->allocation.target.mesh_name,
-                           snapshot->authority_owner_generation,
-                           static_cast<std::uint64_t> (snapshot->owner.lease_generation),
-                           snapshot->owner};
-        std::optional<task_t<live_location_reader_t::owner_lease_window_result_t>> lease_task;
-        {
-            const auto self = weak_self.lock ();
-            if (!self || self->_stopping.load (std::memory_order_acquire))
-                co_return;
-            // Evict the retained route before awaiting the new authority's lease so concurrent
-            // and subsequent sends cannot continue using the stale target (§7.3).
-            if (saw_new_authority) {
-                (void) self->observe_route_version (actor_id, handle.recovery_generation,
-                                                    snapshot->store_version, read_sequence,
-                                                    &handle);
-            }
-            lease_task.emplace (self->_store->owner_lease_window (snapshot->owner));
-        }
-        const auto lease = co_await await_result (std::move (*lease_task));
-        const auto self = weak_self.lock ();
-        if (!self || self->_stopping.load (std::memory_order_acquire))
-            co_return;
-        if (!lease.has_value ()) {
-            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (lease))) {
-                if (!saw_new_authority)
-                    self->record_retry_failed (actor_id, handle);
-            }
-            co_return;
-        }
-        const auto *window =
-          std::get_if<live_location_reader_t::owner_lease_window_t> (&lease.value ());
-        if (window == nullptr) {
-            (void) self->observe_route_version (actor_id, handle.recovery_generation, std::nullopt,
-                                                read_sequence);
-            co_return;
-        }
-        (void) self->store_cached_route (actor_id, std::move (resolved), window->expires_at,
-                                         snapshot->store_version, handle.recovery_generation,
-                                         read_sequence, handle);
-        (void) owned_store;
-    }
-
     bool record_retry_failed (const std::string &actor_id,
                               const route_revalidation_handle_t &handle)
     {
@@ -599,26 +495,25 @@ class actor_client_impl_t final : public actor_client_t,
                                     current_recovery_generation, read_sequence, expected_handle);
     }
 
-    task_t<resolved_actor_t> resolve_actor (std::string actor_id, bool background_retry = false)
+    task_t<resolved_actor_t> resolve_actor (std::string actor_id)
     {
         const auto runtime = first_mesh_node ();
         if (!runtime) {
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable, "actor lookup requires a running MeshNode");
         }
-        struct fg_revalidation_guard_t
+        struct revalidation_guard_t
         {
             actor_client_impl_t *self;
             const std::string &actor_id;
             route_revalidation_handle_t handle;
-            bool disarmed = false;
 
-            ~fg_revalidation_guard_t () noexcept
+            ~revalidation_guard_t () noexcept
             {
-                if (!disarmed && handle)
+                if (handle)
                     self->release_retry (actor_id, handle);
             }
-        } guard{this, actor_id, {}, false};
+        } guard{this, actor_id, {}};
 
         std::optional<resolved_actor_t> retained;
         bool revalidating = false;
@@ -644,28 +539,6 @@ class actor_client_impl_t final : public actor_client_t,
             }
         }
         const auto &handle = guard.handle;
-
-        if (revalidating && background_retry) {
-            guard.disarmed = true;
-            try {
-                auto pending = std::make_shared<task_t<void>> (revalidate_actor_bg (
-                  weak_from_this (), _owned_store, actor_id, *retained, handle));
-                detail::observe_task_terminal (*pending,
-                                               [pending] (const result_t<void> &) noexcept {});
-            }
-            catch (...) {
-                release_retry (actor_id, handle);
-            }
-            // If background revalidation synchronously invalidated or replaced the cached route,
-            // return the live cache state rather than the evicted route.
-            const auto current = find_cached_route (actor_id);
-            if (!current) {
-                co_return result_t<resolved_actor_t>::failure (
-                  framework_error_kind_t::unavailable,
-                  "actor route was invalidated during revalidation");
-            }
-            co_return result_t<resolved_actor_t>::success (*current);
-        }
 
         const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
         auto read = co_await await_result (

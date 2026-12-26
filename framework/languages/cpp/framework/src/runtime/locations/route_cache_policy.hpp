@@ -29,6 +29,7 @@ enum class route_cache_action_t
     hit,
     evict,
     revalidate,
+    read_store,
     use_retained_during_outage
 };
 
@@ -138,8 +139,9 @@ class route_cache_policy_t final
         }
         if (now < entry.soft_expires_at)
             return route_cache_action_t::hit;
+        // An outstanding read has not established a communication failure.
         if (entry.active_attempt_id != 0)
-            return route_cache_action_t::use_retained_during_outage;
+            return route_cache_action_t::read_store;
         if (entry.last_retry_at) {
             const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration> (
               options.owner_lease_renew_interval);
@@ -219,6 +221,8 @@ template <typename TValue> class route_cache_table_t final
             erase_entry_keeping_sequence (found);
             return {};
         }
+        if (action == route_cache_action_t::read_store)
+            return {action, {}, {}};
         // Copy value and store_version and register attempt protection before mutating
         // active_attempt_id so an exception cannot leave an entry permanently marked in flight.
         std::optional<TValue> value_copy = found->second.value;

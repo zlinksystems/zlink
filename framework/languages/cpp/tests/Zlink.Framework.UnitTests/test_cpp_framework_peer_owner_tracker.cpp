@@ -593,7 +593,18 @@ TEST (PeerOwnerTracker, RouteCachePolicy_RetainsOnOutageAndRetriesAtRenewInterva
     const auto attempt_1 = route_cache_policy_t::record_retry_started (entry);
     EXPECT_NE (attempt_1, 0U);
     EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 160ms, options, 1, at_sec (10)),
-               route_cache_action_t::use_retained_during_outage);
+               route_cache_action_t::read_store);
+    // A concurrent lookup must read the Store without replacing the first attempt.
+    route_cache_table_t<int> table;
+    ASSERT_TRUE (table.commit ("actor", 1, t0, 100ms, at_sec (30), "10", 1, 1, 1));
+    const auto pending = table.lookup ("actor", t0 + 150ms, options, 1, at_sec (10));
+    ASSERT_TRUE (pending.handle);
+    const auto concurrent = table.lookup ("actor", t0 + 160ms, options, 1, at_sec (10));
+    EXPECT_EQ (concurrent.action, route_cache_action_t::read_store);
+    EXPECT_FALSE (concurrent.value);
+    EXPECT_FALSE (concurrent.handle);
+    EXPECT_TRUE (table.release_retry ("actor", pending.handle));
+
     // Mismatched attempt_id must not clear the active attempt.
     EXPECT_FALSE (route_cache_policy_t::record_retry_failed (entry, attempt_1 + 1, t0 + 160ms));
     EXPECT_FALSE (route_cache_policy_t::clear_retry_in_flight (entry, attempt_1 + 1));
