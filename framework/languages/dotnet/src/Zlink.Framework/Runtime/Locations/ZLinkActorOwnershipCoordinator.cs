@@ -268,7 +268,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     throw;
                 try
                 {
-                    await Task.Delay(delay, readToken).ConfigureAwait(false);
+                    await Task.Delay(delay, runtime.TimeProvider, readToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                     when (!cancellationToken.IsCancellationRequested
@@ -428,6 +428,22 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             ZLinkRetryAdvice.DoNotRetry
         );
 
+    private void TrackOrRefreshOnLane(
+        ZLinkActorId actorId,
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkActorAuthorityPayload payload,
+        Func<CancellationToken, ValueTask>? deactivate
+    )
+    {
+        if (
+            TrackOnLane(actorId, snapshot, payload, deactivate) is not { } tracked
+            || !tracked.Snapshot.HasSameOwnership(snapshot)
+        )
+            return;
+        tracked.Snapshot = snapshot;
+        tracked.Payload = payload;
+    }
+
     private ValueTask TrackAdoptedActorAuthorityAsync(
         ZLinkActorId actorId,
         ZLinkLocationOwnerToken owner,
@@ -439,13 +455,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         _lane.RunAsync(() =>
         {
             ThrowIfAdoptionStoppedOrLeaseLostOnLane(actorId, owner, cancellationToken);
-            if (
-                TrackOnLane(actorId, snapshot, payload, deactivate) is not { } tracked
-                || !tracked.Snapshot.HasSameOwnership(snapshot)
-            )
-                return;
-            tracked.Snapshot = snapshot;
-            tracked.Payload = payload;
+            TrackOrRefreshOnLane(actorId, snapshot, payload, deactivate);
         });
 
     private ValueTask<bool> IsAdoptedAsync(
@@ -1010,17 +1020,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         ZLinkAuthoritySnapshot snapshot,
         ZLinkActorAuthorityPayload payload,
         Func<CancellationToken, ValueTask>? deactivate
-    ) =>
-        _lane.RunAsync(() =>
-        {
-            if (
-                TrackOnLane(actorId, snapshot, payload, deactivate) is not { } tracked
-                || !tracked.Snapshot.HasSameOwnership(snapshot)
-            )
-                return;
-            tracked.Snapshot = snapshot;
-            tracked.Payload = payload;
-        });
+    ) => _lane.RunAsync(() => TrackOrRefreshOnLane(actorId, snapshot, payload, deactivate));
 
     internal async ValueTask NotifyActorMovedToEntrySpotAsync(
         ZLinkActorId actorId,
@@ -1573,10 +1573,13 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             _writesDrained?.TrySetResult();
     }
 
+    internal event Action? BackgroundResumed;
+
     internal ValueTask PauseBackgroundWorkAsync() => DrainBackgroundWorkCoreAsync();
 
     internal async ValueTask ResumeBackgroundWorkAsync()
     {
+        var resumed = false;
         var stopped = await _lane
             .RunAsync<CancellationTokenSource?>(() =>
             {
@@ -1589,10 +1592,13 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     _reconciliationStop = new CancellationTokenSource();
                 }
                 _backgroundStopping = false;
+                resumed = true;
                 return prior;
             })
             .ConfigureAwait(false);
         stopped?.Dispose();
+        if (resumed)
+            BackgroundResumed?.Invoke();
     }
 
     private async ValueTask DrainBackgroundWorkCoreAsync()

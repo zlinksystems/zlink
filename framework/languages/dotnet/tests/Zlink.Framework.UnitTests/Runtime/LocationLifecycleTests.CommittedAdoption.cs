@@ -328,32 +328,32 @@ public sealed partial class LocationLifecycleTests
         );
         Assert.True(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
 
-        var readEntered = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
+        var read = await fixture.Store.ReadAuthorityAsync(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(ActorId)
         );
-        var releaseRead = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        controlled.AfterRead = async _ =>
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(read);
+        var readAttempts = 0;
+        controlled.AfterRead = _ =>
         {
-            readEntered.TrySetResult();
-            await releaseRead.Task;
+            Interlocked.Increment(ref readAttempts);
+            return ValueTask.CompletedTask;
         };
 
-        var adopt = node
-            .ActorOwnership.AdoptCommittedActorAuthorityAsync(
-                ActorId,
-                ActorType,
-                actorRef,
-                deactivate: null
-            )
-            .AsTask();
-        await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         node.Runtime.ExecutionRight.LeaseLost(node.Runtime.OwnerToken);
-        releaseRead.SetResult();
 
-        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => adopt);
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            node
+                .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                    ActorId,
+                    ActorType,
+                    actorRef,
+                    found.Snapshot,
+                    deactivate: null
+                )
+                .AsTask()
+        );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.Equal(0, readAttempts);
     }
 
     [Fact]
@@ -364,31 +364,55 @@ public sealed partial class LocationLifecycleTests
         var node = await fixture.NodeAsync("node-a", controlled);
         var actorRef = new ActorRef(ActorId, 1, MeshName, RoutingId.From("node-a"));
         var readAttempts = 0;
-        var transientFailed = new TaskCompletionSource(
+        var delayRegistered = new TaskCompletionSource<TimeSpan>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
         controlled.AfterRead = _ =>
         {
             Interlocked.Increment(ref readAttempts);
-            transientFailed.TrySetResult();
             throw new IOException("Transient location store read failure.");
         };
 
-        var adopt = node
-            .ActorOwnership.AdoptCommittedActorAuthorityAsync(
-                ActorId,
-                ActorType,
-                actorRef,
-                deactivate: null
-            )
-            .AsTask();
-        await transientFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await node.ActorOwnership.PauseBackgroundWorkAsync();
+        fixture.Time.TimerFactory = (_, _, dueTime, period) =>
+        {
+            if (period == Timeout.InfiniteTimeSpan && dueTime == TimeSpan.FromMilliseconds(50))
+                delayRegistered.TrySetResult(dueTime);
+            return new HeldTimer();
+        };
 
-        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => adopt);
-        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
-        Assert.Equal(1, readAttempts);
-        Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+        try
+        {
+            var adopt = node
+                .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                    ActorId,
+                    ActorType,
+                    actorRef,
+                    deactivate: null
+                )
+                .AsTask();
+            var observedDelay = await delayRegistered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(TimeSpan.FromMilliseconds(50), observedDelay);
+
+            await node.ActorOwnership.PauseBackgroundWorkAsync();
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => adopt);
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            Assert.Equal(1, readAttempts);
+            Assert.False(await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+        }
+        finally
+        {
+            fixture.Time.TimerFactory = null;
+        }
+    }
+
+    private sealed class HeldTimer : ITimer
+    {
+        public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+        public void Dispose() { }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

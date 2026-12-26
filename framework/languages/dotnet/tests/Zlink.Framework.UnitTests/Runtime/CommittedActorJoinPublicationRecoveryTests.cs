@@ -13,6 +13,7 @@ using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -267,22 +268,19 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         await pausedAfterCommit.Task.WaitAsync(Wait);
         var standalone = target.Runtime.StandaloneActorRelocationRuntime;
         await WaitUntilAsync(
-            async () =>
-            {
-                if (standalone._targetAttempts.Values.FirstOrDefault()?.Stage is not { } s)
-                    return false;
-                if (!s.AuthorityPublished || s.RemoteJoinRequest is null)
-                    return false;
-                var recorded = await target.Runtime.ActorHandoffAdmissions.TryGetJoinOutcomeAsync(
-                    s.RemoteJoinRequest,
-                    s.RemoteJoinRecovery!.TargetSpotId
-                );
-                return recorded is { Accepted: true };
-            },
-            "Committed target stage or accepted join outcome was not recorded after adoption failure."
+            () =>
+                ValueTask.FromResult(
+                    standalone._targetAttempts.Values.FirstOrDefault()?.Stage is { } s
+                        && s.AuthorityPublished
+                        && s.RemoteJoinRequest is not null
+                ),
+            "Committed target stage was not retained after adoption failure."
         );
 
-        var stage = Assert.Single(standalone._targetAttempts.Values).Stage!;
+        var slot = Assert.Single(standalone._targetAttempts.Values);
+        // Wait until the in-flight cutover turn finishes its post-commit adoption attempt.
+        await slot.RunAsync(() => ValueTask.CompletedTask);
+        var stage = slot.Stage!;
         Assert.True(stage.AuthorityPublished);
         Assert.Equal(0, Volatile.Read(ref joinedCount));
         Assert.Equal(0, Volatile.Read(ref completionCount));
@@ -291,25 +289,22 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 ZLinkActorId.FromBoundary(actorId, nameof(actorId))
             )
         );
-
-        var completionRequest = ZLinkFrameworkRuntime.CreateCanonicalRoutedActorCompletion(
-            stage.RemoteJoinRequest!,
-            stage.RemoteJoinRecovery!.TargetSpotId,
-            stage.RemoteJoinRecovery
-        );
-        Assert.True(
-            await target.Runtime.ActorHandoffAdmissions.TryBeginCompletionAsync(
-                completionRequest,
-                stage.RemoteJoinRecovery.TargetSpotId
-            )
-        );
-        await target.Runtime.ActorHandoffAdmissions.CancelCompletionAsync(
-            completionRequest,
-            stage.RemoteJoinRecovery.TargetSpotId
+        var duplicateCutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
+            stage.Prepare.RelocationId,
+            stage.Prepare.TargetAttemptGeneration,
+            stage.Prepare.Coordinator,
+            ZLinkRelocationRole.Source,
+            stage.Prepare.Object,
+            0,
+            ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum([])
         );
 
         await target.Runtime.LocationLifecycle.ActorOwnership.ResumeBackgroundWorkAsync();
-        await standalone.ReconcilePublishedTargetAsync(stage.Prepare, CancellationToken.None);
+        await standalone.CutoverTargetAsync(
+            duplicateCutover,
+            source.LocalNodeRid,
+            CancellationToken.None
+        );
 
         var received = await completion.Task.WaitAsync(Wait);
         Assert.IsType<ZLinkActorJoinCompletion.Accepted>(received);
@@ -331,6 +326,16 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             },
             "Actor relocation stage or authority row did not settle after reconciliation."
         );
+        await standalone.CutoverTargetAsync(
+            duplicateCutover,
+            source.LocalNodeRid,
+            CancellationToken.None
+        );
+        Assert.Equal(
+            0,
+            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+        );
+        Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
         Assert.True(
             await target.Runtime.LocationLifecycle.ActorOwnership.OwnsActorAsync(
                 ZLinkActorId.FromBoundary(actorId, nameof(actorId))

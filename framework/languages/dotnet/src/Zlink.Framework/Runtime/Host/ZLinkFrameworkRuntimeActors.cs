@@ -1314,9 +1314,9 @@ internal sealed partial class ZLinkFrameworkRuntime
     {
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
         if (
-            !await _actorHandoffAdmissions
-                .TryBeginCompletionAsync(completion, spotId)
-                .ConfigureAwait(false)
+            await _actorHandoffAdmissions
+                .TryStartCompletionAsync(completion, spotId)
+                .ConfigureAwait(false) != ZLinkActorCompletionStart.Started
         )
             return;
 
