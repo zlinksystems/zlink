@@ -72,6 +72,7 @@ class startup_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        write_calls.fetch_add (1, std::memory_order_relaxed);
         // A hook may replace itself, so the running copy belongs to this call.
         if (const auto hook = before_write)
             co_await hook (request);
@@ -173,6 +174,7 @@ class startup_store_t final : public location_store_t
     std::barrier<> *first_marker_reads = nullptr;
     int startup_count = 0;
     std::atomic<unsigned> marker_reads{0};
+    std::atomic<unsigned> write_calls{0};
     std::atomic<unsigned> writes_before_conversion{0};
 };
 
@@ -625,20 +627,16 @@ TEST (LocationStoreId, ClaimStopsAtCounterReadWhenStoreWentBack)
         (void) claim (repository, "earlier");
         store.empty ();
         bool isolation_read = false;
-        bool write_called = false;
+        const auto writes_before = store.write_calls.load (std::memory_order_relaxed);
         store.on_read = [&] (const store_key_t &key) {
             if (forget_on_read && key.value == "zlink:v11:owner-counter")
                 repository.forget_store ();
             if (key.value == "authority-isolation-revision")
                 isolation_read = true;
         };
-        store.before_write = [&] (const store_write_request_t &) -> task_t<void> {
-            write_called = true;
-            co_return;
-        };
         EXPECT_TRUE (claim_finds_changed_store (repository, "host"));
         EXPECT_FALSE (isolation_read);
-        EXPECT_FALSE (write_called);
+        EXPECT_EQ (store.write_calls.load (std::memory_order_relaxed), writes_before);
         EXPECT_TRUE (store.rows ().empty ());
         if (forget_on_read)
             EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
@@ -658,11 +656,7 @@ TEST (LocationStoreId, BoundWriteDoesNotRecreateStoreIdAfterForgetStore)
       begin_isolation_attempt (repository, *remembered);
     repository.forget_store ();
 
-    bool write_called = false;
-    store.before_write = [&] (const store_write_request_t &) -> task_t<void> {
-        write_called = true;
-        co_return;
-    };
+    const auto writes_before = store.write_calls.load (std::memory_order_relaxed);
     const store_key_t owner_key{std::string ("owner-lease") + '\0' + "stale"};
     store_write_request_t request{
       {store_missing_condition_t{owner_key},
@@ -675,7 +669,7 @@ TEST (LocationStoreId, BoundWriteDoesNotRecreateStoreIdAfterForgetStore)
         .result ();
     ASSERT_FALSE (written);
     EXPECT_EQ (written.error_kind (), framework_error_kind_t::deadline_exceeded);
-    EXPECT_FALSE (write_called);
+    EXPECT_EQ (store.write_calls.load (std::memory_order_relaxed), writes_before);
     EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
     EXPECT_TRUE (store.rows ().empty ());
 }
