@@ -791,13 +791,12 @@ internal sealed class ZLinkSpotRuntimeManager(
     internal async ValueTask<bool> CloseFromContextAsync(
         ZLinkFrameworkComponentState state,
         ZLinkSpotActivation activation,
-        CancellationToken cancellationToken,
-        ZLinkSerialTurn? callerTurn
+        CancellationToken cancellationToken
     )
     {
         return state.SpotNodes.TryGetValue(activation.SpotNodeName, out var node)
             && await node
-                .Catalog.CloseFromContextAsync(activation, cancellationToken, callerTurn)
+                .Catalog.CloseFromContextAsync(activation, cancellationToken)
                 .ConfigureAwait(false);
     }
 

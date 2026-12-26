@@ -13,6 +13,7 @@ import systems.zlink.samples.kotlin.bingo.shared.contracts.AuthenticateRes
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoGameEndedNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoGameStartedNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoNumberDrawnNotify
+import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoObservationStateNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoRewardAnnouncedNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.MatchBingoReq
 import systems.zlink.samples.kotlin.bingo.shared.contracts.MatchBingoRes
@@ -55,17 +56,20 @@ class BingoClientScenario {
 
         val observerAuth = observer.request<AuthenticateRes>(AuthenticateReq("observer")).await()
         ensure(observerAuth.actorId == "observer")
+        // Register the join snapshot wait before subscribing so the initial observation push
+        // cannot arrive before the wait is armed.
+        val observationState =
+            observer
+                .waitFor<BingoObservationStateNotify>()
+                .where { message -> message.payload().state.roomId == client1Match.roomId }
+                .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
         val observed =
             observer
                 .request<ObserveBingoEventsRes>(ObserveBingoEventsReq(client1Match.roomId))
                 .await()
         ensure(observed.subscribed)
-        // Register the observer wait before the second player can start the draw loop.
-        val rewardAnnounced =
-            observer
-                .waitFor<BingoRewardAnnouncedNotify>()
-                .where { message -> message.payload().roomId == client1Match.roomId }
-                .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
+        val observedState = observationState.await().payload()
+        ensure(observedState.state.roomId == client1Match.roomId)
 
         val client1SawClient2Join =
             client1
@@ -124,6 +128,13 @@ class BingoClientScenario {
                 .size == 9
         )
 
+        // Register end, draw, and reward waits before submitting player-1's card so the timer
+        // only covers the draw loop and reward push while still preventing any race.
+        val rewardAnnounced =
+            observer
+                .waitFor<BingoRewardAnnouncedNotify>()
+                .where { message -> message.payload().roomId == client1Match.roomId }
+                .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
         val client1Ended =
             async(start = CoroutineStart.UNDISPATCHED) {
                 client1.waitFor<BingoGameEndedNotify>().await()

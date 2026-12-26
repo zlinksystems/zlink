@@ -133,6 +133,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         ulong sourceNodeGeneration
     ) => _pump.ResolveRequestSourceFence(sourceNodeRid, sourceNodeGeneration);
 
+    public bool HasRequestSourceAcceptance => _pump.HasRequestSourceAcceptance;
+
     public void SetRequestSourceAcceptance(IZLinkBackendRequestSourceAcceptance acceptance) =>
         _pump.SetRequestSourceAcceptance(acceptance);
 

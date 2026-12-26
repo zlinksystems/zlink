@@ -8,6 +8,9 @@
 
 #include <boost/asio.hpp>
 #include <boost/beast/websocket.hpp>
+#if defined ZLINK_HAVE_ASIO_SSL
+#include <boost/asio/ssl/error.hpp>
+#endif
 #include <cerrno>
 #include <cstdio>
 #include <memory>
@@ -116,6 +119,12 @@ template <typename connection_t>
 inline bool read_message_binary (const std::shared_ptr<connection_t> &connection_)
 {
     return !connection_ || connection_->read_message_state.is_binary ();
+}
+
+template <typename connection_t>
+inline bool last_read_eof (const std::shared_ptr<connection_t> &connection_)
+{
+    return connection_ && connection_->read_eof;
 }
 
 // Bound consecutive WS read deliveries before posting to the owning context
@@ -341,8 +350,10 @@ std::size_t read_some (connection_t *connection_,
                        std::uint8_t *buffer_,
                        std::size_t len_)
 {
-    if (connection_)
+    if (connection_) {
         connection_->read_message_state.reset ();
+        connection_->read_eof = false;
+    }
     if (len_ == 0) {
         errno = 0;
         return 0;
@@ -360,10 +371,17 @@ std::size_t read_some (connection_t *connection_,
         if (ec == boost::asio::error::would_block || ec == boost::asio::error::try_again) {
             errno = EAGAIN;
         } else if (ec == boost::asio::error::eof
-                   || ec == boost::asio::error::connection_reset
-                   || ec == boost::asio::error::broken_pipe
                    || ec == boost::beast::websocket::error::closed) {
+            connection_->read_eof = true;
             errno = EPIPE;
+        } else if (ec == boost::asio::error::connection_reset
+                   || ec == boost::asio::error::broken_pipe) {
+            errno = EPIPE;
+#if defined ZLINK_HAVE_ASIO_SSL
+        } else if (ec == boost::asio::ssl::error::stream_truncated) {
+            connection_->read_eof = true;
+            errno = EIO;
+#endif
         } else if (secure_error_category_
                    && ec.category () == *secure_error_category_) {
             errno = EIO;

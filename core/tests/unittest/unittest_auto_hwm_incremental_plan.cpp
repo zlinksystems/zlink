@@ -404,6 +404,7 @@ struct registry_plan_fixture_t
                                   extended.manual_reserved_hwm_bytes);
         TEST_ASSERT_EQUAL_UINT64 (plan.effective_core_budget_bytes,
                                   extended.effective_core_budget_bytes);
+        TEST_ASSERT_EQUAL (plan.budget_insufficient, extended.budget_insufficient);
         TEST_ASSERT_EQUAL_UINT64 (targets[0], registry.planned_hwm (pair_[0].queue));
         TEST_ASSERT_EQUAL_UINT64 (targets[1], registry.planned_hwm (pair_[1].queue));
         TEST_ASSERT_EQUAL_UINT64 (first_hwm_, targets[0]);
@@ -416,6 +417,73 @@ struct registry_plan_fixture_t
     auto_hwm_context_plan_t plan;
     std::vector<physical_queue_handle_t> queues;
 };
+}
+
+//  With the role minimums alone above the budget, every automatic direction
+//  sits at its minimum. One more pair raises the planned and applied totals by
+//  its own two minimums, whether the shortfall was there before it or not.
+void test_extension_adds_role_minimums_when_budget_is_insufficient ()
+{
+    struct layout_t
+    {
+        uint64_t budget;
+        uint64_t manual;
+        uint64_t existing_hwm;
+        bool insufficient_before;
+    };
+    const layout_t layouts[] = {{3 * 64 * kib, 0, 96 * kib, false},
+                                {64 * kib, 0, 64 * kib, true},
+                                {128 * kib, 512 * kib, 64 * kib, true}};
+    for (size_t i = 0; i != sizeof (layouts) / sizeof (layouts[0]); ++i) {
+        const layout_t &layout = layouts[i];
+        registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_BALANCED, layout.budget);
+        physical_queue_endpoint_policy_t existing[2];
+        fixture.create_pair (existing, auto_hwm_role_routed, auto_hwm_role_routed);
+        existing[1].manual = layout.manual != 0;
+        existing[1].hwm = layout.manual;
+        fixture.full_recalculation (existing);
+        TEST_ASSERT_EQUAL (layout.insufficient_before, fixture.plan.budget_insufficient);
+        TEST_ASSERT_EQUAL_UINT64 (layout.existing_hwm,
+                                  fixture.registry.planned_hwm (existing[0].queue));
+
+        for (uint64_t pairs = 1; pairs != 4; ++pairs) {
+            const uint64_t applied = fixture.plan.total_applied_hwm_bytes;
+            physical_queue_endpoint_policy_t added[2];
+            fixture.create_pair (added, auto_hwm_role_routed, auto_hwm_role_routed);
+            const uint64_t automatic = 2 * pairs + (layout.manual != 0 ? 1 : 2);
+            fixture.compare_extension (added, 64 * kib, 64 * kib,
+                                       layout.manual + automatic * 64 * kib);
+            TEST_ASSERT_TRUE (fixture.plan.budget_insufficient);
+            //  Only the pair that starts the shortfall leaves older targets to
+            //  lower; from then on the full pass just adds the same minimums.
+            if (pairs != 1 || layout.insufficient_before)
+                TEST_ASSERT_EQUAL_UINT64 (applied + 2 * 64 * kib,
+                                          fixture.plan.total_applied_hwm_bytes);
+        }
+    }
+}
+
+//  An overflowed planned total is not a plan the extension can stand on. It
+//  refuses before it touches the record or any target.
+void test_extension_refuses_an_overflowed_planned_total ()
+{
+    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_BALANCED, 1024 * kib);
+    physical_queue_endpoint_policy_t existing[2];
+    fixture.create_pair (existing, auto_hwm_role_routed, auto_hwm_role_routed);
+    existing[1].manual = true;
+    existing[1].hwm = UINT64_MAX - 2 * 64 * kib;
+    fixture.full_recalculation (existing);
+    TEST_ASSERT_TRUE (fixture.plan.budget_insufficient);
+    TEST_ASSERT_FALSE (fixture.plan.aggregate_overflow);
+
+    const uint64_t planned = fixture.plan.total_planned_hwm_bytes;
+    physical_queue_endpoint_policy_t added[2];
+    fixture.create_pair (added, auto_hwm_role_routed, auto_hwm_role_routed);
+    const uint64_t target = fixture.registry.planned_hwm (added[0].queue);
+    TEST_ASSERT_FALSE (fixture.registry.extend_application_plan (&fixture.plan, added, 2));
+    TEST_ASSERT_EQUAL_UINT64 (planned, fixture.plan.total_planned_hwm_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (2, fixture.plan.active_directional_queue_count);
+    TEST_ASSERT_EQUAL_UINT64 (target, fixture.registry.planned_hwm (added[0].queue));
 }
 
 void test_mixed_extension_crosses_stream_saturation_boundary ()
@@ -1239,6 +1307,139 @@ void test_connections_attaching_out_of_id_order_extend_the_plan ()
     test_context_socket_close_zero_linger (anchor);
 }
 
+//  06-auto-hwm.ko.md §2: a budget below the automatic minimums raises the
+//  insufficient flag and keeps every minimum. The tests below give each
+//  automatic direction a 64 KiB minimum and the context room for five.
+namespace
+{
+const uint64_t five_minimums = 5 * 64 * kib;
+
+std::vector<void *> create_settled_dealers (void *ctx_, size_t count_)
+{
+    std::vector<void *> dealers;
+    for (size_t i = 0; i != count_; ++i)
+        dealers.push_back (test_context_socket (ZLINK_SOCKET_DEALER));
+    settle (ctx_);
+    return dealers;
+}
+
+bool budget_insufficient (const zlink_auto_hwm_budget_snapshot_t &snapshot_)
+{
+    return (snapshot_.flags & ZLINK_AUTO_HWM_BUDGET_FLAG_INSUFFICIENT) != 0;
+}
+
+void assert_pipe_hwms (void *socket_, uint64_t hwm_)
+{
+    uint64_t planned_in = 0, applied_in = 0, planned_out = 0, applied_out = 0;
+    TEST_ASSERT_TRUE (session_termination_test_access_t::application_pipe_hwms (
+      as_socket_handle (socket_).socket, &planned_in, &applied_in, &planned_out, &applied_out));
+    TEST_ASSERT_EQUAL_UINT64 (hwm_, planned_in);
+    TEST_ASSERT_EQUAL_UINT64 (hwm_, applied_in);
+    TEST_ASSERT_EQUAL_UINT64 (hwm_, planned_out);
+    TEST_ASSERT_EQUAL_UINT64 (hwm_, applied_out);
+}
+}
+
+//  The attach records what a full recalculation of the same topology records,
+//  both when it starts the shortfall and when it adds to one.
+void test_extension_matches_full_recalculation_with_insufficient_budget ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, five_minimums, long_debounce_ms);
+    const std::vector<void *> dealers = create_settled_dealers (ctx, 6);
+    for (size_t i = 0; i != dealers.size (); ++i) {
+        const bool insufficient_before = budget_insufficient (read_auto_hwm_budget_snapshot (ctx));
+        const uint64_t hwm = i < 2 ? five_minimums / (2 * (i + 1)) : 64 * kib;
+        const zlink_auto_hwm_budget_snapshot_t attached = attach_pending_connect (
+          ctx, dealers[i], endpoint_for ("auto-hwm-extension-insufficient", i));
+        assert_pipe_hwms (dealers[i], hwm);
+        settle (ctx);
+        const zlink_auto_hwm_budget_snapshot_t replanned = read_auto_hwm_budget_snapshot (ctx);
+        assert_pipe_hwms (dealers[i], hwm);
+
+        TEST_ASSERT_EQUAL (i > 2, insufficient_before);
+        TEST_ASSERT_EQUAL (i >= 2, budget_insufficient (attached));
+        //  Lowering the older targets is the only work an attach may defer.
+        const bool lowers_older_targets = i == 1 || i == 2;
+        assert_plan_equal (attached, replanned, lowers_older_targets, "insufficient budget");
+        if (lowers_older_targets)
+            TEST_ASSERT_GREATER_THAN_UINT64 (replanned.total_applied_hwm_bytes,
+                                             attached.total_applied_hwm_bytes);
+    }
+    for (size_t i = 0; i != dealers.size (); ++i)
+        test_context_socket_close_zero_linger (dealers[i]);
+}
+
+//  A full pass would lower the first pipe to the minimum. It keeps the target
+//  it attached with, so no attach after it replanned the context.
+void test_attaches_with_insufficient_budget_do_not_replan_the_context ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, five_minimums, long_debounce_ms);
+    const std::vector<void *> dealers = create_settled_dealers (ctx, 16);
+    uint64_t applied = 0;
+    for (size_t i = 0; i != dealers.size (); ++i) {
+        const zlink_auto_hwm_budget_snapshot_t attached = attach_pending_connect (
+          ctx, dealers[i], endpoint_for ("auto-hwm-extension-shortfall", i));
+        const uint64_t hwm = i < 2 ? five_minimums / (2 * (i + 1)) : 64 * kib;
+        applied += 2 * hwm;
+        TEST_ASSERT_EQUAL (i >= 2, budget_insufficient (attached));
+        TEST_ASSERT_EQUAL_UINT64 (applied, attached.total_applied_hwm_bytes);
+        assert_pipe_hwms (dealers[i], hwm);
+        assert_pipe_hwms (dealers[0], five_minimums / 2);
+    }
+
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+    settle (ctx);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), true, "attach burst");
+    assert_pipe_hwms (dealers[0], 64 * kib);
+    for (size_t i = 0; i != dealers.size (); ++i)
+        test_context_socket_close_zero_linger (dealers[i]);
+}
+
+//  Detaching pipes gives the budget back. The recalculation the detach
+//  schedules clears the flag and shares the budget out again, and the next
+//  attach takes its share of that level.
+void test_detach_clears_insufficient_budget_and_restores_the_level ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, five_minimums, 100);
+    const std::vector<void *> dealers = create_settled_dealers (ctx, 5);
+    const size_t attached_count = 4;
+    for (size_t i = 0; i != attached_count; ++i)
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONNECT_OK,
+          zlink_connect (dealers[i], endpoint_for ("auto-hwm-extension-detach", i).c_str ()));
+    settle (ctx);
+    TEST_ASSERT_TRUE (budget_insufficient (read_auto_hwm_budget_snapshot (ctx)));
+    assert_pipe_hwms (dealers[0], 64 * kib);
+
+    for (size_t i = 1; i != attached_count; ++i)
+        test_context_socket_close_zero_linger (dealers[i]);
+    //  A snapshot neither replans nor schedules, so only the detach can.
+    zlink_auto_hwm_budget_snapshot_t restored = read_auto_hwm_budget_snapshot (ctx);
+    for (int waited_ms = 0;
+         waited_ms < 5000
+         && (budget_insufficient (restored) || restored.total_applied_hwm_bytes != five_minimums);
+         waited_ms += 20) {
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+        restored = read_auto_hwm_budget_snapshot (ctx);
+    }
+    TEST_ASSERT_FALSE (budget_insufficient (restored));
+    TEST_ASSERT_EQUAL_UINT64 (2, restored.active_directional_queue_count);
+    TEST_ASSERT_EQUAL_UINT64 (five_minimums, restored.total_planned_hwm_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (five_minimums, restored.total_applied_hwm_bytes);
+    assert_pipe_hwms (dealers[0], five_minimums / 2);
+
+    settle (ctx);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK,
+      zlink_connect (dealers[attached_count], "inproc://auto-hwm-extension-detach-next"));
+    assert_pipe_hwms (dealers[attached_count], five_minimums / 4);
+    test_context_socket_close_zero_linger (dealers[attached_count]);
+    test_context_socket_close_zero_linger (dealers[0]);
+}
+
 void test_extension_overflow_fallback_still_wakes_blocked_writer ()
 {
     struct wake_sink_t : zlink::i_pipe_events
@@ -1346,6 +1547,8 @@ int main ()
     RUN_TEST (test_extension_matches_full_recalculation_with_finite_manual);
     RUN_TEST (test_unlimited_manual_falls_back_to_full_recalculation);
     RUN_TEST (test_mixed_roles_extend_through_attach);
+    RUN_TEST (test_extension_adds_role_minimums_when_budget_is_insufficient);
+    RUN_TEST (test_extension_refuses_an_overflowed_planned_total);
     RUN_TEST (test_mixed_extension_crosses_stream_saturation_boundary);
     RUN_TEST (test_mixed_extension_leaves_unused_budget_when_all_saturated);
     RUN_TEST (test_mixed_extension_uses_balanced_ingress_maximum);
@@ -1371,6 +1574,9 @@ int main ()
     RUN_TEST (test_dealer_validated_reentry_records_no_plan);
     RUN_TEST (test_validated_reentry_serves_a_pending_request);
     RUN_TEST (test_connections_attaching_out_of_id_order_extend_the_plan);
+    RUN_TEST (test_extension_matches_full_recalculation_with_insufficient_budget);
+    RUN_TEST (test_attaches_with_insufficient_budget_do_not_replan_the_context);
+    RUN_TEST (test_detach_clears_insufficient_budget_and_restores_the_level);
     RUN_TEST (test_extension_overflow_fallback_still_wakes_blocked_writer);
     return UNITY_END ();
 }

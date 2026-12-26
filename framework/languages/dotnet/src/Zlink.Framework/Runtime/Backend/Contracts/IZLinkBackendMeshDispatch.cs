@@ -51,7 +51,8 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute = null,
         DateTimeOffset? receivedAt = null,
         TimeProvider? timeProvider = null,
-        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null
+        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
+        Func<RequestResult, uint, SubmitResult>? terminalReply = null
     )
     {
         Parts = parts;
@@ -79,7 +80,10 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
             receivedAt ?? (timeProvider ?? TimeProvider.System).GetUtcNow()
         ).ToUniversalTime();
         _payloadOwner = payloadOwner;
+        _terminalReply = terminalReply;
     }
+
+    private readonly Func<RequestResult, uint, SubmitResult>? _terminalReply;
 
     public IReadOnlyList<Message> Parts { get; }
 
@@ -153,6 +157,21 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
                 "This route record does not carry a reply token."
             ),
         };
+
+    internal bool TryReplyTerminal(
+        RequestResult result,
+        uint failureCode,
+        out SubmitResult submitResult
+    )
+    {
+        if (_terminalReply is null)
+        {
+            submitResult = SubmitResult.InvalidState;
+            return false;
+        }
+        submitResult = _terminalReply(result, failureCode);
+        return true;
+    }
 
     public void Dispose()
     {

@@ -79,6 +79,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not publish service descriptors.
     }
 
+    /** Sets the linger policy applied immediately before closing the RouteMesh ROUTER socket. */
+    default void setCloseLingerSupplier(Supplier<Duration> linger) {}
+
+    /** Removes a peer connection intent without disconnecting the peer from the socket. */
+    default void removePeerConnectionWithoutDisconnect(long connectionIntentId) {
+        removePeerConnection(connectionIntentId);
+    }
+
     default RoutingId routingId() {
         return null;
     }

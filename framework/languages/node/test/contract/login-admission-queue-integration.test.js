@@ -11,7 +11,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   AdmissionQueueSpot
 } = require('../../packages/framework/dist/runtime/streams/admission-queue-spot');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -23,7 +22,6 @@ test(
   async (t) => {
     const clock = fixedRidHostClock(t);
     const store = new framework.ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const mesh = `login-${randomUUID()}`;
     const key = Buffer.alloc(32, 17).toString('base64url');
     const apps = [];
@@ -88,8 +86,7 @@ test(
       }
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(store)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(store);
       builder.configureDispatch().messageFlow('normal');
       builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
       const objects = builder

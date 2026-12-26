@@ -17,9 +17,11 @@
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
+#include <zlink/framework/contracts/dispatch/task.hpp>
 
 int main (int, char **)
 {
+    zlink::framework::completion_owner_t completion_owner;
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
     using nlohmann::json;

@@ -114,7 +114,7 @@ void verify_memory_accepted_record_authority ()
     using namespace zlink::framework;
     {
         runtime::in_memory_location_repository_t lease_store;
-        lease_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        lease_store.configure_release_wait (std::chrono::milliseconds::zero ());
         runtime::location_runtime_t leases (lease_store, {}, "observed-owner");
         leases.start (zlink::routing_id_t::from ("observed-node"));
         const auto original_lease = leases.current_owner_observation ();
@@ -355,7 +355,7 @@ void verify_location_store_accepted_record_authority ()
 {
     using namespace zlink::framework;
     runtime::in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto source_owner = std::get<owner_lease_claimed_t> (
                                 store.claim_owner_lease ("source-owner", 15s).result ().value ())
                                 .token;

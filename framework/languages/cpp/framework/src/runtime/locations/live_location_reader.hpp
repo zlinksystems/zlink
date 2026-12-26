@@ -77,16 +77,7 @@ class live_location_reader_t final
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
     {
-        try {
-            auto result =
-              co_await _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
-            co_await filter_live (result.items);
-            co_return std::move (result);
-        }
-        catch (const std::invalid_argument &error) {
-            co_return result_t<location_page_t<mesh_node_descriptor_t>>::failure (
-              framework_error_kind_t::internal_failure, error.what ());
-        }
+        return live_page (_store->list_mesh_nodes (std::move (mesh_name), std::move (page)));
     }
 
     struct mesh_source_t
@@ -103,6 +94,7 @@ class live_location_reader_t final
     struct mesh_observation_t
     {
         mesh_sources_t sources;
+        std::uint64_t generation = 0;
         mutable task_completion_source_t<void> changed;
     };
 
@@ -120,8 +112,9 @@ class live_location_reader_t final
                          std::chrono::steady_clock::time_point::max (),
                        std::stop_token cancellation = {})
     {
-        const auto observed = mesh_observation (mesh_name);
+        const auto generation = _next_poll_generation.fetch_add (1, std::memory_order_acq_rel) + 1;
         auto observation = std::make_shared<mesh_observation_t> ();
+        observation->generation = generation;
         auto &sources = observation->sources;
         std::map<std::string,
                  std::pair<owner_lease_read_result_t, std::chrono::steady_clock::time_point>>
@@ -137,7 +130,8 @@ class live_location_reader_t final
         location_page_request_t page;
         do {
             check_can_read ();
-            auto listing = co_await observe_until (_store->list_mesh_nodes (mesh_name, page),
+            // A host that is closed because it has no peer (§5.1) still looks for one.
+            auto listing = co_await observe_until (_store->list_mesh_nodes_core (mesh_name, page),
                                                    deadline_at, cancellation);
             auto listed = std::move (listing.value ());
             for (auto &descriptor : listed.items) {
@@ -167,7 +161,9 @@ class live_location_reader_t final
         auto previous = std::atomic_load_explicit (&_mesh_sources, std::memory_order_acquire);
         do {
             const auto current = previous->find (mesh_name);
-            if ((current == previous->end () ? nullptr : current->second) != observed)
+            const auto current_observation =
+              current == previous->end () ? nullptr : current->second;
+            if (current_observation && current_observation->generation >= observation->generation)
                 break;
             auto next = std::make_shared<mesh_source_catalog_t> (*previous);
             next->insert_or_assign (mesh_name, observation);
@@ -175,8 +171,8 @@ class live_location_reader_t final
             if (std::atomic_compare_exchange_weak_explicit (&_mesh_sources, &previous, published,
                                                             std::memory_order_release,
                                                             std::memory_order_acquire)) {
-                if (observed)
-                    observed->changed.complete (result_t<void>::success ());
+                if (current_observation)
+                    current_observation->changed.complete (result_t<void>::success ());
                 break;
             }
         } while (true);
@@ -250,12 +246,25 @@ class live_location_reader_t final
     }
 
   public:
-    /* Every stored descriptor, including those whose owner lease is gone.
-     * Location runtime §7.4 service summaries classify these by the lease. */
+    // Application read of every stored descriptor, for a caller that checks the owner lease itself.
     task_t<location_page_t<mesh_node_descriptor_t>>
-    list_stored_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
+    list_mesh_nodes_without_lease (std::string mesh_name, location_page_request_t page = {})
     {
         return _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
+    }
+
+    /* Location runtime §7.4: only the operational queries call the two query reads. They report
+     * what the Store holds, so a closed owner admission does not end them and a failed Store read
+     * is Unavailable. The descriptors include those whose owner lease is gone. */
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    query_mesh_nodes (std::string mesh_name, location_page_request_t page = {})
+    {
+        return _store->list_mesh_nodes_core (std::move (mesh_name), std::move (page));
+    }
+
+    task_t<authority_read_result_t> query_authority (authority_key_t key)
+    {
+        return _store->read_stored_authority (std::move (key));
     }
 
     task_t<authority_read_result_t> read_authority (authority_key_t key)
@@ -281,6 +290,21 @@ class live_location_reader_t final
         return _store->list_authorities (std::move (prefix), std::move (cursor), limit);
     }
 
+    // Keeps the listed descriptors whose owner lease is live.
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    live_page (task_t<location_page_t<mesh_node_descriptor_t>> listed)
+    {
+        try {
+            auto result = co_await std::move (listed);
+            co_await filter_live (result.items);
+            co_return std::move (result);
+        }
+        catch (const std::invalid_argument &error) {
+            co_return result_t<location_page_t<mesh_node_descriptor_t>>::failure (
+              framework_error_kind_t::internal_failure, error.what ());
+        }
+    }
+
   private:
     template <typename T> task_t<void> filter_live (std::vector<T> &rows)
     {
@@ -298,6 +322,7 @@ class live_location_reader_t final
     using mesh_source_catalog_t = std::map<std::string, std::shared_ptr<const mesh_observation_t>>;
     std::shared_ptr<const mesh_source_catalog_t> _mesh_sources{
       std::make_shared<const mesh_source_catalog_t> ()};
+    std::atomic<std::uint64_t> _next_poll_generation{0};
     location_repository_t *_store;
     location_options_t _options;
 };

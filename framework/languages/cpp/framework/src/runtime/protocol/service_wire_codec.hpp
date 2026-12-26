@@ -3,6 +3,7 @@
 
 #include <map>
 
+#include "runtime/locations/store_time.hpp"
 #include "runtime/mesh/service_topology_registry.hpp"
 #include "runtime/operations/call_id.hpp"
 #include "runtime/protocol/application_payload.hpp"
@@ -57,6 +58,8 @@ struct liveness_record_t
 {
     service_command_t kind;
     std::uint64_t probe_id;
+    // Only an ACK can carry it. A peer that has none, or an older one, leaves it out.
+    std::optional<store_time_t> store_time{};
 };
 
 struct service_wire_header_t
@@ -1017,5 +1020,8 @@ decode_client_server_server_admission (std::span<const std::uint8_t> bytes,
                                        service_command_t expected_kind);
 
 std::vector<std::uint8_t> encode_liveness (service_command_t kind, std::uint64_t probe_id);
+// Transport liveness §3: store_time is the largest one the sender received from its Store itself.
+std::vector<std::uint8_t> encode_liveness_ack (std::uint64_t probe_id,
+                                               const std::optional<store_time_t> &store_time);
 
 } // namespace zlink::framework::runtime::protocol

@@ -63,6 +63,15 @@ task_t<T> run_close_step (std::function<task_t<T> ()> step, const detail::task_s
 
 } // namespace
 
+framework_exception_t spot_context_state_t::make_relocation_out_close_failure () const
+{
+    return detail::with_failure_code (
+      detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                               is_instance_spot () ? "Instance Spot owner is moving"
+                                                                   : "Spot owner is moving"),
+      static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
+}
+
 void spot_context_state_t::close_now (
   runtime::host::spot_close_begin_t begin,
   runtime::host::spot_close_done_t done,
@@ -82,12 +91,21 @@ void spot_context_state_t::close_now (
       owner->lane
         .run ([this, &owner, reason] {
             close_start_t result;
+            if (is_relocation_out_close_conflict_core (reason)) {
+                result.path = close_path_t::moving;
+                return result;
+            }
             // Idle cleanup sealed the activation first.
             if (close_reservation != 0)
                 return result;
             if (node.get () != owner.get ())
                 return result;
-            if (closed) {
+            const auto current = owner->spot_contexts_by_id.find (std::string (spot_id));
+            // A failed local Close leaves the Spot registered, and only that Close can run again.
+            const bool retry = reason == spot_close_reason_t::host_shutdown && closed == reason
+                               && current != owner->spot_contexts_by_id.end ()
+                               && spot_context_access_t::state (current->second).get () == this;
+            if (closed && !retry) {
                 result.path = close_path_t::failed;
                 return result;
             }
@@ -97,7 +115,10 @@ void spot_context_state_t::close_now (
                 return result;
             result.path = close_path_t::start;
             result.kind = metric_spot_kind (*this);
-            result.token = reserve_close_core (*owner, close_reservation_kind_t::explicit_close);
+            result.token =
+              reserve_close_core (*owner, reason == spot_close_reason_t::relocation_out
+                                            ? close_reservation_kind_t::relocation_out
+                                            : close_reservation_kind_t::explicit_close);
             if (reason == spot_close_reason_t::host_shutdown) {
                 result.authority_begin = local_close_step ();
             } else if (is_instance_spot () && owner->begin_instance_spot_close) {
@@ -120,6 +141,10 @@ void spot_context_state_t::close_now (
         .get ();
     if (start.path == close_path_t::not_executed) {
         done (result_t<bool>::success (false));
+        return;
+    }
+    if (start.path == close_path_t::moving) {
+        done (detail::result_access_t::failure<bool> (make_relocation_out_close_failure ()));
         return;
     }
     if (start.path == close_path_t::failed) {
@@ -857,13 +882,13 @@ void spot_context_state_t::defer_relocation_ready ()
     if (execution_mode != user_spot_execution_mode_t::spot_wide
         || relocation_coordination_mode != spot_relocation_coordination_mode_t::application_signaled
         || is_entry_spot () || is_instance_spot () || !owns_current_serial_turn ()) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness can be deferred only from an "
                                      "application-signaled SpotWide User Spot turn");
     }
     if (state_sync (
           [this] { return relocation_ready.phase != relocation_ready_phase_t::unregistered; })) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness is already deferred");
     }
     // Collect membership when this lifecycle item reaches its FIFO position:
@@ -1041,10 +1066,12 @@ spot_node_runtime_t::prepare_spot_dispatch (
               framework_error_kind_t::unavailable, "Spot route owner is no longer registered");
         if (route) {
             const auto lifecycle = context->node ? context->node->location_lifecycle : nullptr;
-            const auto queue = context->ensure_spot_serial_executor ()->spot_queue ();
-            const auto lease = lifecycle
-                                 ? lifecycle->execution_runtime ().bound_execution_owner (*queue)
-                                 : std::optional<location_owner_token_t>{};
+            const auto lease = lifecycle ? lifecycle->execution_runtime ().current_owner_token ()
+                                         : std::optional<location_owner_token_t>{};
+            // §5.1: a host that is closed for the moment takes no new operation.
+            if (lifecycle && !lease)
+                throw detail::make_framework_origin_exception (
+                  framework_error_kind_t::shutting_down, "Location admission is closed");
             if (!context->accepts_route_fence (*route, lease))
                 throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                                "Spot route fence is stale");

@@ -34,13 +34,18 @@ for (let iteration = 1; iteration <= 40; iteration++) {
       };
       let reads = 0;
       const resolver = new ZLinkRequestSourceResolver({
-        async listLiveMeshNodes() {
+        async listMeshNodes() {
           if (reads++ !== 0) return [];
           entered();
           return await read;
         },
-        async remainingOwnerTokenLeaseMs() {
-          return 30000;
+        async readOwnerLease(ownerId) {
+          return {
+            kind: 'found',
+            token: { ownerId, leaseGeneration: 1n },
+            leaseExpiresAt: new Date(31_000),
+            storeNow: new Date(1_000)
+          };
         }
       });
       await resolver.observeLiveDescriptors('play', []);
@@ -60,11 +65,16 @@ for (let iteration = 1; iteration <= 40; iteration++) {
   }
   test(`${iteration}: discovery shutdown and caller abort release placement subscriptions`, async () => {
     const resolver = new ZLinkRequestSourceResolver({
-      async listLiveMeshNodes() {
+      async listMeshNodes() {
         throw new Error('unexpected request scan');
       },
-      async remainingOwnerTokenLeaseMs() {
-        return 30000;
+      async readOwnerLease(ownerId) {
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(31_000),
+          storeNow: new Date(1_000)
+        };
       }
     });
     const row = {
@@ -87,7 +97,7 @@ for (let iteration = 1; iteration <= 40; iteration++) {
     controller.abort(reason);
     await assert.rejects(aborted, (error) => error === reason);
     const stopped = resolver.selectPlacement('play', 'actor', 'room');
-    resolver.clear();
+    resolver.dispose();
     await assert.rejects(stopped, { kind: ZLinkFrameworkErrorKind.ShuttingDown });
   });
 }
@@ -99,10 +109,10 @@ test('cancelled placement refresh cannot publish a descriptor after its request 
   });
   let reads = 0;
   const resolver = new ZLinkRequestSourceResolver({
-    async listLiveMeshNodes() {
+    async listMeshNodes() {
       return ++reads === 1 ? await scan : [];
     },
-    async remainingOwnerTokenLeaseMs() {
+    async readOwnerLease() {
       assert.fail('an aborted refresh cannot validate or publish its rows');
     }
   });

@@ -29,6 +29,7 @@
     "authorityRecord": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법", "startsWith": "Authority record(§3.2, §3.3)는 네 언어 모두" },
     "conditionalRelease": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas", "startsWith": "Actor의 `Closing`은 destroy가 admission을 이미 닫은" },
     "releaseBatch": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas", "startsWith": "해제는 위 reservation" },
+    "authorityIsolation": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#35-읽을-수-없는-authority-record의-격리와-자동-제거", "startsWith": "격리 중에는 바꾸지 않는다. Authority를 바꾸는 모든 batch는" },
     "closingCreation": { "section": "framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다", "startsWith": "기존 record의 owner lease가 무효이면 [§6.1](#61-read와-cas)의" },
     "routeAdmission": { "section": "framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node.ko.md#71-peer-연결", "startsWith": "수신 측은 선택 route에서 상대의 HELLO를" },
     "routeReadiness": { "section": "framework/doc/framework/common/spec/server/02-channel-transport/05-transport-liveness.ko.md#5-ready와-장애-판정", "startsWith": "Remote endpoint와 identity를 찾도록 Store에 게시하는" },
@@ -130,7 +131,7 @@
         },
         {
           "act": "B calls Destroy(oldRef) and collects its result while A's final owner Delete is held before provider submission",
-          "expect": { "kind": "return", "value": true, "authority": "oldClosing", "command27Sends": 1, "command27Replies": 0, "closingCommitsByA": 1 }
+          "expect": { "kind": "return", "value": true, "authority": "oldClosing", "command27Sends": 1, "command27Replies": 0, "closingCommitsByA": 1, "ownerDeleteCommitsByA": 0 }
         },
         {
           "act": "B finds id while Delete is held",
@@ -161,7 +162,9 @@
         }
       ],
       "requiredOrder": [
+        ["closingCommitted", "destroyReturned"],
         ["destroyReturned", "ownerDeleteResumed"],
+        ["createObservedClosing", "ownerDeleteResumed"],
         ["ownerDeleteCommitted", "newFactoryStarted"],
         ["newReadyCommitted", "getOrCreateReturned"]
       ],
@@ -196,6 +199,7 @@
         }
       ],
       "requiredOrder": [
+        ["closingCommitted", "destroyReturned"],
         ["closingCommitted", "ownerDuplicateReturned"],
         ["destroyReturned", "ownerDeleteResumed"],
         ["ownerDuplicateReturned", "ownerDeleteResumed"]
@@ -228,7 +232,7 @@
     },
     {
       "name": "expired-owner-closing-is-released-before-recreation",
-      "specClauses": ["getOrCreate", "find", "destroyAcceptance", "remoteDestroy", "remoteObservation", "conditionalRelease", "releaseBatch", "closingCreation"],
+      "specClauses": ["getOrCreate", "find", "destroyAcceptance", "remoteDestroy", "remoteObservation", "conditionalRelease", "releaseBatch", "authorityIsolation", "closingCreation"],
       "given": {
         "authority": "oldClosing",
         "ownerLease": "valid",
@@ -262,10 +266,10 @@
             "releaseCommitsByB": 1,
             "ownerDeleteCommitsByA": 0,
             "releaseBatch": {
-              "conditions": ["vClosing", "invalidLeaseForOriginalOwnerToken", "ownerDescriptorState", "ownerCapacityRecord"],
+              "conditions": ["vClosing", "invalidLeaseForOriginalOwnerToken", "ownerDescriptorState", "ownerCapacityRecord", "missingIsolationMarker"],
               "oldMembershipRemoved": true,
               "oldActiveActorCapacityDelta": -1,
-              "requiresRelocationPolicy": false
+              "otherConditions": []
             },
             "additionalCommand27Sends": 0
           }
@@ -284,6 +288,7 @@
         }
       ],
       "requiredOrder": [
+        ["closingCommitted", "destroyReturned"],
         ["destroyReturned", "ownerLeaseExpired"],
         ["ownerLeaseExpired", "releaseCommitted"],
         ["releaseCommitted", "newFactoryStarted"],
@@ -349,7 +354,7 @@
         "java": "remoteDestroyReleasesClosingAfterOwnerLeaseEnds",
         "node": "remoteDestroyReleasesClosingAfterOwnerLeaseEnds"
       },
-      "specClauses": ["ownerDestroy", "destroyAcceptance", "remoteDestroy", "remoteObservation", "conditionalRelease", "releaseBatch"],
+      "specClauses": ["ownerDestroy", "destroyAcceptance", "remoteDestroy", "remoteObservation", "conditionalRelease", "releaseBatch", "authorityIsolation"],
       "given": {
         "authority": "oldReady",
         "ownerLease": "valid",
@@ -367,7 +372,7 @@
           "expect": { "kind": "observation", "authority": "oldClosing", "ownerLease": "ended", "releaseCommitsByB": 0 }
         },
         {
-          "act": "B calls Destroy(oldRef) again; it reads Closing for g with the ended lease and commits release ended reservation",
+          "act": "B calls Destroy(oldRef) again; it reads Closing for g with the ended lease and starts release ended reservation; observe the release commit",
           "expect": {
             "kind": "return",
             "value": true,
@@ -375,10 +380,10 @@
             "releaseCommitsByB": 1,
             "ownerDeleteCommitsByA": 0,
             "releaseBatch": {
-              "conditions": ["vClosing", "invalidLeaseForOriginalOwnerToken", "ownerDescriptorState", "ownerCapacityRecord"],
+              "conditions": ["vClosing", "invalidLeaseForOriginalOwnerToken", "ownerDescriptorState", "ownerCapacityRecord", "missingIsolationMarker"],
               "oldMembershipRemoved": true,
               "oldActiveActorCapacityDelta": -1,
-              "requiresRelocationPolicy": false
+              "otherConditions": []
             },
             "additionalCommand27Sends": 0,
             "command27Replies": 0
@@ -386,11 +391,14 @@
         }
       ],
       "requiredOrder": [
+        ["closingCommitted", "destroyReturned"],
         ["callerObservedClosingWithValidLease", "destroyReturned"],
         ["destroyReturned", "ownerLeaseEnded"],
-        ["ownerLeaseEnded", "releaseCommitted"],
-        ["callerObservedClosingForRelease", "releaseCommitted"],
-        ["releaseCommitted", "retryDestroyReturned"]
+        ["ownerLeaseEnded", "callerObservedClosingForRelease"],
+        ["callerObservedClosingForRelease", "releaseCommitted"]
+      ],
+      "requiredCallerOrder": [
+        ["releaseStarted", "retryDestroyReturned"]
       ],
       "observe": ["exactAuthorityReads", "exactLeaseReadsWithStoreTime", "publicApiResults", "providerReadAndCommitEvents", "transportFrames"]
     }

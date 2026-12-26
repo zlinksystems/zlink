@@ -95,6 +95,22 @@ stream node는 포트를 열고 session type 하나를 받는다. mesh node와�
 --8<-- "framework/languages/cpp/tutorial/Server/main.cpp:stream-register"
 ```
 
+### 3.4 큰 message를 받을 때 {#max-message-size}
+
+client가 보내는 message 하나는 기본 **64 KiB**까지 받는다. 넘으면 server가 그 연결을 끊고, client는 오류 코드 없이 연결
+종료만 본다. 파일이나 이미지처럼 큰 자료를 받으려면 stream node를 등록할 때 `max_message_size`를 올린다.
+
+```cpp
+auto stream = options.add_stream_node ("client-stream");
+stream.configure_socket ().max_message_size = 4 * 1024 * 1024;
+stream.bind ("tcp://127.0.0.1:7421").register_session<game_session_t> ();
+```
+
+이 값은 client가 보내는 message 하나의 header와 payload를 합친 크기를 제한한다. `0`은 이 상한을 두지 않는다는 뜻이다. 인터넷에
+열린 포트에서는 `0`보다 **실제로 받을 가장 큰 크기**를 정한다. 그래야 client가 보낸 message 하나가 server의 메모리를 끝없이
+차지하지 못한다. server가 client에 보내는 message에는 이 값을 적용하지 않는다. 비신뢰 message와 UDP 연결의 상한은 이 값과
+따로 있다([크기 상한](04-capabilities.ko.md#size-limits)).
+
 ## 4. 접속하는 쪽 — mesh 밖의 client
 
 !!! info "접속하는 쪽 process"

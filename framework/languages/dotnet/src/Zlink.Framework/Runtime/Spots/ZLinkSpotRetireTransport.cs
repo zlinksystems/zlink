@@ -1222,9 +1222,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var authorityStore =
             registration.Locations.ResolveStore()
             ?? throw new ZLinkConfigurationException("Location Store is not registered.");
-        var relocationStore =
-            registration.Locations.ResolveRelocationStore()
-            ?? throw new ZLinkConfigurationException("Relocation Store is not registered.");
         var targetOwner =
             runtime.LocationLifecycle?.OwnerToken
             ?? throw new ZLinkConfigurationException("The target owner lease is not established.");
@@ -1248,8 +1245,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             .ToArray();
         var coordinator = new ZLinkAggregateRelocationCoordinator(
             runtime.ErrorSink,
-            authorityStore,
-            relocationStore
+            authorityStore
         );
         var request = new ZLinkAggregateRelocationRequest(
             stage.Envelope.AggregateId,
@@ -1293,13 +1289,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 );
             try
             {
-                var published = await coordinator
+                _ = await coordinator
                     .PublishAsync(request, cancellationToken)
                     .ConfigureAwait(false);
-                stage.RememberFinalRoot(
-                    published.Relocation.Reference,
-                    published.Relocation.ChecksumCrc32c
-                );
                 return;
             }
             catch (Exception error)
@@ -1901,12 +1893,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             .ConfigureAwait(false);
         if (!stage.Envelope.IsCanonicalStream)
             return;
-        // Admission opens from the publish path once the queue merge is
-        // complete: replay orders the staged journal and held ingress, then
-        // the trailing-reserve-then-open primitive orders followed frames
-        // before direct ingress. Source cleanup, one-way session route update,
-        // and steady normalization converge asynchronously and never gate
-        // admission.
+        // Admission opens from the publish path once queue merge, the one-way
+        // session route update, and lifecycle callbacks complete: replay orders
+        // the staged journal and held ingress, then the
+        // trailing-reserve-then-open primitive orders followed frames before
+        // direct ingress. Source cleanup and steady normalization converge
+        // asynchronously and never gate admission.
         await runtime
             .OpenInboundSpotAggregateAdmissionAsync(
                 stage,
@@ -2218,10 +2210,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         TargetStage stage,
         CancellationToken cancellationToken
     ) =>
-        ReleaseFinalRootAfterNormalizationAsync(
+        NormalizeAndSignalTerminalAsync(
             stage,
-            () => NormalizePublishedAuthoritiesAsync(stage, cancellationToken),
-            reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
+            () => NormalizePublishedAuthoritiesAsync(stage, cancellationToken)
         );
 
     private async ValueTask NormalizePublishedAuthoritiesAsync(
@@ -2334,45 +2325,14 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         }
     }
 
-    internal static async ValueTask ReleaseFinalRootAfterNormalizationAsync(
+    internal static async ValueTask NormalizeAndSignalTerminalAsync(
         TargetStage stage,
-        Func<ValueTask> normalizeAuthority,
-        Func<string, ValueTask> deleteRoot
+        Func<ValueTask> normalizeAuthority
     )
     {
         await normalizeAuthority().ConfigureAwait(false);
         // Wake the next Join when Store normalization is confirmed.
         stage.Terminal.TrySetResult();
-        if (stage.GetFinalRoot() is { } root)
-            await deleteRoot(root.Reference).ConfigureAwait(false);
-    }
-
-    private async ValueTask DeleteFinalRootAsync(
-        string reference,
-        CancellationToken cancellationToken
-    )
-    {
-        var relocationStore =
-            registration.Locations.ResolveRelocationStore()
-            ?? throw new ZLinkConfigurationException("Relocation Store is not registered.");
-        await ZLinkRelocationTreeStore
-            .DeleteTreeAsync(relocationStore, reference, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    private async ValueTask DeleteFinalRootBestEffortAsync(
-        string reference,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await DeleteFinalRootAsync(reference, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            runtime.ErrorSink.ReportRuntimeTaskException("spot-relocation-root-cleanup", exception);
-        }
     }
 
     internal static ReadOnlyMemory<byte> BuildSteadyAuthorityPayload(
@@ -3059,8 +3019,6 @@ internal sealed record TargetStage(
         );
     }
 
-    private string? _finalRootReference;
-    private uint _finalRootChecksum;
     private int _abortState;
     private TaskCompletionSource<bool>? _abortCleanup;
 
@@ -3134,34 +3092,6 @@ internal sealed record TargetStage(
 
     internal void EndSessionRouteConvergence() =>
         Volatile.Write(ref _sessionRouteConvergenceRunning, 0);
-
-    internal void RememberFinalRoot(string reference, uint checksum)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(reference);
-        AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                // Accepted replay and reply ACKs publish successor immutable roots
-                // before steady normalization. Every caller validates the
-                // relocation/attempt and authority fence before recording the
-                // pointer, so cleanup must retain the latest verified root.
-                _finalRootReference = reference;
-                _finalRootChecksum = checksum;
-            })
-        );
-    }
-
-    internal (string Reference, uint Checksum)? GetFinalRoot()
-    {
-        return AwaitStateLane<(string Reference, uint Checksum)?>(
-            _lane.RunAsync<(string Reference, uint Checksum)?>(() =>
-            {
-                return _finalRootReference is null
-                    ? null
-                    : (_finalRootReference, _finalRootChecksum);
-            })
-        );
-    }
 
     internal ValueTask AppendCanonicalInboundDataAsync(
         ZLinkServiceWireCodec.RelocationDataRecord data

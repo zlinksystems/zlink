@@ -16,6 +16,7 @@
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/source_creation_cleanup.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -1197,14 +1198,14 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         command.reservation.authority_owner_generation = reserved.fence.authority_owner_generation;
         return std::pair{command, reserved};
     };
+    const auto operation_identity = [&] (const protocol::user_spot_create_header_t &request) {
+        return creation_operation_identity_t{
+          node_rid_t::from_string (source->status ().routing_id ().to_string ()),
+          source->status ().lifecycle_generation (),
+          {request.operation.high, request.operation.low}};
+    };
     const auto read_terminal = [&] (const protocol::user_spot_create_header_t &request) {
-        return store
-          ->read_creation_terminal (
-            {node_rid_t::from_string (source->status ().routing_id ().to_string ()),
-             source->status ().lifecycle_generation (),
-             {request.operation.high, request.operation.low}})
-          .result ()
-          .value ();
+        return store->read_creation_terminal (operation_identity (request)).result ().value ();
     };
     const auto check_released = [&] (const protocol::user_spot_create_header_t &request,
                                      const object_reserved_t &reserved) {
@@ -1216,6 +1217,70 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         assert (
           !store->read_creation_request (*reserved.creating.pending_creation).result ().value ());
     };
+
+    // Location runtime §5: a target whose admission is closed refuses the creation, and the
+    // requester receives ShuttingDown.
+    const auto [refused, refused_reservation] = prepare_create ("closed-target", 8);
+    auto closed_access = std::make_shared<location_repository_t::access_t> ();
+    closed_access->admit = [] { return false; };
+    store->fail_next_creation_terminal_read.store (true, std::memory_order_release);
+    store->configure_access (closed_access);
+    const auto refused_reply = send_create_and_wait (refused);
+    assert (runtime::user_spot_terminal::map_user_spot_operation_failure (
+              foundation::operation_terminal_t::completed, refused_reply.header, true)
+            == framework_error_kind_t::shutting_down);
+    store->configure_access ({});
+    assert (materialize_count == 0);
+    assert (!read_terminal (refused));
+    (void) store
+      ->abort ({{placement_object_kind_t::user_spot, refused.spot_id}, refused_reservation.fence})
+      .result ()
+      .value ();
+    check_released (refused, refused_reservation);
+
+    const auto [retained_closed, retained_closed_reservation] =
+      prepare_create ("closed-retained", 9);
+    // Publish the failure before sending this operation so the target's first request
+    // must replay from the Store.
+    const auto published =
+      store
+        ->complete_creation ({{placement_object_kind_t::user_spot, retained_closed.spot_id},
+                              retained_closed_reservation.fence,
+                              object_creation_failed_t{
+                                {operation_identity (retained_closed),
+                                 runtime::mesh_node_host_service_detail::creation_failed_envelope (
+                                   placement_object_kind_t::user_spot),
+                                 runtime::messaging::request_deadline_utc_from_unix_ms (
+                                   retained_closed.deadline_unix_ms)}}})
+        .result ()
+        .value ();
+    assert (std::holds_alternative<object_creation_completed_result_t> (published));
+    assert (read_terminal (retained_closed));
+    check_released (retained_closed, retained_closed_reservation);
+    store->configure_access (closed_access);
+    const auto retained_closed_reply = send_create_and_wait (retained_closed);
+    assert (retained_closed_reply.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
+    assert (retained_closed_reply.header.terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (retained_closed_reply.header.failure_code
+            == wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
+    assert (materialize_count == 0);
+    store->configure_access ({});
+
+    const auto [open_failed_read, open_failed_reservation] =
+      prepare_create ("open-read-failure", 10);
+    store->fail_next_creation_terminal_read.store (true, std::memory_order_release);
+    const auto open_failed_reply = send_create_and_wait (open_failed_read);
+    assert (open_failed_reply.header.terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (open_failed_reply.header.failure_code
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
+    (void) store
+      ->abort ({{placement_object_kind_t::user_spot, open_failed_read.spot_id},
+                open_failed_reservation.fence})
+      .result ()
+      .value ();
+    check_released (open_failed_read, open_failed_reservation);
 
     const auto [throws, thrown_reservation] = prepare_create ("callback-throws", 1);
     const auto thrown = send_create_and_wait (throws);

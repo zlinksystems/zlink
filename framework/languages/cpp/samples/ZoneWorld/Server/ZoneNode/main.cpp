@@ -21,6 +21,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <syncstream>
 #include <thread>
 
 namespace zlink::samples::zoneworld
@@ -106,9 +107,10 @@ inline bool apply_move_authority (player_actor_t &actor, const move_msg_t &messa
         if (actor.is_bot) {
             actor.dir_x = -actor.dir_x;
             actor.dir_y = -actor.dir_y;
-            std::cout << "zoneworld-bot-reversed player=" << actor.player_id << " reason=" << *error
-                      << " position=" << actor.x << ',' << actor.y << " dir=" << actor.dir_x << ','
-                      << actor.dir_y << std::endl;
+            std::osyncstream (std::cout)
+              << "zoneworld-bot-reversed player=" << actor.player_id << " reason=" << *error
+              << " position=" << actor.x << ',' << actor.y << " dir=" << actor.dir_x << ','
+              << actor.dir_y << std::endl;
         } else {
             actor.context ()
               .bound_session ()
@@ -206,9 +208,9 @@ class zone_entry_spot_t final : public fw::entry_spot_t<player_actor_t>
                                              fw::message_context_t &,
                                              const message_follow_probe_req_t &request)
     {
-        std::cout << "zoneworld-follow-request actor=" << actor.player_id
-                  << " probe=" << request.probe_id
-                  << " payload=" << nlohmann::json (request.payload).dump () << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-follow-request actor=" << actor.player_id << " probe=" << request.probe_id
+          << " payload=" << nlohmann::json (request.payload).dump () << std::endl;
         return {request.probe_id, request.payload, std::nullopt};
     }
 
@@ -227,9 +229,9 @@ class zone_entry_spot_t final : public fw::entry_spot_t<player_actor_t>
                                fw::message_context_t &,
                                const message_follow_probe_msg_t &message)
     {
-        std::cout << "zoneworld-follow-one-way actor=" << actor.player_id
-                  << " probe=" << message.probe_id
-                  << " payload=" << nlohmann::json (message.payload).dump () << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-follow-one-way actor=" << actor.player_id << " probe=" << message.probe_id
+          << " payload=" << nlohmann::json (message.payload).dump () << std::endl;
     }
 
   private:
@@ -283,9 +285,9 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
           "zone-tick", std::chrono::milliseconds (spec_t::tick_period_ms));
         _bot_timer = _context.add_timer<bot_tick_handler_t> (
           "bot-tick", std::chrono::milliseconds (spec_t::bot_tick_period_ms));
-        std::cout << "zoneworld-zone-ready node=" << g_node_state->node_id
-                  << " zone=" << _context.spot_id () << " owner=" << _context.node_rid ().value ()
-                  << std::endl;
+        std::osyncstream (std::cout) << "zoneworld-zone-ready node=" << g_node_state->node_id
+                                     << " zone=" << _context.spot_id ()
+                                     << " owner=" << _context.node_rid ().value () << std::endl;
         co_return;
     }
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
@@ -298,8 +300,9 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
     {
         const auto enter = request.decode<enter_zone_req_t> ();
         if (enter.crash_boundary_probe) {
-            std::cout << "zoneworld-crash-boundary join pending node=" << g_node_state->node_id
-                      << " player=" << actor_id << std::endl;
+            std::osyncstream (std::cout)
+              << "zoneworld-crash-boundary join pending node=" << g_node_state->node_id
+              << " player=" << actor_id << std::endl;
             std::this_thread::sleep_for (std::chrono::seconds (60));
         }
         // --8<-- [start:doc-zw-admission]
@@ -337,10 +340,10 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
             std::lock_guard lock (g_node_state->mutex);
             g_node_state->residents.insert (actor.player_id);
         }
-        std::cout << "zoneworld-actor-joined node=" << g_node_state->node_id
-                  << " zone=" << actor.zone_id << " player=" << actor.player_id
-                  << " bot=" << (actor.is_bot ? "true" : "false")
-                  << " initial=" << (enter.initial_entry ? "true" : "false") << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-actor-joined node=" << g_node_state->node_id << " zone=" << actor.zone_id
+          << " player=" << actor.player_id << " bot=" << (actor.is_bot ? "true" : "false")
+          << " initial=" << (enter.initial_entry ? "true" : "false") << std::endl;
         if (!actor.is_bot && !enter.initial_entry)
             actor.context ()
               .bound_session ()
@@ -369,8 +372,8 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
           .bound_session ()
           .send (join_world_res_t{actor.player_id, actor.zone_id, actor.x, actor.y, std::nullopt})
           .async ();
-        std::cout << "zoneworld-join-response player=" << actor.player_id
-                  << " zone=" << actor.zone_id << std::endl;
+        std::osyncstream (std::cout) << "zoneworld-join-response player=" << actor.player_id
+                                     << " zone=" << actor.zone_id << std::endl;
         co_return;
     }
 
@@ -424,9 +427,9 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
                                              fw::message_context_t &,
                                              const message_follow_probe_req_t &request)
     {
-        std::cout << "zoneworld-follow-request actor=" << actor.player_id
-                  << " probe=" << request.probe_id
-                  << " payload=" << nlohmann::json (request.payload).dump () << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-follow-request actor=" << actor.player_id << " probe=" << request.probe_id
+          << " payload=" << nlohmann::json (request.payload).dump () << std::endl;
         return {request.probe_id, request.payload, std::nullopt};
     }
 
@@ -445,9 +448,9 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
                                fw::message_context_t &,
                                const message_follow_probe_msg_t &message)
     {
-        std::cout << "zoneworld-follow-one-way actor=" << actor.player_id
-                  << " probe=" << message.probe_id
-                  << " payload=" << nlohmann::json (message.payload).dump () << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-follow-one-way actor=" << actor.player_id << " probe=" << message.probe_id
+          << " payload=" << nlohmann::json (message.payload).dump () << std::endl;
     }
 
     void deliver_state (player_actor_t &actor,
@@ -485,9 +488,9 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
 
     fw::task_t<void> announce (const deliver_announce_msg_t &message)
     {
-        std::cout << "zoneworld-zone-announcement node=" << g_node_state->node_id
-                  << " zone=" << _context.spot_id () << " id=" << message.announcement_id
-                  << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-zone-announcement node=" << g_node_state->node_id
+          << " zone=" << _context.spot_id () << " id=" << message.announcement_id << std::endl;
         std::vector<std::string> humans;
         {
             std::lock_guard lock (_mutex);
@@ -511,9 +514,10 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
             if (std::any_of (event.players.begin (), event.players.end (), [] (const auto &player) {
                     return !player.is_bot;
                 }))
-                std::cout << "zoneworld-border-received zone=" << _context.spot_id ()
-                          << " from=" << event.from_zone_id << " tick=" << event.tick
-                          << " players=" << event.players.size () << std::endl;
+                std::osyncstream (std::cout)
+                  << "zoneworld-border-received zone=" << _context.spot_id ()
+                  << " from=" << event.from_zone_id << " tick=" << event.tick
+                  << " players=" << event.players.size () << std::endl;
         }
     }
 
@@ -561,8 +565,9 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
             for (auto it = _borders.begin (); it != _borders.end ();) {
                 if (_tick - it->second.received_at_tick >= spec_t::border_expiry_ticks) {
                     if (!it->second.event.players.empty ())
-                        std::cout << "zoneworld-border-expired zone=" << _context.spot_id ()
-                                  << " from=" << it->first << std::endl;
+                        std::osyncstream (std::cout)
+                          << "zoneworld-border-expired zone=" << _context.spot_id ()
+                          << " from=" << it->first << std::endl;
                     it = _borders.erase (it);
                 } else {
                     for (const auto &player : it->second.event.players)
@@ -686,8 +691,9 @@ class announce_fanout_handler_t
     fw::task_t<void> handle (const world_announce_event_t &event,
                              const fw::publish_message_context_t &)
     {
-        std::cout << "zoneworld-fanout-announcement node=" << g_node_state->node_id
-                  << " id=" << event.announcement_id << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-fanout-announcement node=" << g_node_state->node_id
+          << " id=" << event.announcement_id << std::endl;
         for (const auto &zone : g_node_state->zone_snapshot ())
             co_await _routes
               .send_to_spot (fw::spot_id_t (zone),
@@ -705,8 +711,8 @@ struct extra_announce_handler_t
     static constexpr const char *topic_name = names_t::announce_topic;
     void handle (const world_announce_event_t &event, const fw::publish_message_context_t &)
     {
-        std::cout << "zoneworld-extra-subscriber-announcement id=" << event.announcement_id
-                  << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-extra-subscriber-announcement id=" << event.announcement_id << std::endl;
     }
 };
 
@@ -774,15 +780,16 @@ class node_report_service_t final : public fw::hosted_service_t
                 report_spot_event_msg_t{
                   g_node_state->node_id, kind, detail, format_timestamp (event.timestamp)})
               .async ();
-            std::cout << "zoneworld-spot-event-reported node=" << g_node_state->node_id
-                      << " kind=" << kind << " " << detail << std::endl;
+            std::osyncstream (std::cout)
+              << "zoneworld-spot-event-reported node=" << g_node_state->node_id << " kind=" << kind
+              << " " << detail << std::endl;
         }
         catch (const std::exception &error) {
             const std::string line = std::format (
               "zoneworld-spot-event-report-failed node={} error={}\n",
               g_node_state->node_id,
               error.what ());
-            std::cerr << line;
+            std::osyncstream (std::cerr) << line << std::flush;
         }
     }
 
@@ -797,14 +804,15 @@ class node_report_service_t final : public fw::hosted_service_t
                                                          g_node_state->player_count (),
                                                          g_node_state->maintenance.load ()})
               .async ();
-            std::cout << "zoneworld-status-report node=" << g_node_state->node_id << std::endl;
+            std::osyncstream (std::cout)
+              << "zoneworld-status-report node=" << g_node_state->node_id << std::endl;
         }
         catch (const fw::framework_exception_t &error) {
             const std::string line = std::format (
               "zoneworld-status-report-failed node={} error={}\n",
               g_node_state->node_id,
               error.what ());
-            std::cerr << line;
+            std::osyncstream (std::cerr) << line << std::flush;
             throw;
         }
     }
@@ -875,8 +883,9 @@ class zone_bootstrap_service_t final : public fw::hosted_service_t
                 if (error.kind () != fw::framework_error_kind_t::unavailable
                     && error.kind () != fw::framework_error_kind_t::deadline_exceeded)
                     throw;
-                std::cerr << "Zone Spot claim failed zone=" << zone << " error=" << error.what ()
-                          << '\n';
+                std::osyncstream (std::cerr)
+                  << "Zone Spot claim failed zone=" << zone << " error=" << error.what () << '\n'
+                  << std::flush;
             }
         }
     }
@@ -898,7 +907,7 @@ class zone_bootstrap_service_t final : public fw::hosted_service_t
                     return std::nullopt;
                 const std::string line = std::format ("Zone Spot claim failed. node={}\n",
                                                       _configuration.node_id);
-                std::cerr << line;
+                std::osyncstream (std::cerr) << line << std::flush;
             }
             const auto zones = g_node_state->zone_snapshot ();
             if (_configuration.allow_empty_zone_set && zones.empty ()
@@ -914,7 +923,7 @@ class zone_bootstrap_service_t final : public fw::hosted_service_t
                     line += zones[index];
                 }
                 line += '\n';
-                std::cerr << line;
+                std::osyncstream (std::cerr) << line << std::flush;
                 return std::nullopt;
             }
             std::unique_lock lock (_retry_mutex);
@@ -927,13 +936,14 @@ class zone_bootstrap_service_t final : public fw::hosted_service_t
 
     void print_ready (const std::vector<std::string> &zones) const
     {
-        std::cout << "topology=ready node=" << _configuration.node_id << " zones=";
+        std::osyncstream out (std::cout);
+        out << "topology=ready node=" << _configuration.node_id << " zones=";
         for (std::size_t index = 0; index < zones.size (); ++index) {
             if (index != 0)
-                std::cout << ',';
-            std::cout << zones[index];
+                out << ',';
+            out << zones[index];
         }
-        std::cout << std::endl;
+        out << std::endl;
     }
 
     configuration_t _configuration;

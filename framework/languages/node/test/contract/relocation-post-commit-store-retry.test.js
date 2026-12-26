@@ -16,7 +16,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -64,7 +63,7 @@ function readAuthorityOwner(bytes) {
   return { ownerId: parsed.ownerId, leaseGeneration: parsed.ownerLeaseGeneration };
 }
 
-function createHostCluster(t, mesh, provider, relocationStore, options = {}) {
+function createHostCluster(t, mesh, provider, options = {}) {
   const apps = [];
   const joinCompletions = [];
   const hookState = { onPrepareActorJoin: undefined };
@@ -157,8 +156,7 @@ function createHostCluster(t, mesh, provider, relocationStore, options = {}) {
 
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(provider)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(provider);
     builder
       .configureLocations()
       .pollingIntervalMs(20)
@@ -212,7 +210,6 @@ test(
     const spotId = `room-${nonce}`;
     const actorId = `actor-${nonce}`;
     const backing = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const actorKey = `authority\0actor\0${actorId}`;
     let injectOnce = false;
     let injected = false;
@@ -248,7 +245,7 @@ test(
       write: (...args) => backing.write(...args)
     };
 
-    const cluster = createHostCluster(t, mesh, provider, relocationStore);
+    const cluster = createHostCluster(t, mesh, provider);
     const source = await cluster.start('source', false);
     const actors = source.app.get(nest.ZLINK_ACTOR_MANAGER);
     await actors.getOrCreate(actorId, 'player').inMesh(mesh).submit();
@@ -293,7 +290,6 @@ test(
     const spotId = `room-${nonce}`;
     const actorId = `actor-${nonce}`;
     const backing = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const actorKey = `authority\0actor\0${actorId}`;
     let injectOnce = false;
     let injected = false;
@@ -326,7 +322,7 @@ test(
       }
     };
 
-    const cluster = createHostCluster(t, mesh, provider, relocationStore);
+    const cluster = createHostCluster(t, mesh, provider);
     const source = await cluster.start('source', false);
     const actors = source.app.get(nest.ZLINK_ACTOR_MANAGER);
     await actors.getOrCreate(actorId, 'player').inMesh(mesh).submit();
@@ -371,7 +367,6 @@ test(
     const spotId = `room-${nonce}`;
     const spotKey = `authority\0spot\0${spotId}`;
     const backing = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     let injectOnce = false;
     let injected = false;
     let targetOwner;
@@ -406,7 +401,7 @@ test(
       }
     };
 
-    const cluster = createHostCluster(t, mesh, provider, relocationStore);
+    const cluster = createHostCluster(t, mesh, provider);
     const source = await cluster.start('source');
     const spots = source.app.get(nest.ZLINK_SPOT_MANAGER);
     await spots.getOrCreate(spotId, 'room').inMesh(mesh).submit();

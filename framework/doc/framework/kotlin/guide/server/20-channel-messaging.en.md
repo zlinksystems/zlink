@@ -10,7 +10,7 @@ title: "Channel Messaging · Kotlin"
 # Channel Messaging
 
 <!-- framework-adapter-nav:start -->
-[Guide Home](README.en.md) | [Previous: 3. Core Concepts](03-concepts.en.md) | [Next: Spot](21-spot.en.md)
+[Guide Home](README.en.md) | [Previous: Limits and Guarantees by Feature](04-capabilities.en.md) | [Next: Spot](21-spot.en.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->

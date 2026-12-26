@@ -3,10 +3,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { ErrorReply } = require('redis');
 const { testRedisUrl, connectTestRedis } = require('./test-redis');
-const {
-  ZLinkRedisLocationStore,
-  ZLinkRedisRelocationStore
-} = require('../../../packages/framework-locations-redis/dist');
+const { ZLinkRedisLocationStore } = require('../../../packages/framework-locations-redis/dist');
 const { ZLinkEtcdLocationStore } = require('../../../packages/framework-locations-etcd/dist');
 const { EtcdClient } = require('../../../packages/framework-locations-etcd/dist/internal/client');
 const {
@@ -69,7 +66,6 @@ async function redisFixture(t) {
       return store;
     };
   const createLocation = create(ZLinkRedisLocationStore);
-  const createRelocation = create(ZLinkRedisRelocationStore);
   function atScriptTime(Store, now, clockPoint = 'store') {
     const store = new Store({
       keyPrefix,
@@ -96,20 +92,6 @@ async function redisFixture(t) {
     stores.push(store);
     return store;
   }
-  let blobClockOffset = 0;
-  // Only the Redis TTL expires a relocation blob; the scripts never compare it with their clock.
-  async function moveBlobClockTo(now) {
-    const offset = now - (await redisTime(client));
-    const pattern = { MATCH: `${keyPrefix}:{zlink-relocation-v1}:blob:*` };
-    // SCAN may return a key twice; its expiry moves once.
-    const blobs = new Set();
-    for await (const page of client.scanIterator(pattern)) page.forEach((blob) => blobs.add(blob));
-    for (const blob of blobs) {
-      const expiresAt = (await client.pExpireTime(blob)) - (offset - blobClockOffset);
-      await client.pExpireAt(blob, expiresAt, 'XX');
-    }
-    blobClockOffset = offset;
-  }
   t.after(async () => {
     try {
       for (const store of stores) await store.dispose();
@@ -126,28 +108,13 @@ async function redisFixture(t) {
   return {
     location: createLocation(),
     createLocation,
-    relocation: createRelocation(),
-    createRelocation,
     endpoint: testRedisUrl,
     responseMarker: (payload) => payload,
     advanceClockTo: (target) => waitForRedisTime(client, target),
     async atStoreTime(now, apply) {
-      await moveBlobClockTo(now);
       return apply({
-        location: atScriptTime(ZLinkRedisLocationStore, now),
-        relocation: atScriptTime(ZLinkRedisRelocationStore, now)
+        location: atScriptTime(ZLinkRedisLocationStore, now)
       });
-    },
-    async atRelocationExpiry(expiresAt, apply, reference) {
-      // Supply the expired clock reading while Redis still reports a positive PTTL.
-      const store = atScriptTime(ZLinkRedisRelocationStore, expiresAt.getTime(), 'expiry');
-      try {
-        const result = await apply(store, reference);
-        assert.deepEqual(result.storeNow, expiresAt);
-        return result;
-      } finally {
-        await store.dispose();
-      }
     }
   };
 }

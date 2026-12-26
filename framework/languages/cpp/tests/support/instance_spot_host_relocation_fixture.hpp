@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "owner_lease_options.hpp"
 #include "../support/instance_spot_activation_messages.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -231,7 +232,8 @@ class InstanceSpotHostRelocation : public ::testing::Test
         options.add_location_store (locations);
         options.add_relocation_store (relocations);
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         auto &dispatch =
           options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         if (std::string_view (rid) == target_rid) {

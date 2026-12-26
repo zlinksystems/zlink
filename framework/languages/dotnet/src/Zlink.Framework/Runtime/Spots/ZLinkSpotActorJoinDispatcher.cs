@@ -58,7 +58,15 @@ internal sealed class ZLinkSpotActorJoinDispatcher(
             }
             catch (Exception ex)
             {
-                ReplyCanonicalTerminal(joinRequest, ex);
+                ReplyCanonicalTerminal(
+                    joinRequest,
+                    ex is OperationCanceledException && cancellationToken.IsCancellationRequested
+                        ? ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                            "Canonical actor join target is shutting down.",
+                            ex
+                        )
+                        : ex
+                );
             }
             return;
         }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/protocol/record_envelope.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "channel-header-v1.pb.h"
 #include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
@@ -467,7 +468,8 @@ bool verify_gated_owner_control ()
     app.add_zlink_framework (
       [location_store] (zlink::framework::zlink_framework_options_t &options) {
           options.configure_locations ().owner_lease_renew_interval = 10ms;
-          options.configure_locations ().owner_lease_fencing_margin = 1ms;
+          options.configure_locations ().owner_lease_fencing_margin =
+            zlink::framework::test::short_owner_lease_fencing_margin;
           options.configure_locations ().polling_interval = 10ms;
           options.add_location_store (location_store);
           options.add_relocation_store (

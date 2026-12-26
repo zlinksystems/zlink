@@ -291,6 +291,24 @@ side of the Application connection. The wait for the peer to close is measured o
 connection from when it has written everything it had to send. The time that the Application connection
 waits for the end of the Completion connection counts toward it, so the two waits do not add up.
 
+When a receiver sees a clean EOF on the Completion connection first, it closes the Completion connection
+immediately and keeps receiving only on the Application connection until its own EOF, for up to one
+second. That one-second bound applies only to waiting for more bytes from the network until Application
+EOF: when one second expires Core stops receiving (if the receiver still has unsent outbound data of its
+own, only that outbound send follows the receiver's own linger rule), and messages already in the pipe
+are not discarded after one second and remain readable later until another pipe is selected for that
+`Routing-Id`, as after a count `1` disconnect. During this drain the lane set is already ending: new
+sends and requests to that peer do not use this lane set and follow the existing disconnected-peer
+behavior (non-blocking sends and requests fail immediately), and a reply attempted for a request received
+during the drain fails immediately with the existing error without blocking because there is no
+Completion connection. If another pipe is selected for the same `Routing-Id` during the wait, Core ends
+the wait and discards remaining records according to ROUTER §10.1. A dialer starts reconnecting only
+after the Application connection has stopped receiving (its own EOF or one second, whichever comes
+first). The existing rule that discards REPLY and FLOWSTATE from the previous connection ID and
+generation once the new generation becomes ready stays unchanged. On an abnormal disconnect (RST,
+timeout, or protocol error), Core closes both lanes immediately without waiting. When the receiver
+closes its own socket or disconnects that peer, it does not wait and follows its own linger rule.
+
 On a DEALER-ROUTER single connection, DATA, REQUEST, REPLY, and error reply use the same physical
 FIFO and Application byte HWM and jointly apply the peer's PAUSED state. FLOWSTATE and WEIGHT are
 Core controls, so they bypass HWM and remote PAUSED but do not overtake an already committed record

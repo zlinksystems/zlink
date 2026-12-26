@@ -24,6 +24,8 @@ namespace zlink::samples::bingo
 class bingo_client_scenario_t
 {
     using player_joined_message_t = zlink::stream_connector::message_t<player_joined_notify_t>;
+    using bingo_observation_state_message_t = zlink::stream_connector::message_t<
+      bingo_observation_state_notify_t>;
     using bingo_reward_announced_message_t = zlink::stream_connector::message_t<
       bingo_reward_announced_notify_t>;
     using number_drawn_message_t = zlink::stream_connector::message_t<number_drawn_notify_t>;
@@ -93,12 +95,31 @@ class bingo_client_scenario_t
               .async ();
 
 
+            const auto room_id = client1_match.room_id ();
+
             trace ("observe reward events");
+            auto observation_state_task = observer.wait_for<bingo_observation_state_notify_t> ()
+                                            .where (
+                                              [room_id] (
+                                                const bingo_observation_state_message_t &message) {
+                                                  const auto &payload = message.payload;
+                                                  return payload.state ().room_id () == room_id;
+                                              })
+                                            .async ();
+            auto reward_task = observer.wait_for<bingo_reward_announced_notify_t> ()
+                                 .where (
+                                   [room_id] (const bingo_reward_announced_message_t &message) {
+                                       const auto &payload = message.payload;
+                                       return payload.room_id () == room_id;
+                                   })
+                                 .async ();
             observe_bingo_events_req_t observe_request;
-            observe_request.set_room_id (client1_match.room_id ());
+            observe_request.set_room_id (room_id);
             auto observed = co_await observer.request (observe_request)
                               .async<observe_bingo_events_res_t> ();
             ensure (observed.subscribed ());
+            auto observation_state = co_await observation_state_task;
+            ensure (observation_state.payload.state ().room_id () == room_id);
 
             trace ("match client2");
             auto client1_joined_task = client1.wait_for<player_joined_notify_t> ()
@@ -126,7 +147,6 @@ class bingo_client_scenario_t
             co_await client2.expect_none<player_joined_notify_t> ()
               .within (std::chrono::milliseconds (25))
               .async ();
-            const auto room_id = client1_match.room_id ();
             trace ("client1 wait joined");
             ensure (client1_joined.payload.actor_id () == client2_auth.actor_id ());
             ensure (std::all_of (client1_joined.payload.state ().players ().begin (),
@@ -183,13 +203,6 @@ class bingo_client_scenario_t
 
             trace ("client1 submit card");
             constexpr int expected_draw_count = 3;
-            auto reward_task = observer.wait_for<bingo_reward_announced_notify_t> ()
-                                 .where (
-                                   [&room_id] (const bingo_reward_announced_message_t &message) {
-                                       const auto &payload = message.payload;
-                                       return payload.room_id () == room_id;
-                                   })
-                                 .async ();
             std::vector<zlink::stream_e2e_client::task_t<
               zlink::stream_connector::message_t<number_drawn_notify_t>>>
               client1_draw_tasks;

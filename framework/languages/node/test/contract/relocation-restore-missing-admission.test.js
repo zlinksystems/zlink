@@ -11,7 +11,6 @@ const {
   frameworkRelocationFailureCode
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const nest = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -27,7 +26,6 @@ for (const [closeState, expectedKind, expectedName] of [
       const actorId = 'player';
       const spotId = 'room';
       const locations = new ZLinkInMemoryProviderLocationStore();
-      const relocations = new MemoryRelocationStore();
       const clock = fixedRidHostClock(t);
       const restoreEntered = deferred();
       const releaseRestore = deferred();
@@ -97,8 +95,7 @@ for (const [closeState, expectedKind, expectedName] of [
       async function start(role) {
         const builder = nest
           .zlinkFramework()
-          .addLocationStore(locations)
-          .addRelocationStore(relocations);
+          .addLocationStore(locations);
         builder.configureDispatch().messageFlow('normal');
         builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
         const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(role);

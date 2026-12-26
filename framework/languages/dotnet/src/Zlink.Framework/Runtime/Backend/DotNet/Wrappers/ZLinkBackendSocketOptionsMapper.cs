@@ -8,6 +8,8 @@ internal static class ZLinkBackendSocketOptionsMapper
     {
         if (config.MaxMessageSize > 0)
             options.MaxMessageSize = config.MaxMessageSize;
+        else if (config.MaxMessageSize == 0)
+            options.MaxMessageSize = -1;
         ApplyHighWaterMarks(options, config);
         if (config.SendBufferSize > 0)
             options.SendBufferSize = config.SendBufferSize;

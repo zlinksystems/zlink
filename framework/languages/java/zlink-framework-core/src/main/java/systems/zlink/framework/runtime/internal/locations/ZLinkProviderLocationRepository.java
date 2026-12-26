@@ -178,7 +178,6 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return new ZLinkLocationStoreFormat(
                         provider,
                         cancellation::isCancellationRequested,
-                        authority,
                         storeIds,
                         Objects.requireNonNull(storeId, "storeId"))
                 .convert();

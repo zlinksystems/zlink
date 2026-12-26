@@ -145,9 +145,6 @@ for (const remoteIngress of [false, true]) {
         builder.addLocationStore(
           new locations.ZLinkRedisLocationStore({ url: redisUrl, keyPrefix: `${prefix}loc` })
         );
-        builder.addRelocationStore(
-          new locations.ZLinkRedisRelocationStore({ url: redisUrl, keyPrefix: `${prefix}rel` })
-        );
         const mesh = builder
           .addRouteMesh('world')
           .routingId(`entry-replay-${role}`)

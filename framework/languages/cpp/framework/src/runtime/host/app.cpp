@@ -447,37 +447,48 @@ try {
         std::signal (SIGBREAK, handle_process_signal);
 #endif
 
+        if (_state->runtime_state.load (std::memory_order_acquire)
+            == framework_runtime_state_t::stopped)
+            return 0;
+
         provider.emplace (_state->services.build_provider ());
+        bool stop_before_start = false;
         {
             std::lock_guard lock (_state->termination_teardown_mutex);
             if (_state->runtime_state.load (std::memory_order_acquire)
                 == framework_runtime_state_t::stopped)
                 return 0;
-            _state->run_active = true;
-            _state->teardown_complete = false;
+            if (_state->stop_requested.load (std::memory_order_acquire)) {
+                stop_before_start = true;
+            } else {
+                _state->teardown.expect_locked ();
+            }
         }
-        runtime::install_host_context_hooks ();
-        runtime::configure_handler_coroutine_executor (
-          _state->framework_options ? _state->framework_options->handler_coroutine_workers () : 0,
-          completion_dispatcher);
-        coroutine_executor_configured = true;
-        _state->start_hosted_services (*provider, started);
-        startup_publication = detail::app_state_t::enter_serving_after_publication (
-          _state->status_access, _state->startup_publication ());
-        while (!_state->stop_requested.load (std::memory_order_acquire)) {
-            if (startup_publication.await_ready () && !startup_publication.result ()) {
-                std::unique_lock lock (_state->termination_operation.mutex);
-                if (!_state->termination_operation.started) {
-                    lock.unlock ();
+        if (!stop_before_start) {
+            runtime::install_host_context_hooks ();
+            runtime::configure_handler_coroutine_executor (
+              _state->framework_options ? _state->framework_options->handler_coroutine_workers ()
+                                        : 0,
+              completion_dispatcher);
+            coroutine_executor_configured = true;
+            _state->start_hosted_services (*provider, started);
+            startup_publication = detail::app_state_t::enter_serving_after_publication (
+              _state->status_access, _state->startup_publication ());
+            while (!_state->stop_requested.load (std::memory_order_acquire)) {
+                if (startup_publication.await_ready () && !startup_publication.result ()) {
+                    std::unique_lock lock (_state->termination_operation.mutex);
+                    if (!_state->termination_operation.started) {
+                        lock.unlock ();
+                        (void) shutdown ();
+                    }
+                }
+                _state->delays.reap_completed ();
+                if (g_stop_signal_requested.load (std::memory_order_relaxed) != 0) {
+                    g_stop_signal_requested.store (0, std::memory_order_relaxed);
                     (void) shutdown ();
                 }
+                zlink::framework::runtime::wait_poll_interval (std::chrono::milliseconds (1));
             }
-            _state->delays.reap_completed ();
-            if (g_stop_signal_requested.load (std::memory_order_relaxed) != 0) {
-                g_stop_signal_requested.store (0, std::memory_order_relaxed);
-                (void) shutdown ();
-            }
-            zlink::framework::runtime::wait_poll_interval (std::chrono::milliseconds (1));
         }
     }
     catch (...) {
@@ -515,12 +526,7 @@ try {
     _state->stop_hosted_services (started);
     if (provider)
         _state->close_framework_resources (*provider, coroutine_executor_configured);
-    {
-        std::lock_guard lock (_state->termination_teardown_mutex);
-        _state->run_active = false;
-        _state->teardown_complete = true;
-    }
-    _state->termination_teardown_changed.notify_all ();
+    _state->teardown.end ();
     std::exception_ptr store_release_failure;
     if (_state->termination_operation.worker.joinable ()) {
         _state->termination_operation.worker.join ();

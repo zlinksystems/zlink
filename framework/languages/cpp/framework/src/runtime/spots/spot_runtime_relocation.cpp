@@ -367,6 +367,7 @@ void erase_actor_route_unlocked (detail::spot_node_builder_state_t &state, const
     state.actor_membership_epochs.erase (key);
     state.actor_routes.erase (key);
     state.actor_generations.erase (key);
+    state.actor_creation_sequences.erase (key);
     state.actor_authority_fences.erase (key);
     state.native_actors.erase (key);
     auto coordinator = state.actor_transfer_coordinator;

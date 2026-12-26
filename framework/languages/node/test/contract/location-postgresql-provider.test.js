@@ -76,11 +76,8 @@ async function blockMutation(f) {
   };
 }
 
-test('PostgreSQL package exports the declared options and Store classes at the root', () => {
-  assert.deepEqual(Object.keys(provider).sort(), [
-    'ZLinkPostgresqlLocationStore',
-    'ZLinkPostgresqlRelocationStore'
-  ]);
+test('PostgreSQL package exports the declared options and Store class at the root', () => {
+  assert.deepEqual(Object.keys(provider).sort(), ['ZLinkPostgresqlLocationStore']);
   const declaration = require('node:fs').readFileSync(
     require.resolve('../../packages/framework-locations-postgresql/dist/index.d.ts'),
     'utf8'
@@ -169,12 +166,6 @@ check('PostgreSQL reads rows using the shared storage format and versions in CAS
     versionValue,
     initialClock + 1000n
   ]);
-  await f.sql.query(`INSERT INTO ${f.blobs} VALUES ($1,$2,$3,$4)`, [
-    f.namespace,
-    Buffer.from('foreign'),
-    bytes,
-    initialClock + 1000n
-  ]);
   const entry = await read(f.location, 'foreign');
   assert.deepEqual(
     {
@@ -184,9 +175,6 @@ check('PostgreSQL reads rows using the shared storage format and versions in CAS
     },
     { bytes, version: `p1:${versionValue}`, expiresAt: 1700000001000 }
   );
-  const blob = await f.relocation.read(key('foreign'));
-  assert.deepEqual(blob.bytes, bytes);
-  assert.equal(blob.expiresAt.getTime(), 1700000001000);
   assert.equal(
     (await write(f.location, [put('foreign')], [version('foreign', entry.value.version)])).kind,
     'applied'
@@ -351,7 +339,6 @@ check('PostgreSQL reports unavailable and corrupt Store clocks as failure', asyn
   await assert.rejects(read(f.location, 'x'), failure);
   await assert.rejects(write(f.location, []), failure);
   await assert.rejects(f.location.scan({ prefix: '', limit: 1 }), failure);
-  await assert.rejects(f.relocation.read(key('x')), failure);
 });
 
 check(
@@ -375,14 +362,9 @@ check('PostgreSQL rejects all operations on a read-only server session', async (
   const endpoint = new URL(f.endpoint);
   endpoint.searchParams.set('options', '-c default_transaction_read_only=on');
   const location = f.createLocation(endpoint.href);
-  const relocation = f.createRelocation(endpoint.href);
   await assert.rejects(read(location, 'x'), failure);
   await assert.rejects(write(location, []), failure);
   await assert.rejects(location.scan({ prefix: '', limit: 1 }), failure);
-  await assert.rejects(relocation.read(key('x')), failure);
-  await assert.rejects(relocation.put(key('x'), Buffer.from('x'), 1000), failure);
-  await assert.rejects(relocation.renew(key('x'), 1000), failure);
-  await assert.rejects(relocation.delete(key('x')), failure);
 });
 
 check(

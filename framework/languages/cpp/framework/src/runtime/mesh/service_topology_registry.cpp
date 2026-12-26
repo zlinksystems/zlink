@@ -251,12 +251,32 @@ service_topology_registry_t::publish_draining_on_lane ()
 }
 
 
+void service_topology_registry_t::report_peer_changes (const peers_t &before,
+                                                       const peers_t &after) const
+{
+    if (!_peer_changed)
+        return;
+    const auto report_missing = [this] (const peers_t &present, const peers_t &other, bool ready) {
+        for (const auto &[node, peer] : present) {
+            if (!peer.ready)
+                continue;
+            const auto same = other.find (node);
+            if (same == other.end () || !same->second.ready
+                || same->second.connection_id != peer.connection_id)
+                _peer_changed (node, peer.connection_id, ready);
+        }
+    };
+    report_missing (before, after, false);
+    report_missing (after, before, true);
+}
+
 std::function<void ()>
 service_topology_registry_t::publish_topology (std::shared_ptr<topology_state_t> next,
                                                std::function<void ()> handler)
 {
     const auto previous = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
     next->changed = std::make_shared<task_completion_source_t<void>> ();
+    report_peer_changes (previous->peers, next->peers);
     std::atomic_store_explicit (_topology.get (),
                                 std::shared_ptr<const topology_state_t>{std::move (next)},
                                 std::memory_order_release);

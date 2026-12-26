@@ -75,6 +75,7 @@ void test_generation_barrier_quiesces_yield_spot_and_timer (test_context_t &test
 void test_relocation_ready_completion_runs_once_on_spot_turn (test_context_t &test);
 void test_relocation_ready_defer_rejects_only_its_own_turn (test_context_t &test);
 void test_relocation_ready_defer_holds_queued_timer_turn (test_context_t &test);
+void test_relocation_ready_defer_rejects_invalid_targets_without_mutation (test_context_t &test);
 void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_context_t &test);
 void test_temporary_channel_request_yield_owns_call_state (test_context_t &test);
 void test_accepted_message_payload_is_deserialized_once (test_context_t &test);

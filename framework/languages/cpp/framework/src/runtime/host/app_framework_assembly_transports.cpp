@@ -107,6 +107,17 @@ void app_state_t::framework_assembly_t::register_transport_services (
           },
           service_lifetime_t::transient);
     }
+    if (mesh_node_service)
+        mesh_node_service->on_routing_id_lost ([access = _state->status_access] {
+            std::shared_lock lock (access->mutex);
+            if (auto *state = access->state) {
+                state->runtime_state.store (framework_runtime_state_t::error,
+                                            std::memory_order_release);
+                state->logging.create_logger ("zlink.framework.host")
+                  .critical ("Another process holds the routing ID of this host in the new "
+                             "Location Store");
+            }
+        });
     auto auto_connect_service = std::make_unique<runtime::location_auto_connect_host_service_t> (
       _state->monitoring->runtime_failures, _state->zlink.message_bus (), channel_snapshot,
       _state->handlers, _state->serializers, read_framework_state,

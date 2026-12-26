@@ -351,7 +351,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
-        trace.ReleaseJoinHandler.TrySetResult();
         var inner = new ZLinkInMemoryProviderLocationStore();
         var rowKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
@@ -404,13 +403,41 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Async();
         configure(store, actorId, spotId);
         trace.ActorId = actorId;
-        await source
-            .Services.GetRequiredService<IZLinkActorClient>()
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+        // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7: normalization runs
+        // after dispatch opens when at least one request is accepted during Join.
+        var client = source.Services.GetRequiredService<IZLinkActorClient>();
+        var join = client
             .RequestToActor(actorId, new BeginBehaviorJoin(spotId))
             .Timeout(RecordTimeout)
-            .Async<BehaviorAck>();
+            .Async<BehaviorAck>()
+            .AsTask();
+        Task<BehaviorAck>? saved = null;
+        try
+        {
+            await trace.WaitAsync("relocationRequested");
+            saved = client
+                .RequestToActor(actorId, new BehaviorWork("saved"))
+                .Timeout(RecordTimeout)
+                .Async<BehaviorAck>()
+                .AsTask();
+            await WaitUntilAsync(
+                async () =>
+                    await sourceState.Handoff._lane.RunAsync(() =>
+                        sourceState.Handoff._frames.Count != 0
+                    ),
+                RecordTimeout
+            );
+            trace.ReleaseJoinHandler.TrySetResult();
+            await join.WaitAsync(RecordTimeout);
+        }
+        finally
+        {
+            trace.ReleaseJoinHandler.TrySetResult();
+        }
 
         await verify(target, inner, actorId);
+        await saved!.WaitAsync(RecordTimeout);
         // The normalizing writer records its reply before it removes the target attempt.
         await WaitUntilAsync(
             () => GetTargetAttemptState(target.Runtime).Staged == 0,

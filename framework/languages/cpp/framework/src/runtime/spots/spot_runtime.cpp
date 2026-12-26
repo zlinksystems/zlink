@@ -523,6 +523,10 @@ spot_context_state_t::discard_preparation (std::shared_ptr<runtime::host::spot_t
                           if (const auto found = owner->native_spots_by_id.find (id_value);
                               found != owner->native_spots_by_id.end () && found->second == native)
                               owner->native_spots_by_id.erase (found);
+                          const auto context_found = owner->spot_contexts_by_id.find (id_value);
+                          const bool owns_context =
+                            context_found != owner->spot_contexts_by_id.end ()
+                            && spot_context_access_t::state (context_found->second) == self;
                           const auto release_context = [self, owner,
                                                         id_value] (const result_t<void> &) {
                               self->state_sync ([&] {
@@ -544,14 +548,16 @@ spot_context_state_t::discard_preparation (std::shared_ptr<runtime::host::spot_t
                           } else {
                               release_context (result_t<void>::success ());
                           }
-                          if (const auto found = owner->spot_names_by_id.find (id_value);
-                              found != owner->spot_names_by_id.end ()
-                              && found->second == self->spot_name)
-                              owner->spot_names_by_id.erase (found);
-                          if (const auto found = owner->spot_ids_by_name.find (self->spot_name);
-                              found != owner->spot_ids_by_name.end ()
-                              && found->second == self->spot_id)
-                              owner->spot_ids_by_name.erase (found);
+                          if (owns_context) {
+                              if (const auto found = owner->spot_names_by_id.find (id_value);
+                                  found != owner->spot_names_by_id.end ()
+                                  && found->second == self->spot_name)
+                                  owner->spot_names_by_id.erase (found);
+                              if (const auto found = owner->spot_ids_by_name.find (self->spot_name);
+                                  found != owner->spot_ids_by_name.end ()
+                                  && found->second == self->spot_id)
+                                  owner->spot_ids_by_name.erase (found);
+                          }
                       })
                       .get ();
                     if (native)
@@ -690,10 +696,13 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
     {
         joined,
         detached,
+        moving,
         submit
     };
     // A Close registration stays eligible for joins through local detachment.
-    const auto submission = state_sync ([this, report] {
+    const auto submission = state_sync ([this, report, reason] {
+        if (is_relocation_out_close_conflict_core (reason))
+            return close_submission_t::moving;
         if (merge_into_running_close_core (
               [report] (result_t<bool> result) { (*report) (std::move (result)); }))
             return close_submission_t::joined;
@@ -701,6 +710,10 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
     });
     if (submission == close_submission_t::joined)
         return;
+    if (submission == close_submission_t::moving) {
+        (*report) (detail::result_access_t::failure<bool> (make_relocation_out_close_failure ()));
+        return;
+    }
     if (submission == close_submission_t::detached) {
         (*report) (result_t<bool>::success (false));
         return;
@@ -1264,8 +1277,8 @@ spot_serial_executor_t::replace_actor_queue_on_lane (std::string actor_id, queue
     assert_on_lane ();
     auto executor =
       std::make_shared<actor_executor_t> (_worker_executor, std::move (queue), _spot_queue);
-    if (_execution_admission)
-        executor->queue ()->set_execution_policy (_execution_admission);
+    if (auto admission = _new_actor_admission ? _new_actor_admission () : _execution_admission)
+        executor->queue ()->set_execution_policy (std::move (admission));
     executor->queue ()->set_application_start_policy (
       preparation_policy (std::atomic_load (&_preparation)));
     actor_executor_ptr_t previous;
@@ -1433,6 +1446,18 @@ std::shared_ptr<spot_serial_executor_t> spot_context_state_t::ensure_spot_serial
     return ensure_spot_serial_executor_on_lane (owner->lane);
 }
 
+std::pair<spot_serial_executor_t::queue_t::execution_admission_t,
+          std::function<spot_serial_executor_t::queue_t::execution_admission_t ()>>
+spot_execution_admission (const spot_node_builder_state_t *node, bool entry_spot)
+{
+    if (!node || !node->location_lifecycle)
+        return {};
+    const auto &runtime = node->location_lifecycle->execution_runtime ();
+    // The Entry Spot lives as long as the host, so a discard does not end it.
+    return {entry_spot ? runtime.host_execution_policy () : runtime.execution_policy (),
+            runtime.execution_policy_factory ()};
+}
+
 std::shared_ptr<spot_serial_executor_t>
 spot_context_state_t::ensure_spot_serial_executor_on_lane (runtime::state_lane_t &state_lane)
 {
@@ -1450,11 +1475,11 @@ spot_context_state_t::ensure_spot_serial_executor_on_lane (runtime::state_lane_t
                         : execution_mode == user_spot_execution_mode_t::spot_wide
                           ? runtime::serial_lane_policy_t::spot_wide ()
                           : runtime::serial_lane_policy_t::per_actor_spot ();
+    auto [admission, new_actor_admission] =
+      spot_execution_admission (owner.get (), is_entry_spot ());
     spot_serial_executor = std::make_shared<spot_serial_executor_t> (
-      worker_executor, state_lane, policy, serial_queue,
-      owner && owner->location_lifecycle
-        ? owner->location_lifecycle->execution_runtime ().execution_policy ()
-        : runtime::serial_execution_queue_t::execution_admission_t{});
+      worker_executor, state_lane, policy, serial_queue, std::move (admission),
+      std::move (new_actor_admission));
     serial_queue = spot_serial_executor->spot_queue ();
     return spot_serial_executor;
 }
@@ -1738,6 +1763,7 @@ void spot_node_builder_state_t::set_actor_instance (const std::string &key,
     // Internal Actor packets may carry only the id. Publish the type with the
     // instance so the first bind can resolve before the Store snapshot arrives.
     actor_types_by_id.insert_or_assign (id, type);
+    actor_creation_sequences.insert_or_assign (key, runtime::next_local_object_sequence ());
     actor_instance_index.insert_or_assign (instance.get (),
                                            std::pair{std::move (type), std::move (id)});
     actor_instances.emplace (key, std::move (instance));
@@ -1746,6 +1772,7 @@ void spot_node_builder_state_t::set_actor_instance (const std::string &key,
 void spot_node_builder_state_t::erase_actor_instance (const std::string &key)
 {
     assert (lane.is_on_lane ());
+    actor_creation_sequences.erase (key);
     const auto slot = actor_instances.find (key);
     if (slot == actor_instances.end ())
         return;
@@ -1787,11 +1814,13 @@ spot_serial_executor_t::spot_serial_executor_t (
   runtime::state_lane_t &state_lane,
   runtime::serial_lane_policy_t spot_policy,
   queue_ptr_t spot_queue,
-  queue_t::execution_admission_t execution_admission) :
+  queue_t::execution_admission_t execution_admission,
+  std::function<queue_t::execution_admission_t ()> new_actor_admission) :
     _worker_executor (std::move (worker_executor)),
     _state_lane (&state_lane),
     _spot_policy (std::move (spot_policy)),
-    _execution_admission (std::move (execution_admission))
+    _execution_admission (std::move (execution_admission)),
+    _new_actor_admission (std::move (new_actor_admission))
 {
     _spot_queue = std::move (spot_queue);
     if (!_spot_queue && _worker_executor) {

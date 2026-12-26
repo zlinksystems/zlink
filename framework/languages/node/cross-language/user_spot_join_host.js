@@ -11,7 +11,6 @@ const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 
 const framework = require('../packages/framework/dist');
 const nestjs = require('../packages/nestjs/dist');
-const locations = require('../packages/framework-locations-redis/dist');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { OutageStore, until, configureOutage } = require('./outage-control');
@@ -42,11 +41,40 @@ let outageStore;
 let actorCreations = 0;
 let probeExecutions = 0;
 
-function locationStore(builder, keyPrefix, target) {
-  const store = new locations.ZLinkRedisLocationStore({
-    url: `redis://${require_('redis-endpoint')}`,
+function createLocationStore(options, defaultRedisKeyPrefix) {
+  const etcdEndpoints = options['etcd-endpoints'];
+  if (etcdEndpoints !== undefined) {
+    const endpoints = etcdEndpoints
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (endpoints.length === 0) {
+      throw new Error('--etcd-endpoints must contain at least one endpoint');
+    }
+    const namespace = options['etcd-namespace'];
+    if (!namespace || !namespace.trim()) {
+      throw new Error('--etcd-namespace is required when --etcd-endpoints is set');
+    }
+    const { ZLinkEtcdLocationStore } = require('../packages/framework-locations-etcd/dist');
+    return new ZLinkEtcdLocationStore({ endpoints, namespace });
+  }
+  const redisEndpoint = options['redis-endpoint'];
+  if (!redisEndpoint) {
+    throw new Error('--etcd-endpoints or --redis-endpoint is required');
+  }
+  const keyPrefix = options['redis-key-prefix'] ?? defaultRedisKeyPrefix;
+  if (!keyPrefix) {
+    throw new Error('--redis-key-prefix is required when --redis-endpoint is set');
+  }
+  const { ZLinkRedisLocationStore } = require('../packages/framework-locations-redis/dist');
+  return new ZLinkRedisLocationStore({
+    url: `redis://${redisEndpoint}`,
     keyPrefix: `${keyPrefix}:location`
   });
+}
+
+function locationStore(builder, target) {
+  const store = createLocationStore(args, 'zlink-cross-user-spot-join');
   if (!args['outage-control-prefix']) return store;
   const profile = configureOutage(builder);
   outageStore = new OutageStore(store, args, appendEvent, target, profile);
@@ -652,7 +680,6 @@ async function userSpotJoinSource(afterJoin) {
   const meshName = require_('mesh-name');
   const actorId = require_('actor-id');
   const targetSpotId = require_('spot-id');
-  const keyPrefix = args['redis-key-prefix'] ?? 'zlink-cross-user-spot-join';
   const flowProvider = installMessageFlowCapture();
 
   class UserSpotJoinSourceModule {}
@@ -661,11 +688,7 @@ async function userSpotJoinSource(afterJoin) {
       useFactory: () => {
         const builder = nestjs.zlinkFramework();
         builder.configureDispatch().messageFlow('normal');
-        builder.addLocationStore(locationStore(builder, keyPrefix, false));
-        builder.addRelocationStore(new locations.ZLinkRedisRelocationStore({
-          url: `redis://${require_('redis-endpoint')}`,
-          keyPrefix: `${keyPrefix}:relocation`
-        }));
+        builder.addLocationStore(locationStore(builder, false));
         const mesh = builder.addRouteMesh(meshName)
           .listen(require_('bind-endpoint'))
           .routingId(require_('node-rid'))
@@ -860,7 +883,6 @@ class TargetResumeReader extends MetricReader {
 async function userSpotJoinTarget(afterProbe) {
   const meshName = require_('mesh-name');
   const spotId = require_('spot-id');
-  const keyPrefix = args['redis-key-prefix'] ?? 'zlink-cross-user-spot-join';
   const flowProvider = installMessageFlowCapture();
   const resumeReader = failJoinCompletion ? new TargetResumeReader() : undefined;
   if (resumeReader) metrics.setGlobalMeterProvider(new MeterProvider({ readers: [resumeReader] }));
@@ -874,11 +896,7 @@ async function userSpotJoinTarget(afterProbe) {
       useFactory: () => {
         const builder = nestjs.zlinkFramework();
         builder.configureDispatch().messageFlow('normal');
-        builder.addLocationStore(locationStore(builder, keyPrefix, true));
-        builder.addRelocationStore(new locations.ZLinkRedisRelocationStore({
-          url: `redis://${require_('redis-endpoint')}`,
-          keyPrefix: `${keyPrefix}:relocation`
-        }));
+        builder.addLocationStore(locationStore(builder, true));
         const mesh = builder.addRouteMesh(meshName)
           .listen(require_('bind-endpoint'))
           .routingId(require_('node-rid'))

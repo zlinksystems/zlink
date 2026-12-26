@@ -8,6 +8,7 @@
 #include "runtime/diagnostics/capacity_metrics.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
+#include "runtime/locations/store_observation.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 #include <zlink/framework/detail/binary_text_codec.hpp>
@@ -28,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -82,9 +84,11 @@ class provider_location_repository_t final : public location_repository_t
         // write_as, which first makes sure that the format of this Store has been judged.
         task_t<store_write_result_t> write (store_write_request_t request) override;
 
-        task_t<store_write_result_t> write_as (store_write_request_t request,
-                                               const char *operation,
-                                               location_store_cancellation_t cancellation = {});
+        task_t<store_write_result_t>
+        write_as (store_write_request_t request,
+                  const char *operation,
+                  location_store_cancellation_t cancellation = {},
+                  std::optional<isolation_attempt_t> attempt = std::nullopt);
 
         task_t<store_scan_result_t> scan (store_scan_request_t request) override;
         task_t<store_scan_result_t> scan (store_scan_request_t request,
@@ -115,12 +119,20 @@ class provider_location_repository_t final : public location_repository_t
       store_call_boundary_t<location_store_t> store,
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring);
 
-    task_t<void> ensure_store_format (std::stop_token cancellation) override;
+    std::optional<store_id_t> remembered_store_id () const override;
+    task_t<std::optional<store_id_t>>
+    read_store_id (location_store_cancellation_t cancellation = {}) override;
+    void forget_store () override;
+    task_t<store_format_result_t> ensure_store_format (std::stop_token cancellation) override;
 
     task_t<void> refresh_capacity_metrics (std::string mesh_name, zlink::routing_id_t rid) override;
 
     task_t<owner_lease_claim_result_t>
     claim_owner_lease (std::string owner_id, std::chrono::milliseconds lease_ttl) override;
+
+    task_t<owner_lease_claim_result_t> claim_owner_lease (std::string owner_id,
+                                                          std::chrono::milliseconds lease_ttl,
+                                                          isolation_attempt_t attempt) override;
 
     task_t<owner_lease_read_result_t>
     read_owner_lease (std::string owner_id,
@@ -128,6 +140,10 @@ class provider_location_repository_t final : public location_repository_t
 
     task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) override;
+
+    task_t<owner_lease_renew_result_t> renew_owner_lease (location_owner_token_t token,
+                                                          std::chrono::milliseconds lease_ttl,
+                                                          isolation_attempt_t attempt) override;
 
     task_t<owner_lease_release_result_t>
     release_owner_lease (location_owner_token_t token) override;
@@ -147,8 +163,16 @@ class provider_location_repository_t final : public location_repository_t
                       location_owner_token_t owner,
                       std::chrono::steady_clock::time_point deadline) override;
 
+    void configure_access (std::shared_ptr<const access_t> access) override
+    {
+        _latest_renewal_number->store (0, std::memory_order_release);
+        location_repository_t::configure_access (std::move (access));
+    }
+
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override;
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_all_mesh_nodes_core (location_page_request_t page = {}) override;
 
     task_t<location_write_result_t>
     update_client_server (client_server_server_descriptor_t descriptor,
@@ -343,11 +367,23 @@ class provider_location_repository_t final : public location_repository_t
 
   private:
     class store_format_t;
+    struct joined_store_t
+    {
+        store_id_t store_id{};
+        std::uint64_t generation_floor = 0;
+    };
+
+    std::optional<joined_store_t> current_joined_store () const;
+    task_t<store_format_result_t> ensure_store_format (std::stop_token cancellation,
+                                                       std::optional<store_id_t> expected_store_id);
+    // Remembers the Store ID of this process; the first call reads it or creates it.
+    task_t<store_id_t> join_store (std::stop_token cancellation = {});
 
     using json_t = nlohmann::json;
     static constexpr std::string_view prefix = "zlink:v11:";
     static constexpr std::string_view aggregate_prefix = "zlink:v11:aggregate:";
     static constexpr std::uint64_t max_generation = std::numeric_limits<std::int64_t>::max ();
+    static store_observation_t::counter_t classify_counter (const store_key_t &key);
     inline static const store_key_t counter_key{std::string (prefix) + "owner-counter"};
     inline static const store_key_t generation_floor_key{"zlink:v12:generation-floor"};
 
@@ -398,7 +434,10 @@ class provider_location_repository_t final : public location_repository_t
     task_t<bool> write_inventory (const aggregate_fence_t &fence,
                                   const std::vector<aggregate_participant_t> &participants,
                                   const aggregate_inventory::tree_t &inventory,
-                                  const std::vector<store_condition_t> &guards = {});
+                                  const std::vector<store_condition_t> &guards);
+
+    // The conditions of a batch that creates records without the version of a record it read.
+    std::vector<store_condition_t> writing_owner_conditions () const;
 
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_inventory (const aggregate_fence_t &fence,
@@ -424,12 +463,15 @@ class provider_location_repository_t final : public location_repository_t
                  const char *operation = "compare_exchange",
                  std::chrono::steady_clock::time_point deadline =
                    std::chrono::steady_clock::time_point::max (),
-                 location_store_cancellation_t cancellation = {});
+                 location_store_cancellation_t cancellation = {},
+                 std::optional<isolation_attempt_t> attempt = std::nullopt);
 
-    task_t<store_write_result_t> apply_write_async (const store_write_request_t &request,
-                                                    const char *operation,
-                                                    std::chrono::steady_clock::time_point deadline,
-                                                    location_store_cancellation_t cancellation);
+    task_t<store_write_result_t>
+    apply_write_async (const store_write_request_t &request,
+                       const char *operation,
+                       std::chrono::steady_clock::time_point deadline,
+                       location_store_cancellation_t cancellation,
+                       std::optional<isolation_attempt_t> attempt = std::nullopt);
     task_t<std::optional<store_write_applied_t>>
     reconcile_write_async (const store_write_request_t &request,
                            std::chrono::steady_clock::time_point deadline,
@@ -446,6 +488,8 @@ class provider_location_repository_t final : public location_repository_t
     static std::vector<std::byte> owner_lease_bytes (const location_owner_token_t &owner);
 
     static store_condition_t owner_condition (const location_owner_token_t &owner);
+
+    static std::chrono::system_clock::time_point store_now_of (const store_read_result_t &read);
 
     static store_condition_t condition_for (const store_key_t &key,
                                             const store_read_result_t &result);
@@ -681,23 +725,46 @@ class provider_location_repository_t final : public location_repository_t
     {
         store_condition_t revision;
         std::vector<store_scan_item_t> markers;
-        std::chrono::system_clock::time_point started;
+    };
+    struct isolation_rows_t
+    {
+        std::vector<store_scan_item_t> items;
+        std::chrono::system_clock::time_point store_now;
+    };
+    using lease_tokens_t = std::set<std::pair<std::string, std::int64_t>>;
+    struct isolation_holders_t
+    {
+        std::chrono::system_clock::time_point store_now;
+        std::vector<store_scan_item_t> acknowledgments;
+        lease_tokens_t acknowledged;
+        lease_tokens_t live_unacknowledged;
     };
     task_t<isolation_scan_t> scan_isolation ();
-    void schedule_isolation_cleanup (isolation_scan_t scan, std::chrono::milliseconds lease_ttl);
+    void schedule_isolation_cleanup (isolation_scan_t scan);
     void wait_isolation_cleanup ();
     static store_put_t isolation_ack (const json_t &marker, const location_owner_token_t &token);
-    task_t<bool> confirm_isolation_holders (const json_t &marker, store_write_request_t &batch);
+    task_t<isolation_holders_t> read_isolation_holders (const json_t &marker);
+    task_t<bool> confirm_isolation_holders (const json_t &marker,
+                                            std::chrono::system_clock::time_point isolated_at,
+                                            store_write_request_t &batch);
+    void retire_isolation_waits (const std::set<std::string> &active);
+    void forget_isolation_waits ();
     task_t<void> record_isolation_time (const store_key_t &key, const store_value_t &value);
-    task_t<void> finish_isolations (const isolation_scan_t &scan,
-                                    std::chrono::milliseconds lease_ttl);
-    task_t<bool> release_isolated_authority (const store_scan_item_t &item);
-    task_t<std::vector<store_scan_item_t>> isolation_rows (std::string prefix);
+    task_t<void> finish_isolations (const isolation_scan_t &scan);
+    task_t<bool> release_isolated_authority (const store_scan_item_t &item,
+                                             std::chrono::system_clock::time_point isolated_at);
+    task_t<isolation_rows_t> isolation_rows (std::string prefix);
     task_t<bool> prepare_isolated_release (const store_key_t &authority,
                                            const store_found_t &raw,
                                            store_write_request_t &batch);
-    task_t<isolation_scan_t> acknowledge_isolation (const location_owner_token_t &token,
-                                                    store_write_request_t &batch);
+    isolation_attempt_t
+    begin_isolation_attempt (isolation_attempt_t parent_attempt,
+                             std::optional<location_owner_token_t> expected_owner,
+                             const store_id_t &store_id);
+    task_t<std::optional<isolation_scan_t>>
+    acknowledge_isolation (const location_owner_token_t &token,
+                           store_write_request_t &batch,
+                           isolation_attempt_t &attempt);
     task_t<bool> guard_authority_mutations (store_write_request_t &request);
     task_t<bool> guard_authorities (store_write_request_t &batch,
                                     std::span<const aggregate_participant_t> participants = {},
@@ -793,6 +860,7 @@ class provider_location_repository_t final : public location_repository_t
                                     const aggregate_inventory::tree_t &inventory);
 
     static mesh_node_descriptor_t decode_mesh_descriptor (const json_t &value);
+    static mesh_node_descriptor_t mesh_descriptor_of (const json_t &record);
 
     static json_t encode (const client_server_server_descriptor_t &value);
 
@@ -836,12 +904,25 @@ class provider_location_repository_t final : public location_repository_t
     task_t<void> confirm_capacity (const std::string &scope,
                                    location_store_cancellation_t cancellation = {});
 
-    std::atomic<std::uint64_t> _generation_floor{0};
+    task_t<void> validate_existing_format (std::stop_token cancellation = {});
+
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     capacity_metrics_t _capacity_metrics;
+    store_observation_t _observation{&classify_counter};
     provider_boundary_t _store;
+    mutable std::mutex _store_id_mutex;
+    std::optional<joined_store_t> _joined_store;
+    std::shared_ptr<std::atomic<std::uint64_t>> _store_join_generation =
+      std::make_shared<std::atomic<std::uint64_t>> (0);
+    std::shared_ptr<std::atomic<std::uint64_t>> _latest_renewal_number =
+      std::make_shared<std::atomic<std::uint64_t>> (0);
+    std::mutex _isolation_waits_mutex;
+    // By isolation generation: the leases this host saw alive without an acknowledgment.
+    std::map<std::string, lease_tokens_t> _isolation_waits;
     std::mutex _isolation_cleanup_mutex;
     std::future<void> _isolation_cleanup;
+    std::shared_ptr<std::atomic<std::uint64_t>> _isolation_attempt_sequence =
+      std::make_shared<std::atomic<std::uint64_t>> (0);
     std::stop_source _isolation_cleanup_stop;
 };
 

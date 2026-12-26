@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include <zlink/framework.hpp>
 
 #include "runtime/messaging/submit_result_mapper.hpp"
@@ -99,7 +100,8 @@ TEST (CppFrameworkChannelNoEligibleMember, PublicRouteMeshWeightZeroEndsUnavaila
     auto server = fw::app_t::create ();
     server.add_zlink_framework ([store] (fw::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         auto mesh = options.add_route_mesh ("selection-zero");
         mesh.set_routing_id (zlink::routing_id_t::from ("selection-zero-server"));
@@ -119,7 +121,8 @@ TEST (CppFrameworkChannelNoEligibleMember, PublicRouteMeshWeightZeroEndsUnavaila
     auto client = fw::app_t::create ();
     client.add_zlink_framework ([store, &endpoint] (fw::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         auto mesh = options.add_route_mesh ("selection-zero");
         mesh.set_routing_id (zlink::routing_id_t::from ("selection-zero-client"));

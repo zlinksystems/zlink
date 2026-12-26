@@ -38,6 +38,7 @@ public sealed class RegressionTests
         "01-overview.ko.md",
         "02-tour.ko.md",
         "03-concepts.ko.md",
+        "04-capabilities.ko.md",
         "12-operations.ko.md",
         "14-samples.ko.md",
         "15-e2e-testing.ko.md",

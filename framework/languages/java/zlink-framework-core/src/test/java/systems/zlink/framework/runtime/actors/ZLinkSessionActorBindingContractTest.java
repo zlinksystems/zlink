@@ -525,6 +525,29 @@ final class ZLinkSessionActorBindingContractTest {
         assertEquals(1, stream.disconnectNotifications);
     }
 
+    @Test
+    void notifyDisconnectedAllHoldsDisconnectUntilAcceptedPacketsComplete() throws Exception {
+        FakeStream stream = new FakeStream();
+        ZLinkSessionActorsRuntime runtime = runtime(stream);
+        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+
+        var acceptedPackets = new CompletableFuture<Void>();
+        var forcedStop = new CompletableFuture<Void>();
+        CompletableFuture<Void> disconnected =
+                runtime.notifyDisconnectedAll(acceptedPackets, Duration.ofSeconds(5), forcedStop)
+                        .toCompletableFuture();
+
+        assertFalse(disconnected.isDone());
+        assertEquals(0, stream.disconnectNotifications);
+        assertEquals(1, acceptedPackets.getNumberOfDependents());
+
+        acceptedPackets.complete(null);
+        disconnected.get(2, TimeUnit.SECONDS);
+
+        assertEquals(1, stream.disconnectNotifications);
+        assertTrue(runtime.bound().isEmpty());
+    }
+
     @ParameterizedTest
     @EnumSource(ZLinkStreamCodec.class)
     void disconnectSenderUsesBindingOwnerSnapshotAndCanonicalPacket(ZLinkStreamCodec defaultCodec)

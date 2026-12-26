@@ -64,6 +64,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     void request_stop () noexcept override;
     void stop () noexcept override;
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> nodes () const;
+    // Called once if another process took an Automatic RID of this host while its Store was
+    // replaced (Location runtime §5.1). Set before start ().
+    void on_routing_id_lost (std::function<void ()> lost) { _routing_id_lost = std::move (lost); }
     actor_manager_t actor_manager ();
     task_t<mesh_node_descriptor_t>
     select_actor_entry_spot (actor_ref_t actor, std::chrono::steady_clock::time_point deadline);
@@ -133,7 +136,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       const object_creation_key_t &reserve_key,
       const object_reservation_fence_t &fence,
       const creation_operation_identity_t &operation,
-      std::chrono::system_clock::time_point operation_deadline);
+      std::chrono::system_clock::time_point operation_deadline,
+      object_creation_t attempt);
     task_t<actor_create_result_t>
     complete_local_actor_creation (task_t<zlink::framework::detail::actor_join_reply_t> joining,
                                    mesh_node_descriptor_t target,
@@ -143,7 +147,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                    object_creation_key_t reserve_key,
                                    object_reservation_fence_t fence,
                                    creation_operation_identity_t operation,
-                                   std::chrono::system_clock::time_point operation_deadline);
+                                   std::chrono::system_clock::time_point operation_deadline,
+                                   object_creation_t attempt);
     task_t<std::optional<actor_ref_t>> find_actor (actor_id_t actor_id);
     task_t<std::optional<spot_ref_t>> find_actor_spot (actor_id_t actor_id);
     task_t<std::shared_ptr<detail::mesh_node_runtime_t>>
@@ -229,6 +234,11 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                          location_write_intent_t intent,
                                          std::stop_token cancellation,
                                          std::chrono::steady_clock::time_point deadline);
+    task_t<location_write_result_t> rejoin_descriptor (mesh_node_descriptor_t descriptor);
+    // Another process holds an Automatic RID of this host, so its descriptors are not published
+    // any more.
+    std::atomic_bool _routing_id_taken = false;
+    std::function<void ()> _routing_id_lost;
     // Caller holds _descriptor_publish_mutex. Null once a concurrent publication
     // replaced the descriptor copied before a Store write.
     mesh_node_descriptor_t *unchanged_published_descriptor (const mesh_node_descriptor_t &copied);

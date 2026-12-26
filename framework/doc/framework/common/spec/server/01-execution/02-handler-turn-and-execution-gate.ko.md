@@ -93,7 +93,7 @@ completion까지다.
   gate로 묶으면 서로 다른 timer가 서로를 기다리게 된다.
 - **각 Spot과 각 Actor는 자신에게 적용되는 gate의 순서로 record를 처리한다.**
   일반 비동기 terminal은 완료 continuation까지 그 권한을 유지하므로 다음 application
-  record가 현재 handler의 상태 접근과 겹치지 않는다.
+  record가 현재 handler의 상태 접근과 겹치지 않는다. `LeaveActor`는 [§3](#leave-actor-gate)을 따른다.
 - **Node handler와 [ChannelName](../00-foundation/02-glossary.ko.md#channelname) handler에는
   execution gate가 없다.** Handler turn은 record마다 독립이다. 이 handler는 상태를 갖지
   않으며, 유지할 상태는 Spot·Actor가 소유한다. Worker는 owner queue에서 record를 FIFO
@@ -127,6 +127,19 @@ gate의 다음 turn이 실행되어 Spot과 다른 Actor의 상태를 바꿀 수
 
 결과를 나중에 기다리거나 기다리지 않을 call에는 그 call에 허용된 일반 비동기 terminal을 쓴다. 이 terminal은 부를 때 gate를
 돌려주지 않는다. Handler가 끝나면 기다리지 않은 작업이 남아 있어도 turn은 끝난다.
+
+<a id="leave-actor-gate"></a>
+**`LeaveActor`도 부른 자리에서 바로 결과를 기다리고, 그 뒤에 상태를 다시 읽는다.** `LeaveActor`는 Actor를 Entry Spot으로 돌려보낸다.
+`SpotWide`에서는 이 일에 지금 handler가 쥔 gate가 필요하다. Handler가 결과를 기다려도 서로를 기다리지 않도록 runtime은 다음 둘 중
+하나로 처리하며, application이 `Yield`를 고르지 않아도 같다.
+
+- **기다리는 동안 gate를 돌려준다.** `Yield`와 같이 다른 turn이 먼저 실행될 수 있다. 호출은 돌려보내는 일의 결과가 나온 뒤에 끝난다.
+- **지금 하는 처리가 끝난 뒤로 미룬다.** Gate를 돌려주지 않는다. 성공은 요청을 받았다는 뜻이고, 그때까지 Actor는 이 Spot의
+  member로 남는다. 나중에 돌려보내다 난 실패는 이 호출로 알 수 없다.
+
+`SpotWide`에서 .NET·Java·Node는 gate를 돌려준다. 다만 .NET은 Actor가 bound session의 요청을 처리하는 동안 자기 자신을 내보내면
+미룬다. C++는 지금 turn이 이 Spot, 내보낼 Actor, Entry Spot 가운데 하나의 turn이면 미룬다. `PerActor`에서 한 Actor의 handler가 다른
+Actor를 내보낼 때는 두 Actor의 gate가 독립이므로, C++도 미루지 않고 돌려보낸 결과를 기다린다.
 
 **`SpotWide` member Actor가 `Yield`하면 shared Spot gate만 반납하고 Actor queue claim은
 유지한다.**
@@ -582,6 +595,8 @@ callback, handler 실행 순서를 관찰할 수 있는 side effect, application
 - Entry Spot·`PerActor`·Entry Actor·Node·Channel handler에서는 위 call에 일반 비동기
   terminal만 제공한다.
 - Actor join, send, publish, timer 등록, close와 destroy는 `Yield`를 제공하지 않는다.
+- `LeaveActor`의 결과를 기다린 handler는 끝난다. 이동이 성공하면 Actor는 Entry Spot의 member다. 이동을 미룬 호출은 handler가 끝난 뒤에
+  이를 확인한다([§3](#leave-actor-gate)).
 - Owner turn 밖의 `Yield` 호출은 submission·queue 변경 전에 `InvalidOperation`으로 끝난다.
 - 같은 turn에서 두 번째 call의 `Yield`를 호출하면(예: 두 `Yield` 결과를 함께 기다림) 첫 `Yield`의 gate 반납
   여부와 관계없이 submission·queue 변경 전에 `InvalidOperation`으로 끝나고, 첫 `Yield`는 그대로 재개한다
