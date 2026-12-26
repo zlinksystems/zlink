@@ -39,8 +39,8 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | `zlink::stream_connector_throwing` | 오류를 예외로 받을 때 |
     | `zlink::stream_e2e_client` | e2e·성능 시나리오 client를 작성할 때 (`zlink-stream-connector` 패키지에 포함) |
 
-    **패키지 구성.** vcpkg와 Conan으로 배포하는 패키지는 두 개다. 두 패키지 모두 출시 시
-    GitHub Release의 플랫폼별 prebuilt 아카이브에서 생성된다.
+    **패키지 구성.** vcpkg와 Conan으로 다음 패키지를 배포하며, 모두 출시 시 GitHub Release의
+    플랫폼별 prebuilt 아카이브에서 생성된다.
 
     | 패키지 | CMake config | 라이선스 | 포함 범위 |
     | --- | --- | --- | --- |
@@ -63,39 +63,58 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     `packages/conan/zlink-stream-connector`, `packages/conan/zlink-framework`,
     `quickstart/conanfile.txt`)를 사용한다. 같은 레시피를 GitHub Release 자산인
     `zlink-framework-cpp-<version>-recipes.tar.gz`에서도 받을 수 있다. 출시 시
-    `.github/workflows/cpp-packages-check.yml`이 네 플랫폼(`linux-x64`, `linux-arm64`,
+    `.github/workflows/cpp-packages-check.yml`이 지원 플랫폼(`linux-x64`, `linux-arm64`,
     `macos-arm64`, `windows-x64`)에서 vcpkg와 Conan 설치·빌드·실행을 자동 검증한다.
 
-    아래 명령은 `zlink-cpp-examples/quickstart`에서 실행한다. Conan 명령의
-    `-s:a compiler.cppstd=17`은 서드파티 의존성을 C++17로 빌드하는 설정이며, 소비자 CMake가
-    `target_compile_features(... PRIVATE cxx_std_20)`으로 C++20을 지정한다. Windows에서
-    `cmake --build`에는 `--config Release`를 붙인다.
+    vcpkg와 Conan 중 하나를 선택해 실행한다. 빌드 폴더를 섞지 않도록 경로별로 별도 폴더를
+    지정한다. Conan 명령의 `-s:a compiler.cppstd=17`은 서드파티 의존성을 C++17로 빌드하는
+    설정이며, 소비자 CMake가 `target_compile_features(... PRIVATE cxx_std_20)`으로 C++20을
+    지정한다. Windows에서 `cmake --build`에는 `--config Release`를 붙인다.
+
+    먼저 예제 저장소를 받고 `quickstart`로 이동한다.
 
     ```bash
     git clone https://github.com/zlinksystems/zlink-cpp-examples.git
     cd zlink-cpp-examples/quickstart
+    ```
 
-    # vcpkg — client 전용 (Stream Connector)
+    **선택: vcpkg.**
+
+    ```bash
+    # client 전용 (Stream Connector) — 별도 client 프로젝트에서 빌드한다
     vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
+    cmake -S <client 프로젝트> -B build-vcpkg-connector \
+      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+    cmake --build build-vcpkg-connector --parallel
 
-    # vcpkg — 서버·Framework 전체 (Core, C++ binding 포함)
+    # 서버·Framework 전체 (Core, C++ binding 포함) — quickstart를 빌드한다
     vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
-    cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-    cmake --build build --parallel
+    cmake -S . -B build-vcpkg \
+      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+    cmake --build build-vcpkg --parallel
+    ```
 
-    # Conan — 초기 profile 생성
+    **선택: Conan.** 초기 profile을 생성한 뒤 필요한 패키지만 실행한다. `conan install .`은
+    `zlink-framework/<version>`이 적힌 `zlink-cpp-examples/quickstart`에서 Framework를 설치할 때
+    사용한다.
+
+    ```bash
     conan profile detect
 
-    # Conan — client 전용 (Stream Connector)
+    # client 전용 (Stream Connector) — 별도 client 프로젝트에서 빌드한다
     conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
     conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
-      --build=missing -s:a compiler.cppstd=17 --output-folder=build
+      --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-connector
+    cmake -S <client 프로젝트> -B build-conan-connector \
+      -DCMAKE_TOOLCHAIN_FILE=build-conan-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-conan-connector --parallel
 
-    # Conan — 서버·Framework 전체 (Core, C++ binding 포함)
+    # 서버·Framework 전체 (Core, C++ binding 포함) — quickstart를 빌드한다
     conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
-    conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
-    cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-    cmake --build build --parallel
+    conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-framework
+    cmake -S . -B build-conan-framework \
+      -DCMAKE_TOOLCHAIN_FILE=build-conan-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-conan-framework --parallel
     ```
 
     **prebuilt 묶음의 툴체인·런타임 제약.** vcpkg·Conan 패키지와 GitHub Release의
@@ -104,9 +123,9 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
 
     | 플랫폼 | 조건 |
     | --- | --- |
-    | Linux | glibc 2.38 이상과 libstdc++(Ubuntu 24.04·Debian 13부터 충족, Clang도 `-stdlib=libc++` 없이 libstdc++ 사용). **GCC 13 이상 필수**: Conan 레시피는 GCC 13 미만을 거부한다(`ConanInvalidConfiguration`). 직접 아카이브를 쓸 때 헤더(`package_requirements.hpp`)는 `_GLIBCXX_RELEASE < 13`에서 경고 메시지를 출력한다 |
+    | Linux | glibc 2.38 이상과 libstdc++(Ubuntu 24.04·Debian 13부터 충족, Clang도 `-stdlib=libc++` 없이 libstdc++ 사용). **GCC 13 이상 필수**: Conan 레시피는 `validate()`에서 GCC 13 미만을 거부한다(`ConanInvalidConfiguration`). 설치된 헤더(`package_requirements.hpp`)는 `_GLIBCXX_RELEASE < 13`에서 경고를 출력하며, Linux·macOS 임계값은 배포 바이너리에서 산출한다 |
     | macOS | macOS 15.0 이상 대상(`CMAKE_OSX_DEPLOYMENT_TARGET`). 13.3 이상 15.0 미만이면 경고만 출력하며 실행은 macOS 15.0 이상에서만 가능하다. 헤더가 `std::to_chars(double)`를 쓰므로 13.3 미만은 실패한다(소스 빌드 포함). Apple Clang / Xcode 16.4의 `libc++`는 C++20 `stop_token`에 `-fexperimental-library`가 필요하며 `zlink::framework`가 이를 `INTERFACE` 옵션으로 전달한다 |
-    | Windows | **MSVC `/MD`(dynamic CRT) Release 필수**. vcpkg 포트(`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`, `VCPKG_BUILD_TYPE release`)와 Conan 레시피(`runtime == "dynamic"`, `runtime_type == "Release"`) 모두 `/MT`와 Debug CRT를 거부한다. 직접 아카이브를 쓸 때 헤더는 Debug CRT(`/MDd`, `/MTd`)와 `_ITERATOR_DEBUG_LEVEL != 0`을 오류로 거부하고 `/MT`에는 경고 메시지를 출력한다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다(MSVC 259자 경로 한계 `C1083`) |
+    | Windows | **MSVC `/MD`(dynamic CRT) Release 필수**. vcpkg 포트(`portfile.cmake`)는 동적 라이브러리·동적 CRT(`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`)를 요구하고 Release 파일만 설치한다(`VCPKG_BUILD_TYPE release`). 소비자 컴파일 시 설치된 헤더(`package_requirements.hpp`)가 Debug CRT(`/MDd`, `/MTd`)와 `_ITERATOR_DEBUG_LEVEL != 0`을 오류로 거부하고 `/MT`에는 경고를 출력한다. Conan 레시피(`conanfile.py`)는 `runtime == "dynamic"`과 `runtime_type == "Release"`를 직접 검사해 `/MT`와 Debug CRT를 모두 거부한다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다(MSVC 259자 경로 한계 `C1083`) |
 
     IDE에서는 `CMakePresets.json`의 preset을 선택한다. Visual Studio는 `vs2022`, Rider·VS
     Code·CLion은 `windows-ninja`·`linux-ninja`·`macos-ninja`다. C++20 컴파일러가 필요하며,

@@ -6,8 +6,9 @@
 
 ## Deployment Units
 
-Two packages are distributed through vcpkg and Conan. `zlink::stream_e2e_client` is not a
-separate package; it is an interface CMake target included in `zlink-stream-connector`.
+The `zlink-stream-connector` and `zlink-framework` packages are distributed through vcpkg and
+Conan. `zlink::stream_e2e_client` is not a separate package; it is an interface CMake target
+included in `zlink-stream-connector`.
 
 | Artifact | vcpkg Package Name | Conan Package Name | Distribution Format |
 |--------|----------------|----------------|-----------|
@@ -31,7 +32,7 @@ The vcpkg overlay ports and Conan recipes are distributed at the following paths
 - `quickstart/conanfile.txt`
 
 During release, `.github/workflows/cpp-packages-check.yml` automatically verifies install,
-build, and run steps for both package managers across all four platforms (`linux-x64`,
+build, and run steps for vcpkg and Conan across the supported platforms (`linux-x64`,
 `linux-arm64`, `macos-arm64`, `windows-x64`).
 
 ---
@@ -40,22 +41,35 @@ build, and run steps for both package managers across all four platforms (`linux
 
 ### Installation
 
-Run these commands from `zlink-cpp-examples/quickstart`.
+Run `vcpkg install` from `zlink-cpp-examples/quickstart`, or pass the path to
+`zlink-cpp-examples/packages/vcpkg` via `--overlay-ports`.
 
 ```bash
 # Client only (Stream Connector)
-vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
+vcpkg install zlink-stream-connector --overlay-ports=<zlink-cpp-examples>/packages/vcpkg
 
 # Full server Framework (includes Core, C++ binding, and Stream Connector)
-vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
+vcpkg install zlink-framework --overlay-ports=<zlink-cpp-examples>/packages/vcpkg
 ```
 
-Configure and build the consumer project with the vcpkg toolchain. On Windows, add
-`--config Release` to `cmake --build`.
+When only `zlink-stream-connector` is installed, do not run `cmake -S .` inside
+`zlink-cpp-examples/quickstart` because it requires `zlink_framework`. Configure and build a
+separate client project that uses `find_package(zlink_stream_connector_cpp CONFIG REQUIRED)`. On
+Windows, add `--config Release` to `cmake --build`.
 
 ```bash
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build --parallel
+cmake -S <client project> -B build-connector \
+  -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+cmake --build build-connector --parallel
+```
+
+When `zlink-framework` is installed, configure and build `zlink-cpp-examples/quickstart` in a
+separate build folder.
+
+```bash
+cmake -S <zlink-cpp-examples>/quickstart -B build-framework \
+  -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+cmake --build build-framework --parallel
 ```
 
 ### CMakeLists.txt
@@ -72,27 +86,39 @@ target_link_libraries(my_game PRIVATE zlink::stream_connector)
 
 ### Installation
 
-Run these commands from `zlink-cpp-examples/quickstart`. `-s:a compiler.cppstd=17` builds
-third-party dependencies with C++17 while the consumer CMake sets C++20 via
-`target_compile_features(... PRIVATE cxx_std_20)`. On Windows, add `--config Release` to
-`cmake --build`.
+`-s:a compiler.cppstd=17` builds third-party dependencies with C++17 while the consumer CMake sets
+C++20 via `target_compile_features(... PRIVATE cxx_std_20)`. On Windows, add `--config Release` to
+`cmake --build`. Pass `../packages/conan/...` from `zlink-cpp-examples/quickstart`, or the direct
+path under `zlink-cpp-examples/packages/conan/...`, to `conan create`.
+
+**Client only (`zlink-stream-connector`).** Run from a separate client project whose
+`conanfile.txt` lists `zlink-stream-connector/<version>`, or pass
+`--requires="zlink-stream-connector/<version>"`. Do not run `conan install .` inside
+`zlink-cpp-examples/quickstart` for connector-only installation because its `conanfile.txt`
+requests `zlink-framework/<version>`.
 
 ```bash
 conan profile detect
-
-# Client only (Stream Connector)
-conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
+conan create <zlink-cpp-examples>/packages/conan/zlink-stream-connector \
+  --build=missing -s:a compiler.cppstd=17
 conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
-  --build=missing -s:a compiler.cppstd=17 --output-folder=build
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build-connector
+cmake -S <client project> -B build-connector \
+  -DCMAKE_TOOLCHAIN_FILE=build-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-connector --parallel
 ```
 
-For the full server Framework, use the `zlink-framework` recipe.
+**Full server Framework (`zlink-framework`).** `conan install .` installs the Framework inside
+`zlink-cpp-examples/quickstart`, whose `conanfile.txt` requests `zlink-framework/<version>`.
+Use a separate output and build folder (`build-framework`).
 
 ```bash
+cd <zlink-cpp-examples>/quickstart
 conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
-conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-framework
+cmake -S . -B build-framework \
+  -DCMAKE_TOOLCHAIN_FILE=build-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-framework --parallel
 ```
 
 ### conanfile.txt
@@ -125,9 +151,9 @@ libraries. Consumer toolchains must meet these requirements.
 
 | Platform | Requirement |
 | --- | --- |
-| Linux | glibc 2.38 or later and libstdc++ (Ubuntu 24.04 and Debian 13 are the first releases that provide both; Clang uses libstdc++ without `-stdlib=libc++`). **GCC 13 or later required**: the Conan recipe rejects GCC versions below 13 (`ConanInvalidConfiguration`). With the archive directly, the header (`package_requirements.hpp`) emits a notice when `_GLIBCXX_RELEASE < 13` |
+| Linux | glibc 2.38 or later and libstdc++ (Ubuntu 24.04 and Debian 13 are the first releases that provide both; Clang uses libstdc++ without `-stdlib=libc++`). **GCC 13 or later required**: the Conan recipe rejects GCC versions below 13 in `validate()` (`ConanInvalidConfiguration`). The installed header (`package_requirements.hpp`) emits a notice when `_GLIBCXX_RELEASE < 13`; Linux and macOS thresholds are derived from the published binaries |
 | macOS | Target macOS 15.0 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). Between 13.3 and below 15.0, a notice is emitted, but the application can run only on macOS 15.0 or later. Below 13.3, the build fails because the headers require `std::to_chars(double)` (including source builds). Apple Clang / Xcode 16.4 `libc++` requires `-fexperimental-library` for C++20 `stop_token`, which `zlink::framework` propagates as an `INTERFACE` option |
-| Windows | **MSVC `/MD` (dynamic CRT) Release required**. Both the vcpkg port (`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`, `VCPKG_BUILD_TYPE release`) and the Conan recipe (`runtime == "dynamic"`, `runtime_type == "Release"`) reject `/MT` and Debug CRTs. With the archive directly, the header rejects Debug CRTs (`/MDd`, `/MTd`) and `_ITERATOR_DEBUG_LEVEL != 0` with an error and emits a notice for `/MT`. Unpack the archive into a folder with a short path such as `C:\zlink` (MSVC 259-character path limit, `C1083`) |
+| Windows | **MSVC `/MD` (dynamic CRT) Release required**. The vcpkg port (`portfile.cmake`) requires a dynamic library and dynamic CRT (`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`) and installs Release files only (`VCPKG_BUILD_TYPE release`). At consumer compile time, the installed header (`package_requirements.hpp`) rejects Debug CRTs (`/MDd`, `/MTd`) and `_ITERATOR_DEBUG_LEVEL != 0` with an error and emits a notice for `/MT`. The Conan recipe (`conanfile.py`) checks `runtime == "dynamic"` and `runtime_type == "Release"` directly, rejecting both `/MT` and Debug CRTs. Unpack the archive into a folder with a short path such as `C:\zlink` (MSVC 259-character path limit, `C1083`) |
 
 ---
 

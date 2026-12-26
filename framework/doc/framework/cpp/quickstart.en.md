@@ -25,17 +25,18 @@ release. An older release is the tag `vA.B.C` (`git checkout vA.B.C`). Send issu
 
 ## 1. Installation
 
-- CMake 3.20 or later, a C++20 compiler. The framework uses C++20 coroutines. The
-  [IDE](#7-opening-it-in-an-ide) path reads the preset the bootstrap writes and needs 3.21 or later; `bootstrap.cmake` needs 3.24
+- CMake 3.24 or later, a C++20 compiler. The framework uses C++20 coroutines, and
+  `quickstart/CMakeLists.txt` and `bootstrap.cmake` require CMake 3.24 or later (including the
+  [IDE](#7-opening-it-in-an-ide) preset)
 - Toolchain and runtime constraints are listed in [Toolchain and runtime requirements](#14-toolchain-and-runtime-requirements)
 
 `zlink` is not in the official vcpkg registry or ConanCenter yet. The recipes are provided in
 the `zlink-cpp-examples` repository (`packages/vcpkg`, `packages/conan/zlink-stream-connector`,
 `packages/conan/zlink-framework`, `quickstart/conanfile.txt`) and as the GitHub Release asset
-`zlink-framework-cpp-<version>-recipes.tar.gz`. There are two packages: `zlink-stream-connector`
-for external clients, and `zlink-framework` for the full server Framework (including Core and
+`zlink-framework-cpp-<version>-recipes.tar.gz`. The packages are `zlink-stream-connector`
+for external clients and `zlink-framework` for the full server Framework (including Core and
 the C++ binding). During release, `.github/workflows/cpp-packages-check.yml` automatically
-verifies vcpkg and Conan install, build, and run steps across all four platforms (`linux-x64`,
+verifies vcpkg and Conan install, build, and run steps across the supported platforms (`linux-x64`,
 `linux-arm64`, `macos-arm64`, `windows-x64`).
 
 | Path | Setup |
@@ -61,13 +62,15 @@ vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
 vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
 ```
 
-Configure and build the consumer project with the vcpkg toolchain. On Windows, add
-`--config Release` to `cmake --build`.
+After installing `zlink-framework`, configure and build the `quickstart` project with the vcpkg
+toolchain. If you installed only `zlink-stream-connector`, configure a separate client project that
+uses `find_package(zlink_stream_connector_cpp CONFIG REQUIRED)` because `quickstart` requires
+`zlink_framework`. On Windows, add `--config Release` to `cmake --build`.
 
 ```bash
-cmake -S . -B build \
+cmake -S . -B build-vcpkg \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build --parallel
+cmake --build build-vcpkg --parallel
 ```
 
 ### 1.2 Conan
@@ -82,13 +85,13 @@ conan profile detect
 
 # Full server Framework (includes Core and C++ binding)
 conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
-conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
-cmake -S . -B build \
-  -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-framework
+cmake -S . -B build-conan-framework \
+  -DCMAKE_TOOLCHAIN_FILE=build-conan-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-conan-framework --parallel
 ```
 
-`quickstart/conanfile.txt` contains:
+`conan install .` reads `quickstart/conanfile.txt`, which requests `zlink-framework/<version>`:
 
 ```ini
 [requires]
@@ -99,12 +102,13 @@ CMakeDeps
 CMakeToolchain
 ```
 
-For an external client alone, use the `zlink-stream-connector` recipe.
+For an external client alone, use the `zlink-stream-connector` recipe with a separate output and
+build folder.
 
 ```bash
 conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
 conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
-  --build=missing -s:a compiler.cppstd=17 --output-folder=build
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-connector
 ```
 
 On Windows, add `--config Release` to `cmake --build`.
@@ -127,9 +131,9 @@ libraries. Consumer toolchains must meet these requirements.
 
 | Platform | Requirement |
 | --- | --- |
-| Linux | glibc 2.38 or later and libstdc++ (Ubuntu 24.04 and Debian 13 are the first releases that provide both; Clang uses libstdc++ without `-stdlib=libc++`). **GCC 13 or later required**: the Conan recipe rejects GCC versions below 13 (`ConanInvalidConfiguration`). With the archive directly, the header (`package_requirements.hpp`) emits a notice when `_GLIBCXX_RELEASE < 13` |
+| Linux | glibc 2.38 or later and libstdc++ (Ubuntu 24.04 and Debian 13 are the first releases that provide both; Clang uses libstdc++ without `-stdlib=libc++`). **GCC 13 or later required**: the Conan recipe rejects GCC versions below 13 in `validate()` (`ConanInvalidConfiguration`). The installed header (`package_requirements.hpp`) emits a notice when `_GLIBCXX_RELEASE < 13`; Linux and macOS thresholds are derived from the published binaries |
 | macOS | Target macOS 15.0 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). Between 13.3 and below 15.0, a notice is emitted, but the application can run only on macOS 15.0 or later. Below 13.3, the build fails because the headers require `std::to_chars(double)` (including source builds). Apple Clang / Xcode 16.4 `libc++` requires `-fexperimental-library` for C++20 `stop_token`, which `zlink::framework` propagates as an `INTERFACE` option |
-| Windows | **MSVC `/MD` (dynamic CRT) Release required**. Both the vcpkg port (`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`, `VCPKG_BUILD_TYPE release`) and the Conan recipe (`runtime == "dynamic"`, `runtime_type == "Release"`) reject `/MT` and Debug CRTs. With the archive directly, the header rejects Debug CRTs (`/MDd`, `/MTd`) and `_ITERATOR_DEBUG_LEVEL != 0` with an error and emits a notice for `/MT`. Unpack the archive into a folder with a short path such as `C:\zlink` (MSVC 259-character path limit, `C1083`) |
+| Windows | **MSVC `/MD` (dynamic CRT) Release required**. The vcpkg port (`portfile.cmake`) requires a dynamic library and dynamic CRT (`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`) and installs Release files only (`VCPKG_BUILD_TYPE release`). At consumer compile time, the installed header (`package_requirements.hpp`) rejects Debug CRTs (`/MDd`, `/MTd`) and `_ITERATOR_DEBUG_LEVEL != 0` with an error and emits a notice for `/MT`. The Conan recipe (`conanfile.py`) checks `runtime == "dynamic"` and `runtime_type == "Release"` directly, rejecting both `/MT` and Debug CRTs. Unpack the archive into a folder with a short path such as `C:\zlink` (MSVC 259-character path limit, `C1083`) |
 
 ### 1.5 Targets to add when you need them
 

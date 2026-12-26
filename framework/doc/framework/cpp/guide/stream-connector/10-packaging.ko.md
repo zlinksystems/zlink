@@ -6,8 +6,9 @@
 
 ## 배포 단위
 
-vcpkg와 Conan으로 배포하는 패키지는 두 개다. `zlink::stream_e2e_client`는 별도 패키지가
-아니라 `zlink-stream-connector` 안에 포함된 CMake interface target이다.
+vcpkg와 Conan으로 `zlink-stream-connector`와 `zlink-framework` 패키지를 배포한다.
+`zlink::stream_e2e_client`는 별도 패키지가 아니라 `zlink-stream-connector` 안에 포함된
+CMake interface target이다.
 
 | 산출물 | vcpkg 패키지 명 | Conan 패키지 명 | 배포 형식 |
 |--------|----------------|----------------|-----------|
@@ -29,8 +30,8 @@ vcpkg overlay port와 Conan recipe는 `zlink-cpp-examples` 저장소의 다음 �
 - `packages/conan/zlink-framework`
 - `quickstart/conanfile.txt`
 
-출시 시 `.github/workflows/cpp-packages-check.yml`이 네 플랫폼(`linux-x64`, `linux-arm64`,
-`macos-arm64`, `windows-x64`)에서 두 패키지 매니저로 설치·빌드·실행을 자동 검증한다.
+출시 시 `.github/workflows/cpp-packages-check.yml`이 지원 플랫폼(`linux-x64`, `linux-arm64`,
+`macos-arm64`, `windows-x64`)에서 vcpkg와 Conan으로 설치·빌드·실행을 자동 검증한다.
 
 ---
 
@@ -38,22 +39,35 @@ vcpkg overlay port와 Conan recipe는 `zlink-cpp-examples` 저장소의 다음 �
 
 ### 설치
 
-`zlink-cpp-examples/quickstart`에서 실행한다.
+`vcpkg install`은 `zlink-cpp-examples/quickstart`에서 실행하거나 `--overlay-ports`에
+`zlink-cpp-examples/packages/vcpkg` 경로를 지정한다.
 
 ```bash
 # client 전용 (Stream Connector)
-vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
+vcpkg install zlink-stream-connector --overlay-ports=<zlink-cpp-examples>/packages/vcpkg
 
 # 서버·Framework 전체 (Core, C++ binding, Stream Connector 포함)
-vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
+vcpkg install zlink-framework --overlay-ports=<zlink-cpp-examples>/packages/vcpkg
 ```
 
-소비자 프로젝트는 vcpkg toolchain으로 구성하고 빌드한다. Windows에서는 `cmake --build`에
-`--config Release`를 붙인다.
+`zlink-stream-connector`만 설치한 경우 `zlink-cpp-examples/quickstart`는 `zlink_framework`를
+요구하므로 그곳에서 `cmake -S .`를 실행하지 않는다. `find_package(zlink_stream_connector_cpp
+CONFIG REQUIRED)`를 쓰는 별도 client 프로젝트에서 구성하고 빌드한다. Windows에서는
+`cmake --build`에 `--config Release`를 붙인다.
 
 ```bash
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build --parallel
+cmake -S <client 프로젝트> -B build-connector \
+  -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+cmake --build build-connector --parallel
+```
+
+`zlink-framework`를 설치했다면 `zlink-cpp-examples/quickstart`를 별도 빌드 폴더로 구성하고
+빌드할 수 있다.
+
+```bash
+cmake -S <zlink-cpp-examples>/quickstart -B build-framework \
+  -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+cmake --build build-framework --parallel
 ```
 
 ### CMakeLists.txt
@@ -70,26 +84,39 @@ target_link_libraries(my_game PRIVATE zlink::stream_connector)
 
 ### 설치
 
-`zlink-cpp-examples/quickstart`에서 실행한다. `-s:a compiler.cppstd=17`은 서드파티 의존성을
-C++17로 빌드하는 설정이며, 소비자 CMake가 `target_compile_features(... PRIVATE cxx_std_20)`으로
-C++20을 지정한다. Windows에서는 `cmake --build`에 `--config Release`를 붙인다.
+`-s:a compiler.cppstd=17`은 서드파티 의존성을 C++17로 빌드하는 설정이며, 소비자 CMake가
+`target_compile_features(... PRIVATE cxx_std_20)`으로 C++20을 지정한다. Windows에서는
+`cmake --build`에 `--config Release`를 붙인다. `conan create`는 `zlink-cpp-examples/quickstart`에서
+`../packages/conan/...`을 지정하거나 `zlink-cpp-examples/packages/conan/...` 경로를 직접 지정한다.
+
+**client 전용 (`zlink-stream-connector`).** `zlink-stream-connector/<version>`을 담은
+`conanfile.txt`를 쓰는 별도 client 프로젝트에서 실행하거나
+`--requires="zlink-stream-connector/<version>"`을 사용한다.
+`zlink-cpp-examples/quickstart/conanfile.txt`에는 `zlink-framework/<version>`이 적혀 있으므로
+커넥터만 설치할 때 `quickstart`에서 `conan install .`을 실행하지 않는다.
 
 ```bash
 conan profile detect
-
-# client 전용 (Stream Connector)
-conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
+conan create <zlink-cpp-examples>/packages/conan/zlink-stream-connector \
+  --build=missing -s:a compiler.cppstd=17
 conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
-  --build=missing -s:a compiler.cppstd=17 --output-folder=build
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build-connector
+cmake -S <client 프로젝트> -B build-connector \
+  -DCMAKE_TOOLCHAIN_FILE=build-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-connector --parallel
 ```
 
-서버·Framework 전체가 필요하면 `zlink-framework` 레시피를 사용한다.
+**서버·Framework 전체 (`zlink-framework`).** `conan install .`은 `zlink-framework/<version>`이
+적힌 `zlink-cpp-examples/quickstart`에서 Framework를 설치하는 명령이다. 출력·빌드 폴더를
+client와 구분한다(`build-framework`).
 
 ```bash
+cd <zlink-cpp-examples>/quickstart
 conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
-conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-framework
+cmake -S . -B build-framework \
+  -DCMAKE_TOOLCHAIN_FILE=build-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-framework --parallel
 ```
 
 ### conanfile.txt
@@ -122,9 +149,9 @@ vcpkg·Conan 패키지와 GitHub Release prebuilt 아카이브는 같은 prebuil
 
 | 플랫폼 | 조건 |
 | --- | --- |
-| Linux | glibc 2.38 이상과 libstdc++(Ubuntu 24.04·Debian 13부터 충족, Clang도 `-stdlib=libc++` 없이 libstdc++ 사용). **GCC 13 이상 필수**: Conan 레시피는 GCC 13 미만을 거부한다(`ConanInvalidConfiguration`). 직접 아카이브를 쓸 때 헤더(`package_requirements.hpp`)는 `_GLIBCXX_RELEASE < 13`에서 경고 메시지를 출력한다 |
+| Linux | glibc 2.38 이상과 libstdc++(Ubuntu 24.04·Debian 13부터 충족, Clang도 `-stdlib=libc++` 없이 libstdc++ 사용). **GCC 13 이상 필수**: Conan 레시피는 `validate()`에서 GCC 13 미만을 거부한다(`ConanInvalidConfiguration`). 설치된 헤더(`package_requirements.hpp`)는 `_GLIBCXX_RELEASE < 13`에서 경고를 출력하며, Linux·macOS 임계값은 배포 바이너리에서 산출한다 |
 | macOS | macOS 15.0 이상 대상(`CMAKE_OSX_DEPLOYMENT_TARGET`). 13.3 이상 15.0 미만이면 경고만 출력하며 실행은 macOS 15.0 이상에서만 가능하다. 13.3 미만은 헤더가 요구하는 `std::to_chars(double)` 제약으로 실패한다(소스 빌드 포함). Apple Clang / Xcode 16.4의 `libc++`는 C++20 `stop_token`에 `-fexperimental-library`가 필요하며 `zlink::framework`가 이를 `INTERFACE` 옵션으로 전달한다 |
-| Windows | **MSVC `/MD`(dynamic CRT) Release 필수**. vcpkg 포트(`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`, `VCPKG_BUILD_TYPE release`)와 Conan 레시피(`runtime == "dynamic"`, `runtime_type == "Release"`) 모두 `/MT`와 Debug CRT를 거부한다. 직접 아카이브를 쓸 때 헤더는 Debug CRT(`/MDd`, `/MTd`)와 `_ITERATOR_DEBUG_LEVEL != 0`을 오류로 거부하고 `/MT`에는 경고 메시지를 출력한다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다(MSVC 259자 경로 한계 `C1083`) |
+| Windows | **MSVC `/MD`(dynamic CRT) Release 필수**. vcpkg 포트(`portfile.cmake`)는 동적 라이브러리·동적 CRT(`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`)를 요구하고 Release 파일만 설치한다(`VCPKG_BUILD_TYPE release`). 소비자 컴파일 시 설치된 헤더(`package_requirements.hpp`)가 Debug CRT(`/MDd`, `/MTd`)와 `_ITERATOR_DEBUG_LEVEL != 0`을 오류로 거부하고 `/MT`에는 경고를 출력한다. Conan 레시피(`conanfile.py`)는 `runtime == "dynamic"`과 `runtime_type == "Release"`를 직접 검사해 `/MT`와 Debug CRT를 모두 거부한다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다(MSVC 259자 경로 한계 `C1083`) |
 
 ---
 
