@@ -187,6 +187,9 @@ enum class source_exit_t
     lost,
     actor_cleanup,
     spot_cleanup,
+    preserve_actor,
+    preserve_spot,
+    partial,
     shutdown
 };
 
@@ -196,12 +199,18 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    const bool preserve =
+      action == source_exit_t::preserve_actor || action == source_exit_t::preserve_spot;
+    const bool spot =
+      action == source_exit_t::spot_cleanup || action == source_exit_t::preserve_spot;
+    std::atomic<int> transfers{0};
     std::atomic<int> retirements{0};
     std::atomic<bool> drained{false};
     struct reset_probes_t
     {
         ~reset_probes_t ()
         {
+            fw::runtime::reject_boundary_probe = {};
             fw::runtime::actor_settlement_probe = {};
             fw::runtime::source_retirement_probe = {};
         }
@@ -231,8 +240,10 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
             unit.reason = fw::runtime::stateful::relocation_reason_t::authority_conflict;
         };
     }
+    if (preserve || action == source_exit_t::partial)
+        fw::runtime::reject_boundary_probe = [&] { return ++transfers == (preserve ? 1 : 2); };
     fw::runtime::source_retirement_probe = [&] {
-        if (++retirements != 1)
+        if (++retirements != 1 || action == source_exit_t::partial)
             return;
         if (action == source_exit_t::shutdown) {
             (void) source.app.shutdown (wait_budget);
@@ -245,7 +256,7 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
     setup (source, first_rid);
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
-    if (action != source_exit_t::spot_cleanup) {
+    if (!spot) {
         ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
                        .get_or_create (fw::actor_id_t (actor_id), actor_type)
                        .in_mesh (second_mesh ? other_mesh : mesh_name)
@@ -253,7 +264,7 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
                        .async ()
                        .result ());
     }
-    if (action == source_exit_t::shutdown) {
+    if (action == source_exit_t::shutdown || action == source_exit_t::partial) {
         ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
                        .get_or_create (fw::actor_id_t ("remaining"), actor_type)
                        .in_mesh (mesh_name)
@@ -261,7 +272,7 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
                        .async ()
                        .result ());
     }
-    if (action == source_exit_t::spot_cleanup) {
+    if (spot) {
         ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
                        .get_or_create (fw::spot_id_t (local_spot), room_type)
                        .in_mesh (mesh_name)
@@ -283,7 +294,7 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
 
     auto moving = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
-    if (action == source_exit_t::spot_cleanup) {
+    if (spot) {
         ASSERT_TRUE (host_lifecycle::wait_until (
           [&] { return source.app.runtime_state () == state_t::relocating; }, wait_budget));
         auto client = source.app.advanced ().zlink ().route_client (
@@ -295,7 +306,11 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
     ASSERT_TRUE (result.has_value ());
     ASSERT_TRUE (*result);
     EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
-    EXPECT_EQ (retirements.load (), action == source_exit_t::lost ? 0 : 1);
+    if (preserve || action == source_exit_t::partial) {
+        EXPECT_EQ (transfers.load (), preserve ? 1 : 2);
+        EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    }
+    EXPECT_EQ (retirements.load (), action == source_exit_t::lost || preserve ? 0 : 1);
     fw::runtime::provider_location_repository_t repository (*store);
     if (action == source_exit_t::shutdown) {
         EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::shutdown_requested);
@@ -303,6 +318,8 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
         const auto stopped = source.app.shutdown (wait_budget).result ().value ();
         EXPECT_EQ (stopped.outcome, fw::termination_outcome_t::stopped);
         EXPECT_EQ (source.app.runtime_state (), state_t::stopped);
+    } else if (preserve) {
+        EXPECT_EQ (source.app.runtime_state (), state_t::serving);
     } else {
         EXPECT_EQ (source.app.runtime_state (), state_t::error);
     }
@@ -311,11 +328,26 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
         for (const auto &item : descriptors.items) {
             if (item.rid.to_string () == first_rid
                 || item.rid.to_string () == std::string (first_rid) + "-other")
-                EXPECT_NE (item.state, state_t::serving);
+                EXPECT_EQ (item.state == state_t::serving, preserve);
         }
         if (!second_mesh)
             break;
     }
+}
+
+TEST (ActorMaintenanceJoin, ActorBoundaryPreservesSource)
+{
+    verify_source_after_relocation (source_exit_t::preserve_actor, false);
+}
+
+TEST (ActorMaintenanceJoin, SpotBoundaryPreservesSource)
+{
+    verify_source_after_relocation (source_exit_t::preserve_spot, false);
+}
+
+TEST (ActorMaintenanceJoin, PartialBoundaryPreservesCommittedOwnership)
+{
+    verify_source_after_relocation (source_exit_t::partial, false);
 }
 
 TEST (ActorMaintenanceJoin, SourceRemainsSealedAfterAuthorityLoss)

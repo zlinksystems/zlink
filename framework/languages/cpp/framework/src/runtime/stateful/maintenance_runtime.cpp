@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -503,11 +504,25 @@ task_t<bool> maintenance_runtime_t::send_boundary_records (
   const relocation_ingress_batch_t &batch)
 {
     try {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (reject_boundary_probe && reject_boundary_probe ())
+            co_return false;
+#endif
         co_return co_await context.send_relocation_data (records, batch);
     }
     catch (...) {
         co_return false;
     }
+}
+
+task_t<relocation_terminal_t> maintenance_runtime_t::settle_boundary_failure (
+  const std::shared_ptr<relocation_terminal_state_t> &state)
+{
+    if (!abort_target_before_cutover (state->context))
+        co_return relocation_terminal_t::recovery_required;
+    const auto resumed = co_await abort_relocation_before_cutover (state, false);
+    co_return resumed == stateful_error_t::none ? relocation_terminal_t::blocked
+                                                : relocation_terminal_t::recovery_required;
 }
 
 task_t<void> maintenance_runtime_t::submit_cutover (
@@ -1100,10 +1115,9 @@ task_t<bool> maintenance_runtime_t::relocate_boundary_and_send (
         records_sent =
           co_await send_boundary_records (state->context, *state->records, state->batch);
     if (!records_sent) {
-        if (abort_target_before_cutover (state->context))
-            (void) co_await abort_relocation_before_cutover (state, false);
+        const auto terminal = co_await settle_boundary_failure (state);
         state->result.emplace (finish (
-          {relocation_terminal_t::recovery_required, state->failure, std::nullopt,
+          {terminal, state->failure, std::nullopt,
            state->records.value_or (std::vector<protocol::relocation_data_t>{}), state->handoff}));
         co_return false;
     }
@@ -1321,10 +1335,9 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     if (records)
         records_sent = co_await send_boundary_records (state->context, *records, batch);
     if (!records_sent) {
-        if (abort_target_before_cutover (state->context))
-            (void) co_await abort_relocation_before_cutover (state, false);
+        const auto terminal = co_await settle_boundary_failure (state);
         co_return aggregate_relocation_result_t{
-          relocation_terminal_t::recovery_required,
+          terminal,
           failure,
           {},
           records.value_or (std::vector<protocol::relocation_data_t>{}),

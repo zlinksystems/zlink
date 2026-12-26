@@ -10,5 +10,6 @@ namespace zlink::framework::runtime
 // Tests install these before starting a host and clear them after shutdown.
 inline std::function<void (stateful::relocation_result_t &)> actor_settlement_probe;
 inline std::function<void ()> source_retirement_probe;
+inline std::function<bool ()> reject_boundary_probe;
 } // namespace zlink::framework::runtime
 #endif
