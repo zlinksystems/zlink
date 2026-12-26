@@ -226,8 +226,10 @@ void restore_probe (replay_case_t test_case, bool multiple_packets = false)
         node->native_node.reset ();
         detail::dispatch_options_access_t::set_observer_for_tests (node->dispatch, {});
         (void) node->actor_transfer_coordinator->cancel_move (actor_key);
-        node->spot_contexts_by_id.clear ();
-        spot->node.reset ();
+        node->lane.run_sync ([&] {
+            node->spot_contexts_by_id.clear ();
+            spot->node.reset ();
+        });
     }};
     if (with_source_barrier) {
         if (local_target) {
@@ -546,8 +548,10 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
         native->close ();
         node->native_node.reset ();
         (void) node->actor_transfer_coordinator->cancel_move (actor_key);
-        node->spot_contexts_by_id.clear ();
-        spot->node.reset ();
+        node->lane.run_sync ([&] {
+            node->spot_contexts_by_id.clear ();
+            spot->node.reset ();
+        });
     }};
     if (handler_failure) {
         auto initial = std::make_shared<rt::application_job_queue_t::permit_t> (std::move (*held));

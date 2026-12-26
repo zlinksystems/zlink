@@ -106,8 +106,10 @@ TEST_P (StoreOutage, BusyOwnerLaneCannotDelayTheDiscard)
     EXPECT_EQ (1, calls);
     gate->cancel_pending ();
     scheduler->run_all ();
-    node->spot_contexts_by_id.clear ();
-    context->node.reset ();
+    node->lane.run_sync ([&] {
+        node->spot_contexts_by_id.clear ();
+        context->node.reset ();
+    });
 }
 
 TEST_P (StoreOutage, PolicyOutlivesTheRuntimeAndStillCloses)

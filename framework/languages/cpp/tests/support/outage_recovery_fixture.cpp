@@ -145,6 +145,12 @@ void StoreOutage::registered_owner (bool shared, int loss)
     context->authority_owner_generation = 1;
     node->spot_contexts_by_id.emplace ("registered-spot",
                                        detail::spot_context_access_t::create (context));
+    const auto release_context = [&] {
+        node->lane.run_sync ([&] {
+            context->node.reset ();
+            node->spot_contexts_by_id.clear ();
+        });
+    };
     for (const auto &id : {"early", "late"}) {
         const std::string key = std::string ("player:") + id;
         node->actor_types_by_id[id] = "player";
@@ -322,8 +328,7 @@ void StoreOutage::registered_owner (bool shared, int loss)
         scheduler->run_all ();
         runtime.stop ();
         ASSERT_TRUE (close_executor (executor));
-        context->node.reset ();
-        node->spot_contexts_by_id.clear ();
+        release_context ();
         return;
     }
     if (loss == -3) {
@@ -363,9 +368,8 @@ void StoreOutage::registered_owner (bool shared, int loss)
         EXPECT_TRUE (node->actor_instances.contains ("player:early"));
         gate->cancel_pending ();
         ASSERT_TRUE (close_executor (executor));
-        context->node.reset ();
-        node->spot_contexts_by_id.clear ();
-        node->native_node.reset ();
+        release_context ();
+        node->lane.run_sync ([&] { node->native_node.reset (); });
         return;
     }
     if (loss == -1) {
@@ -423,8 +427,7 @@ void StoreOutage::registered_owner (bool shared, int loss)
         EXPECT_TRUE (dispatched ());
         EXPECT_EQ (0u, provider.authority_reads.load () + memory.authority_reads.load ());
         ASSERT_TRUE (close_executor (executor));
-        context->node.reset ();
-        node->spot_contexts_by_id.clear ();
+        release_context ();
         return;
     }
     if (loss != 0) {
@@ -531,8 +534,7 @@ void StoreOutage::registered_owner (bool shared, int loss)
         runtime.stop ();
         node->lane.run_sync ([] {});
         ASSERT_TRUE (close_executor (executor));
-        context->node.reset ();
-        node->spot_contexts_by_id.clear ();
+        release_context ();
         return;
     }
     std::vector<std::shared_ptr<detail::spot_context_state_t>> excluded_spots;
@@ -550,7 +552,10 @@ void StoreOutage::registered_owner (bool shared, int loss)
         excluded->object_generation = 1;
         excluded->authority_owner_generation = 1;
         excluded->execution_mode = context->execution_mode;
-        node->spot_contexts_by_id.emplace (id, detail::spot_context_access_t::create (excluded));
+        node->lane.run_sync ([&] {
+            node->spot_contexts_by_id.emplace (id,
+                                               detail::spot_context_access_t::create (excluded));
+        });
         excluded->ensure_spot_serial_executor ();
         if (std::string_view (id) != "creating-spot")
             commit (placement_object_kind_t::user_spot, id, "room");
@@ -642,14 +647,16 @@ void StoreOutage::registered_owner (bool shared, int loss)
     ASSERT_TRUE (scheduler->run_until (close_terminal, auto_connect_wait));
     EXPECT_FALSE (close_terminal.result ().value ());
     scheduler->run_all ();
-    for (const auto &excluded : excluded_spots) {
+    for (const auto &excluded : excluded_spots)
         excluded->ensure_spot_serial_executor ()->spot_queue ()->cancel_pending ();
-        excluded->node.reset ();
-    }
     creating_gate->cancel_pending ();
     scheduler->run_all ();
-    node->spot_contexts_by_id.clear ();
-    node->native_node.reset ();
-    context->node.reset ();
+    node->lane.run_sync ([&] {
+        for (const auto &excluded : excluded_spots)
+            excluded->node.reset ();
+        node->spot_contexts_by_id.clear ();
+        node->native_node.reset ();
+        context->node.reset ();
+    });
 }
 } // namespace zlink::framework::runtime

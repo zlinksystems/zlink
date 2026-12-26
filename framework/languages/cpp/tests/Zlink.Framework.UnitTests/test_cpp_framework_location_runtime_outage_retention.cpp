@@ -344,10 +344,8 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
     EXPECT_EQ (6, completed);
     for (const auto &[_, queue] : gates)
         queue->cancel_pending ();
-    for (const auto &context : contexts) {
+    for (const auto &context : contexts)
         context->ensure_spot_serial_executor ()->close ();
-        context->node.reset ();
-    }
     // Teardown waits for every started Close to settle, then clears the map on its lane.
     const auto closes_settled = [&] {
         return node->lane.run_sync ([&] {
@@ -358,7 +356,11 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
         });
     };
     EXPECT_TRUE (wait (closes_settled));
-    node->lane.run_sync ([&] { node->spot_contexts_by_id.clear (); });
+    node->lane.run_sync ([&] {
+        for (const auto &context : contexts)
+            context->node.reset ();
+        node->spot_contexts_by_id.clear ();
+    });
     mesh.stop ();
 }
 
