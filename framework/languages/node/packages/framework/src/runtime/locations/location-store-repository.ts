@@ -398,6 +398,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     this.peerOwnerReadObserver = observer;
   }
 
+  getPeerOwnerReadObserver(): ZLinkPeerOwnerReadObserver | undefined {
+    return this.peerOwnerReadObserver;
+  }
+
+  isReadOwnerLeaseObserved(): boolean {
+    return (
+      this.peerOwnerReadObserver !== undefined && this.readOwnerLease === ORIGINAL_READ_OWNER_LEASE
+    );
+  }
+
   private setStoreReachable(reachable: boolean): void {
     if (this.storeReachableValue === reachable) return;
     this.storeReachableValue = reachable;
@@ -4703,6 +4713,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     }
   }
 }
+
+const ORIGINAL_READ_OWNER_LEASE = ZLinkLocationStoreRepository.prototype.readOwnerLease;
 
 /**
  * An unreadable authority counts when its bytes name the aggregate. Without that name the

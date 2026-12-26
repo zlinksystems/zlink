@@ -43,6 +43,15 @@ const {
 const {
   createSpotNodeLocationAutoConnectContext
 } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
+const {
+  ZLinkSpotNodeRuntimeManager
+} = require('../../packages/framework/dist/runtime/spots/spot-node-runtime-manager');
+const { ZLinkNodeBackendAdapterFactory } = require('../../packages/framework/dist/runtime/backend');
+const {
+  ZLinkRuntimeTaskErrorSink,
+  ZLinkRuntimeTaskRunner
+} = require('../../packages/framework/dist/runtime/execution');
+const framework = require('../../packages/framework/dist/internal');
 
 const STORE_ID = '0a'.repeat(16);
 const BASE_STORE_MS = Date.parse('2026-11-01T00:00:00.000Z');
@@ -567,6 +576,7 @@ test('Actor and existing Instance Spot messages run during Store outage until co
 });
 
 test('Store replacement clear() drops remembered peer owners and ignores late reads', async () => {
+  const entered = deferred();
   const gate = deferred();
   let calls = 0;
   const oldPeer = makeDescriptor({ rid: 'peer-a', ownerId: 'old-owner', leaseGeneration: 1n });
@@ -575,6 +585,7 @@ test('Store replacement clear() drops remembered peer owners and ignores late re
     listMeshNodes: async () => {
       const n = ++calls;
       if (n === 1) {
+        entered.resolve();
         await gate.promise;
         return [oldPeer];
       }
@@ -593,7 +604,7 @@ test('Store replacement clear() drops remembered peer owners and ignores late re
   });
 
   const staleRead = resolver.accept('mesh-a', 'peer-a', 10n, encodeRoutingIdStorageHex('peer-a'));
-  await new Promise((resolve) => setImmediate(resolve));
+  await entered.promise;
   resolver.clear();
   gate.resolve();
   assert.equal(await staleRead, undefined);
@@ -771,4 +782,345 @@ test('auto-connect context shares verified peer owner values and reacts to exact
     encodeRoutingIdStorageHex('peer-node')
   );
   assert.equal(afterMissing, undefined);
+});
+
+test('late live lease read never restores a peer after a newer Missing verdict', async () => {
+  for (const preObserveDescriptor of [true, false]) {
+    const descriptor = makeDescriptor({
+      rid: 'peer-a',
+      lifecycleGeneration: 10n,
+      ownerId: 'owner-a',
+      leaseGeneration: 1n
+    });
+    const l1Entered = deferred();
+    const l1Gate = deferred();
+    let failReads = false;
+    const offlineError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.Unavailable,
+      'store offline'
+    );
+    const resolver = new ZLinkRequestSourceResolver({
+      listMeshNodes: async () => {
+        if (failReads) throw offlineError;
+        return [descriptor];
+      },
+      readOwnerLease: async (ownerId) => {
+        if (failReads) throw offlineError;
+        l1Entered.resolve();
+        await l1Gate.promise;
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+          storeNow: new Date(BASE_STORE_MS)
+        };
+      },
+      hasStoreTimeReached: () => false
+    });
+
+    if (preObserveDescriptor) {
+      const order = resolver.beginRead();
+      resolver.observeDescriptors('mesh-a', order, [descriptor]);
+    }
+
+    const pendingL1 = resolver.accept(
+      'mesh-a',
+      descriptor.rid,
+      descriptor.lifecycleGeneration,
+      encodeRoutingIdStorageHex(descriptor.rid)
+    );
+    await l1Entered.promise;
+
+    const l2Order = resolver.beginRead();
+    resolver.onOwnerLeaseRead(descriptor.ownerId, l2Order, { kind: 'missing' });
+
+    l1Gate.resolve();
+    assert.equal(
+      await pendingL1,
+      undefined,
+      `late live lease must not win (preObserveDescriptor=${preObserveDescriptor})`
+    );
+
+    failReads = true;
+    await assert.rejects(
+      () =>
+        resolver.accept(
+          'mesh-a',
+          descriptor.rid,
+          descriptor.lifecycleGeneration,
+          encodeRoutingIdStorageHex(descriptor.rid)
+        ),
+      (error) => error === offlineError
+    );
+  }
+});
+
+test('repository-observed resolver notifies each exact lease read once', async (t) => {
+  const storeTimeMs = BASE_STORE_MS;
+  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(storeTimeMs));
+  const repository = new ZLinkLocationStoreRepository(
+    provider,
+    () => new Date(storeTimeMs),
+    undefined,
+    () => 1_000,
+    5_000
+  );
+  const stores = {
+    locationStore: repository,
+    authorityStore: repository,
+    clientServerStore: repository,
+    fanoutStore: repository,
+    peerStore: repository,
+    spotStore: repository,
+    actorStore: repository,
+    routeStore: repository,
+    ownerLeaseStore: repository
+  };
+  const runtime = new ZLinkLocationRuntime({
+    stores,
+    options: {
+      ownerLeaseRenewIntervalMs: 5_000,
+      ownerLeaseRenewTimeoutMs: 3_000,
+      ownerLeaseTtlMs: 30_000,
+      ownerLeaseFencingMarginMs: 5_000
+    },
+    monotonicNowMs: () => 1_000,
+    meshNames: ['mesh-a'],
+    hostsObjects: true
+  });
+  await runtime.start('self-node');
+  t.after(() => runtime.stop());
+
+  const peerOwner = await repository.claimOwnerLease('peer-owner', 30_000);
+  assert.equal(peerOwner.kind, 'claimed');
+  const peerDescriptor = makeDescriptor({
+    meshName: 'mesh-a',
+    rid: 'peer-node',
+    lifecycleGeneration: 12n,
+    ownerId: peerOwner.token.ownerId,
+    leaseGeneration: peerOwner.token.leaseGeneration,
+    endpoint: 'tcp://127.0.0.1:4201'
+  });
+  await repository.updateMeshNode(peerDescriptor, ZLinkLocationWriteIntent.NewClaim);
+
+  const context = createSpotNodeLocationAutoConnectContext(runtime, stores, {
+    pollingIntervalMs: 5_000
+  });
+  let notifications = 0;
+  const originalNotify = context.requestSources.onOwnerLeaseRead.bind(context.requestSources);
+  context.requestSources.onOwnerLeaseRead = (ownerId, order, result) => {
+    notifications += 1;
+    return originalNotify(ownerId, order, result);
+  };
+
+  await context.requestSources.refreshLiveDescriptors('mesh-a');
+  assert.equal(notifications, 1);
+  assert.equal(
+    context.requestSources.accept(
+      'mesh-a',
+      'peer-node',
+      12n,
+      encodeRoutingIdStorageHex('peer-node')
+    )?.ownerId,
+    peerOwner.token.ownerId
+  );
+});
+
+test('poll excludes a peer invalidated while another peer lease read is pending', async () => {
+  const peerA = makeDescriptor({
+    rid: 'peer-a',
+    lifecycleGeneration: 1n,
+    ownerId: 'owner-a',
+    leaseGeneration: 1n,
+    endpoint: 'tcp://127.0.0.1:4301'
+  });
+  const peerB = makeDescriptor({
+    rid: 'peer-b',
+    lifecycleGeneration: 2n,
+    ownerId: 'owner-b',
+    leaseGeneration: 1n,
+    endpoint: 'tcp://127.0.0.1:4302'
+  });
+  const peerADone = deferred();
+  const peerBEntered = deferred();
+  const peerBGate = deferred();
+  let peerAMissing = false;
+  let observed = [];
+
+  const mockStore = {
+    async listMeshNodes() {
+      return { items: [peerA, peerB] };
+    },
+    async readOwnerLease(ownerId) {
+      if (ownerId === 'owner-a') {
+        if (peerAMissing) return { kind: 'missing' };
+        return {
+          kind: 'found',
+          token: { ownerId: 'owner-a', leaseGeneration: 1n },
+          leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+          storeNow: new Date(BASE_STORE_MS)
+        };
+      }
+      peerBEntered.resolve();
+      await peerBGate.promise;
+      return {
+        kind: 'found',
+        token: { ownerId: 'owner-b', leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    }
+  };
+  const stores = {
+    locationStore: mockStore,
+    ownerLeaseStore: mockStore
+  };
+  const runtime = {
+    hasStoreTimeReached: () => false
+  };
+  const context = createSpotNodeLocationAutoConnectContext(
+    runtime,
+    stores,
+    { pollingIntervalMs: 5_000 },
+    undefined,
+    (_meshName, descriptors) => {
+      observed = descriptors;
+    }
+  );
+  const originalOnOwnerLeaseRead = context.requestSources.onOwnerLeaseRead.bind(
+    context.requestSources
+  );
+  context.requestSources.onOwnerLeaseRead = (ownerId, order, result) => {
+    originalOnOwnerLeaseRead(ownerId, order, result);
+    if (ownerId === 'owner-a' && result.kind === 'found') {
+      peerADone.resolve();
+    }
+  };
+
+  const pollPromise = context.resolver.listLivePeers({ meshName: 'mesh-a' });
+  await Promise.all([peerADone.promise, peerBEntered.promise]);
+
+  peerAMissing = true;
+  const missingOrder = context.requestSources.beginRead();
+  context.requestSources.onOwnerLeaseRead('owner-a', missingOrder, { kind: 'missing' });
+
+  peerBGate.resolve();
+  const livePeers = await pollPromise;
+  assert.deepEqual(
+    livePeers.map((peer) => peer.nodeRid),
+    ['peer-b']
+  );
+  assert.deepEqual(
+    observed.map((descriptor) => descriptor.rid),
+    ['peer-b']
+  );
+  assert.equal(
+    await context.requestSources.accept(
+      'mesh-a',
+      'peer-a',
+      1n,
+      encodeRoutingIdStorageHex('peer-a')
+    ),
+    undefined
+  );
+});
+
+test('spot node runtime manager releases observer and subscriptions across reconfigure and failing dispose', async (t) => {
+  const meshName = 'game';
+  const nodeRid = 'game-node';
+  const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addRouteMesh(meshName).objects().server();
+  });
+  const mesh = registration.spotNodes.get(meshName);
+  registration.spotNodes.set(meshName, {
+    ...mesh,
+    router: { bind: 'tcp://127.0.0.1:0', routingId: nodeRid }
+  });
+
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const context = factory.createChannelAdapter().createContext();
+  const errorSink = new ZLinkRuntimeTaskErrorSink();
+  const detachedTaskRunner = new ZLinkRuntimeTaskRunner(errorSink, new AbortController().signal);
+  const manager = new ZLinkSpotNodeRuntimeManager({
+    registration,
+    backendAdapterFactory: factory,
+    context,
+    errorSink,
+    detachedTaskRunner
+  });
+  t.after(async () => {
+    await context.dispose();
+  });
+
+  const makeRepository = () =>
+    new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+  const store1 = makeRepository();
+  const store2 = makeRepository();
+  const events = [];
+  const makeRuntime = (label) => ({
+    currentOwnerToken: { ownerId: `owner-${label}`, leaseGeneration: 1n },
+    hasStoreTimeReached: () => false,
+    onStoreReplaced: () => () => {
+      events.push(`storeReplaced:${label}`);
+    },
+    onStallConfirmation: () => () => {
+      events.push(`stall:${label}`);
+    },
+    directNews: () => ({}),
+    confirmation: () => 0,
+    peerReady: () => {},
+    peerClosed: () => {},
+    probeAcknowledged: () => {}
+  });
+
+  manager.configureLocationAutoConnect(
+    makeRuntime('1'),
+    { locationStore: store1, ownerLeaseStore: store1 },
+    {}
+  );
+  assert.notEqual(store1.getPeerOwnerReadObserver(), undefined);
+
+  manager.configureLocationAutoConnect(
+    makeRuntime('2'),
+    { locationStore: store2, ownerLeaseStore: store2 },
+    {}
+  );
+  assert.equal(store1.getPeerOwnerReadObserver(), undefined);
+  assert.notEqual(store2.getPeerOwnerReadObserver(), undefined);
+  assert.deepEqual(events, ['stall:1', 'storeReplaced:1']);
+
+  await manager.start();
+  const node = manager.meshNode(meshName);
+  const originalClose = node.close.bind(node);
+  node.close = async () => {
+    await originalClose();
+    throw new Error('simulated close failure');
+  };
+
+  await assert.rejects(() => manager.dispose(), /simulated close failure/);
+  assert.equal(store2.getPeerOwnerReadObserver(), undefined);
+  assert.deepEqual(events, ['stall:1', 'storeReplaced:1', 'stall:2', 'storeReplaced:2']);
+
+  // A foreign observer registered after replacement must not be cleared on dispose.
+  const store3 = makeRepository();
+  const otherObserver = {
+    beginRead: () => ({ epoch: 0, sequence: 1 }),
+    onOwnerLeaseRead: () => {}
+  };
+  const manager2 = new ZLinkSpotNodeRuntimeManager({
+    registration,
+    backendAdapterFactory: factory,
+    context,
+    errorSink,
+    detachedTaskRunner
+  });
+  manager2.configureLocationAutoConnect(
+    makeRuntime('3'),
+    { locationStore: store3, ownerLeaseStore: store3 },
+    {}
+  );
+  store3.setPeerOwnerReadObserver(otherObserver);
+  await manager2.dispose();
+  assert.equal(store3.getPeerOwnerReadObserver(), otherObserver);
 });

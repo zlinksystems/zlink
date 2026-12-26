@@ -207,6 +207,7 @@ export class ZLinkSpotNodeRuntimeManager {
   private readonly publishedMeshNodeDescriptors = new Map<string, ZLinkMeshNodeDescriptor>();
   private unsubscribeStallConfirmation?: () => void;
   private unsubscribeStoreReplaced?: () => void;
+  private unsubscribePeerOwnerReadObserver?: () => void;
   // Keep the revision source separate from the cached Store row. A new owner
   // lease may require a NewClaim against an empty Store, while peers still
   // retain the monotonic revision from this MeshNode lifecycle.
@@ -238,8 +239,7 @@ export class ZLinkSpotNodeRuntimeManager {
     options: ZLinkLocationOptionOverrides,
     events?: ZLinkLocationEventSink
   ): void {
-    this.unsubscribeStallConfirmation?.();
-    this.unsubscribeStoreReplaced?.();
+    this.releaseLocationAutoConnectBindings();
     const location = createSpotNodeLocationAutoConnectContext(
       runtime,
       stores,
@@ -261,6 +261,7 @@ export class ZLinkSpotNodeRuntimeManager {
       }
     );
     this.locationAutoConnect = location;
+    this.unsubscribePeerOwnerReadObserver = location.detachPeerOwnerReadObserver;
     this.unsubscribeStoreReplaced = runtime.onStoreReplaced(() => {
       location.requestSources.clear();
     });
@@ -1087,45 +1088,55 @@ export class ZLinkSpotNodeRuntimeManager {
       );
     };
     const gracefulClose = computeGracefulRouterLingerMs(routerLingerDeadline) > 0;
-    await settle(publishers.map(async (publisher) => publisher.close()));
-    await settle(
-      autoConnectLoops.map(async (loop) => {
-        await loop.prepareTransportShutdown();
-        if (gracefulClose) loop.clearPeers();
-        else loop.disconnectPeers();
-      })
-    );
-    this.locationAutoConnect?.requestSources.clear();
-    await settle(
-      entryActivations
-        .reverse()
-        .map((activation) => awaitWithAbort(activation.dispose(deadline), signal))
-    );
-    await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
-    await settle(
-      meshNodes.reverse().map(async (node) => {
-        await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS, () =>
-          computeGracefulRouterLingerMs(routerLingerDeadline)
-        );
-        await node.close();
-      })
-    );
-    for (const completions of meshCompletions) {
-      completions.dispose();
+    try {
+      await settle(publishers.map(async (publisher) => publisher.close()));
+      await settle(
+        autoConnectLoops.map(async (loop) => {
+          await loop.prepareTransportShutdown();
+          if (gracefulClose) loop.clearPeers();
+          else loop.disconnectPeers();
+        })
+      );
+      this.locationAutoConnect?.requestSources.clear();
+      await settle(
+        entryActivations
+          .reverse()
+          .map((activation) => awaitWithAbort(activation.dispose(deadline), signal))
+      );
+      await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
+      await settle(
+        meshNodes.reverse().map(async (node) => {
+          await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS, () =>
+            computeGracefulRouterLingerMs(routerLingerDeadline)
+          );
+          await node.close();
+        })
+      );
+      for (const completions of meshCompletions) {
+        completions.dispose();
+      }
+      await settle(autoConnectLoops.map((loop) => loop.finishTransportShutdown(signal)));
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, 'SPOT node runtime cleanup failed.');
+    } finally {
+      this.locationAutoConnect?.requestSources.clear();
+      this.releaseLocationAutoConnectBindings();
     }
-    await settle(autoConnectLoops.map((loop) => loop.finishTransportShutdown(signal)));
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, 'SPOT node runtime cleanup failed.');
-    this.unsubscribeStallConfirmation?.();
-    this.unsubscribeStallConfirmation = undefined;
-    this.unsubscribeStoreReplaced?.();
-    this.unsubscribeStoreReplaced = undefined;
     this.entryActivations.clear();
     this.autoConnectLoops.length = 0;
     this.meshPumps.clear();
     this.publishers.clear();
     this.meshNodes.clear();
     this.meshCompletions.clear();
+  }
+
+  private releaseLocationAutoConnectBindings(): void {
+    this.unsubscribeStallConfirmation?.();
+    this.unsubscribeStallConfirmation = undefined;
+    this.unsubscribeStoreReplaced?.();
+    this.unsubscribeStoreReplaced = undefined;
+    this.unsubscribePeerOwnerReadObserver?.();
+    this.unsubscribePeerOwnerReadObserver = undefined;
   }
 
   /**

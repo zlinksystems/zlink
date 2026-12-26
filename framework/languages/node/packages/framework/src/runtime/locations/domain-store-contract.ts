@@ -90,6 +90,8 @@ export interface ZLinkDomainLocationStore {
   readonly storeReachable?: boolean;
   setStoreObserver?(observer?: ZLinkStoreObservationSink): void;
   setPeerOwnerReadObserver?(observer?: ZLinkPeerOwnerReadObserver): void;
+  getPeerOwnerReadObserver?(): ZLinkPeerOwnerReadObserver | undefined;
+  isReadOwnerLeaseObserved?(): boolean;
   forgetStore?(replacedOwnerId?: string): void;
   ensureStoreFormat?(signal?: AbortSignal): Promise<ZLinkStoreFormatResult>;
   readonly relocationReplies?: RelocationReplyStore;
