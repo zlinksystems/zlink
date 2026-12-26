@@ -206,6 +206,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
   std::vector<std::uint8_t> creation_payload,
   std::string content_type,
   creation_operation_identity_t operation,
+  std::stop_token cancellation,
   bool &stale_authority_retry)
 {
     stale_authority_retry = false;
@@ -252,6 +253,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
             co_return remote_result_t::success (std::nullopt);
         }
         const auto completed_remote = co_await remote->task ();
+        if (completed_remote.terminal == foundation::operation_terminal_t::route_unavailable)
+            co_return remote_result_t::success (std::nullopt);
         if (completed_remote.terminal != foundation::operation_terminal_t::completed) {
             incomplete_result = result_t<actor_create_result_t>::failure (
               user_spot_terminal::map_user_spot_operation_failure (completed_remote.terminal, {},
@@ -274,6 +277,10 @@ mesh_node_host_service_t::complete_remote_actor_creation (
             co_return remote_result_t::success (std::nullopt);
         } else if (completed_remote.reply.header.terminal_result
                    != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
+            if (completed_remote.reply.header.failure_code
+                == protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)
+                co_return remote_result_t::failure (framework_error_kind_t::internal_failure,
+                                                    "Remote Actor creation failed");
             incomplete_result = result_t<actor_create_result_t>::failure (
               messaging::request_failure_mapper_t{}
                 .reply_header_exception (completed_remote.reply.header.terminal_result,
@@ -336,10 +343,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
       {[store = _location_store] (const creation_operation_identity_t &op) {
            return store->read_creation_terminal (op);
        },
-       operation,
-       deadline,
-       renew_timeout,
-       {}});
+       operation, deadline, renew_timeout, cancellation});
     if (lookup.status == stored_terminal_status_t::data_lost)
         co_return remote_result_t::failure (framework_error_kind_t::data_lost,
                                             lookup.error_message);

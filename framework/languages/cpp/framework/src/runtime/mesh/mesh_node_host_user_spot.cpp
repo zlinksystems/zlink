@@ -46,6 +46,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
   std::optional<message_t> request,
   std::chrono::milliseconds timeout)
 {
+    const auto cancellation = detail::current_wait_owner ();
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
     if (!_location_store || stable_type.empty ())
@@ -363,7 +364,8 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
               waited, "User Spot creation wait interrupted");
         } else {
             const auto &outcome = waited.value ();
-            if (!outcome.admitted) {
+            if (!outcome.admitted
+                || outcome.terminal == foundation::operation_terminal_t::route_unavailable) {
                 // Request was never submitted to transport: safe to exclude and retry.
                 excluded_targets.emplace (target.rid.to_hex (), target.lifecycle_generation);
                 continue;
@@ -438,10 +440,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
               {[store = _location_store] (const creation_operation_identity_t &op) {
                    return store->read_creation_terminal (op);
                },
-               operation,
-               deadline,
-               renew_timeout,
-               {}});
+               operation, deadline, renew_timeout, cancellation});
             if (lookup.status == stored_terminal_status_t::data_lost)
                 co_return result_t<spot_create_result_t>::failure (
                   framework_error_kind_t::data_lost, lookup.error_message);

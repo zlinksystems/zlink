@@ -45,6 +45,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                         std::chrono::milliseconds timeout,
                                         creation_operation_identity_t operation)
 {
+    const auto cancellation = detail::current_wait_owner ();
     if (!_location_store || actor_id.value ().empty () || stable_type.empty ())
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::not_configured,
@@ -123,15 +124,17 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     std::set<unavailable_target_t> unavailable_targets;
     const auto complete_existing =
       [&] (const authority_snapshot_t &current) -> std::optional<result_t<actor_create_result_t>> {
-        const auto payload = read_actor_authority_payload (current.payload, actor_id.value ());
         if (current.allocation.stable_type != stable_type)
             return result_t<actor_create_result_t>::failure (framework_error_kind_t::type_mismatch,
                                                              "Actor stable type does not match");
-        if (payload.state != actor_authority_state_t::ready)
+        const auto payload = read_actor_authority_payload (current.payload, actor_id.value ());
+        if (payload.state == actor_authority_state_t::creating)
             return std::nullopt;
         if (exclusive)
             return result_t<actor_create_result_t>::failure (framework_error_kind_t::already_exists,
                                                              "Actor already exists");
+        if (payload.state != actor_authority_state_t::ready)
+            return std::nullopt;
         return result_t<actor_create_result_t>::success (
           actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
             current.allocation.target.node_rid, current.allocation.stable_type,
@@ -144,10 +147,16 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                  ? _location_runtime->options ().owner_lease_renew_timeout
                                  : default_stored_terminal_renew_timeout;
 
+    const auto source_live = make_target_owns_live (current_location_owner ());
     while (std::chrono::steady_clock::now () < deadline) {
         const auto terminal = co_await _location_store->read_creation_terminal (operation);
         const auto current = co_await reader.read_authority (authority_key);
         const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
+        if (!source_live ()
+            || source_node->native_node ().status ().lifecycle_generation ()
+                 != operation.source_node_generation)
+            co_return result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::unavailable, "Actor creation source is no longer active");
         if (terminal)
             co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
               *terminal, snapshot ? snapshot->allocation.target.node_rid : node_rid_t{},
@@ -155,13 +164,16 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                   return message_t::from_raw (std::move (raw), _serializers);
               }));
         if (snapshot) {
-            const bool active = snapshot->allocation.state == placement_allocation_state_t::active;
-            bool owner_available = false;
-            if (active)
-                owner_available = co_await reader.owner_available (snapshot->owner);
+            const bool owner_available = co_await reader.owner_available (snapshot->owner);
             if (owner_available) {
                 if (auto existing = complete_existing (*snapshot))
                     co_return std::move (*existing);
+                co_await detail::delay (
+                  _services->get_required<detail::delay_owner_t> (),
+                  std::min (std::chrono::milliseconds{10},
+                            std::chrono::duration_cast<std::chrono::milliseconds> (
+                              deadline - std::chrono::steady_clock::now ())));
+                continue;
             } else {
                 // Location runtime §6.1 / Pitfall +C: attempt ended-owner release once;
                 // if the same dead owner remains un-releasable, return Unavailable cleanly
@@ -233,7 +245,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             bool stale_authority_retry = false;
             auto remote = co_await await_result (complete_remote_actor_creation (
               *source_runtime, target, deadline, operation_deadline, actor_id, stable_type,
-              request_body, request_content_type, operation, stale_authority_retry));
+              request_body, request_content_type, operation, cancellation, stale_authority_retry));
             if (!remote)
                 co_return detail::propagate_failure<actor_create_result_t> (
                   remote, "Remote Actor creation failed");
@@ -300,10 +312,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
               {[store = _location_store] (const creation_operation_identity_t &op) {
                    return store->read_creation_terminal (op);
                },
-               operation,
-               deadline,
-               renew_timeout,
-               {}});
+               operation, deadline, renew_timeout, cancellation});
             if (lookup.status == stored_terminal_status_t::data_lost)
                 co_return result_t<actor_create_result_t>::failure (
                   framework_error_kind_t::data_lost, lookup.error_message);
@@ -375,10 +384,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
               {[store = _location_store] (const creation_operation_identity_t &op) {
                    return store->read_creation_terminal (op);
                },
-               operation,
-               deadline,
-               renew_timeout,
-               {}});
+               operation, deadline, renew_timeout, cancellation});
             if (lookup.status == stored_terminal_status_t::data_lost)
                 co_return result_t<actor_create_result_t>::failure (
                   framework_error_kind_t::data_lost, lookup.error_message);
