@@ -24,9 +24,9 @@ Details: [Stateful game nodes and the HTTP lobby](https://docs.zlink.systems/dot
 
 ## Project overview
 
-This C#/.NET 8 project is a board table server example in which players sit at a shared Table and play hands against each other. It runs a Session gateway for connections, Table hosts A and B, a matchmaker node for the Pool, an API node for player records, and Redis. `Directory.Packages.props` pins the ZLink Framework and connector packages to `0.35.0`.
+This C#/.NET 8 project is a board table server example in which players sit at a shared Table and play hands against each other. It runs a Session gateway for connections, Table hosts A and B, a matchmaker node for the Pool, an API node for player records, and Redis for player records, plus the etcd Location server. `Directory.Packages.props` pins the ZLink Framework and connector packages to `0.35.0`.
 
-The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the etcd Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [.NET guide](https://docs.zlink.systems/dotnet/guide/server/), [API reference](https://docs.zlink.systems/dotnet/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the package pinned in this project.
 
@@ -96,7 +96,7 @@ With [STREAM](https://docs.zlink.systems/dotnet/guide/server/23-stream/), which 
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/dotnet/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses the etcd implementation. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/dotnet/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 
@@ -164,11 +164,11 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 ### Logs for each run
 
-`ServerHost.cs` holds `.logs/server.lock` while it runs and publishes the STREAM endpoint in `.logs/server.json` after startup. `run-e2e` uses the running server for `table`, `reconnect`, `match`, `match-cancel`, and `persist`. The `update` scenario and the fresh-deployment check within `reconnect` run in isolation. Ctrl+C removes the endpoint file and stops the nodes and any Redis instance started by the runner. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing Redis instance in local or foreground mode.
+`ServerHost.cs` holds `.logs/server.lock` while it runs and publishes the STREAM endpoint in `.logs/server.json` after startup. `run-e2e` uses the running server for `table`, `reconnect`, `match`, `match-cancel`, and `persist`. The `update` scenario and the fresh-deployment check within `reconnect` run in isolation. Ctrl+C removes the endpoint file and stops the nodes, Location server, and player-records Redis started by the runner. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing Redis instance in local or foreground mode.
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains effective settings written by `TableRun.cs` at node startup and logs for each node.
 
-Settings files are `api.json`, `matchmaker.json`, `session.json`, `table-a.json`, and `table-b.json`; a replaced node uses the `-replacement` suffix, such as `table-a-replacement`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Redis logs are `redis-start.log`, `redis-port.log`, `redis.log`, and `redis-stop.log`; local build output is in `.logs/run-build-<id>/build.log`. Docker build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`.
+Settings files are `api.json`, `matchmaker.json`, `session.json`, `table-a.json`, and `table-b.json`; a replaced node uses the `-replacement` suffix, such as `table-a-replacement`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Location server and Redis logs are `locations-start.log`, `location-port.log`, `locations.log`, `redis-port.log`, and `location-stop.log`; local build output is in `.logs/run-build-<id>/build.log`. Docker build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`.
 
 ### Diagnostic levels
 
@@ -252,7 +252,7 @@ Put the language and the failing behavior in the title (for example, `framework(
 
 ## Client connection
 
-The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Redis are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
+The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh, the Location server, and Redis are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
 
 Send `JoinTableRequest(playerId, tableId)` first and receive `TableView` as a push. Register push handlers before sending with `Send(...).Async(ct)`; do not turn admission into request/reply. Request `SessionInfoRequest` only after Actor binding. Retain the default typed JSON path and validate identity before binding when adding authentication.
 

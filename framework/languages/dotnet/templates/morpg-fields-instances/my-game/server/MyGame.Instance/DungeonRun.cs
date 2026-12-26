@@ -44,6 +44,12 @@ public sealed class DungeonRun
             Phase = RunPhase.Active;
     }
 
+    public int Leave(string actorId)
+    {
+        Entered.Remove(actorId);
+        return Entered.Count;
+    }
+
     public ActionRejected? Advance()
     {
         if (Phase != RunPhase.Active)

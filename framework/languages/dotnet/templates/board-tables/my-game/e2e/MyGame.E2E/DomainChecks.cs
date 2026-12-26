@@ -309,7 +309,14 @@ internal static class DomainChecks
             var actors = new RecordingActorClient();
             var p1Session = new RecordingBoundSession();
             var p2Session = new RecordingBoundSession();
-            var settings = new NodeSettings("test-node", "redis", "test", "mesh");
+            var settings = new NodeSettings(
+                "test-node",
+                "http://localhost:2379",
+                "test",
+                "redis",
+                "prefix",
+                "mesh"
+            );
             var records = new DomainPlayerRecords();
             var spot = new TableSpot(
                 new TestSpotContext("test-table"),

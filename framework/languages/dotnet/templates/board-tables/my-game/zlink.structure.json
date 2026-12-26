@@ -69,6 +69,12 @@
       "role": "location-store",
       "title": "Location Store",
       "config": "docker-compose.yml"
+    },
+    {
+      "id": "redis",
+      "role": "player-db",
+      "title": "Redis (player records)",
+      "config": "docker-compose.yml"
     }
   ],
   "channels": [
@@ -165,7 +171,7 @@
     },
     {
       "from": "api",
-      "to": "location",
+      "to": "redis",
       "label": "Player records / round results"
     }
   ]

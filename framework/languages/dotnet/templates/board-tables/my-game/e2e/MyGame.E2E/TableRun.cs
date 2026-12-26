@@ -21,6 +21,7 @@ internal sealed class TableRun(
     private readonly List<string> containers = [];
     private bool composeStarted;
     private string redisEndpoint = "";
+    private string etcdEndpoint = "";
     private readonly Dictionary<string, (string Config, ManagedProcess Process)> tables = [];
     public string Endpoint { get; private set; } = "";
     private string? apiEndpoint;
@@ -32,39 +33,86 @@ internal sealed class TableRun(
     private string[] Compose(params string[] arguments) =>
         ["compose", "-f", Path.Combine(root, "docker-compose.yml"), "-p", project, .. arguments];
 
+    private async Task<string> StartLocationAsync(string networkProject, CancellationToken ct)
+    {
+        var image =
+            Environment.GetEnvironmentVariable("MY_GAME_LOCATION_IMAGE")
+            ?? throw new InvalidOperationException("Missing Location image.");
+        var name = project + "-location";
+        await Commands.RunAsync(
+            "docker",
+            [
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--label",
+                "my-game.e2e=" + networkProject,
+                "--network",
+                networkProject + "_default",
+                image,
+            ],
+            Path.Combine(runDirectory, "location-start.log"),
+            ct
+        );
+        containers.Add(name);
+        while (true)
+        {
+            var state = await Commands.RunAsync(
+                "docker",
+                ["inspect", "-f", "{{.State.Status}} {{.State.Health.Status}}", name],
+                Path.Combine(runDirectory, "location-health.log"),
+                ct
+            );
+            if (state == "running healthy")
+                return "http://" + name + ":2379";
+            if (state != "running starting")
+                throw new InvalidOperationException("Location server failed to start: " + state);
+            await Task.Delay(100, ct);
+        }
+    }
+
     public async Task StartAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(runDirectory);
-        if (persistenceSource is not null)
+        if (dockerProject is null)
         {
-            redisEndpoint = persistenceSource.Redis;
-        }
-        else if (
-            dockerProject is null
-            && Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT")
-                is { Length: > 0 } endpoint
-        )
-        {
-            redisEndpoint = endpoint;
-        }
-        else if (dockerProject is null)
-        {
+            var configuredRedis =
+                persistenceSource?.Redis
+                ?? Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT");
+            redisEndpoint = configuredRedis is { Length: > 0 } ? configuredRedis : "";
+            etcdEndpoint = "";
             composeStarted = true;
+            var services = new List<string> { "location" };
+            if (redisEndpoint.Length == 0)
+                services.Add("redis");
             await Commands.RunAsync(
                 "docker",
-                Compose("up", "-d", "--wait", "--wait-timeout", "30", "location"),
-                Path.Combine(runDirectory, "redis-start.log"),
+                Compose(["up", "-d", "--wait", "--wait-timeout", "30", .. services]),
+                Path.Combine(runDirectory, "location-start.log"),
                 ct
             );
-            redisEndpoint = await Commands.RunAsync(
-                "docker",
-                Compose("port", "location", "6379"),
-                Path.Combine(runDirectory, "redis-port.log"),
-                ct
-            );
+            etcdEndpoint =
+                "http://"
+                + await Commands.RunAsync(
+                    "docker",
+                    Compose("port", "location", "2379"),
+                    Path.Combine(runDirectory, "location-port.log"),
+                    ct
+                );
+            if (redisEndpoint.Length == 0)
+                redisEndpoint = await Commands.RunAsync(
+                    "docker",
+                    Compose("port", "redis", "6379"),
+                    Path.Combine(runDirectory, "redis-port.log"),
+                    ct
+                );
         }
         else
-            redisEndpoint = "location:6379";
+        {
+            redisEndpoint = "redis:6379";
+            etcdEndpoint = await StartLocationAsync(dockerProject, ct);
+        }
         var api = await StartNodeAsync("api", "MyGame.Api", false, ct);
         apiEndpoint =
             api.Ready.ApiEndpoint
@@ -95,6 +143,7 @@ internal sealed class TableRun(
         settings = settings with
         {
             TableCapacity = tableCapacity,
+            EtcdEndpoint = etcdEndpoint,
             RedisEndpoint = redisEndpoint,
             KeyPrefix = WorldPrefix,
             PlayerRecordsKeyPrefix = configName == "api" ? PlayerRecordsPrefix : null,

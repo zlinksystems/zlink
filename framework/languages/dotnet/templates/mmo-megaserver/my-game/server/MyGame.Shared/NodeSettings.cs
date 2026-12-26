@@ -4,8 +4,8 @@ namespace MyGame.Shared;
 
 public sealed record NodeSettings(
     string Id,
-    string RedisEndpoint,
-    string KeyPrefix,
+    string EtcdEndpoint,
+    string LocationNamespace,
     string MeshEndpoint,
     string? StreamEndpoint = null,
     int Capacity = GameNames.DefaultCapacity,
@@ -21,8 +21,8 @@ public sealed record NodeSettings(
             JsonSerializer.Deserialize<NodeSettings>(File.ReadAllText(args[index + 1]))
             ?? throw new InvalidDataException("Missing node settings.");
         ArgumentException.ThrowIfNullOrWhiteSpace(settings.Id);
-        ArgumentException.ThrowIfNullOrWhiteSpace(settings.RedisEndpoint);
-        ArgumentException.ThrowIfNullOrWhiteSpace(settings.KeyPrefix);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settings.EtcdEndpoint);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settings.LocationNamespace);
         ArgumentException.ThrowIfNullOrWhiteSpace(settings.MeshEndpoint);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.Capacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.RegionLimit);

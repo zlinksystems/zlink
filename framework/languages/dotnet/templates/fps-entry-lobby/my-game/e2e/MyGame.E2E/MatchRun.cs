@@ -19,7 +19,7 @@ internal sealed class MatchRun(
     );
     private readonly List<string> containers = [];
     private bool composeStarted;
-    private string redisEndpoint = "";
+    private string etcdEndpoint = "";
     private readonly Dictionary<string, (string Config, ManagedProcess Process)> matches = [];
     public string Endpoint { get; private set; } = "";
 
@@ -39,29 +39,70 @@ internal sealed class MatchRun(
     private string[] Compose(params string[] arguments) =>
         ["compose", "-f", Path.Combine(root, "docker-compose.yml"), "-p", project, .. arguments];
 
+    private async Task<string> StartLocationAsync(string networkProject, CancellationToken ct)
+    {
+        var image =
+            Environment.GetEnvironmentVariable("MY_GAME_LOCATION_IMAGE")
+            ?? throw new InvalidOperationException("Missing Location image.");
+        var name = project + "-location";
+        await Commands.RunAsync(
+            "docker",
+            [
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--label",
+                "my-game.e2e=" + networkProject,
+                "--network",
+                networkProject + "_default",
+                image,
+            ],
+            Path.Combine(runDirectory, "location-start.log"),
+            ct
+        );
+        containers.Add(name);
+        while (true)
+        {
+            var state = await Commands.RunAsync(
+                "docker",
+                ["inspect", "-f", "{{.State.Status}} {{.State.Health.Status}}", name],
+                Path.Combine(runDirectory, "location-health.log"),
+                ct
+            );
+            if (state == "running healthy")
+                return "http://" + name + ":2379";
+            if (state != "running starting")
+                throw new InvalidOperationException("Location server failed to start: " + state);
+            await Task.Delay(100, ct);
+        }
+    }
+
     public async Task StartAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(runDirectory);
         if (dockerProject is null)
         {
-            Console.WriteLine("[redis] Starting");
+            Console.WriteLine("[location] Starting");
             composeStarted = true;
             await Commands.RunAsync(
                 "docker",
                 Compose("up", "-d", "--wait", "--wait-timeout", "30", "location"),
-                Path.Combine(runDirectory, "redis-start.log"),
+                Path.Combine(runDirectory, "location-start.log"),
                 ct
             );
-            redisEndpoint = await Commands.RunAsync(
-                "docker",
-                Compose("port", "location", "6379"),
-                Path.Combine(runDirectory, "redis-port.log"),
-                ct
-            );
-            Console.WriteLine("[redis] Ready");
+            etcdEndpoint =
+                "http://"
+                + await Commands.RunAsync(
+                    "docker",
+                    Compose("port", "location", "2379"),
+                    Path.Combine(runDirectory, "location-port.log"),
+                    ct
+                );
+            Console.WriteLine("[location] Ready");
         }
         else
-            redisEndpoint = "location:6379";
+            etcdEndpoint = await StartLocationAsync(dockerProject, ct);
         foreach (var configName in new[] { "match-a", "match-b" })
         {
             var table = await StartNodeAsync(configName, "MyGame.Match", false, ct);
@@ -89,10 +130,9 @@ internal sealed class MatchRun(
             ) ?? throw new InvalidOperationException($"Invalid {configName} configuration.");
         settings = settings with
         {
-            RedisEndpoint = redisEndpoint,
+            EtcdEndpoint = etcdEndpoint,
             RoomCapacity = foreground ? settings.RoomCapacity : 1,
             NetworkSync = networkSync,
-            KeyPrefix = project + ":",
             MeshEndpoint = "tcp://127.0.0.1:0",
             StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
         };
@@ -223,13 +263,13 @@ internal sealed class MatchRun(
         }
         if (composeStarted)
         {
-            Console.WriteLine("[redis] Stopping");
+            Console.WriteLine("[location] Stopping");
             try
             {
                 await Commands.RunAsync(
                     "docker",
                     Compose("logs", "--no-color"),
-                    Path.Combine(runDirectory, "redis.log"),
+                    Path.Combine(runDirectory, "location.log"),
                     CancellationToken.None
                 );
             }
@@ -242,7 +282,7 @@ internal sealed class MatchRun(
                 await Commands.RunAsync(
                     "docker",
                     Compose("down", "--volumes", "--remove-orphans"),
-                    Path.Combine(runDirectory, "redis-stop.log"),
+                    Path.Combine(runDirectory, "location-stop.log"),
                     CancellationToken.None
                 );
             }

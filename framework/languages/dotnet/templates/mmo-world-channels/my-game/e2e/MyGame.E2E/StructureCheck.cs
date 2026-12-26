@@ -21,6 +21,8 @@ internal static class StructureCheck
         ("channelA1", "channelA2", "relocation", null),
         ("channelA2", "dbA", "game data", null),
         ("channelB", "dbB", "game data", null),
+        ("channelA2", "locationA", "Location / lease", "location-authority"),
+        ("channelB", "locationB", "Location / lease", "location-authority"),
     ];
 
     private static void Require(bool condition, string message)
@@ -122,14 +124,16 @@ internal static class StructureCheck
                     && File.Exists(config),
                 "Configuration is missing or outside the template."
             );
-            if (role == "world-db")
+            if (role is "world-db" or "location-store")
             {
                 Require(
                     Regex.IsMatch(
                         File.ReadAllText(config),
-                        @"(?m)^  " + Regex.Escape(id) + @":\s*$"
+                        @"(?m)^  "
+                            + Regex.Escape(id)
+                            + (role == "location-store" ? @": \*location\s*$" : @":\s*$")
                     ),
-                    "World DB is not a Compose service."
+                    $"Compose service {id} is missing."
                 );
                 continue;
             }
@@ -168,6 +172,8 @@ internal static class StructureCheck
             Require(
                 world.All(pair =>
                     pair.Value.RedisEndpoint == first.RedisEndpoint
+                    && pair.Value.EtcdEndpoint == first.EtcdEndpoint
+                    && pair.Value.LocationNamespace == first.LocationNamespace
                     && pair.Value.KeyPrefix == first.KeyPrefix
                     && pair.Value.MeshName == first.MeshName
                 ),
@@ -178,6 +184,11 @@ internal static class StructureCheck
             worlds.Select(world => world.First().Value.RedisEndpoint).Distinct().Count()
                 == worlds.Length,
             "Worlds must use separate Redis endpoints."
+        );
+        Require(
+            worlds.Select(world => world.First().Value.EtcdEndpoint).Distinct().Count()
+                == worlds.Length,
+            "Worlds must use separate Location servers."
         );
         Require(
             worlds.Select(world => world.First().Value.MeshName).Distinct().Count()

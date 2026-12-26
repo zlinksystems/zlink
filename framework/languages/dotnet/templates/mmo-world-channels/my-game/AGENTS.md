@@ -33,9 +33,9 @@ Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/dot
 
 ## Project overview
 
-This C#/.NET 8 project is an MMORPG server example with independent worlds, each with its own Session node, channel servers, route mesh, and Redis data, and with channels that a player can switch while the connection stays open. It runs an accounts service that lists worlds, a Session node per world, play nodes (channel), and one Redis store per world. `Directory.Packages.props` pins the ZLink Framework and connector packages to `0.35.0`.
+This C#/.NET 8 project is an MMORPG server example with independent worlds, each with its own Session node, channel servers, route mesh, Redis game data, and an etcd Location server per world, and with channels that a player can switch while the connection stays open. It runs an accounts service that lists worlds, a Session node per world, play nodes (channel), and one Redis game-data store and one Location server per world. `Directory.Packages.props` pins the ZLink Framework and connector packages to `0.35.0`.
 
-The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the etcd Location servers manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [.NET guide](https://docs.zlink.systems/dotnet/guide/server/), [API reference](https://docs.zlink.systems/dotnet/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the package pinned in this project.
 
@@ -99,7 +99,7 @@ With [STREAM](https://docs.zlink.systems/dotnet/guide/server/23-stream/), which 
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation, one per world. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. Framework state keys and the application keys `player:<id>` share only their world's namespace. The [Location guide](https://docs.zlink.systems/dotnet/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses its etcd implementation, one per world. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. Framework state keys and the application keys `player:<id>` share only their world's namespace. The [Location guide](https://docs.zlink.systems/dotnet/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 
@@ -161,7 +161,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains effective settings written by `WorldRun.cs` at node startup and logs for each node.
 
-Settings files are `accounts.json`, `sessionA.json`, `sessionB.json`, `channelA1.json`, `channelA2.json`, and `channelB.json`; a replaced node reuses its source configuration, and its logs use the `-replacement` suffix, such as `channelA1-replacement.err.log`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Redis logs are `redis-start.log`, `dbA-port.log`, `dbB-port.log`, `redis.log`, and `redis-stop.log`; local build output is in `.logs/build.log`. Docker build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`.
+Settings files are `accounts.json`, `sessionA.json`, `sessionB.json`, `channelA1.json`, `channelA2.json`, and `channelB.json`; a replaced node reuses its source configuration, and its logs use the `-replacement` suffix, such as `channelA1-replacement.err.log`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Location server and Redis logs are `locations-start.log`, `locationA-port.log`, `locationB-port.log`, `dbA-port.log`, `dbB-port.log`, `locations.log`, and `location-stop.log`; local build output is in `.logs/build.log`. Docker build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`.
 
 ### Diagnostic levels
 
@@ -245,7 +245,7 @@ Put the language and the failing behavior in the title (for example, `framework(
 
 ## Client connection
 
-The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/sessionA.json` and `server/config/sessionB.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Redis are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
+The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/sessionA.json` and `server/config/sessionB.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh, Location servers, and Redis are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
 
 Start with Accounts `GET /worlds`, choose a world and use its advertised Session endpoint. Send `EnterWorldRequest(playerId)` first and receive `PlayerView` as a push. Keep Accounts world endpoints consistent with Session READY. Register push handlers before sending with `Send(...).Async(ct)`; do not turn admission into request/reply. Request `SessionInfoRequest` only after Actor binding. Retain the default typed JSON path and validate identity before binding when adding authentication.
 

@@ -3,6 +3,6 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Zlink.Framework" />
     <PackageReference Include="Zlink.Framework.AspNetCore" />
-    <PackageReference Include="Zlink.Framework.Locations.Redis" />
+    <PackageReference Include="Zlink.Framework.Locations.Etcd" />
   </ItemGroup>
 </Project>

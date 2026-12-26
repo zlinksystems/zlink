@@ -19,7 +19,7 @@ internal static class StructureCheck
         ("matchmaker", "tableA", "room preparation", null),
         ("tableA", "api", "loadPlayer / commitRound", null),
         ("tableB", "api", "loadPlayer / commitRound", null),
-        ("api", "location", "Player records / round results", null),
+        ("api", "redis", "Player records / round results", null),
     ];
 
     private static readonly string[] CommandShells = ["sh", "powershell"];
@@ -142,7 +142,7 @@ internal static class StructureCheck
                     && File.Exists(config),
                 "Configuration is missing, not relative, or outside the project."
             );
-            if (role == "location-store")
+            if (role is "location-store" or "player-db")
                 continue;
             var loaded = NodeSettings.Load(new[] { "--config", config });
             Require(loaded.Id == id, "Configuration ID differs from structure ID.");
