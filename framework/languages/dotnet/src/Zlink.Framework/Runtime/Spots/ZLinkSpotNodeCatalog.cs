@@ -1616,8 +1616,7 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     internal async ValueTask<bool> CloseFromContextAsync(
         ZLinkSpotActivation activation,
-        CancellationToken cancellationToken,
-        ZLinkSerialTurn? callerTurn = null
+        CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1631,15 +1630,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             return await joined.ConfigureAwait(false);
 
         var transaction = claimed.Owner!.Value.Transaction;
-        // Only the caller that submits a lifecycle record needs to yield its turn.
-        return callerTurn is null
-            ? await RunContextCloseOwnerAsync(activation, transaction).ConfigureAwait(false)
-            : await callerTurn
-                .YieldFrameworkCallAsync(
-                    _ => RunContextCloseOwnerAsync(activation, transaction),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
+        return await RunContextCloseOwnerAsync(activation, transaction).ConfigureAwait(false);
     }
 
     private async ValueTask<bool> RunContextCloseOwnerAsync(
