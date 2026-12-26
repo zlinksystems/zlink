@@ -25,6 +25,7 @@
 #include <future>
 #include <initializer_list>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -35,6 +36,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -165,6 +167,14 @@ class provider_location_repository_t final : public location_repository_t
     {
         _latest_renewal_number->store (0, std::memory_order_release);
         location_repository_t::configure_access (std::move (access));
+    }
+    void set_peer_owner_observer (std::shared_ptr<peer_owner_observer_t> observer) override
+    {
+        _observation.observe_peer_owners (std::move (observer));
+    }
+    std::shared_ptr<peer_owner_observer_t> peer_owner_observer () const override
+    {
+        return _observation.peer_owner_observer ();
     }
 
     task_t<location_page_t<mesh_node_descriptor_t>>
@@ -373,6 +383,14 @@ class provider_location_repository_t final : public location_repository_t
     static constexpr std::string_view aggregate_prefix = "zlink:v11:aggregate:";
     static constexpr std::uint64_t max_generation = std::numeric_limits<std::int64_t>::max ();
     static store_observation_t::counter_t classify_counter (const store_key_t &key);
+    static std::optional<owner_lease_found_t> try_decode_owner_lease (const store_found_t &found);
+    static std::optional<mesh_node_descriptor_t>
+    try_decode_mesh_node (const std::vector<std::byte> &bytes);
+    std::optional<owner_lease_read_order_t::read_identity_t>
+    capture_mesh_scan_identity (const std::optional<std::string> &continuation_token,
+                                const std::shared_ptr<peer_owner_observer_t> &observer);
+    void remember_mesh_scan_cursor (const std::string &cursor,
+                                    owner_lease_read_order_t::read_identity_t read_identity);
     inline static const store_key_t counter_key{std::string (prefix) + "owner-counter"};
     inline static const store_key_t generation_floor_key{"zlink:v12:generation-floor"};
 
@@ -898,7 +916,13 @@ class provider_location_repository_t final : public location_repository_t
     std::atomic<std::uint64_t> _generation_floor{0};
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     capacity_metrics_t _capacity_metrics;
-    store_observation_t _observation{&classify_counter};
+    store_observation_t _observation{&classify_counter,
+                                     {&try_decode_owner_lease, &try_decode_mesh_node}};
+    std::mutex _mesh_scan_identities_mutex;
+    std::list<std::pair<std::string, owner_lease_read_order_t::read_identity_t>>
+      _mesh_scan_identities_order;
+    std::unordered_map<std::string, decltype (_mesh_scan_identities_order)::iterator>
+      _mesh_scan_identities_by_cursor;
     provider_boundary_t _store;
     mutable std::mutex _store_id_mutex;
     std::optional<store_id_t> _store_id;

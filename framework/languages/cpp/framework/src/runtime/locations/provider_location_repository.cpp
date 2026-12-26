@@ -199,6 +199,13 @@ template <typename T, typename TDecode>
 task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
   std::string row_prefix, location_page_request_t page, TDecode decode)
 {
+    const bool watch_mesh_nodes = std::is_same_v<T, mesh_node_descriptor_t>
+                                  && row_prefix.starts_with (store_observation_t::mesh_node_prefix);
+    const auto observer = watch_mesh_nodes ? _observation.peer_owner_observer ()
+                                           : std::shared_ptr<peer_owner_observer_t>{};
+    const auto read_identity = observer
+                                 ? capture_mesh_scan_identity (page.continuation_token, observer)
+                                 : std::optional<owner_lease_read_order_t::read_identity_t>{};
     store_scan_request_t request{
       std::move (row_prefix),
       page.continuation_token
@@ -212,11 +219,36 @@ task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
                                      "Location Store scan cursor expired");
     location_page_t<T> output;
     output.items.reserve (found->items.size ());
-    for (const auto &item : found->items)
-        output.items.push_back (
-          decode (parse_canonical_record (item.value.bytes, location_record_fields::descriptor)));
-    if (found->next_cursor)
+    std::exception_ptr unreadable;
+    for (const auto &item : found->items) {
+        try {
+            output.items.push_back (decode (
+              parse_canonical_record (item.value.bytes, location_record_fields::descriptor)));
+        }
+        catch (...) {
+            if (!watch_mesh_nodes)
+                throw;
+            if (!unreadable)
+                unreadable = std::current_exception ();
+        }
+    }
+    if constexpr (std::is_same_v<T, mesh_node_descriptor_t>) {
+        if (observer && read_identity && !output.items.empty ()) {
+            try {
+                observer->on_mesh_nodes_read (*read_identity, output.items);
+            }
+            catch (...) {
+                // Observation must not delay or fail callers.
+            }
+        }
+    }
+    if (found->next_cursor) {
+        if (observer && read_identity)
+            remember_mesh_scan_cursor (found->next_cursor->value, *read_identity);
         output.continuation_token = found->next_cursor->value;
+    }
+    if (unreadable)
+        std::rethrow_exception (unreadable);
     co_return std::move (output);
 }
 
@@ -338,10 +370,10 @@ task_t<store_scan_result_t> provider_location_repository_t::provider_boundary_t:
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_scan_result_t> ();
     try {
+        const auto asked = _repository._observation.scan_started (request);
         auto start = [request = std::move (request)] (location_store_t &provider) {
             return provider.scan (request);
         };
-        const auto asked = _repository._observation.started ();
         auto pending = _provider.invoke<store_scan_result_t> (std::move (start));
         auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
@@ -419,6 +451,69 @@ provider_location_repository_t::classify_counter (const store_key_t &key)
         || key.value.starts_with (authority_owner_counter_prefix))
         return store_observation_t::counter_t::id;
     return store_observation_t::counter_t::none;
+}
+
+std::optional<owner_lease_found_t>
+provider_location_repository_t::try_decode_owner_lease (const store_found_t &found)
+{
+    try {
+        return decode_owner_lease (found);
+    }
+    catch (...) {
+        return std::nullopt;
+    }
+}
+
+std::optional<mesh_node_descriptor_t>
+provider_location_repository_t::try_decode_mesh_node (const std::vector<std::byte> &bytes)
+{
+    try {
+        return mesh_descriptor_of (
+          parse_canonical_record (bytes, location_record_fields::descriptor));
+    }
+    catch (...) {
+        return std::nullopt;
+    }
+}
+
+std::optional<owner_lease_read_order_t::read_identity_t>
+provider_location_repository_t::capture_mesh_scan_identity (
+  const std::optional<std::string> &continuation_token,
+  const std::shared_ptr<peer_owner_observer_t> &observer)
+{
+    if (!observer)
+        return std::nullopt;
+    if (continuation_token) {
+        const std::lock_guard lock (_mesh_scan_identities_mutex);
+        const auto found = _mesh_scan_identities_by_cursor.find (*continuation_token);
+        if (found != _mesh_scan_identities_by_cursor.end ()) {
+            const auto identity = found->second->second;
+            _mesh_scan_identities_order.erase (found->second);
+            _mesh_scan_identities_by_cursor.erase (found);
+            return identity;
+        }
+    }
+    return owner_lease_read_order_t::begin (observer->store_epoch ());
+}
+
+void provider_location_repository_t::remember_mesh_scan_cursor (
+  const std::string &cursor, owner_lease_read_order_t::read_identity_t read_identity)
+{
+    constexpr std::size_t k_max_remembered_cursors = 1024;
+    const std::lock_guard lock (_mesh_scan_identities_mutex);
+    if (const auto found = _mesh_scan_identities_by_cursor.find (cursor);
+        found != _mesh_scan_identities_by_cursor.end ()) {
+        found->second->second = read_identity;
+        _mesh_scan_identities_order.splice (_mesh_scan_identities_order.begin (),
+                                            _mesh_scan_identities_order, found->second);
+        return;
+    }
+    _mesh_scan_identities_order.emplace_front (cursor, read_identity);
+    _mesh_scan_identities_by_cursor.emplace (cursor, _mesh_scan_identities_order.begin ());
+    if (_mesh_scan_identities_order.size () > k_max_remembered_cursors) {
+        _mesh_scan_identities_by_cursor.erase (_mesh_scan_identities_order.back ().first);
+        _mesh_scan_identities_order.pop_back ();
+    }
 }
 
 namespace

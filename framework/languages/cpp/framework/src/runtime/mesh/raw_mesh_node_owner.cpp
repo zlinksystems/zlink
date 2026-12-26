@@ -2923,6 +2923,13 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
             trace_admission_phase (source_routing_id, descriptor.lifecycle_generation, kind,
                                    result);
             refresh_admission_due_on_lane ();
+            if (result == peer_admission_result_t::admitted && _request_sources) {
+                notifications.push_back (
+                  [sources = _request_sources, mesh_name = _options.descriptor.mesh_name,
+                   rid = source_routing_id, generation = descriptor.lifecycle_generation] {
+                      sources->prefetch_request_source (mesh_name, rid, generation);
+                  });
+            }
             if (result != peer_admission_result_t::not_required
                 && result != peer_admission_result_t::admitted
                 && result != peer_admission_result_t::duplicate_connection) {

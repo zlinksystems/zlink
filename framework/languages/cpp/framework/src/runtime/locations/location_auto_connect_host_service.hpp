@@ -583,8 +583,18 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                         co_return;
                     const auto deadline = std::chrono::steady_clock::now ()
                                           + _runtime->options ().owner_lease_renew_timeout;
-                    auto descriptors =
-                      co_await _live_store->poll_mesh_sources (loop.mesh_name, deadline, stopped);
+                    const auto is_connected =
+                      [mesh_nodes = _mesh_nodes, mesh_name = loop.mesh_name] (
+                        const zlink::routing_id_t &rid, std::uint64_t generation) {
+                          for (const auto &node : mesh_nodes) {
+                              if (node && node->mesh_name () == mesh_name
+                                  && node->has_admitted_peer (rid, generation))
+                                  return true;
+                          }
+                          return false;
+                      };
+                    auto descriptors = co_await _live_store->poll_mesh_sources (
+                      loop.mesh_name, deadline, stopped, is_connected);
                     if (stopped.stop_requested ()
                         || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
                         co_return;

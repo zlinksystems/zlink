@@ -70,6 +70,9 @@ using accepted_record_authority_resolver_t =
 accepted_record_authority_resolver_t
 make_location_store_authority_resolver (zlink::framework::location_repository_t &store);
 
+accepted_record_authority_resolver_t
+make_location_store_authority_resolver (zlink::framework::runtime::live_location_reader_t &reader);
+
 // The original carries the mailbox slot credit across each ownership transfer.
 using accepted_mailbox_reservation_t = mesh::service_mailbox_settlement_t;
 

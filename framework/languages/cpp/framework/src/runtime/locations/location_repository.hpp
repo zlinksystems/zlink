@@ -42,6 +42,11 @@ namespace zlink::framework::runtime::relocation_completion
 class repository_t;
 }
 
+namespace zlink::framework::runtime
+{
+class peer_owner_observer_t;
+}
+
 namespace zlink::framework
 {
 
@@ -787,6 +792,11 @@ class location_repository_t
     virtual void configure_access (std::shared_ptr<const access_t> access)
     {
         std::atomic_store (&_access, std::move (access));
+    }
+    virtual void set_peer_owner_observer (std::shared_ptr<runtime::peer_owner_observer_t>) {}
+    virtual std::shared_ptr<runtime::peer_owner_observer_t> peer_owner_observer () const
+    {
+        return {};
     }
     // Location runtime §5, §5.1: new work that needs the Store while admission is closed ends here,
     // before the Store is read. The operational queries of §7.4 read the rows without this check.

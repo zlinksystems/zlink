@@ -12,8 +12,10 @@
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/execution_right.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
@@ -44,11 +46,166 @@ using zlink::framework::test::begin_reserved_object;
 
 namespace zlink::framework::test::m6b
 {
+namespace
+{
+class remembered_owner_repository_t final
+    : public zlink::framework::runtime::in_memory_location_repository_t
+{
+  public:
+    remembered_owner_repository_t (zlink::framework::mesh_node_descriptor_t descriptor,
+                                   std::chrono::system_clock::time_point expires_at,
+                                   std::chrono::system_clock::time_point *store_now) :
+        _descriptor (std::move (descriptor)), _expires_at (expires_at), _store_now (store_now)
+    {
+    }
+
+    zlink::framework::task_t<
+      zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t>>
+    list_mesh_nodes_core (std::string, zlink::framework::location_page_request_t = {}) override
+    {
+        mesh_node_reads.fetch_add (1, std::memory_order_relaxed);
+        if (fail_store.load (std::memory_order_acquire))
+            return zlink::framework::task_t<
+              zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t>> (
+              zlink::framework::result_t<
+                zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t>>::
+                failure (zlink::framework::framework_error_kind_t::unavailable, "store down"));
+        zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t> page;
+        page.items.push_back (_descriptor);
+        return zlink::framework::task_t<
+          zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t>> (
+          zlink::framework::result_t<zlink::framework::location_page_t<
+            zlink::framework::mesh_node_descriptor_t>>::success (std::move (page)));
+    }
+
+    zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t = {}) override
+    {
+        if (fail_store.load (std::memory_order_acquire))
+            return zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> (
+              zlink::framework::result_t<zlink::framework::owner_lease_read_result_t>::failure (
+                zlink::framework::framework_error_kind_t::unavailable, "store down"));
+        if (!lease_live.load (std::memory_order_acquire) || owner_id != _descriptor.owner_id)
+            return zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> (
+              zlink::framework::result_t<zlink::framework::owner_lease_read_result_t>::success (
+                zlink::framework::owner_lease_missing_t{}));
+        return zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> (
+          zlink::framework::result_t<zlink::framework::owner_lease_read_result_t>::success (
+            zlink::framework::owner_lease_found_t{
+              {_descriptor.owner_id, _descriptor.lease_generation}, _expires_at, *_store_now}));
+    }
+
+    std::atomic<int> mesh_node_reads{0};
+    std::atomic<bool> fail_store{false};
+    std::atomic<bool> lease_live{true};
+
+  private:
+    zlink::framework::mesh_node_descriptor_t _descriptor;
+    std::chrono::system_clock::time_point _expires_at;
+    std::chrono::system_clock::time_point *_store_now;
+};
+
+void verify_remembered_owner_cases (const nlohmann::json &fixture)
+{
+    using namespace zlink::framework;
+    const auto mesh_name = fixture.at ("meshName").get<std::string> ();
+    const auto rid =
+      zlink::routing_id_t::from (fixture.at ("peer").at ("nodeRid").get<std::string> ());
+    const auto generation = fixture.at ("peer").at ("nodeGeneration").get<std::uint64_t> ();
+    const auto owner_id = fixture.at ("descriptor").at ("ownerId").get<std::string> ();
+    const auto lease_generation =
+      fixture.at ("descriptor").at ("leaseGeneration").get<std::int64_t> ();
+    const auto lease_ttl = 1s;
+    const auto base_store_now = std::chrono::system_clock::time_point{1'700'000'000s};
+    store_id_t store_id{};
+    store_id.bytes.front () = std::byte{1};
+    const auto never_connected = [] (const zlink::routing_id_t &, std::uint64_t) { return false; };
+
+    for (const auto &scenario : fixture.at ("rememberedOwnerCases")) {
+        auto local_nanos = std::make_shared<std::atomic<std::int64_t>> (0);
+        runtime::execution_right_t right ({5s, 3s, 60s, true}, {}, [local_nanos] {
+            return runtime::execution_clock_t::time_point{
+              std::chrono::nanoseconds{local_nanos->load (std::memory_order_acquire)}};
+        });
+        right.store_identified (store_id);
+        right.store_answered ({store_id, base_store_now});
+        auto store_now = base_store_now;
+        mesh_node_descriptor_t descriptor{.mesh_name = mesh_name,
+                                          .rid = rid,
+                                          .lifecycle_generation = generation,
+                                          .descriptor_revision = 1,
+                                          .endpoint = "tcp://127.0.0.1:7000",
+                                          .state = framework_runtime_state_t::serving,
+                                          .security_identity = "test",
+                                          .owner_id = owner_id,
+                                          .lease_generation = lease_generation};
+        remembered_owner_repository_t store (descriptor, base_store_now + lease_ttl, &store_now);
+        runtime::peer_owner_tracker_t tracker (
+          store, [&right] (std::chrono::system_clock::time_point expires_at) {
+              const auto confirmed = right.confirmed_store_time ();
+              return confirmed && *confirmed >= expires_at;
+          });
+        const auto initial =
+          tracker.resolve (mesh_name, rid.to_bytes (), generation).result ().value ();
+        assert (initial && initial->owner_id == owner_id
+                && initial->lease_generation == lease_generation);
+        store.mesh_node_reads.store (0, std::memory_order_relaxed);
+
+        if (scenario.at ("localClockAdvanced").get<bool> ()) {
+            local_nanos->fetch_add (
+              std::chrono::duration_cast<std::chrono::nanoseconds> (lease_ttl * 2).count (),
+              std::memory_order_release);
+        }
+        if (scenario.at ("storeTimeReachedExpiry").get<bool> ()) {
+            const auto expired = base_store_now + lease_ttl;
+            right.store_answered ({store_id, expired});
+            store_now = expired;
+        }
+        if (scenario.at ("descriptorTokenChanged").get<bool> ()) {
+            auto next = descriptor;
+            next.lease_generation = lease_generation + 1;
+            store.fail_store.store (true, std::memory_order_release);
+            tracker.observe_descriptors (
+              mesh_name, runtime::owner_lease_read_order_t::begin (tracker.store_epoch ()), {next},
+              never_connected);
+        }
+        if (scenario.at ("storeCommunicationFailure").get<bool> ())
+            store.fail_store.store (true, std::memory_order_release);
+        if (scenario.at ("leaseMissing").get<bool> ()) {
+            store.lease_live.store (false, std::memory_order_release);
+            const auto epoch = tracker.store_epoch ();
+            tracker.observe_descriptors (mesh_name,
+                                         runtime::owner_lease_read_order_t::begin (epoch),
+                                         {descriptor}, never_connected);
+            tracker.on_owner_lease_read (owner_id, runtime::owner_lease_read_order_t::begin (epoch),
+                                         owner_lease_missing_t{});
+        }
+
+        if (scenario.at ("retained").get<bool> ()) {
+            const auto resolved =
+              tracker.resolve (mesh_name, rid.to_bytes (), generation).result ().value ();
+            assert (resolved && resolved->owner_id == owner_id
+                    && resolved->lease_generation == lease_generation);
+            assert (store.mesh_node_reads.load (std::memory_order_relaxed) == 0);
+        } else if (scenario.at ("descriptorTokenChanged").get<bool> ()) {
+            const auto resolved =
+              tracker.resolve (mesh_name, rid.to_bytes (), generation).result ();
+            assert (!resolved.has_value ());
+        } else {
+            const auto resolved =
+              tracker.resolve (mesh_name, rid.to_bytes (), generation).result ().value ();
+            assert (!resolved);
+        }
+    }
+}
+} // namespace
+
 void verify_discovery_owner_metadata_preserved ()
 {
     using namespace zlink::framework;
     const auto path =
-      zlink::framework::test::cpp_source_root () / "tests/fixtures/source-request-owner.json";
+      zlink::framework::test::runtime_fixture ("protocol/fixtures/source-request-owner.json");
     std::ifstream input (path);
     assert (input);
     const auto fixture = nlohmann::json::parse (input);
@@ -107,6 +264,7 @@ void verify_discovery_owner_metadata_preserved ()
             assert (store.mesh_node_reads == reads && store.owner_lease_reads == leases);
         }
     }
+    verify_remembered_owner_cases (fixture);
 }
 
 void verify_memory_accepted_record_authority ()
