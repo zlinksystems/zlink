@@ -1168,7 +1168,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkStreamHeader header,
             List<Message> parts,
             Duration timeout) {
-        return requestExactActor(actor, header, parts, timeout, null, false);
+        return requestExactActor(actor, header, parts, timeout, null);
     }
 
     @Override
@@ -1177,8 +1177,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkStreamHeader header,
             List<Message> parts,
             Duration timeout,
-            CompletableFuture<Void> requestAdmission,
-            boolean failFastWhenDraining) {
+            CompletableFuture<Void> requestAdmission) {
         Message encodedHeader = null;
         try {
             long requestSequence = allocateBoundSessionRequestSequence();
@@ -1200,8 +1199,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             prepend(encodedHeader, parts),
                             SendFlags.DONT_WAIT,
                             timeout,
-                            requestAdmission,
-                            failFastWhenDraining);
+                            requestAdmission);
         } finally {
             if (encodedHeader != null) {
                 encodedHeader.close();

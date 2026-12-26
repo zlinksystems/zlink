@@ -665,8 +665,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             header,
                             List.of(payloadPart),
                             ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT,
-                            accepted,
-                            true);
+                            accepted);
             return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal, true)
                     .thenAccept(
                             response -> {

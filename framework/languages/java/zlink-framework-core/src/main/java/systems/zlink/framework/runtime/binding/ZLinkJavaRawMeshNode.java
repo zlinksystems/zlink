@@ -4332,15 +4332,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             List<Message> parts,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
-        return requestExactActor(actor, parts, timeout, requestAdmission, false);
-    }
-
-    CompletionStage<List<Message>> requestExactActor(
-            ZLinkBackendActorRef actor,
-            List<Message> parts,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission,
-            boolean failFastWhenDraining) {
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
         long targetNodeGeneration = spots.actorAuthorityNodeGeneration(actor);
         long authorityOwnerGeneration = spots.actorAuthorityOwnerGeneration(actor);
@@ -4354,18 +4345,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                             "remote Actor route is not connected"));
         }
-        if (failFastWhenDraining
-                && state == MeshNodeState.DRAINING
-                && !observePeerRoute(actor.nodeRid(), targetNodeGeneration).ready()) {
-            var failure =
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            "remote Actor route is unavailable during shutdown");
-            if (requestAdmission != null) {
-                requestAdmission.completeExceptionally(failure);
-            }
-            return CompletableFuture.failedFuture(failure);
-        }
         return requestActor(
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         actor,
@@ -4374,8 +4353,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         ownerLeaseGeneration),
                 parts,
                 timeout,
-                requestAdmission,
-                failFastWhenDraining);
+                requestAdmission);
     }
 
     void observeLocalActorRoute(
@@ -4395,15 +4373,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             List<Message> parts,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
-        return requestActor(target, parts, timeout, requestAdmission, false);
-    }
-
-    CompletionStage<List<Message>> requestActor(
-            ZLinkServiceM6BWireCodec.ActorRouteFence target,
-            List<Message> parts,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission,
-            boolean failFastWhenDraining) {
         var completion =
                 ZLinkServiceOperationRegistry.<List<Message>>prepareRequestOperation(
                         ZLinkServiceOperationIds.next());
@@ -4421,8 +4390,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                     Function.identity(),
                                     Message::closeAll,
                                     Function.identity(),
-                                    completion,
-                                    failFastWhenDraining);
+                                    completion);
                             return completion;
                         },
                         Message::closeAll,
@@ -4440,28 +4408,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             Consumer<T> discardReply,
             Function<Throwable, Throwable> mapFailure,
             ZLinkServiceOperationRegistry.Operation<T> completion) {
-        requestActor(
-                target,
-                parts,
-                timeout,
-                requestAdmission,
-                decodeReply,
-                discardReply,
-                mapFailure,
-                completion,
-                false);
-    }
-
-    <T> void requestActor(
-            ZLinkServiceM6BWireCodec.ActorRouteFence target,
-            List<Message> parts,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission,
-            Function<List<Message>, T> decodeReply,
-            Consumer<T> discardReply,
-            Function<Throwable, Throwable> mapFailure,
-            ZLinkServiceOperationRegistry.Operation<T> completion,
-            boolean failFastWhenDraining) {
         ZLinkBackendActorRef actor = target.actor();
         long correlation = allocateCorrelation();
         completion
@@ -4534,8 +4480,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                             null,
                                                                             requestAdmission,
                                                                             completion),
-                                                            target.targetNodeGeneration(),
-                                                            failFastWhenDraining);
+                                                            target.targetNodeGeneration());
                                                 },
                                                 discardReply)
                                         .whenComplete(
@@ -4591,19 +4536,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("remote Actor binding fence is invalid"));
         }
-        boolean failFastWhenDraining = !active;
-        if (failFastWhenDraining
-                && state == MeshNodeState.DRAINING
-                && !observePeerRoute(actor.nodeRid(), targetNodeGeneration).ready()) {
-            var failure =
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            "remote Actor route is unavailable during shutdown");
-            if (requestAdmission != null) {
-                requestAdmission.completeExceptionally(failure);
-            }
-            return CompletableFuture.failedFuture(failure);
-        }
         long correlation = allocateCorrelation();
         return requestDurable(
                 actor.nodeRid(),
@@ -4656,8 +4588,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     return reply;
                 },
                 requestAdmission,
-                targetNodeGeneration,
-                failFastWhenDraining);
+                targetNodeGeneration);
     }
 
     @Override
@@ -6039,7 +5970,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                         terminal,
                                                         admission,
                                                         requestAdmission,
-                                                        completion)),
+                                                        completion),
+                                        0),
                         ZLinkBackendReceived::close,
                         completion)
                 .whenComplete(
@@ -10202,26 +10134,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletableFuture<Void> admission,
             long targetLifecycleGeneration) {
         return requestDurable(
-                target, prepare, timeout, decodeReply, admission, targetLifecycleGeneration, false);
-    }
-
-    private <T> CompletionStage<T> requestDurable(
-            RoutingId target,
-            Supplier<List<byte[]>> prepare,
-            Duration timeout,
-            Function<List<Message>, T> decodeReply,
-            CompletableFuture<Void> admission,
-            long targetLifecycleGeneration,
-            boolean failFastWhenDraining) {
-        return requestDurable(
                 target,
                 prepare,
                 timeout,
                 decodeReply,
                 admission,
                 targetLifecycleGeneration,
-                ZLinkServiceOperationRegistry.prepareOperation(ZLinkServiceOperationIds.next()),
-                failFastWhenDraining);
+                ZLinkServiceOperationRegistry.prepareOperation(ZLinkServiceOperationIds.next()));
     }
 
     private <T> CompletionStage<T> requestDurable(
@@ -10232,26 +10151,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletableFuture<Void> admission,
             long targetLifecycleGeneration,
             ZLinkServiceOperationRegistry.Operation<T> caller) {
-        return requestDurable(
-                target,
-                prepare,
-                timeout,
-                decodeReply,
-                admission,
-                targetLifecycleGeneration,
-                caller,
-                false);
-    }
-
-    private <T> CompletionStage<T> requestDurable(
-            RoutingId target,
-            Supplier<List<byte[]>> prepare,
-            Duration timeout,
-            Function<List<Message>, T> decodeReply,
-            CompletableFuture<Void> admission,
-            long targetLifecycleGeneration,
-            ZLinkServiceOperationRegistry.Operation<T> caller,
-            boolean failFastWhenDraining) {
         return requestDurable(
                 target,
                 prepare,
@@ -10268,8 +10167,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 timeout,
                 admission,
                 targetLifecycleGeneration,
-                caller,
-                failFastWhenDraining);
+                caller);
     }
 
     private <P, T> CompletionStage<T> requestDurable(
@@ -10280,26 +10178,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletableFuture<Void> admission,
             long targetLifecycleGeneration,
             ZLinkServiceOperationRegistry.Operation<T> caller) {
-        return requestDurable(
-                target,
-                prepare,
-                submit,
-                timeout,
-                admission,
-                targetLifecycleGeneration,
-                caller,
-                false);
-    }
-
-    private <P, T> CompletionStage<T> requestDurable(
-            RoutingId target,
-            Supplier<P> prepare,
-            ZLinkJavaDurableRequest.PreparedSubmit<P, T> submit,
-            Duration timeout,
-            CompletableFuture<Void> admission,
-            long targetLifecycleGeneration,
-            ZLinkServiceOperationRegistry.Operation<T> caller,
-            boolean failFastWhenDraining) {
         return ZLinkJavaDurableRequest.request(
                 () -> {
                     requireStarted();
@@ -10312,8 +10190,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 },
                 submit,
                 () -> observePeerRoute(target, targetLifecycleGeneration),
-                (changed, ended) ->
-                        waitForPeer(target, caller, changed, ended, failFastWhenDraining),
+                (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
                 timeout,
                 operations,
@@ -10321,7 +10198,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 () -> connectionAttemptsFor(target),
                 caller,
                 telemetryHost,
-                () -> failFastWhenDraining && state == MeshNodeState.DRAINING);
+                this::isDraining);
+    }
+
+    private boolean isDraining() {
+        return state == MeshNodeState.DRAINING;
     }
 
     private CompletionStage<List<byte[]>> requestApplication(
@@ -10368,7 +10249,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return false;
     }
 
-    private CompletionStage<Void> runAdmissionTurn(Runnable action) {
+    CompletionStage<Void> runAdmissionTurn(Runnable action) {
         if (transportStateLane.isOnLane()) {
             action.run();
             return CompletableFuture.completedStage(null);
@@ -10401,28 +10282,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletableFuture<Void> requestAdmission,
             Function<Duration, CompletionStage<?>> submit,
             long targetLifecycleGeneration) {
-        return admitRequest(
-                target,
-                registry,
-                caller,
-                terminal,
-                frames,
-                requestAdmission,
-                submit,
-                targetLifecycleGeneration,
-                false);
-    }
-
-    private <T> CompletionStage<?> admitRequest(
-            RoutingId target,
-            ZLinkServiceOperationRegistry registry,
-            ZLinkServiceOperationRegistry.Operation<?> caller,
-            BiConsumer<T, Throwable> terminal,
-            List<Message> frames,
-            CompletableFuture<Void> requestAdmission,
-            Function<Duration, CompletionStage<?>> submit,
-            long targetLifecycleGeneration,
-            boolean failFastWhenDraining) {
         if (requestAdmission != null)
             caller.whenComplete(
                     (reply, failure) -> {
@@ -10433,8 +10292,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 (ignored, remaining, admission, completed) -> submit.apply(remaining),
                 () -> observePeerRoute(target, targetLifecycleGeneration),
                 () -> connectionAttemptsFor(target),
-                (changed, ended) ->
-                        waitForPeer(target, caller, changed, ended, failFastWhenDraining),
+                (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
                 registry,
                 caller,
@@ -10442,7 +10300,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 requestAdmission,
                 () -> Message.closeAll(frames),
                 telemetryHost,
-                () -> failFastWhenDraining && state == MeshNodeState.DRAINING);
+                this::isDraining);
     }
 
     /** A request that waits for its connection is not out, even when an earlier attempt was. */
@@ -10450,13 +10308,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             RoutingId target,
             ZLinkServiceOperationRegistry.Operation<?> caller,
             Runnable changed,
-            Runnable ended,
-            boolean failFastWhenDraining) {
+            Runnable ended) {
         caller.retractSent(port.sentRequests);
         AutoCloseable peerObserver = onPeerStateChanged(target, changed, ended);
-        if (!failFastWhenDraining) {
-            return peerObserver;
-        }
         Runnable unregisterDrain = drainWaiters.register(changed);
         return () -> {
             unregisterDrain.run();
