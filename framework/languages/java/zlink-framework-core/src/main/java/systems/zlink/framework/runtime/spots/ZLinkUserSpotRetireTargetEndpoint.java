@@ -1445,9 +1445,45 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                             + route.actorId()));
             long targetOwnerGeneration = generations.getOrDefault(authorityKey, 0L);
             var command = routeCommand(request, route, targetOwnerGeneration);
-            chain = chain.thenCompose(ignored -> sessionRoutes.sendRoute(command));
+            chain =
+                    chain.thenCompose(
+                            ignored -> sendSessionRouteBestEffort(route.actorId(), command));
         }
         return chain;
+    }
+
+    private CompletionStage<Void> sendSessionRouteBestEffort(
+            String actorId, ZLinkServiceM6BWireCodec.SessionRelocationRoute command) {
+        // Post-commit Session route delivery does not roll back committed ownership or block
+        // target publication (spec 02-session-actor-binding §8.1, 05-host-relocation-flow §9,
+        // 05-spot-actor-membership): if the Session host never receives command 44, it settles
+        // the connection on seal timeout while the target remains owner and opens dispatch.
+        CompletionStage<Void> sent;
+        try {
+            sent = sessionRoutes.sendRoute(command);
+        } catch (RuntimeException failure) {
+            logSessionRouteFailure(actorId, failure);
+            return CompletableFuture.completedFuture(null);
+        }
+        return sent.exceptionally(
+                failure -> {
+                    logSessionRouteFailure(actorId, failure);
+                    return null;
+                });
+    }
+
+    private void logSessionRouteFailure(String actorId, Throwable failure) {
+        ZLinkTelemetryOwner.log(
+                telemetryHost,
+                LOGGER,
+                java.util.logging.Level.WARNING,
+                () ->
+                        "Post-commit Session route switch failed for Actor "
+                                + actorId
+                                + "; continuing target publication while Session owner settles on"
+                                + " seal timeout: "
+                                + failure,
+                null);
     }
 
     private static ZLinkServiceM6BWireCodec.SessionRelocationRoute routeCommand(

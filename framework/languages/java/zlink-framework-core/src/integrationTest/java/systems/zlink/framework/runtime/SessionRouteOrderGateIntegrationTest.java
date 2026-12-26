@@ -53,6 +53,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -121,9 +122,13 @@ final class SessionRouteOrderGateIntegrationTest {
     private static volatile CompletableFuture<Void> joinCompEntered;
     private static volatile CompletableFuture<Void> joinCompGate;
     private static volatile CompletableFuture<Void> entryJoined;
+    private static volatile CompletableFuture<Void> sourceLeaveEntered;
     private static volatile CompletableFuture<Void> onActorJoinGate;
     private static volatile CompletableFuture<Void> onActorJoinEntered;
     private static volatile CompletableFuture<Void> heldRelayed;
+    private static volatile Supplier<CompletionStage<Void>> hostBRouteSendOverride;
+    private static final AtomicReference<ZLinkActorJoinCompletion> LAST_JOIN_COMPLETION =
+            new AtomicReference<>();
     private static final AtomicReference<CompletionStage<Void>> HELD_RELAY_STAGE =
             new AtomicReference<>();
     private static final ConcurrentHashMap<String, CompletableFuture<Void>> TARGET_ADMITTED =
@@ -155,9 +160,12 @@ final class SessionRouteOrderGateIntegrationTest {
         joinCompEntered = new CompletableFuture<>();
         joinCompGate = CompletableFuture.completedFuture(null);
         entryJoined = new CompletableFuture<>();
+        sourceLeaveEntered = new CompletableFuture<>();
         onActorJoinEntered = new CompletableFuture<>();
         onActorJoinGate = CompletableFuture.completedFuture(null);
         heldRelayed = new CompletableFuture<>();
+        hostBRouteSendOverride = null;
+        LAST_JOIN_COMPLETION.set(null);
         HELD_RELAY_STAGE.set(null);
         TARGET_ADMITTED.clear();
         pushInCallbacks = false;
@@ -577,6 +585,66 @@ final class SessionRouteOrderGateIntegrationTest {
         }
     }
 
+    @Test
+    void sessionRouteSendFailurePreservesCommittedJoinAndOpensDispatch() throws Exception {
+        resetState();
+        var routeAttempts = new AtomicInteger();
+        hostBRouteSendOverride =
+                () -> {
+                    routeAttempts.incrementAndGet();
+                    return CompletableFuture.failedFuture(
+                            ZLinkFrameworkErrorOrigin.framework(
+                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                    "simulated session route send failure"));
+                };
+        try (var hostA = startHostA(store);
+                var bound = bindActor(hostA);
+                var hostB = startHostB(store, meshEndpoint(hostA))) {
+            connectRoutes(hostA, hostB);
+            SpotRef room =
+                    await(hostB.spotManager().getOrCreate("route-fail-room", SPOT_TYPE).submit())
+                            .spot();
+
+            assertEquals(
+                    "scheduled",
+                    await(
+                            hostA.actorClient()
+                                    .requestToActor(ACTOR_ID, new JoinRoom("route-fail-room"))
+                                    .timeout(TIMEOUT)
+                                    .submit(String.class)));
+
+            await(joinedEntered);
+            await(joinCompEntered);
+            await(sourceLeaveEntered);
+            assertEquals(1, routeAttempts.get(), "command 44 must be attempted once");
+            assertInstanceOf(
+                    ZLinkActorJoinCompletion.Accepted.class,
+                    LAST_JOIN_COMPLETION.get(),
+                    "committed Join must report Accepted even when command 44 delivery fails");
+
+            assertEquals(
+                    "room:after-route-fail",
+                    await(
+                            hostB.actorClient()
+                                    .requestToActor(ACTOR_ID, new PingReq("after-route-fail"))
+                                    .timeout(Duration.ofSeconds(4))
+                                    .submit(String.class)),
+                    "target dispatch must open even when command 44 delivery fails");
+
+            var repository = new ZLinkProviderLocationRepository(store);
+            var snapshot =
+                    assertInstanceOf(
+                            ZLinkAuthoritySnapshot.class,
+                            await(
+                                    repository.read(
+                                            ZLinkAuthorityKeyCodec.actor(ACTOR_ID), () -> false)));
+            assertEquals(HOST_B_RID, snapshot.allocation().descriptor().rid());
+            await(hostB.spotManager().close(room));
+        } finally {
+            hostBRouteSendOverride = null;
+        }
+    }
+
     private record Bound(Client client, ZLinkStreamActor actor) implements AutoCloseable {
         @Override
         public void close() throws Exception {
@@ -667,6 +735,12 @@ final class SessionRouteOrderGateIntegrationTest {
                         (proxy, method, args) -> {
                             if (method.getName().equals("spotNode")) {
                                 return decoratedSpotNode;
+                            }
+                            if (method.getName().equals("sendSessionRelocationRoute")) {
+                                var override = hostBRouteSendOverride;
+                                if (override != null) {
+                                    return override.get();
+                                }
                             }
                             try {
                                 return method.invoke(node, args);
@@ -1031,6 +1105,7 @@ final class SessionRouteOrderGateIntegrationTest {
 
         @Override
         public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion result) {
+            LAST_JOIN_COMPLETION.set(result);
             events.add("onJoinCompleted:enter");
             joinCompEntered.complete(null);
             CompletionStage<Void> push =
@@ -1098,6 +1173,7 @@ final class SessionRouteOrderGateIntegrationTest {
 
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
+            sourceLeaveEntered.complete(null);
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -1196,6 +1272,7 @@ final class SessionRouteOrderGateIntegrationTest {
 
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
+            sourceLeaveEntered.complete(null);
             return CompletableFuture.completedFuture(null);
         }
     }
