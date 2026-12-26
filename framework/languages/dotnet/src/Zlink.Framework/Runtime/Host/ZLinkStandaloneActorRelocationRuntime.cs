@@ -2787,19 +2787,10 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     }
                     if (
                         canonical.RuntimePhase
-                        is (Pb.RelocationPhase.Committed or Pb.RelocationPhase.Activating)
-                    )
-                    {
-                        await ActivatePublishedTargetCoreAsync(stage, cancellationToken)
-                            .ConfigureAwait(false);
-                        await FinishTargetStageAsync(key, lease.Slot, stage, cancellationToken)
-                            .ConfigureAwait(false);
-                        return;
-                    }
-                    if (
-                        canonical.RuntimePhase
                         is not (
-                            Pb.RelocationPhase.Activated
+                            Pb.RelocationPhase.Committed
+                            or Pb.RelocationPhase.Activating
+                            or Pb.RelocationPhase.Activated
                             or Pb.RelocationPhase.Cleaning
                             or Pb.RelocationPhase.Completed
                         )
@@ -2810,6 +2801,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         stage.RemoteJoinRequest is { } request
                         && stage.RemoteJoinRecovery is { } recovery
                     )
+                    {
                         await CompleteDirectRemoteJoinTargetWithLifecycleAsync(
                                 key,
                                 lease.Slot,
@@ -2820,9 +2812,16 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                                 static () => { }
                             )
                             .ConfigureAwait(false);
-                    else
-                        await FinishTargetStageAsync(key, lease.Slot, stage, cancellationToken)
+                        return;
+                    }
+                    if (
+                        canonical.RuntimePhase
+                        is (Pb.RelocationPhase.Committed or Pb.RelocationPhase.Activating)
+                    )
+                        await ActivatePublishedTargetCoreAsync(stage, cancellationToken)
                             .ConfigureAwait(false);
+                    await FinishTargetStageAsync(key, lease.Slot, stage, cancellationToken)
+                        .ConfigureAwait(false);
                 })
                 .ConfigureAwait(false);
         }

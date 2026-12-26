@@ -1145,7 +1145,16 @@ internal sealed class ZLinkActorRuntimeState(
                     default(ZLinkPendingActorSessionRoute),
                     default(ZLinkServiceWireCodec.SessionRelocationRouteRecord)
                 );
-            var record = ZLinkSessionRelocationWire.CreateCommit(ActorId, pending);
+            ZLinkServiceWireCodec.SessionRelocationRouteRecord record;
+            try
+            {
+                record = ZLinkSessionRelocationWire.CreateCommit(ActorId, pending);
+            }
+            catch
+            {
+                _pendingSessionRoute = null;
+                throw;
+            }
             _pendingSessionRoute = pending with { SubmissionAttempted = true };
             return (true, pending, record);
         });

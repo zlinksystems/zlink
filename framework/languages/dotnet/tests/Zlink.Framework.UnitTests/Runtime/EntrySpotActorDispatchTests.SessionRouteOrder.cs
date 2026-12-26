@@ -165,14 +165,68 @@ public sealed partial class EntrySpotActorDispatchTests
             using var createMsg = new Message(0);
             var actorRef = node.CreateReservedActor(actorId, objectGen, targetAuth, createMsg);
             var state = runtime.GetOrCreateActorState(actorId);
-            _ = await state.GetOrStartActorCreationAsync(
+            var actorOp = await state.GetOrStartActorCreationAsync(
                 RelocationBehaviorHost.ActorType,
                 failIfExists: false,
-                static () => Task.FromResult<IZLinkActor>(null!),
+                () =>
+                    Task.FromResult<IZLinkActor>(
+                        new BehaviorActor(actorId, new TestActorContext(actorId), trace, null!)
+                    ),
                 ct
             );
+            state.BindActorInstance(await actorOp.Task);
             state.BindNativeActorRef(actorRef);
-            state.Handoff.BeginCanonicalMaintenanceImport(handoffId, []);
+            if (!isInstance)
+                state.JoinSpot(prepared.Activation);
+            var opHigh = actorId == "actor-fail" ? 90UL : 91UL;
+            var prefixFrames = isInstance
+                ? Array.Empty<ZLinkActorHandoffFrame>()
+                :
+                [
+                    CreateRouteOrderSendFrame(
+                        node.RoutingId,
+                        "prefix-work",
+                        "prefix-1",
+                        arrivalIndex: 1,
+                        owner.OwnerId,
+                        ownerLease,
+                        nodeGeneration,
+                        operationIdHigh: opHigh
+                    ),
+                    CreateRouteOrderSendFrame(
+                        node.RoutingId,
+                        "prefix-work",
+                        "prefix-2",
+                        arrivalIndex: 2,
+                        owner.OwnerId,
+                        ownerLease,
+                        nodeGeneration,
+                        operationIdHigh: opHigh
+                    ),
+                ];
+            var acceptedJobs = isInstance
+                ? Array.Empty<ZLinkRelocationQueuedJob>()
+                : prefixFrames
+                    .Select(
+                        (frame, index) =>
+                            new ZLinkRelocationQueuedJob(
+                                checked((ulong)(index + 1)),
+                                ZLinkCanonicalActorAcceptedJournal.Encode(
+                                    new ZLinkActorAcceptedRecord(frame, frame.RequestSource!.Value),
+                                    actorRef
+                                )
+                            )
+                            {
+                                RequestSource = new ZLinkCanonicalRequestSourceFence(
+                                    frame.RequestSource!.Value.OwnerId,
+                                    frame.RequestSource!.Value.LeaseGeneration,
+                                    frame.RequestSource!.Value.NodeRid.ToHex(),
+                                    frame.RequestSource!.Value.NodeGeneration
+                                ),
+                            }
+                    )
+                    .ToArray();
+            state.Handoff.BeginCanonicalMaintenanceImport(handoffId, prefixFrames);
             state.StageRelocationSessionRoute(
                 handoffId,
                 new ZLinkRemoteActorBoundSessionRoute(
@@ -217,7 +271,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     objectGen,
                     sourceAuth,
                     ReadOnlyMemory<byte>.Empty,
-                    [],
+                    acceptedJobs,
                     []
                 )
             );
@@ -326,8 +380,10 @@ public sealed partial class EntrySpotActorDispatchTests
         var observedAtRouteSend =
             new List<(
                 string ActorId,
+                bool DrainPresent,
                 bool PrefixMerged,
                 bool DispatchOpen,
+                bool HandlersIdleAtSend,
                 int AdmissionOpened,
                 int ReadyDelivered,
                 int Published,
@@ -341,8 +397,12 @@ public sealed partial class EntrySpotActorDispatchTests
             observedAtRouteSend.Add(
                 (
                     route.Actor.ActorId,
+                    actorState.Handoff.GetCanonicalMaintenanceDrain(handoffId) is not null,
                     actorState.Handoff.IsImportedReplayPrepared(handoffId),
                     actorState.Handoff.IsTargetDispatchOpen(handoffId),
+                    !callbackEvents.Any(static e =>
+                        e.StartsWith("work:", StringComparison.Ordinal)
+                    ),
                     Volatile.Read(ref stage.AdmissionOpened),
                     Volatile.Read(ref stage.RelocationReadyDelivered),
                     Volatile.Read(ref stage.Published),
@@ -368,8 +428,10 @@ public sealed partial class EntrySpotActorDispatchTests
             observedAtRouteSend,
             observation =>
             {
+                Assert.True(observation.DrainPresent);
                 Assert.True(observation.PrefixMerged);
                 Assert.False(observation.DispatchOpen);
+                Assert.True(observation.HandlersIdleAtSend);
                 Assert.Equal(0, observation.AdmissionOpened);
                 Assert.Equal(0, observation.ReadyDelivered);
                 Assert.Equal(0, observation.Published);
@@ -384,7 +446,33 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.False(actorStates[0].TryGetCommittedRelocationSessionRoute(handoffId, out _));
         Assert.False(actorStates[1].TryGetCommittedRelocationSessionRoute(handoffId, out _));
 
-        var events = callbackEvents.ToArray();
+        if (!isInstance)
+        {
+            Assert.False(stage.AdmissionDrainTask!.IsCompleted);
+            Assert.Empty(
+                callbackEvents.Where(static e => e.StartsWith("work:", StringComparison.Ordinal))
+            );
+            foreach (var actorState in actorStates)
+                actorState.Handoff.OpenTransferredActorDispatch(handoffId);
+            await stage.AdmissionDrainTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            var executed = callbackEvents
+                .Where(static e => e.StartsWith("work:", StringComparison.Ordinal))
+                .ToArray();
+            Assert.Equal<string>(
+                ["work:actor-fail:prefix-1", "work:actor-fail:prefix-2"],
+                executed.Where(static e =>
+                    e.StartsWith("work:actor-fail:", StringComparison.Ordinal)
+                )
+            );
+            Assert.Equal<string>(
+                ["work:actor-ok:prefix-1", "work:actor-ok:prefix-2"],
+                executed.Where(static e => e.StartsWith("work:actor-ok:", StringComparison.Ordinal))
+            );
+        }
+
+        var events = callbackEvents
+            .Where(static e => !e.StartsWith("work:", StringComparison.Ordinal))
+            .ToArray();
         if (isInstance)
             Assert.Equal<string>(["command44:actor-fail", "command44:actor-ok"], events);
         else
@@ -601,7 +689,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var ownerToken = runtime.LocationLifecycle!.OwnerToken;
             var ownerLease = checked((ulong)ownerToken.LeaseGeneration);
             var entrySpot = runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!;
-            var targetAuthorityOwnerGeneration = source.AuthorityOwnerGeneration;
+            var targetAuthorityOwnerGeneration = source.AuthorityOwnerGeneration + 1;
             var targetSpotAuthorityOwnerGeneration = node.LifecycleGeneration;
             var targetSpotId = entrySpot.SpotId;
             var sessionOwnerRid = RoutingId.From("session-owner-node");
@@ -638,24 +726,55 @@ public sealed partial class EntrySpotActorDispatchTests
             var boundRoute = new ZLinkRemoteActorBoundSessionRoute(
                 sessionOwnerRid,
                 sessionRid,
-                "routed-binding-token",
+                ZLinkActorBoundSessionBindingToken.Canonical(
+                    sessionOwnerRid,
+                    2,
+                    ownerToken.OwnerId,
+                    ownerLease,
+                    sessionRid,
+                    3
+                ),
                 BindingGeneration: 3,
                 source.ObjectGeneration,
                 source.AuthorityOwnerGeneration,
                 MeshName: "entry",
-                TargetNodeGeneration: node.LifecycleGeneration,
-                OwnerLeaseGeneration: ownerLease,
+                TargetNodeGeneration: sourceActor.NodeGeneration,
+                OwnerLeaseGeneration: sourceActor.OwnerLeaseGeneration,
                 SessionOwnerNodeGeneration: 2,
                 AcceptedHighWater: 0,
                 SessionOwnerId: ownerToken.OwnerId,
                 SessionOwnerLeaseGeneration: ownerLease
             );
+            var prefixFrames = new[]
+            {
+                CreateRouteOrderSendFrame(
+                    node.RoutingId,
+                    "prefix-work",
+                    "prefix-1",
+                    arrivalIndex: 1,
+                    ownerToken.OwnerId,
+                    ownerLease,
+                    node.LifecycleGeneration
+                ),
+                CreateRouteOrderSendFrame(
+                    node.RoutingId,
+                    "prefix-work",
+                    "prefix-2",
+                    arrivalIndex: 2,
+                    ownerToken.OwnerId,
+                    ownerLease,
+                    node.LifecycleGeneration
+                ),
+            };
+            var acceptedPrefixRecords = prefixFrames
+                .Select(frame => new ZLinkActorAcceptedRecord(frame, frame.RequestSource!.Value))
+                .ToArray();
             var joinRequest = new ZLinkRemoteActorJoinRequest(
                 actorRef.ActorId,
                 "probe",
                 handoffId,
-                null,
-                null,
+                boundRoute.NodeRid?.ToBytes().ToArray(),
+                boundRoute.SessionRid?.ToBytes().ToArray(),
                 ZLinkRemoteActorJoinPackets.RecreateRelocationContentType,
                 ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
                 0,
@@ -664,11 +783,22 @@ public sealed partial class EntrySpotActorDispatchTests
                 new byte[32],
                 "application/json",
                 [],
-                [],
+                prefixFrames,
                 sourceActor.CurrentSpotId,
                 node.RoutingId.ToBytes().ToArray(),
                 source.ObjectGeneration,
                 source.AuthorityOwnerGeneration,
+                BoundSessionBindingToken: boundRoute.BindingToken,
+                BoundSessionBindingGeneration: boundRoute.BindingGeneration,
+                BoundSessionObjectGeneration: boundRoute.ObjectGeneration,
+                BoundSessionAuthorityOwnerGeneration: boundRoute.AuthorityOwnerGeneration,
+                BoundSessionMeshName: boundRoute.MeshName,
+                BoundSessionTargetNodeGeneration: boundRoute.TargetNodeGeneration,
+                BoundSessionOwnerLeaseGeneration: boundRoute.OwnerLeaseGeneration,
+                BoundSessionOwnerNodeGeneration: boundRoute.SessionOwnerNodeGeneration,
+                BoundSessionAcceptedHighWater: boundRoute.AcceptedHighWater,
+                BoundSessionSessionOwnerId: boundRoute.SessionOwnerId,
+                BoundSessionSessionOwnerLeaseGeneration: boundRoute.SessionOwnerLeaseGeneration,
                 ReservationToken: admissionReply.ReservationToken,
                 ReservedPayloadBytes: admissionReply.ReservedPayloadBytes,
                 TargetNodeRid: node.RoutingId.ToBytes().ToArray(),
@@ -714,8 +844,8 @@ public sealed partial class EntrySpotActorDispatchTests
                     destination,
                     relocationId,
                     ReadOnlyMemory<byte>.Empty,
-                    [],
-                    default(ZLinkRemoteActorBoundSessionRoute),
+                    acceptedPrefixRecords,
+                    boundRoute,
                     recovery
                 ),
                 applicationVersion: 1
@@ -778,9 +908,9 @@ public sealed partial class EntrySpotActorDispatchTests
                     source.StoreVersion,
                     new ZLinkAuthorityMutation.Put(
                         committedPayload,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
+                        ZLinkAuthorityGenerationTransition.NewOwner,
+                        new ZLinkLocationOwnerToken(ownerToken.OwnerId, ownerToken.LeaseGeneration),
+                        source.Allocation
                     )
                 )
             );
@@ -793,48 +923,68 @@ public sealed partial class EntrySpotActorDispatchTests
                 RelocationInventoryDigest = preparedRoot.InventoryDigest.ToArray(),
             };
 
-            var joinReply = await runtime.JoinRoutedActorAsync(
-                targetSpotId,
-                joinRequest,
-                CancellationToken.None
-            );
-            Assert.True(joinReply.Accepted);
             var actorState = runtime.GetOrCreateActorState(actorRef.ActorId);
+            await runtime
+                ._actorSessionManager.PrepareForTransferredActivationAsync(
+                    actorState,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            var relocationAdapter = ZLinkActorRelocationRegistry.TryResolve(
+                runtime.Registration,
+                "probe",
+                node.RoutingId,
+                out var resolvedRelocation
+            )
+                ? resolvedRelocation
+                : throw new InvalidOperationException("probe relocation adapter is missing.");
+            _ = await runtime
+                ._actorSessionManager.RelocateAndBindActorAsync(
+                    actorRef.ActorId,
+                    "probe",
+                    relocationAdapter,
+                    ReadOnlyMemory<byte>.Empty,
+                    source.ObjectGeneration,
+                    source.AuthorityOwnerGeneration,
+                    ZLinkActorClaimMode.StagedRelocation,
+                    publishActorRef: false,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            Assert.True(actorState.Handoff.Import(joinRequest).OwnsImport);
+            await runtime
+                ._actorHandoffAdmissions.RecordJoinOutcomeAsync(
+                    joinRequest,
+                    targetSpotId,
+                    ZLinkRemoteActorJoinPackets.CreateJoinReply(
+                        true,
+                        actorState.NativeActorRef!.Value
+                    ),
+                    runtime.Registration.DefaultRequestTimeout
+                )
+                .ConfigureAwait(false);
             Assert.Empty(events);
             Assert.Empty(node.RoutedActors);
             Assert.False(actorState.Handoff.IsImportedReplayPrepared(handoffId));
             Assert.False(actorState.Handoff.IsTargetDispatchOpen(handoffId));
+            // Bound session route must be staged and committed directly from the
+            // completion packet without manual staging in the test.
+            Assert.False(actorState.TryGetCommittedRelocationSessionRoute(handoffId, out _));
 
-            // Attach the committed bound session route that CompleteRoutedActorHandoffAsync submits.
-            actorState.StageRelocationSessionRoute(
-                handoffId,
-                boundRoute,
-                ZLinkSessionRelocationContext.Create(
-                    relocationId,
-                    ownerToken.OwnerId,
-                    ownerLease,
-                    node.RoutingId,
-                    node.LifecycleGeneration,
-                    source.StoreVersion
-                )
-            );
-            actorState.MarkRelocationSessionAuthorityCommitted(
-                handoffId,
-                actorState.NativeActorRef!.Value,
-                targetAuthorityOwnerGeneration + 1,
-                ZLinkMeshName.FromBoundary("entry", "meshName"),
-                node.LifecycleGeneration,
-                ownerLease
-            );
-
+            Task? drainAtSend = null;
             bool? prefixMergedAtSend = null;
             bool? dispatchOpenAtSend = null;
             bool? joinedBeforeSend = null;
+            bool? handlersIdleAtSend = null;
             node.OnRouteSessionRelocation = (_, _, _) =>
             {
+                drainAtSend = actorState.Handoff.GetCanonicalMaintenanceDrain(handoffId);
                 prefixMergedAtSend = actorState.Handoff.IsImportedReplayPrepared(handoffId);
                 dispatchOpenAtSend = actorState.Handoff.IsTargetDispatchOpen(handoffId);
                 joinedBeforeSend = events.Contains("joined");
+                handlersIdleAtSend = !events.Any(static e =>
+                    e.StartsWith("work:", StringComparison.Ordinal)
+                );
                 events.Enqueue("command44");
                 return ValueTask.CompletedTask;
             };
@@ -850,15 +1000,22 @@ public sealed partial class EntrySpotActorDispatchTests
                 CancellationToken.None
             );
 
+            Assert.NotNull(drainAtSend);
             Assert.Equal(true, prefixMergedAtSend);
             Assert.Equal(false, dispatchOpenAtSend);
             Assert.Equal(false, joinedBeforeSend);
+            Assert.Equal(true, handlersIdleAtSend);
             Assert.Equal<string>([actorRef.ActorId], node.RoutedActors);
             Assert.True(actorState.Handoff.IsTargetDispatchOpen(handoffId));
+            await drainAtSend!.WaitAsync(TimeSpan.FromSeconds(5));
             var ordered = events.ToArray();
             var command44Index = Array.IndexOf(ordered, "command44");
             var joinedIndex = Array.IndexOf(ordered, "joined");
             Assert.True(command44Index >= 0 && joinedIndex > command44Index);
+            Assert.Equal<string>(
+                ["work:prefix-1", "work:prefix-2"],
+                ordered.Where(static e => e.StartsWith("work:", StringComparison.Ordinal))
+            );
             Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
                 await Assert.IsType<ProbeActor>(actorState.Actor).JoinCompletion.Task
             );
@@ -876,9 +1033,11 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var node = new RouteBarrierCapturingSpotNode();
         var blobs = new SynchronizedRelocationStore();
+        var probe = new DispatchProbe();
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
             relocationStore: blobs,
+            dispatchProbe: probe,
             actorRelocationEnabled: true
         );
         try
@@ -896,6 +1055,30 @@ public sealed partial class EntrySpotActorDispatchTests
             var entrySpot = runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!;
             var relocationId = Guid.NewGuid();
             var handoffId = relocationId.ToString("N");
+            var prefixFrames = new[]
+            {
+                CreateRouteOrderSendFrame(
+                    node.RoutingId,
+                    "first",
+                    "first",
+                    arrivalIndex: 1,
+                    ownerToken.OwnerId,
+                    ownerLease,
+                    node.LifecycleGeneration
+                ),
+                CreateRouteOrderSendFrame(
+                    node.RoutingId,
+                    "second",
+                    "second",
+                    arrivalIndex: 2,
+                    ownerToken.OwnerId,
+                    ownerLease,
+                    node.LifecycleGeneration
+                ),
+            };
+            var acceptedPrefixRecords = prefixFrames
+                .Select(frame => new ZLinkActorAcceptedRecord(frame, frame.RequestSource!.Value))
+                .ToArray();
             var boundRoute = new ZLinkRemoteActorBoundSessionRoute(
                 RoutingId.From("session-owner-node"),
                 RoutingId.From("standalone-session"),
@@ -938,7 +1121,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     destination,
                     relocationId,
                     ReadOnlyMemory<byte>.Empty,
-                    [],
+                    acceptedPrefixRecords,
                     boundRoute,
                     remoteJoinRecovery: null
                 ),
@@ -1000,7 +1183,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             _ = RegisterProbeActor(runtime, actorRef);
             var actorState = runtime.GetOrCreateActorState(actorRef.ActorId);
-            actorState.Handoff.BeginCanonicalMaintenanceImport(handoffId, []);
+            actorState.Handoff.BeginCanonicalMaintenanceImport(handoffId, prefixFrames);
             actorState.Handoff.MarkAuthorityCommitted(
                 handoffId,
                 source.ObjectGeneration,
@@ -1027,13 +1210,17 @@ public sealed partial class EntrySpotActorDispatchTests
                 ownerLease
             );
 
+            Task? drainAtSend = null;
             bool? prefixMergedAtSend = null;
             bool? dispatchOpenAtSend = null;
+            bool? handlersIdleAtSend = null;
             var dispatchOpenedCount = 0;
             node.OnRouteSessionRelocation = (_, _, _) =>
             {
+                drainAtSend = actorState.Handoff.GetCanonicalMaintenanceDrain(handoffId);
                 prefixMergedAtSend = actorState.Handoff.IsImportedReplayPrepared(handoffId);
                 dispatchOpenAtSend = actorState.Handoff.IsTargetDispatchOpen(handoffId);
+                handlersIdleAtSend = probe.Events.IsEmpty;
                 return ValueTask.CompletedTask;
             };
 
@@ -1044,15 +1231,23 @@ public sealed partial class EntrySpotActorDispatchTests
                 root,
                 handoffId,
                 CancellationToken.None,
-                acceptedFrames: [],
+                acceptedFrames: prefixFrames,
                 dispatchOpened: () => Interlocked.Increment(ref dispatchOpenedCount)
             );
 
+            Assert.NotNull(drainAtSend);
             Assert.Equal(true, prefixMergedAtSend);
             Assert.Equal(false, dispatchOpenAtSend);
+            Assert.Equal(true, handlersIdleAtSend);
             Assert.Equal<string>([actorRef.ActorId], node.RoutedActors);
             Assert.Equal(1, Volatile.Read(ref dispatchOpenedCount));
             Assert.True(actorState.Handoff.IsTargetDispatchOpen(handoffId));
+            probe.ReleaseActorAFirst.TrySetResult();
+            await drainAtSend!.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal<string>(
+                [$"{actorRef.ActorId}:first:start", $"{actorRef.ActorId}:second:start"],
+                probe.Events.Where(static e => e.EndsWith(":start", StringComparison.Ordinal))
+            );
         }
         finally
         {
@@ -1174,6 +1369,402 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    [Fact]
+    public async Task CompleteRoutedActorHandoff_releases_completion_ownership_when_authority_read_cancels()
+    {
+        var node = new RouteBarrierCapturingSpotNode();
+        var blobs = new SynchronizedRelocationStore();
+        var events = new ConcurrentQueue<string>();
+        RouteOrderProbeEntrySpot.SharedEvents = events;
+        RouteOrderProbeEntrySpot.NextJoinedBehavior = null;
+        using var firstCompletionCts = new CancellationTokenSource();
+        var cancelNextAuthorityRead = 0;
+        var cancelledReads = 0;
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            node,
+            locationStoreWrapper: inner => new RecordingLocationStore(
+                inner,
+                new RelocationBehaviorTrace()
+            )
+            {
+                BeforeReadAsync = (_, _) =>
+                {
+                    if (Interlocked.Exchange(ref cancelNextAuthorityRead, 0) == 1)
+                    {
+                        Interlocked.Increment(ref cancelledReads);
+                        firstCompletionCts.Cancel();
+                        return ValueTask.FromException(
+                            new OperationCanceledException(firstCompletionCts.Token)
+                        );
+                    }
+                    return ValueTask.CompletedTask;
+                },
+            },
+            relocationStore: blobs,
+            entrySpotType: typeof(RouteOrderProbeEntrySpot),
+            actorRelocationEnabled: true
+        );
+        try
+        {
+            var store = runtime.Registration.Locations.ResolveStore()!;
+            var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorRef.ActorId);
+            var source = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+                .Snapshot;
+            Assert.True(
+                ZLinkActorAuthorityPayloadCodec.TryDecode(source.Payload.Span, out var sourceActor)
+            );
+            var ownerToken = runtime.LocationLifecycle!.OwnerToken;
+            var ownerLease = checked((ulong)ownerToken.LeaseGeneration);
+            var entrySpot = runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!;
+            var targetAuthorityOwnerGeneration = source.AuthorityOwnerGeneration + 1;
+            var targetSpotAuthorityOwnerGeneration = node.LifecycleGeneration;
+            var targetSpotId = entrySpot.SpotId;
+            var admissionRequest = new ActorJoinRequest(
+                106,
+                new ActorRef(actorRef.ActorId, source.ObjectGeneration, "entry", node.RoutingId),
+                ActorNodeGeneration: sourceActor.NodeGeneration,
+                ActorAuthorityOwnerGeneration: source.AuthorityOwnerGeneration,
+                ActorOwnerLeaseGeneration: sourceActor.OwnerLeaseGeneration,
+                Entry: true,
+                targetSpotId,
+                entrySpot.ObjectGeneration,
+                node.RoutingId,
+                node.LifecycleGeneration,
+                targetSpotAuthorityOwnerGeneration,
+                ownerLease
+            );
+            var admissionReply = await runtime.AdmitCanonicalActorJoinAsync(
+                targetSpotId,
+                admissionRequest,
+                payload: null,
+                CancellationToken.None
+            );
+            Assert.True(admissionReply.Accepted);
+            var handoffId = ZLinkRemoteActorJoinPackets.CreateCanonicalHandoffId(
+                admissionRequest.Actor.NodeRid,
+                admissionRequest.Actor.ActorId,
+                admissionRequest.Actor.ObjectGeneration,
+                admissionRequest.ActorNodeGeneration,
+                admissionRequest.Correlation
+            );
+            var relocationId = Guid.ParseExact(handoffId, "N");
+            var cancelSessionOwnerRid = RoutingId.From("session-owner-node");
+            var cancelSessionRid = RoutingId.From("routed-cancel-session");
+            var boundRoute = new ZLinkRemoteActorBoundSessionRoute(
+                cancelSessionOwnerRid,
+                cancelSessionRid,
+                ZLinkActorBoundSessionBindingToken.Canonical(
+                    cancelSessionOwnerRid,
+                    2,
+                    ownerToken.OwnerId,
+                    ownerLease,
+                    cancelSessionRid,
+                    3
+                ),
+                BindingGeneration: 3,
+                source.ObjectGeneration,
+                source.AuthorityOwnerGeneration,
+                MeshName: "entry",
+                TargetNodeGeneration: sourceActor.NodeGeneration,
+                OwnerLeaseGeneration: sourceActor.OwnerLeaseGeneration,
+                SessionOwnerNodeGeneration: 2,
+                AcceptedHighWater: 0,
+                SessionOwnerId: ownerToken.OwnerId,
+                SessionOwnerLeaseGeneration: ownerLease
+            );
+            var joinRequest = new ZLinkRemoteActorJoinRequest(
+                actorRef.ActorId,
+                "probe",
+                handoffId,
+                boundRoute.NodeRid?.ToBytes().ToArray(),
+                boundRoute.SessionRid?.ToBytes().ToArray(),
+                ZLinkRemoteActorJoinPackets.RecreateRelocationContentType,
+                ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
+                0,
+                relocationId,
+                1,
+                new byte[32],
+                "application/json",
+                [],
+                [],
+                sourceActor.CurrentSpotId,
+                node.RoutingId.ToBytes().ToArray(),
+                source.ObjectGeneration,
+                source.AuthorityOwnerGeneration,
+                BoundSessionBindingToken: boundRoute.BindingToken,
+                BoundSessionBindingGeneration: boundRoute.BindingGeneration,
+                BoundSessionObjectGeneration: boundRoute.ObjectGeneration,
+                BoundSessionAuthorityOwnerGeneration: boundRoute.AuthorityOwnerGeneration,
+                BoundSessionMeshName: boundRoute.MeshName,
+                BoundSessionTargetNodeGeneration: boundRoute.TargetNodeGeneration,
+                BoundSessionOwnerLeaseGeneration: boundRoute.OwnerLeaseGeneration,
+                BoundSessionOwnerNodeGeneration: boundRoute.SessionOwnerNodeGeneration,
+                BoundSessionAcceptedHighWater: boundRoute.AcceptedHighWater,
+                BoundSessionSessionOwnerId: boundRoute.SessionOwnerId,
+                BoundSessionSessionOwnerLeaseGeneration: boundRoute.SessionOwnerLeaseGeneration,
+                ReservationToken: admissionReply.ReservationToken,
+                ReservedPayloadBytes: admissionReply.ReservedPayloadBytes,
+                TargetNodeRid: node.RoutingId.ToBytes().ToArray(),
+                TargetNodeGeneration: node.LifecycleGeneration,
+                TargetSpotGeneration: entrySpot.ObjectGeneration,
+                TargetAuthorityOwnerGeneration: targetAuthorityOwnerGeneration,
+                TargetSpotAuthorityOwnerGeneration: targetSpotAuthorityOwnerGeneration,
+                RelocationCoordinatorOwnerId: ownerToken.OwnerId,
+                RelocationCoordinatorLeaseGeneration: ownerLease,
+                RelocationCoordinatorNodeRid: node.RoutingId.ToBytes().ToArray(),
+                RelocationCoordinatorNodeGeneration: node.LifecycleGeneration,
+                RelocationCoordinatorExpectedAuthorityStoreVersion: source.StoreVersion,
+                ActorNodeGeneration: sourceActor.NodeGeneration,
+                ExpectedOwnerLeaseGeneration: sourceActor.OwnerLeaseGeneration,
+                TargetAttemptGeneration: 1
+            );
+            var recovery = new ZLinkActorRelocationRecoveryRecord(
+                joinRequest,
+                targetSpotId,
+                node.RoutingId.ToBytes().ToArray(),
+                node.LifecycleGeneration,
+                entrySpot.ObjectGeneration,
+                targetAuthorityOwnerGeneration,
+                targetSpotAuthorityOwnerGeneration,
+                2,
+                null,
+                [],
+                CompletionRequested: true
+            );
+            var destination = new ZLinkStandaloneActorRelocationDestination(
+                targetSpotId,
+                entrySpot.ObjectGeneration,
+                ZLinkSpotKind.Entry,
+                node.RoutingId,
+                node.LifecycleGeneration,
+                "entry",
+                new ZLinkLocationOwnerToken(ownerToken.OwnerId, ownerToken.LeaseGeneration)
+            );
+            var preparedRoot = ZLinkCanonicalActorRelocationWriter.CreateInitial(
+                ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
+                    source,
+                    sourceActor,
+                    destination,
+                    relocationId,
+                    ReadOnlyMemory<byte>.Empty,
+                    [],
+                    boundRoute,
+                    recovery
+                ),
+                applicationVersion: 1
+            );
+            var stored = await ZLinkRelocationTreeStore.PutAsync(
+                blobs,
+                preparedRoot,
+                TimeSpan.FromHours(24),
+                CancellationToken.None
+            );
+            var idBytes = relocationId.ToByteArray(bigEndian: true);
+            var targetAppPayload = ZLinkActorAuthorityPayloadCodec.Encode(
+                sourceActor with
+                {
+                    State = ZLinkActorAuthorityState.Ready,
+                    CurrentSpotId = targetSpotId,
+                    CurrentSpotGeneration = entrySpot.ObjectGeneration,
+                    CurrentSpotKind = ZLinkSpotKind.Entry,
+                    NodeRid = node.RoutingId,
+                    NodeGeneration = node.LifecycleGeneration,
+                }
+            );
+            var committedPayload =
+                ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
+                    targetAppPayload,
+                    new ZLinkCanonicalRelocationAuthorityState(
+                        System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(idBytes),
+                        System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(
+                            idBytes.AsSpan(8)
+                        ),
+                        1,
+                        sourceActor.NodeRid.ToHex(),
+                        sourceActor.NodeGeneration,
+                        source.OwnerId,
+                        checked((ulong)source.OwnerLeaseGeneration),
+                        node.RoutingId.ToHex(),
+                        node.LifecycleGeneration,
+                        ownerToken.OwnerId,
+                        ownerLease,
+                        ownerToken.OwnerId,
+                        ownerLease,
+                        sourceActor.NodeRid.ToHex(),
+                        sourceActor.NodeGeneration,
+                        ZLinkServiceWireCodec.ToPersistedRelocationPhase(
+                            Pb.RelocationPhase.Completed
+                        ),
+                        stored.Root.Reference,
+                        stored.Root.ChecksumCrc32c,
+                        1
+                    )
+                    {
+                        AggregateGeneration = preparedRoot.AggregateGeneration,
+                        CoordinatorExpectedAuthorityStoreVersion = source.StoreVersion,
+                    },
+                    preparedRoot
+                );
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                await store.CompareExchangeAuthorityAsync(
+                    key,
+                    source.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        committedPayload,
+                        ZLinkAuthorityGenerationTransition.NewOwner,
+                        new ZLinkLocationOwnerToken(ownerToken.OwnerId, ownerToken.LeaseGeneration),
+                        source.Allocation
+                    )
+                )
+            );
+            joinRequest = joinRequest with
+            {
+                RelocationReference = stored.Root.Reference,
+                RelocationChecksumCrc32c = stored.Root.ChecksumCrc32c,
+                RelocationAggregateId = preparedRoot.AggregateId,
+                RelocationAggregateGeneration = preparedRoot.AggregateGeneration,
+                RelocationInventoryDigest = preparedRoot.InventoryDigest.ToArray(),
+            };
+            var actorState = runtime.GetOrCreateActorState(actorRef.ActorId);
+            await runtime
+                ._actorSessionManager.PrepareForTransferredActivationAsync(
+                    actorState,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            var relocationAdapter = ZLinkActorRelocationRegistry.TryResolve(
+                runtime.Registration,
+                "probe",
+                node.RoutingId,
+                out var resolvedRelocation
+            )
+                ? resolvedRelocation
+                : throw new InvalidOperationException("probe relocation adapter is missing.");
+            _ = await runtime
+                ._actorSessionManager.RelocateAndBindActorAsync(
+                    actorRef.ActorId,
+                    "probe",
+                    relocationAdapter,
+                    ReadOnlyMemory<byte>.Empty,
+                    source.ObjectGeneration,
+                    source.AuthorityOwnerGeneration,
+                    ZLinkActorClaimMode.StagedRelocation,
+                    publishActorRef: false,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            Assert.True(actorState.Handoff.Import(joinRequest).OwnsImport);
+            await runtime
+                ._actorHandoffAdmissions.RecordJoinOutcomeAsync(
+                    joinRequest,
+                    targetSpotId,
+                    ZLinkRemoteActorJoinPackets.CreateJoinReply(
+                        true,
+                        actorState.NativeActorRef!.Value
+                    ),
+                    runtime.Registration.DefaultRequestTimeout
+                )
+                .ConfigureAwait(false);
+            var completionRequest = ZLinkFrameworkRuntime.CreateCanonicalRoutedActorCompletion(
+                joinRequest,
+                targetSpotId,
+                recovery
+            );
+            node.OnRouteSessionRelocation = (_, _, _) =>
+            {
+                events.Enqueue("command44");
+                return ValueTask.CompletedTask;
+            };
+
+            Volatile.Write(ref cancelNextAuthorityRead, 1);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                runtime
+                    .CompleteRoutedActorHandoffAsync(
+                        targetSpotId,
+                        completionRequest,
+                        firstCompletionCts.Token
+                    )
+                    .AsTask()
+            );
+            Assert.Equal(1, Volatile.Read(ref cancelledReads));
+            Assert.Empty(node.RoutedActors);
+            Assert.Empty(events);
+            Assert.False(actorState.Handoff.IsTargetDispatchOpen(handoffId));
+
+            // Re-entering with the same completion packet must succeed cleanly.
+            await runtime.CompleteRoutedActorHandoffAsync(
+                targetSpotId,
+                completionRequest,
+                CancellationToken.None
+            );
+
+            Assert.Equal<string>([actorRef.ActorId], node.RoutedActors);
+            Assert.True(actorState.Handoff.IsTargetDispatchOpen(handoffId));
+            Assert.Equal<string>(["command44", "joined"], events);
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                await Assert.IsType<ProbeActor>(actorState.Actor).JoinCompletion.Task
+            );
+        }
+        finally
+        {
+            RouteOrderProbeEntrySpot.SharedEvents = null;
+            RouteOrderProbeEntrySpot.NextJoinedBehavior = null;
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static ZLinkActorHandoffFrame CreateRouteOrderSendFrame(
+        RoutingId sourceNode,
+        string packetName,
+        string payload,
+        long arrivalIndex,
+        string ownerId,
+        ulong ownerLease,
+        ulong nodeGeneration,
+        ulong operationIdHigh = 90
+    )
+    {
+        var header = ZLinkStreamProtocolDefaults.EncodeHeader(
+            new Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamHeader(
+                Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessageKind.Send,
+                Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamCodec.Json,
+                Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamHeaderFlags.None,
+                null,
+                packetName,
+                Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMetadata.Empty
+            )
+        );
+        var sourceFence = new ZLinkServiceWireCodec.RequestSourceFence(
+            ownerId,
+            ownerLease,
+            sourceNode,
+            nodeGeneration
+        );
+        return new ZLinkActorHandoffFrame(
+            Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
+            [],
+            0,
+            sourceNode.ToBytes().ToArray(),
+            [],
+            checked((ulong)(arrivalIndex + 1)),
+            0,
+            header.ToArray(),
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(payload),
+            arrivalIndex,
+            new ZLinkBackendActorRouteContext(
+                new MeshOperationId(operationIdHigh, checked((ulong)(arrivalIndex + 1))),
+                0,
+                nodeGeneration,
+                1,
+                ownerLease
+            ),
+            nodeGeneration,
+            sourceFence,
+            CanonicalEncodedLength: 1
+        );
+    }
+
     private sealed class RouteOrderProbeEntrySpot(IZLinkEntrySpotContext context)
         : IZLinkEntrySpot<ProbeActor>
     {
@@ -1181,6 +1772,11 @@ public sealed partial class EntrySpotActorDispatchTests
         internal static Func<CancellationToken, ValueTask>? NextJoinedBehavior { get; set; }
 
         public IZLinkEntrySpotContext Context { get; } = context;
+
+        public void Configure() =>
+            Context.Handlers.AddActorPacket<RouteOrderProbeEntrySendHandler, ProbeActor>(
+                "prefix-work"
+            );
 
         public async ValueTask OnJoinedActorAsync(
             ProbeActor actor,
@@ -1201,10 +1797,36 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    private sealed class RouteOrderProbeUserSpot(IZLinkSpotContext context) : IZLinkSpot
+    private sealed class RouteOrderProbeEntrySendHandler
+        : IZLinkEntrySpotActorSendHandler<RouteOrderProbeEntrySpot, ProbeActor, string>
+    {
+        public ValueTask HandleAsync(
+            RouteOrderProbeEntrySpot entrySpot,
+            ProbeActor actor,
+            IZLinkMessageContext context,
+            string message,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = entrySpot;
+            _ = actor;
+            _ = context;
+            _ = cancellationToken;
+            RouteOrderProbeEntrySpot.SharedEvents?.Enqueue($"work:{message}");
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class RouteOrderProbeUserSpot(IZLinkSpotContext context)
+        : IZLinkSpot<BehaviorActor>
     {
         public IZLinkSpotContext Context { get; } = context;
         internal ConcurrentQueue<string>? Events { get; set; }
+
+        public void Configure() =>
+            Context.Handlers.AddActorPacket<RouteOrderProbeUserSpotSendHandler, BehaviorActor>(
+                "prefix-work"
+            );
 
         public ValueTask OnRelocationReadyCompletedAsync(
             ZLinkSpotRelocationReadyCompletion completion,
@@ -1221,6 +1843,52 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             _ = cancellationToken;
             Events?.Enqueue("initialize");
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId,
+            ZLinkMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = actorId;
+            _ = cancellationToken;
+            return ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept(request));
+        }
+
+        public ValueTask OnJoinedActorAsync(
+            BehaviorActor actor,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = actor;
+            _ = cancellationToken;
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnLeaveActorAsync(BehaviorActor actor, CancellationToken cancellationToken)
+        {
+            _ = actor;
+            _ = cancellationToken;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class RouteOrderProbeUserSpotSendHandler
+        : IZLinkSpotActorSendHandler<RouteOrderProbeUserSpot, BehaviorActor, string>
+    {
+        public ValueTask HandleAsync(
+            RouteOrderProbeUserSpot spot,
+            BehaviorActor actor,
+            IZLinkMessageContext context,
+            string message,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = context;
+            _ = cancellationToken;
+            spot.Events?.Enqueue($"work:{actor.ActorId}:{message}");
             return ValueTask.CompletedTask;
         }
     }

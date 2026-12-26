@@ -839,10 +839,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         }
         var durable = ZLinkActorRelocationRoot.Load(request, durableEnvelope);
-        if (
-            ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(durable.Recovery.Request)
-            != sessionRoute
-        )
+        var durableSessionRoute = durable.Participant.SessionBinding is not null
+            ? ZLinkSessionRelocationWire.RestoreBinding(
+                durable.Participant,
+                sessionRoute.MeshName ?? "",
+                durable.Recovery.Request.ActorNodeGeneration,
+                durable.Recovery.Request.ExpectedOwnerLeaseGeneration
+            )
+            : ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(durable.Recovery.Request);
+        if (durableSessionRoute != sessionRoute)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.DataLost,
                 $"Actor '{request.ActorId}' relocation wire changed its durable session fences.",
@@ -1191,7 +1196,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     request,
                     previousMembership,
                     committedAuthorityOwnerGeneration,
-                    cancellationToken
+                    ShutdownToken
                 )
                 .ConfigureAwait(false);
         await _actorHandoffAdmissions
@@ -1541,6 +1546,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             request.BoundSessionAcceptedHighWater,
             request.BoundSessionSessionOwnerId,
             request.BoundSessionSessionOwnerLeaseGeneration,
+            request.RelocationCoordinatorOwnerId,
+            request.RelocationCoordinatorLeaseGeneration,
+            request.RelocationCoordinatorNodeRid,
+            request.RelocationCoordinatorNodeGeneration,
+            request.RelocationCoordinatorExpectedAuthorityStoreVersion,
             CompletionRequested: recovery.CompletionRequested
         );
 
@@ -1597,40 +1607,40 @@ internal sealed partial class ZLinkFrameworkRuntime
         // explicit application operation recreates it.
         if (!ownsRecordedCompletion)
             return;
-        var publishedRead = await authorityStore
-            .ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (
-            publishedRead is not ZLinkAuthorityReadResult.Found publishedFound
-            || !ZLinkRelocationAuthorityPayloadCodec.TryDecode(
-                publishedFound.Snapshot.Payload.Span,
-                out var publishedManifest
-            )
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DataLost,
-                $"Actor '{request.ActorId}' relocation reference is not published.",
-                retryAdvice: ZLinkRetryAdvice.DoNotRetry
-            );
-        var publishedReference = publishedManifest.Reference;
-        if (
-            !ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                publishedManifest.ApplicationPayload.Span,
-                out var publishedActorAuthority
-            )
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DataLost,
-                $"Actor '{request.ActorId}' published authority identity is unreadable.",
-                retryAdvice: ZLinkRetryAdvice.DoNotRetry
-            );
-        var actorState = GetOrCreateActorState(request.ActorId);
 
         try
         {
+            var publishedRead = await authorityStore
+                .ReadAuthorityAsync(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (
+                publishedRead is not ZLinkAuthorityReadResult.Found publishedFound
+                || !ZLinkRelocationAuthorityPayloadCodec.TryDecode(
+                    publishedFound.Snapshot.Payload.Span,
+                    out var publishedManifest
+                )
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DataLost,
+                    $"Actor '{request.ActorId}' relocation reference is not published.",
+                    retryAdvice: ZLinkRetryAdvice.DoNotRetry
+                );
+            var publishedReference = publishedManifest.Reference;
+            if (
+                !ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                    publishedManifest.ApplicationPayload.Span,
+                    out var publishedActorAuthority
+                )
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DataLost,
+                    $"Actor '{request.ActorId}' published authority identity is unreadable.",
+                    retryAdvice: ZLinkRetryAdvice.DoNotRetry
+                );
+            var actorState = GetOrCreateActorState(request.ActorId);
             if (actorState.Handoff.IsTargetFailed(request.HandoffId))
             {
                 await _actorHandoffAdmissions
