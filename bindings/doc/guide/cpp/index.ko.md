@@ -43,9 +43,9 @@ Windows에도 OpenSSL 3 이상의 헤더와 라이브러리가 필요합니다. 
 
 ```bash
 curl -fLO https://github.com/zlinksystems/zlink/releases/download/core/v1.34.4/libzlink-linux-x64.tar.gz
-curl -fLO https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.3/zlink-cpp-1.34.3.tar.gz
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.4/zlink-cpp-1.34.4.tar.gz
 tar -xzf libzlink-linux-x64.tar.gz
-tar -xzf zlink-cpp-1.34.3.tar.gz
+tar -xzf zlink-cpp-1.34.4.tar.gz
 ```
 
 다른 플랫폼에서는 이 절의 `linux-x64`를 모두 `linux-arm64`, `macos-arm64`, `windows-x64` 중 하나로
@@ -54,7 +54,7 @@ tar -xzf zlink-cpp-1.34.3.tar.gz
 **3. 바인딩을 빌드해 `zlink-cpp` 폴더에 설치합니다.**
 
 ```bash
-cmake -S zlink-cpp-1.34.3 -B build-zlink-cpp -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/libzlink-linux-x64" "-DCMAKE_INSTALL_PREFIX=$PWD/zlink-cpp"
+cmake -S zlink-cpp-1.34.4 -B build-zlink-cpp -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/libzlink-linux-x64" "-DCMAKE_INSTALL_PREFIX=$PWD/zlink-cpp"
 cmake --build build-zlink-cpp --config Release
 cmake --install build-zlink-cpp --config Release
 ```
