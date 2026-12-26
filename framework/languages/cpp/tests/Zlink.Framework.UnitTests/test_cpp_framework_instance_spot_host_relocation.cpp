@@ -628,7 +628,8 @@ TEST_F (InstanceSpotHostRelocation, ObserverFollowsRelocatedInstanceSpotAndInval
         options.add_location_store (locations);
         options.add_relocation_store (relocations);
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_route_mesh (mesh_name)
           .set_object_role (fw::object_role_t::client)
           .set_routing_id (zlink::routing_id_t::from ("instance-observer"))

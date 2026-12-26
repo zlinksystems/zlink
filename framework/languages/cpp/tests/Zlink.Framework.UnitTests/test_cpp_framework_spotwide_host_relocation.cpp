@@ -952,7 +952,8 @@ TEST (SpotWideHostRelocation, SourceNodeReachesUserSpotRightAfterRelocation)
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().route_cache_max_age = 15s;
         options.configure_locations ().message_follow_duration = 30s;
         options.add_location_store (locations);
@@ -1046,7 +1047,8 @@ TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRout
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().route_cache_max_age = 15s;
         options.configure_locations ().message_follow_duration = 30s;
         options.add_location_store (locations);
