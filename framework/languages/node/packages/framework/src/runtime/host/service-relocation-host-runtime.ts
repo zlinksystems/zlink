@@ -769,7 +769,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             spotObjectGeneration: spotGeneration
           },
           input.relocationId,
-          true,
+          profile,
           input.advertisedReceiveChunkLimitBytes,
           input.deadlineAtMs
         );
@@ -2334,7 +2334,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       readonly spotObjectGeneration: bigint;
     },
     aggregateIdOverride?: string,
-    retainSourceForActorJoin = false,
+    profile?: SourceActorJoinProfile,
     /** Target's advertised relocation state chunk cap (Actor Join only; spec 15 §4.2). */
     advertisedReceiveChunkLimitBytes?: number,
     deadlineAtMs?: number
@@ -2348,7 +2348,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         signal,
         targetMembership,
         aggregateIdOverride,
-        retainSourceForActorJoin,
+        profile,
         advertisedReceiveChunkLimitBytes,
         deadlineAtMs
       )) === 'skipped'
@@ -2368,7 +2368,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       readonly spotObjectGeneration: bigint;
     },
     aggregateIdOverride?: string,
-    retainSourceForActorJoin = false,
+    profile?: SourceActorJoinProfile,
     /** Target's advertised relocation state chunk cap (Actor Join only; spec 15 §4.2). */
     advertisedReceiveChunkLimitBytes?: number,
     deadlineAtMs?: number
@@ -2378,6 +2378,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       { actorId: state.actorId },
       this.options.diagnosticLease?.()
     );
+    const retainSourceForActorJoin = profile !== undefined;
     if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
       return 'skipped';
     }
@@ -2419,7 +2420,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const membershipSpotId =
       targetMembership?.spotId ?? ((target.entrySpotId ?? String(target.rid)) as RoutingId);
     const aggregateId = aggregateIdOverride ?? this.reserveRelocationId();
-    const profile = this.sourceActorJoinProfiles.get(aggregateId);
     const unit = this.actorCaptureUnit(
       state,
       authority,
@@ -2429,7 +2429,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       meshName,
       targetMembership,
       relocationWireId(aggregateId),
-      profile?.operationId
+      profile
     );
     const membership: ServiceRelocationMembership = {
       actorKey: encodeAuthorityKey('actor', state.actorId).value,
@@ -2735,9 +2735,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     meshName?: string,
     targetMembership?: ZLinkSpotRouteTarget,
     sessionRelocation?: ServiceWireOperationId,
-    joinId?: SourceActorJoinProfile['operationId']
+    profile?: SourceActorJoinProfile
   ): ServiceRelocationCaptureUnit {
-    const retainSourceForActorJoin = joinId !== undefined;
     const registration = this.actorRegistration(
       state.meshName ?? meshName ?? '',
       state.actorType ?? authority.allocation.stableType
@@ -2763,7 +2762,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       seal: async (signal) => {
         if (prepareOwnSession) {
           for (let attempt = 0; ; attempt += 1) {
-            if (!retainSourceForActorJoin && this.isActorClosingOrGone(state)) {
+            if (profile === undefined && this.isActorClosingOrGone(state)) {
               if (await this.shouldSkipClosingActor(state, false, signal)) {
                 throw new ServiceRelocationObjectClosingError(
                   `Actor '${state.actorId}' is closing.`
@@ -2782,13 +2781,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                   true,
                   sessionRelocation,
                   target,
-                  joinId
+                  profile?.operationId
                 )
               };
               break;
             } catch (error) {
               if (
-                !retainSourceForActorJoin &&
+                profile === undefined &&
                 (this.isActorClosingOrGone(state) ||
                   state.destroyAttemptSequence !== destroyAttemptBefore)
               ) {
@@ -2842,7 +2841,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       captureApplicationState: async (signal) => {
         // Host relocation §7: an Actor unit moves after its current turn. A Join already runs
         // behind that turn, and a Spot aggregate waits at the Spot's own seal.
-        if (prepareOwnSession && !retainSourceForActorJoin) {
+        if (prepareOwnSession && profile === undefined) {
           const turnEnded = this.requireSpotManager().executeActorTurn(
             state.meshName ?? meshName ?? '',
             state.spotId,
@@ -2889,7 +2888,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           failures.push(error);
         }
         try {
-          if (retainSourceForActorJoin) {
+          if (profile !== undefined) {
             this.requireActorManager().detachRelocationSource(state);
           } else {
             await retireSourceActor(sourceSpotId);

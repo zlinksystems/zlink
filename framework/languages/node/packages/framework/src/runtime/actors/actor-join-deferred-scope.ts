@@ -131,13 +131,13 @@ function closedScopeError(): ZLinkFrameworkException {
 
 /** Only User and Entry contexts own member Actor operations (Actor model §3.1). */
 export async function runSpotHandlerWithDeferredJoins<T>(
-  spot: ZLinkSpot | ZLinkEntrySpot | ZLinkInstanceSpot,
+  spot: { readonly context?: (ZLinkSpot | ZLinkEntrySpot | ZLinkInstanceSpot)['context'] },
   handler: () => Promise<T> | T,
   prepareReply?: (result: T) => Promise<void> | void,
   sendReply?: () => void
 ): Promise<void> {
   const { context } = spot;
-  if ('leaveActor' in context || 'destroyActor' in context) {
+  if (context !== undefined && ('leaveActor' in context || 'destroyActor' in context)) {
     await runHandlerWithDeferredJoins(
       new ActorJoinRegistrationScope(context as SpotJoinOwner),
       handler,
@@ -146,7 +146,7 @@ export async function runSpotHandlerWithDeferredJoins<T>(
     );
     return;
   }
-  const result = await handler();
+  const result = await actorJoinScope.exit(handler);
   await prepareReply?.(result);
   sendReply?.();
 }
