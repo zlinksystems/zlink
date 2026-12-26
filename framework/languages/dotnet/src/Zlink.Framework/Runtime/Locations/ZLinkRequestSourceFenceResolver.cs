@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.Runtime.Locations;
@@ -14,7 +15,8 @@ internal sealed class ZLinkRequestSourceFenceResolver(
     IZLinkMeshNodeLocationResolver peers,
     ZLinkOwnerLeaseTracker leases,
     string meshName,
-    ZLinkMessageFlowTracer? flow = null
+    ZLinkMessageFlowTracer? flow = null,
+    Func<ZLinkServiceWireCodec.RequestSourceFence?>? localOwner = null
 ) : IZLinkBackendRequestSourceAcceptance
 {
     public bool UsesRememberedPeerOwners => true;
@@ -22,7 +24,59 @@ internal sealed class ZLinkRequestSourceFenceResolver(
     public ZLinkServiceWireCodec.RequestSourceFence? TryGetRemembered(
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration
-    ) => leases.PeerOwners.TryGetRemembered(meshName, sourceNodeRid, sourceNodeGeneration);
+    ) =>
+        TryResolveSelf(sourceNodeRid, sourceNodeGeneration)
+        ?? leases.PeerOwners.TryGetRemembered(meshName, sourceNodeRid, sourceNodeGeneration);
+
+    /// <summary>
+    /// Starts non-blocking verification for a newly admitted peer (Location runtime §4.1) and
+    /// observes any failure without making admission wait on the Store.
+    /// </summary>
+    internal void Prefetch(
+        string targetMeshName,
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration
+    )
+    {
+        if (
+            string.IsNullOrWhiteSpace(targetMeshName)
+            || sourceNodeRid.IsEmpty
+            || sourceNodeGeneration == 0
+            || TryResolveSelf(sourceNodeRid, sourceNodeGeneration) is not null
+        )
+            return;
+        _ = PrefetchAsync(targetMeshName, sourceNodeRid, sourceNodeGeneration);
+    }
+
+    private async Task PrefetchAsync(
+        string targetMeshName,
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration
+    )
+    {
+        try
+        {
+            _ = await leases
+                .PeerOwners.ResolveAsync(
+                    targetMeshName,
+                    sourceNodeRid,
+                    sourceNodeGeneration,
+                    ReadDescriptorsAsync,
+                    leases.ReadOwnerLeaseRawAsync,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (ZLinkStoreLocationResolvers.IsStoreCommunicationFailure(error))
+        {
+            TraceCommunicationFailure(sourceNodeRid, targetMeshName, error);
+        }
+        catch (Exception error)
+        {
+            ZLinkFrameworkDebugLog.TaskFailure("peer-owner-prefetch", error);
+        }
+    }
 
     public async ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> AcceptAsync(
         ZLinkServiceWireCodec.RequestSourceFence? polled,
@@ -34,6 +88,8 @@ internal sealed class ZLinkRequestSourceFenceResolver(
         _ = polled;
         if (sourceNodeRid.IsEmpty || sourceNodeGeneration == 0)
             return null;
+        if (TryResolveSelf(sourceNodeRid, sourceNodeGeneration) is { } self)
+            return self;
         try
         {
             return await leases
@@ -52,21 +108,40 @@ internal sealed class ZLinkRequestSourceFenceResolver(
                 && ZLinkStoreLocationResolvers.IsStoreCommunicationFailure(error)
             )
         {
-            if (flow?.DispatchErrorsEnabled == true)
-                flow.TraceDispatchError(
-                    new ZLinkDispatchFailure(
-                        ZLinkDispatchErrorSurface.Node,
-                        ZLinkDispatchMessageKind.Request,
-                        ZLinkDispatchErrorReason.StaleTarget,
-                        ZLinkDispatchErrorAction.ReplyError,
-                        null,
-                        SourceRid: sourceNodeRid.ToString(),
-                        Exception: error.InnerException ?? error,
-                        MeshName: meshName
-                    )
-                );
+            TraceCommunicationFailure(sourceNodeRid, meshName, error);
             return null;
         }
+    }
+
+    private ZLinkServiceWireCodec.RequestSourceFence? TryResolveSelf(
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration
+    ) =>
+        localOwner?.Invoke() is { } local
+        && local.NodeRid == sourceNodeRid
+        && local.NodeGeneration == sourceNodeGeneration
+            ? local
+            : null;
+
+    private void TraceCommunicationFailure(
+        RoutingId sourceNodeRid,
+        string targetMeshName,
+        Exception error
+    )
+    {
+        if (flow?.DispatchErrorsEnabled == true)
+            flow.TraceDispatchError(
+                new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.Node,
+                    ZLinkDispatchMessageKind.Request,
+                    ZLinkDispatchErrorReason.StaleTarget,
+                    ZLinkDispatchErrorAction.ReplyError,
+                    null,
+                    SourceRid: sourceNodeRid.ToString(),
+                    Exception: error.InnerException ?? error,
+                    MeshName: targetMeshName
+                )
+            );
     }
 
     private ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ReadDescriptorsAsync(

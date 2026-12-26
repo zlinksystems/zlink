@@ -1496,6 +1496,8 @@ internal abstract partial class ZLinkSpotActivation
 
     internal bool HasRelocationBarrier => _serial.HasRelocationBarrier;
 
+    internal bool HasAnyBarrier => _serial.HasAnyBarrier;
+
     internal bool HasClosingSeal => _serial.HasClosingSeal;
 
     internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;

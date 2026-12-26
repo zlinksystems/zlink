@@ -53,23 +53,24 @@ internal sealed class ZLinkPeerOwnerValues
     private long _sequence;
     private volatile StoreState _state = new(0);
     private volatile Func<DateTimeOffset, bool>? _hasStoreTimeReached;
-    private volatile Func<ZLinkServiceWireCodec.RequestSourceFence?>? _localOwner;
 
     internal void BindStoreTimeObserver(Func<DateTimeOffset, bool> hasStoreTimeReached) =>
         _hasStoreTimeReached = hasStoreTimeReached;
 
-    internal void BindLocalOwner(Func<ZLinkServiceWireCodec.RequestSourceFence?> localOwner) =>
-        _localOwner = localOwner;
-
     internal ReadIdentity BeginRead() => new(_state.Epoch, Interlocked.Increment(ref _sequence));
 
-    internal void ForgetStore()
+    internal void ForgetStore() => CancelWaiters(BeginForgetStore(out _));
+
+    internal List<
+        TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>
+    >? BeginForgetStore(out long newEpoch)
     {
         StoreState replaced;
         lock (_epochGate)
         {
             replaced = _state;
-            _state = new StoreState(replaced.Epoch + 1);
+            newEpoch = replaced.Epoch + 1;
+            _state = new StoreState(newEpoch);
         }
 
         List<TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>>? waiters = null;
@@ -87,11 +88,17 @@ internal sealed class ZLinkPeerOwnerValues
             }
         }
 
-        if (waiters is not null)
-        {
-            foreach (var waiter in waiters)
-                waiter.TrySetResult(null);
-        }
+        return waiters;
+    }
+
+    internal static void CancelWaiters(
+        List<TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>>? waiters
+    )
+    {
+        if (waiters is null)
+            return;
+        foreach (var waiter in waiters)
+            waiter.TrySetResult(null);
     }
 
     internal void ObserveDescriptors(
@@ -188,8 +195,6 @@ internal sealed class ZLinkPeerOwnerValues
     {
         if (sourceNodeRid.IsEmpty || sourceNodeGeneration == 0)
             return null;
-        if (ResolveSelf(sourceNodeRid, sourceNodeGeneration) is { } self)
-            return self;
 
         var currentState = _state;
         var key = new Key(meshName, sourceNodeRid, sourceNodeGeneration);
@@ -226,8 +231,6 @@ internal sealed class ZLinkPeerOwnerValues
     {
         if (sourceNodeRid.IsEmpty || sourceNodeGeneration == 0)
             return null;
-        if (ResolveSelf(sourceNodeRid, sourceNodeGeneration) is { } self)
-            return self;
 
         var key = new Key(meshName, sourceNodeRid, sourceNodeGeneration);
         while (true)
@@ -261,6 +264,15 @@ internal sealed class ZLinkPeerOwnerValues
                 {
                     created = new TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>(
                         TaskCreationOptions.RunContinuationsAsynchronously
+                    );
+                    // Observe shared fault so cancelling every waiter cannot raise
+                    // UnobservedTaskException on GC; active waiters still receive it.
+                    _ = created.Task.ContinueWith(
+                        static task => _ = task.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted
+                            | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
                     );
                     entry.InFlight = created;
                     existing = created;
@@ -590,16 +602,6 @@ internal sealed class ZLinkPeerOwnerValues
         }
         return current;
     }
-
-    private ZLinkServiceWireCodec.RequestSourceFence? ResolveSelf(
-        RoutingId nodeRid,
-        ulong nodeGeneration
-    ) =>
-        _localOwner?.Invoke() is { } local
-        && local.NodeRid == nodeRid
-        && local.NodeGeneration == nodeGeneration
-            ? local
-            : null;
 
     private bool HasStoreTimeReached(DateTimeOffset storeTime) =>
         _hasStoreTimeReached?.Invoke(storeTime) == true;

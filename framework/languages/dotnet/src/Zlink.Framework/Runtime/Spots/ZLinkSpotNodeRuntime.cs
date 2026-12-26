@@ -152,15 +152,19 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 && services.GetService<IZLinkMeshNodeLocationResolver>() is { } peers
             )
             {
-                leases.PeerOwners.BindLocalOwner(() => LocalSessionOwner);
-                sources.SetRequestSourceAcceptance(
-                    new ZLinkRequestSourceFenceResolver(
-                        peers,
-                        leases,
-                        spotChannelName,
-                        runtime.Flow
-                    )
+                var resolver = new ZLinkRequestSourceFenceResolver(
+                    peers,
+                    leases,
+                    spotChannelName,
+                    runtime.Flow,
+                    () => LocalSessionOwner
                 );
+                sources.SetRequestSourceAcceptance(resolver);
+                if (
+                    node
+                    is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
+                )
+                    wrapper.NativeNode.PeerOwnerPrefetchCallback = resolver.Prefetch;
             }
         }
         _leaseTracker = leaseTracker;

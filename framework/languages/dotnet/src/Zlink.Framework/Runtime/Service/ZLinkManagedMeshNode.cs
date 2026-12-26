@@ -31,6 +31,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 {
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerReadyCallback { get; set; }
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerClosedCallback { get; set; }
+    internal Action<string, RoutingId, ulong>? PeerOwnerPrefetchCallback { get; set; }
     internal Func<ZLinkExecutionRight.StoreNews?>? ReadDirectStoreNews { get; set; }
     internal Func<ZLinkExecutionRight.Confirmation?>? ReadPendingProbeConfirmation { get; set; }
     internal Action<
@@ -10865,12 +10866,37 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         WireCommand command,
         ZLinkServiceWireCodec.AdmissionRecord admission,
         SendOperation? admissionResponse
-    ) =>
-        RunState(() =>
-            ProcessAdmissionCore(sourceRid, routeGeneration, command, admission, admissionResponse)
+    )
+    {
+        var prefetchLifecycleGeneration = RunState(() =>
+            ProcessAdmissionUnderLock(
+                sourceRid,
+                routeGeneration,
+                command,
+                admission,
+                admissionResponse
+            )
         );
+        if (prefetchLifecycleGeneration != 0)
+            PeerOwnerPrefetchCallback?.Invoke(_meshName, sourceRid, prefetchLifecycleGeneration);
+    }
 
     internal void ProcessAdmissionCore(
+        RoutingId sourceRid,
+        ulong routeGeneration,
+        WireCommand command,
+        ZLinkServiceWireCodec.AdmissionRecord admission,
+        SendOperation? admissionResponse
+    ) =>
+        _ = ProcessAdmissionUnderLock(
+            sourceRid,
+            routeGeneration,
+            command,
+            admission,
+            admissionResponse
+        );
+
+    private ulong ProcessAdmissionUnderLock(
         RoutingId sourceRid,
         ulong routeGeneration,
         WireCommand command,
@@ -10882,7 +10908,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             $"mesh_peer_admission_received local={_routingId} peer={sourceRid} command={command} endpoint={admission.AdvertisedEndpoint} lifecycle={admission.LifecycleGeneration} revision={admission.DescriptorRevision}"
         );
         if (command == WireCommand.Hello && _peerAdmissionSealed?.Invoke() == true)
-            return;
+            return 0;
         if (!string.Equals(admission.MeshName, _meshName, StringComparison.Ordinal))
         {
             ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -10890,12 +10916,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
             SubmitAdmissionRejection(admissionResponse, Pb.RejectReason.TopologyMismatch);
             Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-            return;
+            return 0;
         }
 
         Peer peer;
         ZLinkServiceAdmissionDecision decision;
         var admissionCompleted = false;
+        ulong prefetchLifecycleGeneration = 0;
         {
             // A RID has one logical peer object. The record names it by RID,
             // or an intent without a RID by the endpoint it advertises.
@@ -10928,7 +10955,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     $"mesh_peer_admission_rejected local={_routingId} peer={sourceRid} reason=stale_{command.ToString().ToLowerInvariant()} endpoint={admission.AdvertisedEndpoint}"
                 );
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-                return;
+                return 0;
             }
 
             peer = matchedPeer ?? new Peer(checked(++_nextIntent));
@@ -10976,7 +11003,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 SubmitAdmissionRejection(admissionResponse, Pb.RejectReason.IdentityMismatch);
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-                return;
+                return 0;
             }
             // The handshake belongs to the Core route that delivered this
             // record (Core ROUTER §10.1); its generation is the epoch of the
@@ -11046,7 +11073,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 }
                 else
                     _channelSelection.PrepareRouterTargets(_peersByRid);
-                return;
+                return 0;
             }
 
             decision = ZLinkServiceAdmissionGuard.Evaluate(peer.Admission, command, admission);
@@ -11062,7 +11089,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     Pb.RejectReason.DescriptorRevisionStale
                 );
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-                return;
+                return 0;
             }
             // Repeated descriptors preserve their connection and liveness
             // epoch (service-wire §5). An idempotent Admit can finish a pending
@@ -11096,6 +11123,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             // Local admission permits ingress (Mesh Node §7). Remote ADMIT
             // makes this selected route ready for senders (Transport Liveness §5).
+            var wasAdmitted = peer.Admitted;
             if (
                 command == WireCommand.Admit
                 || peer.Admitted && command is WireCommand.Hello or WireCommand.Update
@@ -11119,6 +11147,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Publish(MeshMonitorEventKind.PeerConnecting, peerRid: sourceRid);
             }
             admissionCompleted = peer.Admitted;
+            if (
+                admissionCompleted
+                && peer.LifecycleGeneration != 0
+                && (command == WireCommand.Admit || !wasAdmitted)
+            )
+                prefetchLifecycleGeneration = peer.LifecycleGeneration;
         }
 
         if (command == WireCommand.Hello)
@@ -11145,6 +11179,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"mesh_peer_admission_accepted local={_routingId} peer={sourceRid} command={command} endpoint={admission.AdvertisedEndpoint} lifecycle={admission.LifecycleGeneration} revision={admission.DescriptorRevision}"
             );
+        return prefetchLifecycleGeneration;
     }
 
     private void RejectPeerAdmissionUnderLock(Peer peer)

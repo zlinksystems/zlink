@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Backend.DotNet;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
@@ -196,11 +197,22 @@ public sealed class SourceRequestOwnerContractTests
         else
         {
             Assert.Null(recorded);
-            var unavailable = ZLinkRequestSourceFenceResolver.Unavailable(rid);
+            await using var context = Systems.Zlink.Zlink.CreateContext();
+            await using var meshNode = new ZLinkManagedMeshNode(context, meshName);
+            await using var wrapper = new ZLinkBackendSpotNodeWrapper(meshNode);
+            wrapper.SetRequestSourceAcceptance(
+                new ZLinkRequestSourceFenceResolver(peers, leases, meshName)
+            );
+            var unavailable = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                ZLinkRequestSourceFenceResolver
+                    .AcceptOrUnavailableAsync(wrapper, rid, nodeGeneration, CancellationToken.None)
+                    .AsTask()
+            );
             Assert.Equal(
                 root.GetProperty("unavailable").GetProperty("errorKind").GetString(),
                 unavailable.Kind.ToString()
             );
+            Assert.Equal(ZLinkRetryAdvice.RetryAfterBackoff, unavailable.RetryAdvice);
         }
     }
 

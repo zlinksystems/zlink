@@ -566,6 +566,19 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             ValidateTarget(operation);
             var localSource = await arrival.SourceAsync().ConfigureAwait(false);
             await arrival.TakeAsync().ConfigureAwait(false);
+            if (
+                readyLocal.NodeRid != node.RoutingId
+                || node.MeshStatus().LifecycleGeneration != operation.Target.TargetNodeGeneration
+                || readyLocal.HasAnyBarrier
+                || catalog.Runtime.CheckLocationExecutionTerm(readyLocal.ExecutionTerm)
+                    != ZLinkObjectExecutionStatus.Allowed
+                || !readyLocal.IsLocationExecutionAllowed
+                || !readyLocal.TryGetReadyAuthorityFence(
+                    out readyAuthorityOwnerGeneration,
+                    out readyOwnerLeaseGeneration
+                )
+            )
+                throw;
             await AdmitAsync(
                     arrival,
                     readyLocal,

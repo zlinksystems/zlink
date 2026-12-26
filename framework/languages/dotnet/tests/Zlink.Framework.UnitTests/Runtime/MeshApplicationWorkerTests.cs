@@ -28,13 +28,16 @@ public sealed class MeshApplicationWorkerTests
         var waiting = (WaitingSourceStore)(object)store;
         var options = new ZLinkLocationOptions();
         var leases = new ZLinkOwnerLeaseTracker(store, options);
-        pump.SetRequestSourceAcceptance(
+        var workerCount = ZLinkMeshDispatchPump.ApplicationWorkerCount;
+        var joinedAcceptance = new JoinedReadAcceptance(
             new ZLinkRequestSourceFenceResolver(
                 new ZLinkStoreLocationResolvers(store, leases, options: options),
                 leases,
                 "source-progress"
-            )
+            ),
+            workerCount
         );
+        pump.SetRequestSourceAcceptance(joinedAcceptance);
         var started = new TaskCompletionSource<ZLinkBackendRouteReceived>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -47,7 +50,6 @@ public sealed class MeshApplicationWorkerTests
         );
         var order = new ConcurrentQueue<byte>();
         var delivered = Signal();
-        var workerCount = ZLinkMeshDispatchPump.ApplicationWorkerCount;
         for (var owner = 0; owner < workerCount; owner++)
         {
             var spotId = $"source-owner-{owner}";
@@ -103,6 +105,7 @@ public sealed class MeshApplicationWorkerTests
                 );
             }
             await waiting.AllWorkersReading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await joinedAcceptance.AllJoined.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var firstSpot = node.GetOrCreateSpot("source-owner-0", out _);
             using var next = Message.From(new byte[] { 1 });
             Assert.Equal(
@@ -112,7 +115,7 @@ public sealed class MeshApplicationWorkerTests
             Assert.Empty(order);
             Assert.Equal(SubmitResult.Ok, request.Reply(request.Parts));
             // Check progress before the Store's existing five-second read deadline.
-            Assert.Equal(RequestResult.Ok, await completed.Task.WaitAsync(TimeSpan.FromSeconds(1)));
+            Assert.Equal(RequestResult.Ok, await completed.Task.WaitAsync(TimeSpan.FromSeconds(4)));
             Assert.False(waiting.Release.Task.IsCompleted);
             Assert.Equal(1, Volatile.Read(ref waiting.Reads));
             waiting.Release.TrySetResult();
@@ -122,6 +125,40 @@ public sealed class MeshApplicationWorkerTests
         finally
         {
             waiting.Release.TrySetResult();
+        }
+    }
+
+    private sealed class JoinedReadAcceptance(
+        IZLinkBackendRequestSourceAcceptance inner,
+        int expectedWaiters
+    ) : IZLinkBackendRequestSourceAcceptance
+    {
+        private int _joined;
+        internal TaskCompletionSource AllJoined { get; } = Signal();
+
+        public bool UsesRememberedPeerOwners => inner.UsesRememberedPeerOwners;
+
+        public ZLinkServiceWireCodec.RequestSourceFence? TryGetRemembered(
+            RoutingId sourceNodeRid,
+            ulong sourceNodeGeneration
+        ) => inner.TryGetRemembered(sourceNodeRid, sourceNodeGeneration);
+
+        public ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> AcceptAsync(
+            ZLinkServiceWireCodec.RequestSourceFence? polled,
+            RoutingId sourceNodeRid,
+            ulong sourceNodeGeneration,
+            CancellationToken cancellationToken
+        )
+        {
+            var pending = inner.AcceptAsync(
+                polled,
+                sourceNodeRid,
+                sourceNodeGeneration,
+                cancellationToken
+            );
+            if (!pending.IsCompleted && Interlocked.Increment(ref _joined) == expectedWaiters)
+                AllJoined.TrySetResult();
+            return pending;
         }
     }
 

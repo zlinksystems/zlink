@@ -1484,8 +1484,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                 !IsClosingLocked(spotId)
                 && _spots.TryGetValue(spotId, out var existing)
                 && existing is ZLinkInstanceSpotActivation instance
+                && !instance.HasAnyBarrier
                 && runtime.CheckLocationExecutionTerm(existing.ExecutionTerm)
                     == ZLinkObjectExecutionStatus.Allowed
+                && instance.IsLocationExecutionAllowed
                 && _instanceSpotTypes.TryGetValue(spotId, out var existingStableType)
                 && string.Equals(existingStableType, stableType, StringComparison.Ordinal)
                 && registration.InstanceSpotFactories.TryGetValue(stableType, out var factory)
