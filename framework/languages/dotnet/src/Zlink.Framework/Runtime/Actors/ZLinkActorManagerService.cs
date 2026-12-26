@@ -380,13 +380,8 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
     {
         using var lease = runtime.DrainAdmission.EnterActorAdmission();
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
+        var store = runtime.RequireObjectLocationStore();
         var source = runtime.ResolveActorCreationSource(meshName);
-        var store =
-            runtime.Registration.Locations.ResolveStore()
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "Actor creation requires a Location Store."
-            );
         var selectedMesh =
             source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName;
         var encoded = createRequest.EncodeOutbound(

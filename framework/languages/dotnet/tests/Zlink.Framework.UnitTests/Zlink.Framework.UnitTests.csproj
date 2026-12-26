@@ -204,6 +204,7 @@
         <Compile Include="Runtime/ActorJoinPrewarmRegistryTests.cs"/>
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
+        <Compile Include="Runtime/ObjectCreationConfigurationErrorTests.cs"/>
         <Compile Include="Runtime/ActorReplyCodecTests.cs"/>
         <Compile Include="Runtime/EmptyProtobufPayloadTests.cs"/>
         <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>

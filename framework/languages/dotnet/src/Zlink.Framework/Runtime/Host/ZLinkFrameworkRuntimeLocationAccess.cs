@@ -309,12 +309,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
-        _ =
-            Registration.Locations.ResolveStore()
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "Instance Spot activation requires a Location Store."
-            );
+        _ = RequireObjectLocationStore();
         var source = ResolveActorCreationSource(address.MeshName);
         var resolver =
             Services.GetService(typeof(IZLinkMeshNodeLocationResolver))
