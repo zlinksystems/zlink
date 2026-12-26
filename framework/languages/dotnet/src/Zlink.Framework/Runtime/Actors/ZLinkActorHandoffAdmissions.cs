@@ -588,25 +588,33 @@ internal sealed class ZLinkActorHandoffAdmissions(
             case ZLinkActorCommitPhase.Prepared:
                 if (terminal.Completion is null)
                     terminal.Completion = request;
-                else if (!terminal.Matches(request, targetSpotId))
-                    throw new InvalidOperationException(
-                        $"Actor '{request.ActorId}' handoff completion '{request.HandoffId}' was retried with different frame data."
-                    );
+                else
+                    EnsureMatchingCompletion(terminal, request, targetSpotId);
                 terminal.Phase = ZLinkActorCommitPhase.Completing;
                 return ZLinkActorCompletionStart.Started;
             case ZLinkActorCommitPhase.Completed:
-                if (!terminal.Matches(request, targetSpotId))
-                    throw new InvalidOperationException(
-                        $"Actor '{request.ActorId}' handoff completion '{request.HandoffId}' was retried with different frame data."
-                    );
+                EnsureMatchingCompletion(terminal, request, targetSpotId);
                 return ZLinkActorCompletionStart.AlreadyCompleted;
             case ZLinkActorCommitPhase.Completing:
+                EnsureMatchingCompletion(terminal, request, targetSpotId);
                 return ZLinkActorCompletionStart.AlreadyInProgress;
             default:
                 throw new ZLinkActorHandoffRejectedException(
                     $"Actor '{request.ActorId}' handoff completion is no longer accepted."
                 );
         }
+    }
+
+    private static void EnsureMatchingCompletion(
+        TerminalOutcome terminal,
+        ZLinkRemoteActorHandoffCompletionRequest request,
+        string targetSpotId
+    )
+    {
+        if (!terminal.Matches(request, targetSpotId))
+            throw new InvalidOperationException(
+                $"Actor '{request.ActorId}' handoff completion '{request.HandoffId}' was retried with different frame data."
+            );
     }
 
     public ValueTask CancelCompletionAsync(

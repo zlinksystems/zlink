@@ -181,13 +181,205 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
     }
 
     [Fact]
-    public async Task Post_commit_adoption_failure_recovers_on_reconcile_without_leaking_stage_or_callbacks()
+    public async Task Post_commit_adoption_deferred_while_closed_recovers_on_execution_reopen_without_duplicate_cutover()
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
         var shared = new ZLinkInMemoryProviderLocationStore();
         var relocations = new SynchronizedRelocationStore();
+        var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
+        var renewInterval = TimeSpan.FromSeconds(5);
+        var renewTimeout = TimeSpan.FromSeconds(3);
+        var stalledAfterCommit = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var renewalHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRenewal = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var joinedCount = 0;
+        var completionCount = 0;
+        var executionOpenedAfterStall = 0;
+        ZLinkStoreKey? targetOwnerKey = null;
+        var state = new RecoveryState
+        {
+            OnJoinedActor = nodeName =>
+            {
+                if (string.Equals(nodeName, "target", StringComparison.Ordinal))
+                    Interlocked.Increment(ref joinedCount);
+                return ValueTask.CompletedTask;
+            },
+            OnJoinCompleted = (_, c) =>
+            {
+                Interlocked.Increment(ref completionCount);
+                completion.TrySetResult(c);
+            },
+        };
+        var targetStore = new PostCommitFaultStore(
+            shared,
+            actorRow,
+            failReadAfterCommit: false,
+            static () => new IOException("Unused"),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            onCommitted: () =>
+            {
+                targetTime.AdvanceMonotonicWithoutTimers(
+                    renewInterval + renewTimeout + TimeSpan.FromTicks(1)
+                );
+                stalledAfterCommit.TrySetResult();
+                return ValueTask.CompletedTask;
+            },
+            onWriteAfterCommit: async request =>
+            {
+                if (
+                    targetOwnerKey is { } ownerKey
+                    && request.Mutations.Any(m =>
+                        m is ZLinkStoreMutation.Put put && put.Key == ownerKey
+                    )
+                )
+                {
+                    renewalHeld.TrySetResult();
+                    await releaseRenewal.Task.WaitAsync(Wait);
+                }
+            }
+        );
+
+        await using var source = await RecoveryHost.StartAsync(
+            "source",
+            shared,
+            relocations,
+            state,
+            hostsRoom: false
+        );
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .Create(actorId, ActorType)
+                .InMesh(MeshName)
+                .Async()
+        );
+        Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
+
+        await using var target = await RecoveryHost.StartAsync(
+            "target",
+            targetStore,
+            relocations,
+            state,
+            hostsRoom: true,
+            timeProvider: targetTime,
+            ownerLeaseRenewInterval: renewInterval,
+            ownerLeaseRenewTimeout: renewTimeout
+        );
+        var targetLocations = target.Services.GetRequiredService<ZLinkLocationRuntime>();
+        targetOwnerKey = ZLinkProviderLocationRepository.OwnerKey(targetLocations.OwnerId);
+        await WaitForPeersAsync(source, target);
+
+        var room = await target
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(roomId, SpotType)
+            .InMesh(MeshName)
+            .Async();
+        Assert.Equal(target.LocalNodeRid, room.Spot.NodeRid);
+
+        var scheduled = await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new MoveActor(roomId, Wait))
+            .Timeout(Wait)
+            .Async<string>();
+        Assert.Equal("scheduled", scheduled);
+
+        await stalledAfterCommit.Task.WaitAsync(Wait);
+        var standalone = target.Runtime.StandaloneActorRelocationRuntime;
+        await WaitUntilAsync(
+            () =>
+                ValueTask.FromResult(
+                    standalone._targetAttempts.Values.FirstOrDefault()?.Stage is { } s
+                        && s.AuthorityPublished
+                        && s.RemoteJoinRequest is not null
+                ),
+            "Committed target stage was not retained while execution right was closed."
+        );
+
+        var slot = Assert.Single(standalone._targetAttempts.Values);
+        await slot.RunAsync(() => ValueTask.CompletedTask);
+        var stage = slot.Stage!;
+        Assert.True(stage.AuthorityPublished);
+        targetLocations.ExecutionOpened += () =>
+            Interlocked.Increment(ref executionOpenedAfterStall);
+        // The production heartbeat woke on rule 4 stall detection and is held at its renewal write.
+        await renewalHeld.Task.WaitAsync(Wait);
+        Assert.False(target.Runtime.IsOwnerAdmissionOpen);
+        Assert.Equal(0, Volatile.Read(ref joinedCount));
+        Assert.Equal(0, Volatile.Read(ref completionCount));
+        Assert.False(
+            await target.Runtime.LocationLifecycle!.ActorOwnership.OwnsActorAsync(
+                ZLinkActorId.FromBoundary(actorId, nameof(actorId))
+            )
+        );
+        Assert.Equal(
+            0,
+            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+        );
+
+        // Same-generation production recovery: release the renewal write and let rule 4
+        // confirmation reopen execution right. No duplicate cutover and no manual resume.
+        releaseRenewal.SetResult();
+        await WaitUntilAsync(
+            () => ValueTask.FromResult(target.Runtime.IsOwnerAdmissionOpen),
+            "Execution right did not reopen after renewal and peer confirmation."
+        );
+        Assert.True(Volatile.Read(ref executionOpenedAfterStall) >= 1);
+
+        var received = await completion.Task.WaitAsync(Wait);
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(received);
+
+        var probe = await target
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new ProbeActor(7))
+            .Timeout(Wait)
+            .Async<int>();
+        Assert.Equal(7, probe);
+
+        await WaitUntilAsync(
+            async () =>
+            {
+                var read = await shared.ReadAsync(actorRow);
+                return read is ZLinkStoreReadResult.Found found
+                    && RelocationPhase(found.Value.Bytes) is null
+                    && standalone._targetAttempts.IsEmpty;
+            },
+            "Actor relocation stage or authority row did not settle after execution reopen."
+        );
+        Assert.Equal(
+            0,
+            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+        );
+        Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
+        Assert.True(
+            await target.Runtime.LocationLifecycle.ActorOwnership.OwnsActorAsync(
+                ZLinkActorId.FromBoundary(actorId, nameof(actorId))
+            )
+        );
+        Assert.Equal(1, Volatile.Read(ref joinedCount));
+        Assert.Equal(1, Volatile.Read(ref completionCount));
+    }
+
+    [Fact]
+    public async Task Post_commit_adoption_failure_recovers_on_duplicate_cutover_without_execution_reopen()
+    {
+        var actorId = $"jp-actor-{Guid.NewGuid():N}";
+        var roomId = $"jp-room-{Guid.NewGuid():N}";
+        var actorRow = ActorMetaKey(actorId);
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        var relocations = new SynchronizedRelocationStore();
+        var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var pausedAfterCommit = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -196,6 +388,8 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         );
         var joinedCount = 0;
         var completionCount = 0;
+        var executionOpenedCount = 0;
+        var leaseRenewedCount = 0;
         ZLinkFrameworkRuntime? targetRuntime = null;
         var state = new RecoveryState
         {
@@ -246,9 +440,11 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             targetStore,
             relocations,
             state,
-            hostsRoom: true
+            hostsRoom: true,
+            timeProvider: targetTime
         );
         targetRuntime = target.Runtime;
+        var targetLocations = target.Services.GetRequiredService<ZLinkLocationRuntime>();
         await WaitForPeersAsync(source, target);
 
         var room = await target
@@ -257,6 +453,9 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             .InMesh(MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, room.Spot.NodeRid);
+
+        targetLocations.ExecutionOpened += () => Interlocked.Increment(ref executionOpenedCount);
+        targetLocations.OwnerLeaseRenewed += _ => Interlocked.Increment(ref leaseRenewedCount);
 
         var scheduled = await source
             .Services.GetRequiredService<IZLinkActorClient>()
@@ -278,7 +477,6 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         );
 
         var slot = Assert.Single(standalone._targetAttempts.Values);
-        // Wait until the in-flight cutover turn finishes its post-commit adoption attempt.
         await slot.RunAsync(() => ValueTask.CompletedTask);
         var stage = slot.Stage!;
         Assert.True(stage.AuthorityPublished);
@@ -299,7 +497,14 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum([])
         );
 
+        // ResumeBackgroundWorkAsync no longer publishes a recovery event, so recovery below
+        // comes solely from the duplicate cutover packet.
         await target.Runtime.LocationLifecycle.ActorOwnership.ResumeBackgroundWorkAsync();
+        Assert.Equal(0, Volatile.Read(ref executionOpenedCount));
+        Assert.Equal(0, Volatile.Read(ref leaseRenewedCount));
+        Assert.Equal(0, Volatile.Read(ref joinedCount));
+        Assert.Equal(0, Volatile.Read(ref completionCount));
+
         await standalone.CutoverTargetAsync(
             duplicateCutover,
             source.LocalNodeRid,
@@ -324,13 +529,10 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                     && RelocationPhase(found.Value.Bytes) is null
                     && standalone._targetAttempts.IsEmpty;
             },
-            "Actor relocation stage or authority row did not settle after reconciliation."
+            "Actor relocation stage or authority row did not settle after duplicate cutover."
         );
-        await standalone.CutoverTargetAsync(
-            duplicateCutover,
-            source.LocalNodeRid,
-            CancellationToken.None
-        );
+        Assert.Equal(0, Volatile.Read(ref executionOpenedCount));
+        Assert.Equal(0, Volatile.Read(ref leaseRenewedCount));
         Assert.Equal(
             0,
             target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
@@ -338,6 +540,154 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
         Assert.True(
             await target.Runtime.LocationLifecycle.ActorOwnership.OwnsActorAsync(
+                ZLinkActorId.FromBoundary(actorId, nameof(actorId))
+            )
+        );
+        Assert.Equal(1, Volatile.Read(ref joinedCount));
+        Assert.Equal(1, Volatile.Read(ref completionCount));
+    }
+
+    [Fact]
+    public async Task Duplicate_cutover_while_completion_normalization_is_held_completes_once()
+    {
+        var actorId = $"jp-actor-{Guid.NewGuid():N}";
+        var roomId = $"jp-room-{Guid.NewGuid():N}";
+        var actorRow = ActorMetaKey(actorId);
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        var relocations = new SynchronizedRelocationStore();
+        var normalizationEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseNormalization = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var joinedCount = 0;
+        var completionCount = 0;
+        var state = new RecoveryState
+        {
+            OnJoinedActor = nodeName =>
+            {
+                if (string.Equals(nodeName, "target", StringComparison.Ordinal))
+                    Interlocked.Increment(ref joinedCount);
+                return ValueTask.CompletedTask;
+            },
+            OnJoinCompleted = (_, c) =>
+            {
+                Interlocked.Increment(ref completionCount);
+                completion.TrySetResult(c);
+            },
+        };
+        var targetStore = new PostCommitFaultStore(
+            shared,
+            actorRow,
+            failReadAfterCommit: false,
+            static () => new IOException("Unused"),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            onNormalizationWrite: async () =>
+            {
+                normalizationEntered.TrySetResult();
+                await releaseNormalization.Task.WaitAsync(Wait);
+            }
+        );
+
+        await using var source = await RecoveryHost.StartAsync(
+            "source",
+            shared,
+            relocations,
+            state,
+            hostsRoom: false
+        );
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .Create(actorId, ActorType)
+                .InMesh(MeshName)
+                .Async()
+        );
+        Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
+
+        await using var target = await RecoveryHost.StartAsync(
+            "target",
+            targetStore,
+            relocations,
+            state,
+            hostsRoom: true
+        );
+        await WaitForPeersAsync(source, target);
+
+        var room = await target
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(roomId, SpotType)
+            .InMesh(MeshName)
+            .Async();
+        Assert.Equal(target.LocalNodeRid, room.Spot.NodeRid);
+
+        var scheduled = await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new MoveActor(roomId, Wait))
+            .Timeout(Wait)
+            .Async<string>();
+        Assert.Equal("scheduled", scheduled);
+
+        await normalizationEntered.Task.WaitAsync(Wait);
+        var received = await completion.Task.WaitAsync(Wait);
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(received);
+
+        var standalone = target.Runtime.StandaloneActorRelocationRuntime;
+        var slot = Assert.Single(standalone._targetAttempts.Values);
+        var stage = slot.Stage!;
+        Assert.True(stage.AuthorityPublished);
+        Assert.Equal(1, Volatile.Read(ref joinedCount));
+        Assert.Equal(1, Volatile.Read(ref completionCount));
+
+        var duplicateCutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
+            stage.Prepare.RelocationId,
+            stage.Prepare.TargetAttemptGeneration,
+            stage.Prepare.Coordinator,
+            ZLinkRelocationRole.Source,
+            stage.Prepare.Object,
+            0,
+            ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum([])
+        );
+        // Admissions is guaranteed to be in Completing while normalization write is held.
+        await standalone.CutoverTargetAsync(
+            duplicateCutover,
+            source.LocalNodeRid,
+            CancellationToken.None
+        );
+        Assert.Equal(1, Volatile.Read(ref joinedCount));
+        Assert.Equal(1, Volatile.Read(ref completionCount));
+        Assert.False(standalone._targetAttempts.IsEmpty);
+
+        releaseNormalization.SetResult();
+
+        await WaitUntilAsync(
+            async () =>
+            {
+                var read = await shared.ReadAsync(actorRow);
+                return read is ZLinkStoreReadResult.Found found
+                    && RelocationPhase(found.Value.Bytes) is null
+                    && standalone._targetAttempts.IsEmpty;
+            },
+            "Actor relocation stage or authority row did not settle after releasing normalization."
+        );
+        var probe = await target
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new ProbeActor(7))
+            .Timeout(Wait)
+            .Async<int>();
+        Assert.Equal(7, probe);
+        Assert.Equal(
+            0,
+            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+        );
+        Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
+        Assert.True(
+            await target.Runtime.LocationLifecycle!.ActorOwnership.OwnsActorAsync(
                 ZLinkActorId.FromBoundary(actorId, nameof(actorId))
             )
         );
@@ -619,7 +969,9 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         Func<Exception> createFailure,
         TaskCompletionSource injected,
         TaskCompletionSource joined,
-        Func<ValueTask>? onCommitted = null
+        Func<ValueTask>? onCommitted = null,
+        Func<ValueTask>? onNormalizationWrite = null,
+        Func<ZLinkStoreWriteRequest, ValueTask>? onWriteAfterCommit = null
     ) : IZLinkLocationStore
     {
         private int _targetCommitted;
@@ -654,6 +1006,8 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             CancellationToken ct = default
         )
         {
+            if (onWriteAfterCommit is not null && Volatile.Read(ref _targetCommitted) == 1)
+                await onWriteAfterCommit(request);
             foreach (var mutation in request.Mutations)
             {
                 if (mutation is ZLinkStoreMutation.Put put && put.Key == actorRow)
@@ -661,7 +1015,17 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                     var phase = RelocationPhase(put.Bytes);
                     var versioned = HasVersionCondition(request, actorRow);
                     if (
+                        onNormalizationWrite is not null
+                        && phase is null
+                        && versioned
+                        && Volatile.Read(ref _targetCommitted) == 1
+                    )
+                    {
+                        await onNormalizationWrite();
+                    }
+                    if (
                         onCommitted is null
+                        && onNormalizationWrite is null
                         && !failReadAfterCommit
                         && phase is null
                         && versioned
@@ -716,7 +1080,10 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             IZLinkLocationStore locationStore,
             IZLinkRelocationStore relocationStore,
             RecoveryState state,
-            bool hostsRoom
+            bool hostsRoom,
+            TimeProvider? timeProvider = null,
+            TimeSpan? ownerLeaseRenewInterval = null,
+            TimeSpan? ownerLeaseRenewTimeout = null
         )
         {
             var services = new ServiceCollection();
@@ -726,9 +1093,16 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             services.AddTransient<ProbeActorHandler>();
             services.AddZLinkFramework(options =>
             {
+                if (timeProvider is not null)
+                    options.UseTestTimeProvider(timeProvider);
                 options.AddLocationStore(locationStore);
                 options.AddRelocationStore(relocationStore);
-                options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(20);
+                var locations = options.ConfigureLocations();
+                locations.PollingInterval = TimeSpan.FromMilliseconds(20);
+                if (ownerLeaseRenewInterval is { } interval)
+                    locations.OwnerLeaseRenewInterval = interval;
+                if (ownerLeaseRenewTimeout is { } renewTimeout)
+                    locations.OwnerLeaseRenewTimeout = renewTimeout;
                 var mesh = options
                     .AddRouteMesh(MeshName)
                     .Listen("tcp://127.0.0.1:0")

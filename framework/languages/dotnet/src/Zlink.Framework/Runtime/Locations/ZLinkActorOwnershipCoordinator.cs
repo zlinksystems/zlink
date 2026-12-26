@@ -1573,13 +1573,10 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             _writesDrained?.TrySetResult();
     }
 
-    internal event Action? BackgroundResumed;
-
     internal ValueTask PauseBackgroundWorkAsync() => DrainBackgroundWorkCoreAsync();
 
     internal async ValueTask ResumeBackgroundWorkAsync()
     {
-        var resumed = false;
         var stopped = await _lane
             .RunAsync<CancellationTokenSource?>(() =>
             {
@@ -1592,13 +1589,10 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     _reconciliationStop = new CancellationTokenSource();
                 }
                 _backgroundStopping = false;
-                resumed = true;
                 return prior;
             })
             .ConfigureAwait(false);
         stopped?.Dispose();
-        if (resumed)
-            BackgroundResumed?.Invoke();
     }
 
     private async ValueTask DrainBackgroundWorkCoreAsync()

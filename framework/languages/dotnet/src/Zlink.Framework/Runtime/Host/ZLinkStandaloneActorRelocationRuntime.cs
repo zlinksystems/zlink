@@ -1684,6 +1684,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         && stage.RemoteJoinRecovery is { } remoteJoinRecovery
                     )
                     {
+                        if (!runtime.IsOwnerAdmissionOpen)
+                            return;
                         var lifecycleCompleted = await runtime
                             .CompleteCanonicalRoutedActorJoinLifecycleAsync(
                                 remoteJoinRecovery.TargetSpotId,
@@ -2691,9 +2693,17 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
 
     internal void SchedulePublishedTargetsReconciliation()
     {
-        if (_targetAttempts.IsEmpty)
+        if (
+            Volatile.Read(ref _targetAttemptAdmissionSealed) != 0
+            || runtime.DrainAdmission.IsTerminallySealed
+            || !runtime.IsOwnerAdmissionOpen
+            || _targetAttempts.IsEmpty
+        )
             return;
-        runtime.RunDetached("standalone-actor-reconcile-published", ReconcilePublishedTargetsAsync);
+        runtime.TryRunDetached(
+            "standalone-actor-reconcile-published",
+            ReconcilePublishedTargetsAsync
+        );
     }
 
     private async ValueTask ReconcilePublishedTargetsAsync(CancellationToken cancellationToken)
@@ -2901,6 +2911,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         CancellationToken cancellationToken
     )
     {
+        if (!runtime.IsOwnerAdmissionOpen)
+            return;
         if (!stage.ActorState.Handoff.IsJoinedNotificationCompleted(request.HandoffId))
         {
             var lifecycleCompleted = await runtime
