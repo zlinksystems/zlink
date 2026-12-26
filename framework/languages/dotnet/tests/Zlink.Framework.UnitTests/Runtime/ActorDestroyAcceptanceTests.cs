@@ -248,6 +248,49 @@ public sealed class ActorDestroyAcceptanceTests
         Assert.Empty(host.Failures);
     }
 
+    [Fact]
+    public async Task Create_from_another_place_returns_AlreadyExists_while_destroy_is_closing()
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var target = await host.CreateAsync(DestroyHost.Target);
+        await host.CreateAsync(DestroyHost.Other);
+        var delete = host.Store.Delete = new StoreStep();
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leaveTurn = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var destroy = host.RunInTurnAsync(
+            "other-actor",
+            async () =>
+            {
+                await Bounded(host.DestroyAsync("manager", target));
+                closing.TrySetResult();
+                await Bounded(delete.Started.Task);
+                await Bounded(leaveTurn.Task);
+            }
+        );
+
+        try
+        {
+            await Bounded(closing.Task);
+            var laterRead = host.Store.LaterReads = new StoreStep();
+            var create = host.CreateOnlyAsync();
+            var first = await Task.WhenAny(create, laterRead.Started.Task)
+                .WaitAsync(DestroyHost.Limit);
+            Assert.Same(create, first);
+            Assert.Equal(ZLinkFrameworkErrorKind.AlreadyExists, (await Refused(create)).Kind);
+        }
+        finally
+        {
+            host.Store.LaterReads?.Release.TrySetResult();
+            delete.Release.TrySetResult();
+            leaveTurn.TrySetResult();
+            await destroy.WaitAsync(DestroyHost.Limit);
+            await host.WaitForDestroyEndAsync();
+        }
+    }
+
     [Theory]
     [InlineData("callback")]
     [InlineData("handler")]
