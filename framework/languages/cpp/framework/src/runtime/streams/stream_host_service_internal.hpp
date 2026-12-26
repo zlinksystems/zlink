@@ -19,6 +19,10 @@
 #include <boost/asio/steady_timer.hpp>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 
@@ -95,6 +99,17 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     {
         stream_t stream;
         std::function<void (stream_close_reason_t, std::string)> request_terminate;
+    };
+
+    // A lookup borrows the routing id bytes instead of building a key string.
+    struct transparent_rid_hash_t
+    {
+        using is_transparent = void;
+
+        std::size_t operator() (std::string_view rid) const noexcept
+        {
+            return std::hash<std::string_view>{}(rid);
+        }
     };
 
     struct replacement_session_state_t
@@ -453,7 +468,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::chrono::milliseconds _session_replacement_callback_timeout;
 
     runtime::state_lane_t _active_streams_lane;
-    std::vector<active_session_t> _active_streams;
+    // Keyed by the routing id bytes; a listener has at most one active session per routing id.
+    std::unordered_map<std::string, active_session_t, transparent_rid_hash_t, std::equal_to<>>
+      _active_streams;
     asio::io_context &_liveness_io;
     std::mutex _core_socket_mutex;
     std::unique_ptr<zlink::stream_socket_t> _core_socket;
