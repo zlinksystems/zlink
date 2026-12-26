@@ -194,7 +194,7 @@ TEST_P (ActorJoinRelocationPolicy, DisabledActorCanJoinLocallyAndFailsBeforeRemo
     ASSERT_TRUE (join);
     const auto [immediate, immediate_requests] = observe_remote_requests ([&] {
         const zlink::message_t request;
-        return join (actor, fw::spot_id_t (target_id), request, {}, {}, wait_budget).result ();
+        return join (actor, fw::spot_id_t (target_id), request, {}, wait_budget).result ();
     });
     const auto immediate_callbacks = callbacks->exchange (0);
     std::cout << "remote immediate: kind=" << static_cast<int> (immediate.error_kind ())
