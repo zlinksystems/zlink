@@ -1062,10 +1062,17 @@ void verify_actor_client_lookup_cancelled_on_drain (bool hold_lease)
         store.held_authority.complete (
           zlink::framework::result_t<zlink::framework::authority_read_result_t>::success (
             saved_authority));
+    }
+
+    // Wait for the cancelled resolve_actor coroutine to release its shared_from_this()
+    // before asserting that no late observer notification or route-cache write occurred.
+    wait_until ([&] { return client.use_count () == 1; }, [] {});
+    if (!hold_lease) {
         assert (observe_calls.load (std::memory_order_acquire) == 0);
         assert (observe_route_calls.load (std::memory_order_acquire) == 0);
         store.configure_access ({});
     }
+    assert (!runtime::actor_client_test_access_t::cached (*client, key.global_id));
 
     zlink::framework::actor_send_call_t probe_send (
       *client, zlink::framework::actor_id_t (key.global_id), "Probe",
@@ -1075,8 +1082,6 @@ void verify_actor_client_lookup_cancelled_on_drain (bool hold_lease)
     assert (probe->error_kind () == zlink::framework::framework_error_kind_t::not_found);
     assert (store.authority_calls.load (std::memory_order_acquire) == 2);
 
-    // Wait for the cancelled resolve_actor coroutine to release its shared_from_this()
-    // before asserting that no late route-cache write occurred.
     wait_until ([&] { return client.use_count () == 1; }, [] {});
     assert (!runtime::actor_client_test_access_t::cached (*client, key.global_id));
     client.reset ();
@@ -1157,6 +1162,8 @@ void verify_actor_client_authority_completed_before_drain_destroys_reader ()
     std::condition_variable hook_changed;
     bool hook_entered = false;
     bool hook_release = false;
+    bool hook_exited = false;
+    bool hook_timed_out = false;
     auto release_hook = [&] {
         std::lock_guard lock (hook_mutex);
         hook_release = true;
@@ -1172,7 +1179,9 @@ void verify_actor_client_authority_completed_before_drain_destroys_reader ()
         std::unique_lock lock (hook_mutex);
         hook_entered = true;
         hook_changed.notify_all ();
-        hook_changed.wait_for (lock, 5s, [&] { return hook_release; });
+        if (!hook_changed.wait_for (lock, 5s, [&] { return hook_release; }))
+            hook_timed_out = true;
+        hook_exited = true;
     });
 
     zlink::framework::actor_request_call_t request (
@@ -1202,7 +1211,13 @@ void verify_actor_client_authority_completed_before_drain_destroys_reader ()
     assert (settled->error_kind () == zlink::framework::framework_error_kind_t::shutting_down);
     locations.reset ();
 
-    release_hook ();
+    {
+        std::lock_guard lock (hook_mutex);
+        assert (!hook_exited);
+        assert (!hook_timed_out);
+        hook_release = true;
+        hook_changed.notify_all ();
+    }
     completer.join ();
 
     wait_until ([&] { return client.use_count () == 1; }, [] {});
@@ -1217,6 +1232,97 @@ void verify_actor_client_authority_completed_before_drain_destroys_reader ()
 
     service.stop ();
     target.close ();
+}
+
+void verify_read_authority_skips_detached_and_replaced_observers (bool replace_access)
+{
+    held_actor_lookup_store_t store (false);
+    const auto owner = std::get<zlink::framework::owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-obs", 30s).result ().value ())
+                         .token;
+    const zlink::framework::object_creation_key_t key{
+      zlink::framework::placement_object_kind_t::actor,
+      replace_access ? "actor-obs-replace" : "actor-obs-detach"};
+    const zlink::framework::object_creation_target_t placement{
+      "obs-mesh", zlink::framework::node_rid_t::from_string ("obs-node"), 1, owner};
+    const auto reserved = std::get<zlink::framework::object_reserved_t> (
+      store
+        .reserve ({.key = key,
+                   .intent = {.stable_type = "probe"},
+                   .target = placement,
+                   .capacity_bundle = {.actor_slots = 1}})
+        .result ()
+        .value ());
+    const auto payload =
+      runtime::encode_actor_authority_payload (runtime::actor_authority_payload_t{
+        .stable_type = "probe",
+        .actor_id = key.global_id,
+        .current_spot_id = "entry-obs",
+        .current_spot_generation = 1,
+        .current_spot_kind = runtime::actor_authority_spot_kind_t::entry,
+        .owner_id = owner.owner_id,
+        .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+        .mesh_name = placement.mesh_name,
+        .node_rid = placement.node_rid,
+        .node_generation = 1});
+    assert (std::holds_alternative<zlink::framework::object_committed_t> (
+      store.commit ({key, reserved.fence, payload}).result ().value ()));
+
+    const auto authority_key = runtime::actor_authority_key (key.global_id);
+    const auto saved_authority =
+      store.in_memory_location_repository_t::read_authority_core (authority_key, {})
+        .result ()
+        .value ();
+    assert (std::holds_alternative<zlink::framework::authority_snapshot_t> (saved_authority));
+
+    std::atomic_int a_observe_calls{0};
+    std::atomic_int a_observe_route_calls{0};
+    auto access_a = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    access_a->observe = [&] (zlink::framework::authority_key_t,
+                             zlink::framework::authority_snapshot_t) {
+        a_observe_calls.fetch_add (1, std::memory_order_release);
+    };
+    access_a->observe_route = [&] (zlink::framework::authority_key_t, std::optional<std::string>) {
+        a_observe_route_calls.fetch_add (1, std::memory_order_release);
+    };
+    const std::weak_ptr<const zlink::framework::location_repository_t::access_t> weak_a = access_a;
+    store.configure_access (std::move (access_a));
+
+    auto pending = store.read_authority (authority_key);
+    wait_until ([&] { return store.authority_calls.load (std::memory_order_acquire) == 1; }, [] {});
+    assert (!pending.await_ready ());
+
+    std::atomic_int b_observe_calls{0};
+    std::atomic_int b_observe_route_calls{0};
+    if (replace_access) {
+        auto access_b = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+        access_b->observe = [&] (zlink::framework::authority_key_t,
+                                 zlink::framework::authority_snapshot_t) {
+            b_observe_calls.fetch_add (1, std::memory_order_release);
+        };
+        access_b->observe_route = [&] (zlink::framework::authority_key_t,
+                                       std::optional<std::string>) {
+            b_observe_route_calls.fetch_add (1, std::memory_order_release);
+        };
+        store.configure_access (std::move (access_b));
+    } else {
+        store.configure_access ({});
+    }
+    assert (weak_a.expired ());
+
+    store.held_authority.complete (
+      zlink::framework::result_t<zlink::framework::authority_read_result_t>::success (
+        saved_authority));
+    const auto result = pending.result_for (2s);
+    assert (result && *result);
+    assert (std::holds_alternative<zlink::framework::authority_snapshot_t> (result->value ()));
+    assert (a_observe_calls.load (std::memory_order_acquire) == 0);
+    assert (a_observe_route_calls.load (std::memory_order_acquire) == 0);
+    if (replace_access) {
+        assert (b_observe_calls.load (std::memory_order_acquire) == 0);
+        assert (b_observe_route_calls.load (std::memory_order_acquire) == 0);
+        store.configure_access ({});
+    }
 }
 
 void verify_live_location_reader_destroyed_before_late_provider_reply ()
@@ -1458,6 +1564,8 @@ int main ()
     verify_actor_client_lookup_cancelled_on_drain (false);
     verify_actor_client_lookup_cancelled_on_drain (true);
     verify_actor_client_authority_completed_before_drain_destroys_reader ();
+    verify_read_authority_skips_detached_and_replaced_observers (false);
+    verify_read_authority_skips_detached_and_replaced_observers (true);
     verify_live_location_reader_destroyed_before_late_provider_reply ();
     verify_source_reserved_cancel_preserves_queued_messages ();
     return 0;

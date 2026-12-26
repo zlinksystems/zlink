@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <functional>
 #include <limits>
@@ -756,11 +757,75 @@ class location_repository_t
         std::function<task_t<void> (isolated_authorities_t)> isolate;
         std::chrono::milliseconds renew_interval{};
     };
+
+  private:
+    // Independent lifetime slot so detached/replaced observers are never invoked after
+    // configure_access returns and suspended lookups do not retain old access objects.
+    struct access_slot_t
+    {
+        struct snapshot_t
+        {
+            std::shared_ptr<const access_t> access;
+            std::uint64_t generation = 0;
+        };
+
+        mutable std::mutex mutex;
+        std::condition_variable idle;
+        std::shared_ptr<const access_t> current;
+        std::uint64_t generation = 0;
+        std::size_t active_observers = 0;
+
+        std::shared_ptr<const access_t> load () const
+        {
+            const std::lock_guard lock (mutex);
+            return current;
+        }
+
+        snapshot_t snapshot_for_admission () const
+        {
+            const std::lock_guard lock (mutex);
+            return {current, generation};
+        }
+
+        void configure (std::shared_ptr<const access_t> access)
+        {
+            std::unique_lock lock (mutex);
+            ++generation;
+            current = std::move (access);
+            idle.wait (lock, [&] { return active_observers == 0; });
+        }
+
+        template <typename Fn> void observe_if_active (std::uint64_t expected_generation, Fn &&fn)
+        {
+            std::shared_ptr<const access_t> active;
+            {
+                const std::lock_guard lock (mutex);
+                if (!current || generation != expected_generation)
+                    return;
+                active = current;
+                ++active_observers;
+            }
+            struct guard_t
+            {
+                access_slot_t *slot;
+                ~guard_t ()
+                {
+                    const std::lock_guard lock (slot->mutex);
+                    --slot->active_observers;
+                    if (slot->active_observers == 0)
+                        slot->idle.notify_all ();
+                }
+            } guard{this};
+            std::forward<Fn> (fn) (*active);
+        }
+    };
+
+  public:
     void configure_access (std::shared_ptr<const access_t> access)
     {
-        std::atomic_store (&_access, std::move (access));
+        _access_slot->configure (std::move (access));
     }
-    virtual ~location_repository_t () = default;
+    virtual ~location_repository_t () { configure_access ({}); }
 
     task_t<std::optional<std::vector<std::byte>>>
     read_creation_request (const pending_object_creation_t &pending)
@@ -835,21 +900,28 @@ class location_repository_t
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     location_store_cancellation_t cancellation = {})
     {
-        const auto access = std::atomic_load (&_access);
-        if (access && access->admit && !access->admit ())
-            throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                         "Location admission is closed");
+        const auto slot = _access_slot;
+        std::uint64_t started_generation = 0;
+        {
+            auto admission = slot->snapshot_for_admission ();
+            started_generation = admission.generation;
+            if (admission.access && admission.access->admit && !admission.access->admit ())
+                throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                             "Location admission is closed");
+        }
         auto result = co_await read_authority_core (key, cancellation);
         if (cancellation.stop_requested ()) {
             co_return result_t<authority_read_result_t>::failure (
               framework_error_kind_t::shutting_down, "location lookup cancelled");
         }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
-        if (access && access->observe_route)
-            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
-                                                 : std::nullopt);
-        if (access && access->observe && snapshot)
-            access->observe (std::move (key), *snapshot);
+        slot->observe_if_active (started_generation, [&] (const access_t &access) {
+            if (access.observe_route)
+                access.observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
+                                                    : std::nullopt);
+            if (access.observe && snapshot)
+                access.observe (std::move (key), *snapshot);
+        });
         co_return result;
     }
     virtual task_t<authority_read_result_t>
@@ -860,22 +932,31 @@ class location_repository_t
                                 authority_mutation_t mutation,
                                 location_store_cancellation_t cancellation = {})
     {
-        if (!std::holds_alternative<authority_delete_t> (mutation))
-            require_admission ();
+        const auto slot = _access_slot;
+        std::uint64_t started_generation = 0;
+        {
+            auto admission = slot->snapshot_for_admission ();
+            started_generation = admission.generation;
+            if (!std::holds_alternative<authority_delete_t> (mutation) && admission.access
+                && admission.access->admit && !admission.access->admit ())
+                throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                             "Location admission is closed");
+        }
         auto result = co_await compare_exchange_authority_core (
           key, std::move (expected_store_version), std::move (mutation), cancellation);
-        const auto access = std::atomic_load (&_access);
-        if (access && access->observe_route) {
+        slot->observe_if_active (started_generation, [&] (const access_t &access) {
+            if (!access.observe_route)
+                return;
             if (const auto *stored = std::get_if<authority_stored_t> (&result))
-                access->observe_route (key, stored->snapshot.store_version);
+                access.observe_route (key, stored->snapshot.store_version);
             else if (std::holds_alternative<authority_deleted_t> (result))
-                access->observe_route (key, std::nullopt);
+                access.observe_route (key, std::nullopt);
             else if (const auto *conflict = std::get_if<authority_conflict_t> (&result)) {
                 const auto *current = std::get_if<authority_snapshot_t> (&conflict->current);
-                access->observe_route (key, current ? std::make_optional (current->store_version)
-                                                    : std::nullopt);
+                access.observe_route (key, current ? std::make_optional (current->store_version)
+                                                   : std::nullopt);
             }
-        }
+        });
         co_return result;
     }
     virtual task_t<authority_compare_exchange_result_t>
@@ -1085,15 +1166,15 @@ class location_repository_t
     }
 
   protected:
-    std::shared_ptr<const access_t> host_access () const { return std::atomic_load (&_access); }
+    std::shared_ptr<const access_t> host_access () const { return _access_slot->load (); }
 
   private:
     virtual task_t<std::optional<std::vector<std::byte>>>
     read_creation_request_bytes (std::string reservation_id) = 0;
-    std::shared_ptr<const access_t> _access;
+    std::shared_ptr<access_slot_t> _access_slot = std::make_shared<access_slot_t> ();
     void require_admission () const
     {
-        const auto access = std::atomic_load (&_access);
+        const auto access = _access_slot->load ();
         if (access && access->admit && !access->admit ())
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "Location admission is closed");
