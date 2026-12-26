@@ -136,8 +136,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             _applicationSource.Signal();
     }
 
-    // Registers (or retrieves) the per-spot dispatch state. When a managed Spot
-    // target is provided, staged route handoffs require this exact registration.
+    // Registers (or retrieves) the per-spot dispatch state. Replacing a different
+    // live target installs an independent state so the previous owner's cleanup
+    // cannot remove or mutate the replacement.
     public SpotDispatchState RegisterSpot(string spotId, ZLinkManagedSpot? target = null)
     {
         var key = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
@@ -156,12 +157,18 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         {
             state = new SpotDispatchState(target);
             _spots.Add(spotId, state);
+            return state;
         }
-        else if (state.Target is null && target is not null)
+        if (target is null || ReferenceEquals(state.Target, target))
+            return state;
+        if (state.Target is null)
         {
             state.Target = target;
+            return state;
         }
-        return state;
+        var replacement = new SpotDispatchState(target);
+        _spots[spotId] = replacement;
+        return replacement;
     }
 
     internal void RekeySpot(string previousSpotId, string currentSpotId, SpotDispatchState state)
@@ -241,18 +248,33 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         Func<
             ZLinkBackendSpotDispatchInfo,
             (ValueTask Completion, Func<CancellationToken, ValueTask>? Drain)
-        > handler
+        > handler,
+        SpotDispatchState? expectedState = null
     )
     {
         var key = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
         var state = AwaitStateLane(
             _lane.RunAsync(() =>
             {
-                var registered = RegisterSpotOnLane(key, target: null);
+                SpotDispatchState? registered;
+                if (expectedState is not null)
+                {
+                    if (
+                        !_spots.TryGetValue(key, out registered)
+                        || !ReferenceEquals(registered, expectedState)
+                    )
+                        return null;
+                }
+                else
+                {
+                    registered = RegisterSpotOnLane(key, target: null);
+                }
                 registered.DispatchHandler = handler;
                 return registered;
             })
         );
+        if (state is null)
+            return;
         if (!state.Routes.IsEmpty || !state.Subscriptions.IsEmpty)
         {
             var runner =

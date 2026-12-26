@@ -162,7 +162,7 @@ internal sealed class ZLinkBackendSpotWrapper
         > handler
     )
     {
-        _pump.SetDispatchHandler(SpotId, handler);
+        _pump.SetDispatchHandler(SpotId, handler, _state);
     }
 
     public bool RequestToChannel(
