@@ -240,7 +240,7 @@ function Write-ServerConfig {
         [bool]$AllowEmpty = $false, [string]$Fault = ""
     )
     $path = Join-Path $ConfigDir "$Name.properties"
-    Set-ZlinkSampleProperties -Path $path -Value @(
+    $properties = @(
         "sample.zone-capacity=$(switch ($Node) { zone-node-1 { 1 } zone-node-2 { 3 } default { 0 } })",
         "sample.role=$Role",
         "sample.node-id=$Node",
@@ -255,6 +255,10 @@ function Write-ServerConfig {
         "sample.allow-empty-zone-set=$($AllowEmpty.ToString().ToLowerInvariant())",
         "sample.fault-tick-zone=$Fault"
     )
+    if ($Role -eq "gateway") {
+        $properties += "logging.level.systems.zlink.framework.runtime.streams.ZLinkStreamRuntime=DEBUG"
+    }
+    Set-ZlinkSampleProperties -Path $path -Value $properties
     Protect-ConfigFile $path
 }
 

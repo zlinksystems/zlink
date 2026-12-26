@@ -2259,11 +2259,8 @@ std::vector<std::string> parse_etcd_endpoints (std::string_view raw)
 }
 
 /* Shared Location/Relocation Store wiring: prefers --etcd-endpoints when
- * supplied for modes that do not require preserve_state/recreate relocation
- * stores; falls back to Redis otherwise. */
-void configure_user_spot_stores (fw::zlink_framework_options_t &options,
-                                 bool target,
-                                 bool requires_relocation_store)
+ * supplied; falls back to Redis otherwise. */
+void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool target)
 {
     const auto etcd_it = host_args.find ("etcd-endpoints");
     const bool use_etcd = etcd_it != host_args.end ();
@@ -2271,11 +2268,6 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options,
     std::string redis_endpoint;
     std::string redis_prefix;
     if (use_etcd) {
-        if (requires_relocation_store) {
-            throw std::runtime_error (
-              "--etcd-endpoints is not yet supported for modes requiring preserve_state/recreate "
-              "relocation store (add_relocation_store); use --redis-endpoint until #624 lands");
-        }
 #ifdef ZLINK_CROSS_LANG_WITH_ETCD
         auto endpoints = parse_etcd_endpoints (etcd_it->second);
         const auto ns_it = host_args.find ("etcd-namespace");
@@ -2338,7 +2330,7 @@ int run_login_queue_server (int argc, char **argv)
         throw std::runtime_error ("Unexpected login queue role: " + files.role);
 
     auto &options = app.add_zlink_framework ();
-    configure_user_spot_stores (options, false, false);
+    configure_user_spot_stores (options, false);
     options.add_route_mesh (require ("mesh-name"))
       .listen (require ("bind-endpoint"))
       .set_automatic_routing_id_prefix (files.role)
@@ -2495,8 +2487,7 @@ int main (int argc, char **argv)
                   !target && std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS") != nullptr;
                 const bool disable_relocation =
                   option ("disable-relocation", "0") == "1" || !option ("publish-topic").empty ();
-                configure_user_spot_stores (options, target,
-                                            !late_request_client && !disable_relocation);
+                configure_user_spot_stores (options, target);
 
                 auto mesh = options.add_route_mesh (mesh_name);
                 mesh.listen (require ("bind-endpoint"))

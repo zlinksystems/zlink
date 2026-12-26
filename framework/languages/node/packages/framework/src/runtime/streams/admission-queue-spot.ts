@@ -49,6 +49,263 @@ interface ReportState {
   issued: number;
 }
 
+// An implicit treap stores FIFO order. Each subtree also counts unissued
+// sessions, so a ticket keeps its place without contributing to positions.
+class Entry {
+  readonly priority = Math.random();
+  left: Entry | undefined;
+  right: Entry | undefined;
+  parent: Entry | undefined;
+  size = 1;
+  count: number;
+  constructor(
+    readonly waiter: Waiter,
+    readonly deadline = false
+  ) {
+    this.count = weight(this);
+  }
+}
+
+function weight(entry: Entry): number {
+  return Number(
+    entry.deadline ? entry.waiter.ticketDelivery !== 'used' : entry.waiter.ticket === undefined
+  );
+}
+
+function refresh(entry: Entry): Entry {
+  if (entry.left) entry.left.parent = entry;
+  if (entry.right) entry.right.parent = entry;
+  entry.parent = undefined;
+  entry.size = 1 + (entry.left?.size ?? 0) + (entry.right?.size ?? 0);
+  entry.count = weight(entry) + (entry.left?.count ?? 0) + (entry.right?.count ?? 0);
+  return entry;
+}
+
+function merge(left: Entry | undefined, right: Entry | undefined): Entry | undefined {
+  if (!left || !right) {
+    const root = left ?? right;
+    if (root) root.parent = undefined;
+    return root;
+  }
+  if (left.priority > right.priority) {
+    left.right = merge(left.right, right);
+    return refresh(left);
+  }
+  right.left = merge(left, right.left);
+  return refresh(right);
+}
+
+type Root = Entry | undefined;
+function split(root: Root, offset: number): [Root, Root] {
+  if (!root) return [undefined, undefined];
+  const size = root.left?.size ?? 0;
+  if (offset <= size) {
+    const [head, tail] = split(root.left, offset);
+    root.left = tail;
+    return [head, refresh(root)];
+  }
+  const [head, tail] = split(root.right, offset - size - 1);
+  root.right = head;
+  return [refresh(root), tail];
+}
+
+function rank(entry: Entry, field: 'size' | 'count'): number {
+  let before = entry.left?.[field] ?? 0;
+  while (entry.parent) {
+    const parent = entry.parent;
+    if (parent.right === entry)
+      before += (parent.left?.[field] ?? 0) + (field === 'size' ? 1 : weight(parent));
+    entry = parent;
+  }
+  return before;
+}
+
+function* ordered(root: Root): IterableIterator<Waiter> {
+  if (!root) return;
+  yield* ordered(root.left);
+  yield root.waiter;
+  yield* ordered(root.right);
+}
+
+interface Pending {
+  first?: PendingLink;
+  last?: PendingLink;
+}
+interface PendingLink {
+  entry: Entry;
+  previous?: PendingLink;
+  next?: PendingLink;
+}
+
+class WaiterIndex {
+  private root: Root;
+  private readonly entries = new Map<string, Entry>();
+  private readonly pending = new Map<string, Pending>();
+  private readonly links = new Map<Waiter, PendingLink>();
+  // A separate tree sorts by UTC expiry, independent of FIFO and clock jumps.
+  private deadlines: Root;
+  private readonly expiry = new Map<Waiter, Entry>();
+
+  values() {
+    return ordered(this.root);
+  }
+  get(key: string) {
+    return this.entries.get(key)?.waiter;
+  }
+  position(waiter: Waiter) {
+    return rank(this.links.get(waiter)!.entry, 'count') + 1;
+  }
+
+  private due(utcNow: number, reservations = false): number {
+    let count = 0;
+    let current = this.deadlines;
+    while (current) {
+      if (ticketExpired(current.waiter, utcNow)) {
+        count += reservations
+          ? weight(current) + (current.left?.count ?? 0)
+          : 1 + (current.left?.size ?? 0);
+        current = current.right;
+      } else current = current.left;
+    }
+    return count;
+  }
+
+  reserved(utcNow: number) {
+    // Used tickets remain indexed for expiry but carry zero reservation weight.
+    return (this.deadlines?.count ?? 0) - this.due(utcNow, true);
+  }
+
+  expire(utcNow: number) {
+    while (this.deadlines) {
+      let first = this.deadlines;
+      while (first.left) first = first.left;
+      if (!ticketExpired(first.waiter, utcNow)) break;
+      this.delete(admissionConnectionKey(first.waiter.connection));
+    }
+  }
+
+  private remove(root: Root, entry: Entry) {
+    const [head, rest] = split(root, rank(entry, 'size'));
+    const [, tail] = split(rest, 1);
+    return merge(head, tail);
+  }
+
+  delete(key: string) {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.unindex(entry.waiter);
+    this.root = this.remove(this.root, entry);
+    this.entries.delete(key);
+  }
+
+  private unindex(waiter: Waiter) {
+    const deadline = this.expiry.get(waiter);
+    if (deadline) {
+      this.deadlines = this.remove(this.deadlines, deadline);
+      this.expiry.delete(waiter);
+    }
+    const link = this.links.get(waiter);
+    if (!link) return;
+    const node = admissionNodeKey(waiter.connection);
+    const queue = this.pending.get(node)!;
+    if (link.previous) link.previous.next = link.next;
+    else queue.first = link.next;
+    if (link.next) link.next.previous = link.previous;
+    else queue.last = link.previous;
+    if (!queue.first) this.pending.delete(node);
+    this.links.delete(waiter);
+  }
+
+  set(key: string, waiter: Waiter, offset = this.root?.size ?? 0) {
+    const entry = new Entry(waiter);
+    const [head, tail] = split(this.root, offset);
+    this.root = merge(merge(head, entry), tail);
+    this.entries.set(key, entry);
+    if (waiter.ticket) this.trackTicket(waiter);
+    else {
+      const node = admissionNodeKey(waiter.connection);
+      const queue: Pending = this.pending.get(node) ?? {};
+      const link: PendingLink = { entry };
+      if (!queue.first) queue.first = queue.last = link;
+      else if (offset < rank(queue.first.entry, 'size')) {
+        link.next = queue.first;
+        queue.first.previous = link;
+        queue.first = link;
+      } else {
+        link.previous = queue.last;
+        queue.last!.next = link;
+        queue.last = link;
+      }
+      this.links.set(waiter, link);
+      this.pending.set(node, queue);
+    }
+  }
+
+  requeue(key: string, connection: AdmissionConnection) {
+    const first = this.pending.get(admissionNodeKey(connection))?.first;
+    const offset = Math.min(
+      rank(this.entries.get(key)!, 'size'),
+      first ? rank(first.entry, 'size') : Infinity
+    );
+    this.delete(key);
+    this.set(key, { connection }, offset);
+  }
+
+  // Merge eligible node heads in FIFO order. Issuing changes counts but
+  // never changes physical ranks, so other candidates keep their keys.
+  *eligible(nodes: Iterable<string>, available: (node: string) => boolean) {
+    const heap: { offset: number; link: PendingLink }[] = [];
+    const push = (link: PendingLink) => {
+      const item = { offset: rank(link.entry, 'size'), link };
+      let index = heap.length;
+      while (index > 0) {
+        const parent = (index - 1) >>> 1;
+        if (heap[parent]!.offset <= item.offset) break;
+        heap[index] = heap[parent]!;
+        index = parent;
+      }
+      heap[index] = item;
+    };
+    for (const node of nodes) {
+      const first = this.pending.get(node)?.first;
+      if (first && available(node)) push(first);
+    }
+    while (heap.length) {
+      const { link } = heap[0]!;
+      const tail = heap.pop()!;
+      if (heap.length) {
+        let index = 0;
+        while (2 * index + 1 < heap.length) {
+          let child = 2 * index + 1;
+          if (child + 1 < heap.length && heap[child + 1]!.offset < heap[child]!.offset) child++;
+          if (heap[child]!.offset >= tail.offset) break;
+          heap[index] = heap[child]!;
+          index = child;
+        }
+        heap[index] = tail;
+      }
+      const { waiter } = link.entry;
+      yield waiter;
+      if (link.next && available(admissionNodeKey(waiter.connection))) push(link.next);
+    }
+  }
+
+  trackTicket(waiter: Waiter) {
+    this.unindex(waiter);
+    const entry = this.entries.get(admissionConnectionKey(waiter.connection))!;
+    for (let cursor: Root = entry; cursor;) {
+      const parent: Root = cursor.parent;
+      refresh(cursor);
+      cursor.parent = parent;
+      cursor = parent;
+    }
+    const deadline = new Entry(waiter, true);
+    const [head, tail] = split(this.deadlines, this.due(waiter.expiresAt ?? Infinity));
+    this.deadlines = merge(merge(head, deadline), tail);
+    this.expiry.set(waiter, deadline);
+  }
+}
+
 interface AdmissionQueueSnapshot {
   readonly waiters: readonly Waiter[];
   readonly permits: ReadonlyMap<string, AdmitPermitRequest>;
@@ -56,7 +313,7 @@ interface AdmissionQueueSnapshot {
 
 export class AdmissionQueueSpot {
   readonly epoch: string;
-  private readonly waiting: Map<string, Waiter>;
+  private readonly waiting = new WaiterIndex();
   private readonly reports = new Map<string, ReportState>();
   private readonly permits: Map<string, AdmitPermitRequest>;
   private issuedAt: number[] = [];
@@ -70,9 +327,10 @@ export class AdmissionQueueSpot {
     initial?: AdmissionQueueSnapshot
   ) {
     this.epoch = String(epoch);
-    this.waiting = new Map(
-      initial?.waiters.map((waiter) => [admissionConnectionKey(waiter.connection), { ...waiter }])
+    const snapshot = new Map(
+      initial?.waiters.map((waiter) => [admissionConnectionKey(waiter.connection), waiter])
     );
+    for (const [key, waiter] of snapshot) this.waiting.set(key, { ...waiter });
     this.permits = new Map(initial?.permits);
   }
 
@@ -132,6 +390,7 @@ export class AdmissionQueueSpot {
         this.waiting.delete(key);
       } else {
         waiter.ticketDelivery = 'used';
+        this.waiting.trackTicket(waiter);
       }
     }
     for (const session of report.endedSessions) {
@@ -154,7 +413,7 @@ export class AdmissionQueueSpot {
       return { granted: false };
     }
     if (request.epoch !== this.epoch || this.permitLimitReached) {
-      this.requeue(key, waiter.connection);
+      this.waiting.requeue(key, waiter.connection);
       return { granted: false };
     }
     // Release carries the node incarnation and permit ID, with no Spot epoch.
@@ -207,41 +466,8 @@ export class AdmissionQueueSpot {
 
   private remainingGlobalBudget(utcNow: number): number {
     if (this.globalLimit === undefined) return Infinity;
-    let remaining = Math.max(0, this.globalLimit - this.permits.size);
-    if (remaining === 0) return 0;
-    for (const waiter of this.waiting.values()) {
-      if (
-        waiter.ticket === undefined ||
-        waiter.ticketDelivery === 'used' ||
-        ticketExpired(waiter, utcNow)
-      )
-        continue;
-      remaining--;
-      if (remaining === 0) break;
-    }
-    return remaining;
+    return Math.max(0, this.globalLimit - this.permits.size - this.waiting.reserved(utcNow));
   }
-
-  private requeue(key: string, connection: AdmissionConnection): void {
-    const node = admissionNodeKey(connection);
-    const entries = [...this.waiting];
-    const first = entries.findIndex(
-      ([candidate, waiter]) =>
-        candidate === key ||
-        (waiter.ticket === undefined && admissionNodeKey(waiter.connection) === node)
-    );
-    if (entries[first]![0] === key) {
-      this.waiting.set(key, { connection });
-      return;
-    }
-    const tail = entries.slice(first);
-    for (const [candidate] of tail) this.waiting.delete(candidate);
-    this.waiting.set(key, { connection });
-    for (const [candidate, waiter] of tail) {
-      if (candidate !== key) this.waiting.set(candidate, waiter);
-    }
-  }
-
   private reconcilePermits(report: AdmissionReport, node: string): void {
     if (this.permits.size === 0) return;
     const held = new Set(report.heldPermits);
@@ -258,9 +484,7 @@ export class AdmissionQueueSpot {
   }
 
   private expire(now: number, utcNow: number): void {
-    for (const [key, waiter] of this.waiting) {
-      if (ticketExpired(waiter, utcNow)) this.waiting.delete(key);
-    }
+    this.waiting.expire(utcNow);
     for (const [key, report] of this.reports) {
       if (now - report.receivedAt > reportValidityMs) this.reports.delete(key);
     }
@@ -272,34 +496,31 @@ export class AdmissionQueueSpot {
 
   private issue(now: number, utcNow: number, detectBlockedWaiter = false): boolean {
     let globalBudget = this.remainingGlobalBudget(utcNow);
-    for (const waiter of this.waiting.values()) {
-      if (globalBudget === 0 && !detectBlockedWaiter) break;
-      if (waiter.ticket !== undefined) continue;
-      const node = admissionNodeKey(waiter.connection);
-      if (this.remainingNodeBudget(node, now) === 0) continue;
+    if (globalBudget === 0 && !detectBlockedWaiter) return false;
+    for (const waiter of this.waiting.eligible(
+      this.reports.keys(),
+      (node) => this.remainingNodeBudget(node, now) > 0
+    )) {
       if (globalBudget === 0) return true;
+      const node = admissionNodeKey(waiter.connection);
       const expiresAt = utcNow + ticketLifetimeMs;
       waiter.ticket = {
         ticket: this.tickets.issue(waiter.connection, BigInt(this.epoch), expiresAt),
         expiresInMs: ticketLifetimeMs
       };
       waiter.expiresAt = expiresAt;
+      this.waiting.trackTicket(waiter);
       this.reports.get(node)!.issued++;
       this.issuedAt.push(now);
       globalBudget--;
+      if (globalBudget === 0 && !detectBlockedWaiter) break;
     }
     return false;
   }
 
   private positionOf(target: Waiter): AdmissionPosition {
-    let position = 0;
-    for (const waiter of this.waiting.values()) {
-      if (waiter.ticket === undefined) position++;
-      if (waiter === target) break;
-    }
-    return this.position(position);
+    return this.position(this.waiting.position(target));
   }
-
   private position(position: number): AdmissionPosition {
     return { position, estimatedWaitMs: estimateWaitMs(position, this.issuedAt.length) };
   }

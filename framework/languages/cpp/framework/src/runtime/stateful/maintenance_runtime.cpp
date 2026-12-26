@@ -53,9 +53,6 @@ canonical_participants (const std::vector<frozen_object_state_t> &participants)
     return ordered;
 }
 
-constexpr std::array<std::uint8_t, 4> session_journal_magic{'Z', 'L', 'S', 'J'};
-constexpr auto max_envelope_bytes = protocol::service_wire::BOUNDS.relocationEnvelopeBytes;
-
 constexpr std::uint32_t max_logical_timers = 4096;
 
 protocol::relocation_object_kind_t to_wire_object_kind (object_kind_t kind)
@@ -69,149 +66,6 @@ protocol::relocation_object_kind_t to_wire_object_kind (object_kind_t kind)
             return protocol::relocation_object_kind_t::instance_spot;
     }
     throw std::invalid_argument ("invalid stateful object kind");
-}
-
-void append_u32 (std::vector<std::uint8_t> &output, std::uint32_t value)
-{
-    for (int shift = 24; shift >= 0; shift -= 8)
-        output.push_back (static_cast<std::uint8_t> (value >> shift));
-}
-
-void append_u64 (std::vector<std::uint8_t> &output, std::uint64_t value)
-{
-    for (int shift = 56; shift >= 0; shift -= 8)
-        output.push_back (static_cast<std::uint8_t> (value >> shift));
-}
-
-bool append_bytes (std::vector<std::uint8_t> &output, const std::vector<std::uint8_t> &value)
-{
-    if (value.size () > std::numeric_limits<std::uint32_t>::max ())
-        return false;
-    append_u32 (output, static_cast<std::uint32_t> (value.size ()));
-    output.insert (output.end (), value.begin (), value.end ());
-    return true;
-}
-
-bool append_text (std::vector<std::uint8_t> &output, const std::string &value)
-{
-    return append_bytes (output, std::vector<std::uint8_t> (value.begin (), value.end ()));
-}
-
-class reader_t
-{
-  public:
-    explicit reader_t (const std::vector<std::uint8_t> &input) : _input (input) {}
-
-    std::optional<std::uint8_t> u8 ()
-    {
-        if (_offset == _input.size ())
-            return std::nullopt;
-        return _input[_offset++];
-    }
-
-    std::optional<std::uint32_t> u32 ()
-    {
-        if (_input.size () - _offset < 4)
-            return std::nullopt;
-        std::uint32_t value = 0;
-        for (int count = 0; count != 4; ++count)
-            value = (value << 8) | _input[_offset++];
-        return value;
-    }
-
-    std::optional<std::uint64_t> u64 ()
-    {
-        if (_input.size () - _offset < 8)
-            return std::nullopt;
-        std::uint64_t value = 0;
-        for (int count = 0; count != 8; ++count)
-            value = (value << 8) | _input[_offset++];
-        return value;
-    }
-
-    std::optional<std::vector<std::uint8_t>> bytes (std::size_t maximum = max_envelope_bytes)
-    {
-        const auto size = u32 ();
-        if (!size || *size > maximum || *size > _input.size () - _offset)
-            return std::nullopt;
-        std::vector<std::uint8_t> result (_input.begin () + static_cast<std::ptrdiff_t> (_offset),
-                                          _input.begin ()
-                                            + static_cast<std::ptrdiff_t> (_offset + *size));
-        _offset += *size;
-        return result;
-    }
-
-    std::optional<std::string> text ()
-    {
-        const auto value = bytes (protocol::service_wire::BOUNDS.ridBytes);
-        return value ? std::make_optional (std::string (value->begin (), value->end ()))
-                     : std::nullopt;
-    }
-
-    bool done () const noexcept { return _offset == _input.size (); }
-    std::size_t remaining () const noexcept { return _input.size () - _offset; }
-    std::size_t checkpoint () const noexcept { return _offset; }
-    void rewind (std::size_t checkpoint) noexcept { _offset = checkpoint; }
-
-  private:
-    const std::vector<std::uint8_t> &_input;
-    std::size_t _offset = 0;
-};
-
-std::vector<std::uint8_t> encode_session_journal (const durable_session_journal_record_t &record)
-{
-    if ((record.relocation_id_high == 0 && record.relocation_id_low == 0)
-        || record.actor.kind != object_kind_t::actor || record.actor.key.empty ()
-        || record.actor.object_generation == 0 || record.actor.authority_owner_generation == 0
-        || record.actor.node_id.empty () || record.binding_generation == 0)
-        throw std::invalid_argument ("durable Session journal identity is invalid");
-    std::vector<std::uint8_t> output (session_journal_magic.begin (), session_journal_magic.end ());
-    append_u64 (output, record.relocation_id_high);
-    append_u64 (output, record.relocation_id_low);
-    append_u64 (output, record.actor.object_generation);
-    append_u64 (output, record.actor.authority_owner_generation);
-    append_u64 (output, record.binding_generation);
-    append_u64 (output, record.last_accepted_session_sequence);
-    if (!append_text (output, record.actor.key) || !append_text (output, record.actor.mesh_name)
-        || !append_text (output, record.actor.node_id)
-        || !append_bytes (output, record.accepted_journal) || output.size () > max_envelope_bytes)
-        throw std::invalid_argument ("durable Session journal payload is too large");
-    return output;
-}
-
-std::optional<durable_session_journal_record_t>
-decode_session_journal (const std::vector<std::uint8_t> &payload)
-{
-    if (payload.size () < session_journal_magic.size ()
-        || !std::equal (session_journal_magic.begin (), session_journal_magic.end (),
-                        payload.begin ()))
-        return std::nullopt;
-    std::vector<std::uint8_t> body (payload.begin () + 4, payload.end ());
-    reader_t reader (body);
-    const auto relocation_high = reader.u64 ();
-    const auto relocation_low = reader.u64 ();
-    const auto object_generation = reader.u64 ();
-    const auto authority_generation = reader.u64 ();
-    const auto binding_generation = reader.u64 ();
-    const auto high_water = reader.u64 ();
-    const auto actor_id = reader.text ();
-    const auto mesh_name = reader.text ();
-    const auto node_id = reader.text ();
-    const auto journal = reader.bytes ();
-    if (!relocation_high || !relocation_low || (*relocation_high == 0 && *relocation_low == 0)
-        || !object_generation || *object_generation == 0 || !authority_generation
-        || *authority_generation == 0 || !binding_generation || *binding_generation == 0
-        || !high_water || !actor_id || actor_id->empty () || !mesh_name || !node_id
-        || node_id->empty () || !journal || !reader.done ())
-        return std::nullopt;
-    return durable_session_journal_record_t{*relocation_high,
-                                            *relocation_low,
-                                            object_ref_t{object_kind_t::actor, *actor_id,
-                                                         *object_generation, *authority_generation,
-                                                         *mesh_name, *node_id},
-                                            *binding_generation,
-                                            *high_water,
-                                            *journal};
 }
 
 } // namespace
@@ -377,56 +231,20 @@ struct maintenance_runtime_t::relocation_terminal_state_t
     std::optional<relocation_metric_operation_t> metric;
 };
 
-durable_session_journal_store_t::durable_session_journal_store_t (
-  std::shared_ptr<relocation_store_port_t> store) :
-    _store (std::move (store))
-{
-    if (!_store)
-        throw std::invalid_argument ("durable Session journal store is required");
-}
-
-durable_session_journal_root_t
-durable_session_journal_store_t::prepare (const durable_session_journal_record_t &record,
-                                          std::chrono::steady_clock::time_point operation_deadline)
-{
-    const auto payload = encode_session_journal (record);
-    const auto checksum = maintenance_runtime_t::crc32c (payload);
-    const auto stored =
-      _store->put (payload, relocation_repository_t::default_retention, operation_deadline);
-    if (stored.reference.empty () || stored.checksum_crc32c != checksum)
-        throw std::runtime_error ("durable Session journal store write failed");
-    return {stored.reference, checksum};
-}
-
-std::optional<durable_session_journal_record_t>
-durable_session_journal_store_t::recover (const durable_session_journal_root_t &root) const
-{
-    const auto payload = _store->get (root.reference);
-    if (!payload || maintenance_runtime_t::crc32c (*payload) != root.checksum_crc32c)
-        return std::nullopt;
-    return decode_session_journal (*payload);
-}
-
-void durable_session_journal_store_t::cleanup (const durable_session_journal_root_t &root)
-{
-    _store->remove (root.reference);
-}
-
 maintenance_runtime_t::maintenance_runtime_t (
   stateful_object_runtime_t &objects,
   std::shared_ptr<authority_relocation_port_t> authority,
-  std::shared_ptr<relocation_store_port_t> relocations,
+  std::shared_ptr<relocation_store_port_t>,
   relocation_limits_t limits,
   observer_t observer,
   std::shared_ptr<aggregate_authority_port_t> aggregate_authority) :
     _objects (objects),
     _authority (std::move (authority)),
-    _relocations (std::move (relocations)),
     _aggregate_authority (std::move (aggregate_authority)),
     _limits (limits),
     _observer (std::move (observer))
 {
-    if (!_authority || !_relocations || _limits.outbound_units == 0 || _limits.inbound_units == 0
+    if (!_authority || _limits.outbound_units == 0 || _limits.inbound_units == 0
         || _limits.capture_callbacks == 0 || _limits.restore_callbacks == 0) {
         throw std::invalid_argument ("maintenance runtime configuration is invalid");
     }
@@ -943,6 +761,13 @@ maintenance_runtime_t::apply_relocation_settlement (
             co_return std::pair{relocation_terminal_t::completed, relocation_reason_t::none};
         }
         case relocation_authority_t::source_preserved:
+            if (state->context.before_source_preserved_resume) {
+                try {
+                    co_await state->context.before_source_preserved_resume (settled);
+                }
+                catch (...) {
+                }
+            }
             /* The captured queue and timers, then the retained boundary and
              * post-boundary records, return to the source queue in original
              * acceptance order and dispatch reopens. */
@@ -2083,15 +1908,14 @@ void public_host_runtime_t::configure_relocation (
   stateful::relocation_limits_t limits,
   stateful::maintenance_runtime_t::observer_t relocation_observer)
 {
-    if (!authority || !relocations)
-        throw std::invalid_argument ("relocation providers must not be null");
+    if (!authority)
+        throw std::invalid_argument ("relocation authority provider must not be null");
     std::lock_guard lock (_mutex);
     if (_started || _maintenance || _termination) {
         throw std::logic_error ("relocation providers must be configured once before host start");
     }
     _relocation_authority = authority;
     _aggregate_relocation_authority = aggregate_authority;
-    _session_relocations = relocations;
     _relocation_cutover_wait = limits.cutover_wait_timeout;
     auto maintenance = std::make_unique<stateful::maintenance_runtime_t> (
       _objects, std::move (authority), std::move (relocations), limits,
@@ -2131,7 +1955,6 @@ void public_host_runtime_t::configure_maintenance (
     }
     _relocation_authority = providers.authority;
     _aggregate_relocation_authority = providers.aggregate_authority;
-    _session_relocations = providers.relocations;
     _relocation_cutover_wait = limits.cutover_wait_timeout;
     auto maintenance = std::make_unique<stateful::maintenance_runtime_t> (
       _objects, std::move (providers), limits, std::move (relocation_observer));

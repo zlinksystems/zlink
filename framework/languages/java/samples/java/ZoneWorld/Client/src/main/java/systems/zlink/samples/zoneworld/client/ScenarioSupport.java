@@ -10,6 +10,7 @@ import systems.zlink.stream.connector.ZLinkStreamMessage;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -21,7 +22,7 @@ final class ScenarioSupport {
 
     private ScenarioSupport() {}
 
-    static ZLinkStreamConnector connect(String endpoint) {
+    static ZLinkStreamConnector connect(String endpoint, String client) {
         ZLinkStreamConnector connector =
                 ZLinkStreamConnectorFactory.create(
                         new ZLinkStreamConnectorOptions(
@@ -43,8 +44,21 @@ final class ScenarioSupport {
                                 null,
                                 null,
                                 null));
+        connector.onConnectionStateChanged(state -> logConnection(client, "state=" + state));
+        connector.onErrorReceived(
+                error ->
+                        logConnection(
+                                client,
+                                "errorCode=" + error.code() + " message=" + error.message()));
+        connector.onDisconnected(
+                event -> logConnection(client, "closeReason=" + event.closeReason()));
         connector.connect().submit().toCompletableFuture().join();
         return connector;
+    }
+
+    private static CompletionStage<Void> logConnection(String client, String detail) {
+        System.err.println("client utc=" + Instant.now() + " clientId=" + client + " " + detail);
+        return CompletableFuture.completedFuture(null);
     }
 
     static <T> CompletionStage<ZLinkStreamMessage<T>> waitFor(
@@ -76,7 +90,8 @@ final class ScenarioSupport {
                 .join();
     }
 
-    static void close(ZLinkStreamConnector connector) {
+    static void close(ZLinkStreamConnector connector, String client) {
+        logConnection(client, "event=closeRequested");
         if (connector != null) connector.close().submit().toCompletableFuture().join();
     }
 
@@ -125,7 +140,7 @@ final class ScenarioSupport {
         int y;
 
         Game(ClientOptions options, String playerId) {
-            this.connector = connect(options.gatewayEndpoint());
+            this.connector = connect(options.gatewayEndpoint(), playerId);
             this.playerId = playerId;
         }
 
@@ -213,7 +228,7 @@ final class ScenarioSupport {
 
         @Override
         public void close() {
-            ScenarioSupport.close(connector);
+            ScenarioSupport.close(connector, playerId);
         }
     }
 
@@ -221,7 +236,7 @@ final class ScenarioSupport {
         final ZLinkStreamConnector connector;
 
         Ops(ClientOptions options) {
-            connector = connect(options.opsEndpoint());
+            connector = connect(options.opsEndpoint(), "ops");
         }
 
         Messages.WatchNodesRes watch() {
@@ -247,7 +262,7 @@ final class ScenarioSupport {
 
         @Override
         public void close() {
-            ScenarioSupport.close(connector);
+            ScenarioSupport.close(connector, "ops");
         }
     }
 
@@ -255,7 +270,7 @@ final class ScenarioSupport {
         final ZLinkStreamConnector connector;
 
         Probes(ClientOptions options) {
-            connector = connect(options.gatewayEndpoint());
+            connector = connect(options.gatewayEndpoint(), "probe");
         }
 
         Messages.RelocationPairRes pair() {
@@ -294,7 +309,7 @@ final class ScenarioSupport {
 
         @Override
         public void close() {
-            ScenarioSupport.close(connector);
+            ScenarioSupport.close(connector, "probe");
         }
     }
 }

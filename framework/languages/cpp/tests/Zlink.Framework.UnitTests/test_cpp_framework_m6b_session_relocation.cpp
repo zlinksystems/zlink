@@ -539,8 +539,6 @@ void verify_same_node_session_seal_waits_for_active_ingress ()
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()},
       "entry",
       {"player"}});
-    auto relocation_store = std::make_shared<memory_relocation_repository_t> ();
-    local->configure_session_relocation_store (relocation_store);
     local->configure_session_route_owner ([] {
         return std::make_optional (
           zlink::framework::location_owner_token_t{"same-node-session-owner", 19});
@@ -578,16 +576,11 @@ void verify_same_node_session_seal_waits_for_active_ingress ()
       status.lifecycle_generation ()};
     using seal_completion_t = std::pair<foundation::operation_terminal_t,
                                         std::optional<host::session_relocation_seal_result_t>>;
-    std::size_t journal_capture_count = 0;
     std::promise<seal_completion_t> completion;
     auto completed = completion.get_future ();
     assert (local
               ->seal_session_remote (
                 status.routing_id (), seal, 2s, std::chrono::steady_clock::now () + 2s,
-                [&journal_capture_count] {
-                    ++journal_capture_count;
-                    return std::vector<std::uint8_t>{0x41};
-                },
                 [&completion] (foundation::operation_terminal_t terminal,
                                std::optional<host::session_relocation_seal_result_t> result) {
                     completion.set_value ({terminal, std::move (result)});
@@ -602,21 +595,20 @@ void verify_same_node_session_seal_waits_for_active_ingress ()
     assert (local->transport ().wait_for_activity (-1ms, false));
     await_task (local->dispatch_ready (dispatch));
     assert (completed.wait_for (0ms) != std::future_status::ready);
-    assert (journal_capture_count == 0);
+    assert (host::public_host_runtime_test_access_t::session_journal_terminal_count (*local) == 0);
 
     assert (local->sessions ().complete_inbound (*ingress) == stateful::stateful_error_t::none);
     assert (local->wait_for_dispatch_activity (-1ms, false, std::nullopt));
     // Completion of the ingress only wakes management. Advance that turn
-    // explicitly before observing seal completion and journal capture.
+    // explicitly before observing seal completion and in-memory terminal storage.
     assert (completed.wait_for (0ms) != std::future_status::ready);
-    assert (journal_capture_count == 0);
+    assert (host::public_host_runtime_test_access_t::session_journal_terminal_count (*local) == 0);
     await_task (local->dispatch_ready (dispatch));
     assert (completed.wait_for (0ms) == std::future_status::ready);
     const auto result = completed.get ();
     assert (result.first == foundation::operation_terminal_t::completed);
     assert (result.second);
-    assert (journal_capture_count == 1);
-    assert (relocation_store->size () == 1);
+    assert (host::public_host_runtime_test_access_t::session_journal_terminal_count (*local) == 1);
 
     const auto target_authority_owner_generation = actor_object->authority_owner_generation + 7;
     protocol::session_relocation_route_t route{
@@ -662,7 +654,6 @@ void verify_absent_session_seal ()
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()},
       "entry",
       {"player"}});
-    local->configure_session_relocation_store (std::make_shared<memory_relocation_repository_t> ());
     local->configure_session_route_owner ([] {
         return std::make_optional (zlink::framework::location_owner_token_t{"absent-owner", 19});
     });
@@ -711,7 +702,6 @@ void verify_absent_session_seal ()
           local
             ->seal_session_remote (
               status.routing_id (), request, 2s, std::chrono::steady_clock::now () + 2s,
-              [] { return std::vector<std::uint8_t>{0x41}; },
               [&] (foundation::operation_terminal_t terminal, auto value) {
                   assert (terminal == foundation::operation_terminal_t::completed);
                   result = std::move (value);
@@ -853,8 +843,6 @@ void verify_configured_session_seal_timeout_closes_actual_owner ()
       {"player"}};
     options.session_relocation_seal_timeout = 17ms;
     auto local = std::make_shared<host::public_host_runtime_t> (std::move (options));
-    auto relocation_store = std::make_shared<memory_relocation_repository_t> ();
-    local->configure_session_relocation_store (relocation_store);
     local->configure_session_route_owner ([] {
         return std::make_optional (
           zlink::framework::location_owner_token_t{"configured-session-owner", 19});
@@ -897,17 +885,12 @@ void verify_configured_session_seal_timeout_closes_actual_owner ()
       binding.binding_generation,
       status.routing_id ().to_bytes (),
       status.lifecycle_generation ()};
-    std::atomic_int journal_capture_count{0};
     std::atomic_int completion_count{0};
     std::atomic_int completion_terminal{-1};
     std::atomic_bool completion_has_result{false};
     assert (local
               ->seal_session_remote (
                 status.routing_id (), seal, 2s, std::chrono::steady_clock::now () + 2s,
-                [&journal_capture_count] {
-                    journal_capture_count.fetch_add (1, std::memory_order_acq_rel);
-                    return std::vector<std::uint8_t>{0x51};
-                },
                 [&completion_count, &completion_terminal, &completion_has_result] (
                   foundation::operation_terminal_t terminal,
                   std::optional<host::session_relocation_seal_result_t> result) {
@@ -952,7 +935,7 @@ void verify_configured_session_seal_timeout_closes_actual_owner ()
     assert (!local->sessions ().remote_route_sealed (actor_object->key));
     assert (held_settlement_count.load (std::memory_order_acquire) == 1);
     assert (!held_delivered.load (std::memory_order_acquire));
-    assert (journal_capture_count.load (std::memory_order_acquire) == 0);
+    assert (host::public_host_runtime_test_access_t::session_journal_terminal_count (*local) == 0);
     assert (completion_count.load (std::memory_order_acquire) == 1);
     assert (completion_terminal.load (std::memory_order_acquire)
             == static_cast<int> (foundation::operation_terminal_t::timed_out));

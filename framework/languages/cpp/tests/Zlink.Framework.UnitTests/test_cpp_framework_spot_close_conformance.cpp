@@ -340,6 +340,15 @@ TEST (ZLinkFrameworkSpotCloseConformance, EntryShutdownDeadlineCancelsCleanup)
                                     {"deadlineExceeded", true}}}});
 }
 
+TEST (ZLinkFrameworkSpotCloseConformance, CloseAllSpotsReturnsFalseWhenCleanupCancelsDuringClosing)
+{
+    run_and_check (
+      nlohmann::json{{"name", "close-all-spots-cancelled-during-closing"},
+                     {"given", {{"authority", "Ready"}}},
+                     {"act", "closeAllSpotsCancelledDuringClosing"},
+                     {"expect", {{"entrySawCancellation", true}, {"allClosed", false}}}});
+}
+
 TEST (ZLinkFrameworkSpotCloseConformance, ShutdownPreservesClosingDeadline)
 {
     run_and_check (nlohmann::json{{"name", "shutdown-closing-context"},

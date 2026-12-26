@@ -21,18 +21,6 @@
 
 namespace
 {
-namespace fw = zlink::framework;
-using namespace std::chrono_literals;
-using fw::test::spot_host_relocation::host_t;
-using fw::test::spot_host_relocation::observe;
-using fw::test::spot_host_relocation::wait_budget;
-constexpr auto mesh_name = "spotwide-relocation";
-constexpr auto actor_type = "member";
-constexpr auto room_type = "room";
-constexpr auto room_id = "relocated-room";
-constexpr auto source_rid = "spotwide-source";
-constexpr auto target_rid = "spotwide-target";
-
 struct enter_t
 {
     static constexpr const char *packet_name = "spotwide-enter";
@@ -81,6 +69,19 @@ template <> struct zlink::json::dto_traits<prefix_t>
 
 namespace
 {
+namespace unity_spotwide_host_relocation
+{
+namespace fw = zlink::framework;
+using namespace std::chrono_literals;
+using fw::test::spot_host_relocation::host_t;
+using fw::test::spot_host_relocation::observe;
+using fw::test::spot_host_relocation::wait_budget;
+constexpr auto mesh_name = "spotwide-relocation";
+constexpr auto actor_type = "member";
+constexpr auto room_type = "room";
+constexpr auto room_id = "relocated-room";
+constexpr auto source_rid = "spotwide-source";
+constexpr auto target_rid = "spotwide-target";
 
 struct joins_t
 {
@@ -1266,4 +1267,5 @@ TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRout
         EXPECT_EQ (spy->resolved_targets[2], target_rid);
     }
 }
+} // namespace
 } // namespace

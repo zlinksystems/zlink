@@ -89,12 +89,6 @@ bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane)
     target->actor_admissions.emplace (std::type_index (typeid (int)), std::move (callbacks));
 
     spot_node_runtime_t owner (node);
-    const auto relocation_store = std::make_shared<runtime::in_memory_relocation_store_t> ();
-    const auto relocation_repository =
-      std::make_shared<runtime::provider_relocation_repository_t> (*relocation_store);
-    owner.bind_relocation_store (
-      std::make_shared<runtime::stateful::public_relocation_store_adapter_t> (
-        relocation_repository));
     const auto actor =
       actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-1", 7);
     auto store = std::make_shared<wire_actor_join_authority_store_t> ();

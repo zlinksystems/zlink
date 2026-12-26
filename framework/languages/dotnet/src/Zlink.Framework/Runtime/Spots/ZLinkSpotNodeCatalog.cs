@@ -314,66 +314,119 @@ internal sealed class ZLinkSpotNodeCatalog(
                     .DefaultIfEmpty(TimeSpan.FromSeconds(30))
                     .Max();
         var moves = units.Select(unit => RelocateAsync(unit).AsTask()).ToArray();
-        var results = await Task.WhenAll(moves).ConfigureAwait(false);
+        var outcomes = await Task.WhenAll(moves).ConfigureAwait(false);
         var committedUnitCount = checked(
-            (ulong)results.Sum(static result => checked((long)result.CommittedUnitCount))
+            (ulong)outcomes.Sum(static outcome => checked((long)outcome.Result.CommittedUnitCount))
         );
-        var terminal = results.FirstOrDefault(static result =>
-            result.Outcome == ZLinkRelocationUnitOutcome.TerminalFailure
+        var authorityError = outcomes.Any(static outcome => outcome.AuthorityError);
+        var terminal = outcomes.FirstOrDefault(static outcome =>
+            outcome.AuthorityError
+            && outcome.Result.Outcome == ZLinkRelocationUnitOutcome.TerminalFailure
         );
-        var commitKnowledge =
-            results.Any(static result =>
-                result.CommitKnowledge == ZLinkRelocationCommitKnowledge.Unknown
+        if (terminal.Result.Outcome != ZLinkRelocationUnitOutcome.TerminalFailure)
+            terminal = outcomes.FirstOrDefault(static outcome =>
+                outcome.Result.Outcome == ZLinkRelocationUnitOutcome.TerminalFailure
+            );
+        var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
+        foreach (var outcome in outcomes)
+            commitKnowledge = ZLinkRelocationDrainAggregation.CombineCommitKnowledge(
+                commitKnowledge,
+                outcome.Result.CommitKnowledge,
+                committedUnitCount
+            );
+        var hasNonCancelUnknownCommit = outcomes.Any(static outcome =>
+            outcome.Cancellation is null
+            && ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+                outcome.Result.CommitKnowledge
             )
-                ? ZLinkRelocationCommitKnowledge.Unknown
-            : committedUnitCount != 0 ? ZLinkRelocationCommitKnowledge.Committed
-            : ZLinkRelocationCommitKnowledge.NotCommitted;
+        );
+        var cancellation = outcomes
+            .Select(static outcome => outcome.Cancellation)
+            .FirstOrDefault(static error => error is not null);
+        ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
+            cancellation,
+            authorityError,
+            committedUnitCount,
+            hasNonCancelUnknownCommit
+        );
         return new ZLinkSpotDrainResult(
-            results.All(static result =>
-                result.Outcome
+            outcomes.All(static outcome =>
+                outcome.Result.Outcome
                     is ZLinkRelocationUnitOutcome.Completed
                         or ZLinkRelocationUnitOutcome.Skipped
             ),
             committedUnitCount,
-            terminal.TerminalReason,
+            terminal.Result.TerminalReason,
             commitKnowledge,
-            results.All(static result => result.SourceTerminalized)
+            outcomes.All(static outcome => outcome.Result.SourceTerminalized),
+            authorityError,
+            hasNonCancelUnknownCommit
         );
 
-        async ValueTask<ZLinkRelocationUnitResult> RelocateAsync(
-            (ZLinkSpotActivation Activation, bool Instance) unit
-        )
+        async ValueTask<(
+            ZLinkRelocationUnitResult Result,
+            bool AuthorityError,
+            OperationCanceledException? Cancellation
+        )> RelocateAsync((ZLinkSpotActivation Activation, bool Instance) unit)
         {
             try
             {
-                return await _retireScheduler
-                    .TryRelocateAsync(
-                        unit.Activation,
-                        unit.Instance,
-                        selection,
-                        deadline,
-                        DetachRelocatedSourceAsync,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+                return (
+                    await _retireScheduler
+                        .TryRelocateAsync(
+                            unit.Activation,
+                            unit.Instance,
+                            selection,
+                            deadline,
+                            DetachRelocatedSourceAsync,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false),
+                    false,
+                    null
+                );
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException exception)
+                when (cancellationToken.IsCancellationRequested)
             {
-                throw;
+                return (
+                    ZLinkRelocationUnitResult.Terminal(
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        ZLinkRelocationCommitKnowledge.Unknown,
+                        sourceTerminalized: false
+                    ),
+                    false,
+                    exception
+                );
             }
-            catch (ZLinkAuthorityGenerationExhaustedException)
+            catch (ZLinkAuthorityGenerationExhaustedException exception)
             {
-                throw;
+                ZLinkFrameworkDebugLog.SpotDiscovery(
+                    $"relocation_authority_exhausted spot={unit.Activation.SpotId} error={exception}"
+                );
+                return (
+                    ZLinkRelocationUnitResult.Terminal(
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        ZLinkRelocationCommitKnowledge.Unknown,
+                        sourceTerminalized: false
+                    ),
+                    true,
+                    null
+                );
             }
             catch (Exception exception)
             {
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"relocation_failed spot={unit.Activation.SpotId} error={exception}"
                 );
-                return ZLinkRelocationUnitResult.Terminal(
-                    ZLinkFrameworkRelocationReason.RelocationFailed,
-                    ZLinkRelocationCommitKnowledge.Unknown,
-                    sourceTerminalized: false
+                return (
+                    ZLinkRelocationUnitResult.Terminal(
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        ZLinkRelocationCommitKnowledge.Unknown,
+                        sourceTerminalized: false
+                    ),
+                    false,
+                    null
                 );
             }
         }
@@ -3147,7 +3200,9 @@ internal readonly record struct ZLinkSpotDrainResult(
     //  호출자의 재시도 loop가 deadline까지 돈다.
     ZLinkFrameworkRelocationReason? TerminalReason = null,
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
-    bool SourceTerminalized = false
+    bool SourceTerminalized = false,
+    bool AuthorityError = false,
+    bool HasNonCancelUnknownCommit = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;
