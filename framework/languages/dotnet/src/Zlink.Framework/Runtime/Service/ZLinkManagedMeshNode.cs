@@ -5806,26 +5806,30 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         if (operation is { } pending)
                         {
                             if (error is not null)
+                            {
+                                var failure = ClassifySpotStoreReadFailure(error);
                                 ReportSpotRejection(
                                     targetSpotId,
                                     _routingId,
                                     true,
-                                    error is TimeoutException
-                                        ? Pb.FrameworkErrorCode.WorkerTimedOut
-                                        : Pb.FrameworkErrorCode.RouteNotConnected,
+                                    failure.ErrorCode,
                                     ZLinkDispatchErrorSurface.SpotRoute,
                                     error
                                 );
-                            _ = CompleteManagedOperationAsync(
-                                pending,
-                                error is TimeoutException ? RequestResult.TimedOut
-                                    : error is not null ? RequestResult.InternalError
-                                    : RequestResult.NotFound,
-                                error is not null and not TimeoutException
-                                    ? (int)Pb.FrameworkErrorCode.RouteNotConnected
-                                    : 0,
-                                []
-                            );
+                                _ = CompleteManagedOperationAsync(
+                                    pending,
+                                    failure.Result,
+                                    failure.FailureErrno,
+                                    []
+                                );
+                            }
+                            else
+                                _ = CompleteManagedOperationAsync(
+                                    pending,
+                                    RequestResult.NotFound,
+                                    0,
+                                    []
+                                );
                         }
                         else
                             ReportSpotRejection(
@@ -9900,23 +9904,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                 );
                             else if (error is not null)
                             {
+                                var failure = ClassifySpotStoreReadFailure(error);
                                 ReportSpotRejection(
                                     stateful.TargetSpotId,
                                     sourceRid,
                                     true,
-                                    error is TimeoutException
-                                        ? Pb.FrameworkErrorCode.WorkerTimedOut
-                                        : Pb.FrameworkErrorCode.RouteNotConnected,
+                                    failure.ErrorCode,
                                     ZLinkDispatchErrorSurface.SpotRoute,
                                     error
                                 );
                                 Reply(
-                                    error is TimeoutException
-                                        ? RequestResult.TimedOut
-                                        : RequestResult.InternalError,
-                                    error is TimeoutException
-                                        ? 0
-                                        : (uint)Pb.FrameworkErrorCode.RouteNotConnected,
+                                    failure.Result,
+                                    (uint)failure.FailureErrno,
                                     Array.Empty<Message>()
                                 );
                             }
@@ -10187,6 +10186,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 admission!.Dispose();
         }
     }
+
+    private static (
+        RequestResult Result,
+        int FailureErrno,
+        Pb.FrameworkErrorCode ErrorCode
+    ) ClassifySpotStoreReadFailure(Exception error) =>
+        error is TimeoutException
+            ? (RequestResult.TimedOut, 0, Pb.FrameworkErrorCode.WorkerTimedOut)
+            : (
+                RequestResult.InternalError,
+                (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                Pb.FrameworkErrorCode.RouteNotConnected
+            );
 
     private void ReportSpotRejection(
         string targetSpotId,

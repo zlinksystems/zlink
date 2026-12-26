@@ -475,6 +475,14 @@ public sealed class UserSpotStagingIngressTests
         var completion = await WaitForCompletionAsync(source, operation);
         Assert.Equal((int)RequestResult.InternalError, completion.TerminalResult);
         Assert.Equal((int)Pb.FrameworkErrorCode.RouteNotConnected, completion.FailureErrno);
+        var publicError = Assert.IsType<ZLinkFrameworkException>(
+            ZLinkRequestFailureMapper.CreateCompletionException(
+                (RequestResult)completion.TerminalResult,
+                completion.FailureErrno,
+                "User Spot request"
+            )
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, publicError.Kind);
         await drops.AssertRequestReportedAsync();
         drops.AssertNoRequestDrops();
         Assert.Equal(0, harness.QueuedCount);
@@ -509,6 +517,14 @@ public sealed class UserSpotStagingIngressTests
         );
         Assert.Equal(RequestResult.InternalError, error.Result);
         Assert.Equal((int)Pb.FrameworkErrorCode.RouteNotConnected, error.FailureErrno);
+        var publicError = Assert.IsType<ZLinkFrameworkException>(
+            ZLinkRequestFailureMapper.CreateCompletionException(
+                error.Result,
+                error.FailureErrno,
+                "User Spot request"
+            )
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, publicError.Kind);
         await drops.AssertRequestReportedAsync();
         Assert.Equal(0, harness.QueuedCount);
         Assert.Equal(0, harness.ExecutedCount);
@@ -542,6 +558,14 @@ public sealed class UserSpotStagingIngressTests
         );
         Assert.Equal(RequestResult.TimedOut, error.Result);
         Assert.Equal(0, error.FailureErrno);
+        var publicError = Assert.IsType<ZLinkFrameworkException>(
+            ZLinkRequestFailureMapper.CreateCompletionException(
+                error.Result,
+                error.FailureErrno,
+                "User Spot request"
+            )
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, publicError.Kind);
         await drops.AssertRequestReportedAsync();
         Assert.Equal(0, harness.QueuedCount);
         Assert.Equal(0, harness.ExecutedCount);
@@ -585,6 +609,14 @@ public sealed class UserSpotStagingIngressTests
         var completion = await WaitForCompletionAsync(source, operation);
         Assert.Equal((int)RequestResult.TimedOut, completion.TerminalResult);
         Assert.Equal(0, completion.FailureErrno);
+        var publicError = Assert.IsType<ZLinkFrameworkException>(
+            ZLinkRequestFailureMapper.CreateCompletionException(
+                (RequestResult)completion.TerminalResult,
+                completion.FailureErrno,
+                "User Spot request"
+            )
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, publicError.Kind);
         await drops.AssertRequestReportedAsync();
         Assert.Equal(0, harness.QueuedCount);
         Assert.Equal(0, harness.ExecutedCount);
