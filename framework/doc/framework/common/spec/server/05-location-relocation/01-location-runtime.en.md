@@ -2257,9 +2257,12 @@ work independently.
 
 Once the owner change commits, the resolver returns the target as the object's route. A target that
 hasn't yet met all the `Ready` conditions above doesn't reject a message arriving on that route
-(with `NotFound` or otherwise); it accepts it into the temporary queue from this section's first
-paragraph and runs it in order when it opens application dispatch. A caller's first request sent
-between the commit and the dispatch opening is therefore handled without failing. Reply delivery through the
+(with `NotFound` or otherwise). Before the regular-route switch it accepts the message into the temporary
+queue from this section's first paragraph, and after the switch into the real execution queue, behind the
+work already there. It runs them in order when it opens application dispatch. When dispatch opens normally,
+a caller's first request sent between the commit and the dispatch opening is therefore handled without
+failing. If lifecycle or the Join completion keeps failing and dispatch can't open, the rules of
+[Spot and Actor membership §4](../03-spot-actor/05-spot-actor-membership.en.md#4-actor-join-and-commit-order) apply. Reply delivery through the
 previous owner after target dispatch switchover (the §9.3 rows) doesn't block `Ready` or `Completed`. (#5576)
 
 A `PerActor` User Spot's target shell becomes Ready for `ToSpot`, Create, and Join once

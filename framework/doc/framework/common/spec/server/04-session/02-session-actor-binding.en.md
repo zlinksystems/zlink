@@ -841,7 +841,8 @@ The target submits the command 44 commit without waiting for lifecycle callbacks
 ([Spot and Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node)).
 If that Actor becomes unusable after the submission and before dispatch opens, the relocation and the
 binding route aren't reverted. The physical Session and the binding stay, and a request to that Actor
-ends with `Unavailable`.
+ends with `Unavailable`. A one-way message that the target already accepted doesn't run and is recorded once
+in the flow of that message, like the held one-way relay above.
 
 Cutover and command 44 are one-way, so they don't create a response-loss
 state. Server-to-server delivery during the short handoff relies on TCP

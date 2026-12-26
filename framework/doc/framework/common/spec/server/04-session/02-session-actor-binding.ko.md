@@ -686,7 +686,8 @@ state를 정리한다. Target authority는 이미 commit됐으므로 source rout
 Target은 lifecycle callback과 dispatch 개방을 기다리지 않고 command 44 commit을 제출한다
 ([Spot과 Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)).
 제출한 뒤 dispatch를 열기 전에 그 Actor를 쓸 수 없게 되어도 이동과 binding route를 되돌리지 않는다. Physical Session과
-binding은 유지하며, 그 Actor로 가는 request는 `Unavailable`로 끝난다.
+binding은 유지하며, 그 Actor로 가는 request는 `Unavailable`로 끝난다. Target이 이미 받은 one-way는 실행하지 않고, 위의
+보관한 one-way처럼 그 message의 flow에 한 번 기록한다.
 
 Cutover와 command 44는 one-way라 response 유실 상태를 만들지 않는다. 짧은 handoff
 동안의 server 간 전송은 TCP의 순서와 재전송에 의존한다. `send`는 별도 application
