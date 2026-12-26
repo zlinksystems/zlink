@@ -128,15 +128,15 @@ class ZLinkNodeStreamBackendAdapter implements ZLinkStreamBackendAdapter {
 }
 
 class ZLinkNodeMonitoringBackendAdapter implements ZLinkMonitoringBackendAdapter {
-  openSocketMonitor(socket: ZLinkBackendSocket): ZLinkBackendSocketMonitor {
-    const nativeSocket = socket.nativeInstance as {
-      monitorOpen(): ReturnType<ZLinkBindingModule['createDealerSocket']>['monitorOpen'] extends (
-        ...args: never[]
-      ) => infer T
-        ? T
-        : never;
-    };
-    return wrapMonitorSocket(nativeSocket.monitorOpen());
+  openSocketMonitor(
+    socket: ZLinkBackendSocket,
+    monitorHwmBytes?: bigint
+  ): ZLinkBackendSocketMonitor {
+    const nativeSocket = socket.nativeInstance as Pick<
+      ReturnType<ZLinkBindingModule['createDealerSocket']>,
+      'monitorOpen'
+    >;
+    return wrapMonitorSocket(nativeSocket.monitorOpen(undefined, monitorHwmBytes));
   }
 }
 
