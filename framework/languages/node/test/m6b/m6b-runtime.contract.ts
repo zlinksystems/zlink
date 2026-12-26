@@ -7034,7 +7034,6 @@ test('Missing Instance distinguishes unsupported types from exhausted placement 
         }
       },
       meshNames: () => ['mesh'],
-      isMeshConfigured: () => true,
       meshNode: () =>
         ({
           instanceSpotPlacementTypes() {

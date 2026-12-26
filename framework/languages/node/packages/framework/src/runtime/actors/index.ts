@@ -330,6 +330,11 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     signal?: AbortSignal
   ): Promise<ZLinkActorCreateResult> {
     this.ensureNotDestroyedInCurrentTurn(actorId, failIfExists);
+    if (this.options.placementCreate !== undefined) {
+      if (options.meshName !== undefined) requireActorMeshName(options.meshName);
+      this.options.admission?.requireActorCreate(actorId, options.meshName);
+      return await this.options.placementCreate(actorId, actorType, failIfExists, options, signal);
+    }
     const meshName = options.meshName ?? this.options.actorMeshNameProvider?.(actorType);
     if (meshName === undefined) {
       throw createInternalFrameworkException(
@@ -340,9 +345,6 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     requireActorMeshName(meshName);
     this.ensureActorTypeBelongsToMesh(meshName, actorType);
     this.options.admission?.requireActorCreate(actorId, meshName);
-    if (this.options.placementCreate !== undefined) {
-      return await this.options.placementCreate(actorId, actorType, failIfExists, options, signal);
-    }
     const localState = this.states.get(actorId);
     if (localState?.actorType !== undefined && localState.actorType !== actorType) {
       throw createInternalFrameworkException(

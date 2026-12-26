@@ -410,19 +410,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         var joinRetryAttempt = 0;
         while (true)
         {
-            ZLinkMeshNodeDescriptor? target = null;
-            async ValueTask<ZLinkMeshNodeDescriptor?> SelectTargetAsync() =>
-                target ??= await resolver
-                    .SelectPlacementAsync(
-                        selectedMesh,
-                        ZLinkPlacementObjectKind.Actor,
-                        actorType,
-                        source.Node,
-                        excluded,
-                        deadlineToken
-                    )
-                    .ConfigureAwait(false);
-
             if (
                 await store.ReadAuthorityAsync(key, deadlineToken).ConfigureAwait(false)
                     is ZLinkAuthorityReadResult.Found current
@@ -433,7 +420,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         actorType,
                         createOnly,
                         current.Snapshot,
-                        SelectTargetAsync,
                         deadlineToken
                     )
                     .ConfigureAwait(false)
@@ -441,7 +427,16 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             )
                 return existingActor;
 
-            target = await SelectTargetAsync().ConfigureAwait(false);
+            var target = await resolver
+                .SelectPlacementAsync(
+                    selectedMesh,
+                    ZLinkPlacementObjectKind.Actor,
+                    actorType,
+                    source.Node,
+                    excluded,
+                    deadlineToken
+                )
+                .ConfigureAwait(false);
             if (target is null)
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
@@ -664,7 +659,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         string actorType,
         bool createOnly,
         ZLinkAuthoritySnapshot current,
-        Func<ValueTask<ZLinkMeshNodeDescriptor?>> selectTarget,
         CancellationToken cancellationToken
     )
     {
@@ -684,13 +678,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             )
             {
                 await ZLinkAuthorityCleanup
-                    .ReleaseEndedAuthorityForCreationAsync(
-                        store,
-                        key,
-                        current,
-                        selectTarget,
-                        cancellationToken
-                    )
+                    .ReleaseEndedAuthorityForCreationAsync(store, key, current, cancellationToken)
                     .ConfigureAwait(false);
                 var ownerRead = await store
                     .ReadAuthorityAsync(key, cancellationToken)
