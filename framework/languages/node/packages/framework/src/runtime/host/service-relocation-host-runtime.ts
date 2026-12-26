@@ -4772,6 +4772,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         replayCompletion = stage.owner.normalize(stage.staging, authority, signal);
         // Observe early rejection while activation still owns the replay start.
         void replayCompletion.catch(() => undefined);
+        await this.publishSessionRoutes(stage.staging);
         await this.finalizeActorJoinProfiles(
           meshName,
           stage,
@@ -4779,7 +4780,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           signal,
           beforeJoinCompletion ? () => (normalization ??= normalizePublication()) : undefined
         );
-        await this.publishSessionRoutes(stage.staging);
         stage.phase = 'open';
         await stage.owner.openAdmission(stage.staging, signal);
         // S2→S3: owner confirmation to application dispatch opening.
@@ -5501,10 +5501,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       if (hidden.actor === undefined) continue;
       // The Session seal travels with the relocation envelope, not the Actor.
       const carried = staging.envelope.participants.find((value) => value.key === key);
-      await this.options.actorTransfer.publishRoutedActorOwnership(
-        hidden.actor,
-        carried === undefined ? undefined : decodeActorSession(carried.boundSessionState)
-      );
+      try {
+        await this.options.actorTransfer.publishRoutedActorOwnership(
+          hidden.actor,
+          carried === undefined ? undefined : decodeActorSession(carried.boundSessionState)
+        );
+      } catch (error) {
+        // Post-commit Session route delivery does not roll back committed ownership
+        // or block callbacks and dispatch opening: if the Session owner never
+        // receives command 44, it settles on seal timeout while the target remains
+        // owner and opens dispatch.
+        this.diagnostic('warn', '[zlink.runtime.relocation.session_route_submit_failed]', {
+          detail: { actorId: hidden.actor.context.actorId, key },
+          error
+        });
+      }
     }
   }
 
