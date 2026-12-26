@@ -9,6 +9,7 @@ const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 
 const SHUTDOWN_DEADLINE_MS = 5_000;
+const SHORT_SHUTDOWN_DEADLINE_MS = 500;
 const FAST_SHUTDOWN_BOUND_MS = 3_500;
 const READY_TIMEOUT_MS = 10_000;
 const ACTOR_ID = 'player';
@@ -32,14 +33,44 @@ async function until(predicate, description, timeoutMs = READY_TIMEOUT_MS) {
   assert.fail(description);
 }
 
+function sendIpc(target, message) {
+  return new Promise((resolve, reject) => {
+    if (typeof target.send !== 'function' || target.connected === false) {
+      reject(new Error('IPC channel is disconnected'));
+      return;
+    }
+    try {
+      target.send(message, (error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
 function createRemoteLocationStore() {
   let nextId = 0;
   const pending = new Map();
+  const rejectAll = (reason) => {
+    for (const entry of pending.values()) {
+      entry.reject(reason);
+    }
+    pending.clear();
+  };
+  process.once('disconnect', () => rejectAll(new Error('Parent IPC channel disconnected')));
   const call = (op, args) =>
     new Promise((resolve, reject) => {
       const id = ++nextId;
       pending.set(id, { resolve, reject });
-      process.send({ type: 'store_req', id, op, args });
+      sendIpc(process, { type: 'store_req', id, op, args }).catch((error) => {
+        const entry = pending.get(id);
+        if (entry !== undefined) {
+          pending.delete(id);
+          entry.reject(error);
+        }
+      });
     });
   return {
     handleMessage(msg) {
@@ -61,11 +92,22 @@ async function runActorChild() {
   const { mesh, holdDisconnect } = JSON.parse(process.env.ZLINK_LIVE_PEER_CONFIG);
   const store = createRemoteLocationStore();
   const releaseHold = deferred();
+  let duplicateBindCount = 0;
   let app;
+
+  const safeSend = (payload) => {
+    if (process.connected) {
+      sendIpc(process, payload).catch(() => undefined);
+    }
+  };
 
   class Player {
     constructor(context) {
       this.context = context;
+    }
+    onDuplicateBind() {
+      duplicateBindCount += 1;
+      return undefined;
     }
   }
   class Entry {
@@ -75,15 +117,16 @@ async function runActorChild() {
     onJoinedActor() {}
     onLeaveActor() {}
     async onDisconnectActor() {
-      process.send({ type: 'event', name: 'disconnect' });
+      safeSend({ type: 'event', name: 'disconnect' });
       if (holdDisconnect) {
         await releaseHold.promise;
       }
+      safeSend({ type: 'event', name: 'disconnect:done' });
     }
   }
   class RelayHandler {
     handle(_spot, _actor, _ctx, message) {
-      process.send({ type: 'event', name: `relay:${message.seq}` });
+      safeSend({ type: 'event', name: `relay:${message.seq}` });
     }
   }
   class PlayerFactory {
@@ -103,13 +146,39 @@ async function runActorChild() {
   process.on('message', async (msg) => {
     if (store.handleMessage(msg)) return;
     if (msg?.type === 'check_peer') {
-      const count = app.get(nest.ZLINK_ROUTE_MESH_RUNTIME).snapshot(mesh).readyPeerCount;
-      process.send({ type: 'peer_count', count });
+      try {
+        const count = app.get(nest.ZLINK_ROUTE_MESH_RUNTIME).snapshot(mesh).readyPeerCount;
+        safeSend({ type: 'peer_count', count });
+      } catch (error) {
+        safeSend({ type: 'peer_count', count: 0, err: String(error) });
+      }
       return;
     }
     if (msg?.type === 'find_actor') {
-      const found = await app.get(nest.ZLINK_ACTOR_MANAGER).find(ACTOR_ID);
-      process.send({ type: 'find_actor_res', id: msg.id, actorId: found.actorId });
+      try {
+        const found = await app.get(nest.ZLINK_ACTOR_MANAGER).find(ACTOR_ID);
+        safeSend({
+          type: 'query_res',
+          id: msg.id,
+          val: { actorId: found.actorId, duplicateBindCount }
+        });
+      } catch (error) {
+        safeSend({ type: 'query_res', id: msg.id, err: String(error) });
+      }
+      return;
+    }
+    if (msg?.type === 'flush_actor') {
+      try {
+        const seq = msg.seq;
+        await app
+          .get(nest.ZLINK_ACTOR_CLIENT)
+          .sendToActor(ACTOR_ID, { seq })
+          .packetName('Relay')
+          .submit();
+        safeSend({ type: 'query_res', id: msg.id, val: true });
+      } catch (error) {
+        safeSend({ type: 'query_res', id: msg.id, err: String(error) });
+      }
       return;
     }
     if (msg?.type === 'release_disconnect') {
@@ -149,7 +218,7 @@ async function runActorChild() {
     .inMesh(mesh)
     .submit();
   assert.equal(created.status, 'created');
-  process.send({ type: 'ready' });
+  await sendIpc(process, { type: 'ready' });
 }
 
 if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
@@ -173,8 +242,18 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     const closing = [];
     let actorReadyPeerCount = 0;
     let nextQueryId = 0;
+    let expectedClose = false;
+    let unexpectedChildExitError;
     const queries = new Map();
     const childReady = deferred();
+    childReady.promise.catch(() => undefined);
+
+    const rejectAllQueries = (reason) => {
+      for (const entry of queries.values()) {
+        entry.reject(reason);
+      }
+      queries.clear();
+    };
 
     const actorChild = fork(__filename, [], {
       env: {
@@ -186,11 +265,25 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       stdio: ['ignore', 'inherit', 'inherit', 'ipc']
     });
 
-    const exitPromise = new Promise((resolve) => actorChild.once('exit', resolve));
-    actorChild.once('exit', (code) => {
-      if (code !== 0) {
-        childReady.reject(new Error(`actor child exited with code ${code}`));
+    const exitPromise = new Promise((resolve) =>
+      actorChild.once('exit', (code, signal) => resolve({ code, signal }))
+    );
+    actorChild.once('disconnect', () => {
+      if (!expectedClose) {
+        const error = new Error('actor child IPC channel disconnected unexpectedly');
+        childReady.reject(error);
+        rejectAllQueries(error);
       }
+    });
+    actorChild.once('exit', (code, signal) => {
+      const error = new Error(
+        `actor child exited unexpectedly (code=${code}, signal=${signal})`
+      );
+      if (!expectedClose || (code !== 0 && signal === null)) {
+        unexpectedChildExitError = error;
+        childReady.reject(error);
+      }
+      rejectAllQueries(error);
     });
     actorChild.on('message', async (msg) => {
       if (msg?.type === 'ready') {
@@ -205,38 +298,66 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         actorReadyPeerCount = msg.count;
         return;
       }
-      if (msg?.type === 'find_actor_res') {
+      if (msg?.type === 'query_res') {
         const entry = queries.get(msg.id);
         queries.delete(msg.id);
-        entry?.resolve(msg.actorId);
+        if (entry !== undefined) {
+          if (msg.err !== undefined) entry.reject(new Error(msg.err));
+          else entry.resolve(msg.val);
+        }
         return;
       }
       if (msg?.type === 'store_req') {
         try {
           const val = await locations[msg.op](...msg.args);
-          if (actorChild.connected) actorChild.send({ type: 'store_res', id: msg.id, val });
+          if (actorChild.connected) {
+            await sendIpc(actorChild, { type: 'store_res', id: msg.id, val }).catch(
+              () => undefined
+            );
+          }
         } catch (error) {
           if (actorChild.connected) {
-            actorChild.send({ type: 'store_res', id: msg.id, err: String(error) });
+            await sendIpc(actorChild, {
+              type: 'store_res',
+              id: msg.id,
+              err: String(error)
+            }).catch(() => undefined);
           }
         }
       }
     });
 
     t.after(async () => {
-      for (const close of closing.reverse()) {
-        await close().catch(() => undefined);
+      expectedClose = true;
+      const forceKillTimer = setTimeout(() => {
+        if (actorChild.exitCode === null) actorChild.kill('SIGKILL');
+      }, 8_000);
+      forceKillTimer.unref();
+      try {
+        for (const close of closing.reverse()) {
+          await close().catch(() => undefined);
+        }
+      } finally {
+        try {
+          if (actorChild.connected) {
+            await sendIpc(actorChild, { type: 'release_disconnect' }).catch(() => undefined);
+            await sendIpc(actorChild, { type: 'close' }).catch(() => undefined);
+          } else if (actorChild.exitCode === null) {
+            actorChild.kill('SIGKILL');
+          }
+          const closeKillTimer = setTimeout(() => {
+            if (actorChild.exitCode === null) actorChild.kill('SIGKILL');
+          }, 3_000);
+          closeKillTimer.unref();
+          try {
+            await exitPromise;
+          } finally {
+            clearTimeout(closeKillTimer);
+          }
+        } finally {
+          clearTimeout(forceKillTimer);
+        }
       }
-      if (actorChild.connected) {
-        actorChild.send({ type: 'release_disconnect' });
-        actorChild.send({ type: 'close' });
-      }
-      const killTimer = setTimeout(() => {
-        if (actorChild.exitCode === null) actorChild.kill();
-      }, 5_000);
-      killTimer.unref();
-      await exitPromise;
-      clearTimeout(killTimer);
     });
 
     await childReady.promise;
@@ -251,6 +372,12 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
               const ref = await sessionApp.get(nest.ZLINK_ACTOR_MANAGER).find(ACTOR_ID);
               await context.actors.bind(ref);
               await context.client.reply({ bound: true }).submit();
+              return;
+            }
+            if (dispatch.packetName === 'CheckBound') {
+              await context.client
+                .reply({ bound: context.actors.find(ACTOR_ID) !== undefined })
+                .submit();
               return;
             }
             if (dispatch.packetName === 'NotifyDisconnect') {
@@ -296,7 +423,10 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       'session host not ready'
     );
     await until(() => {
-      if (actorChild.connected) actorChild.send({ type: 'check_peer' });
+      if (unexpectedChildExitError !== undefined) throw unexpectedChildExitError;
+      if (actorChild.connected) {
+        sendIpc(actorChild, { type: 'check_peer' }).catch(() => undefined);
+      }
       return (
         sessionApp.get(nest.ZLINK_ROUTE_MESH_RUNTIME).snapshot(mesh).readyPeerCount > 0 &&
         actorReadyPeerCount > 0
@@ -315,14 +445,52 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     await client.connect();
     assert.deepEqual(await client.request({}).packetName('Bind').submit(), { bound: true });
 
-    const findRemoteActorId = () =>
-      new Promise((resolve) => {
+    const queryChild = (payload) =>
+      new Promise((resolve, reject) => {
+        if (unexpectedChildExitError !== undefined) {
+          reject(unexpectedChildExitError);
+          return;
+        }
         const id = ++nextQueryId;
-        queries.set(id, { resolve });
-        actorChild.send({ type: 'find_actor', id });
+        queries.set(id, { resolve, reject });
+        sendIpc(actorChild, { ...payload, id }).catch((error) => {
+          const entry = queries.get(id);
+          if (entry !== undefined) {
+            queries.delete(id);
+            entry.reject(error);
+          }
+        });
       });
 
-    return { sessionHost, client, findRemoteActorId };
+    const findRemoteActor = () => queryChild({ type: 'find_actor' });
+    const releaseRemoteDisconnect = () =>
+      sendIpc(actorChild, { type: 'release_disconnect' });
+    const flushRemoteActor = async (seq) => {
+      await queryChild({ type: 'flush_actor', seq });
+      await until(
+        () => {
+          if (unexpectedChildExitError !== undefined) throw unexpectedChildExitError;
+          return events.includes(`relay:${seq}`);
+        },
+        `actor queue did not drain follow-up marker relay:${seq}`
+      );
+    };
+    const assertChildAlive = () => {
+      assert.equal(
+        unexpectedChildExitError,
+        undefined,
+        unexpectedChildExitError?.message ?? 'actor child exited unexpectedly'
+      );
+    };
+
+    return {
+      sessionHost,
+      client,
+      findRemoteActor,
+      releaseRemoteDisconnect,
+      flushRemoteActor,
+      assertChildAlive
+    };
   }
 
   test(
@@ -330,7 +498,13 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     { timeout: 30_000 },
     async (t) => {
       const events = [];
-      const { sessionHost, client } = await startTwoHosts(t, { holdDisconnect: true, events });
+      const {
+        sessionHost,
+        client,
+        releaseRemoteDisconnect,
+        flushRemoteActor,
+        assertChildAlive
+      } = await startTwoHosts(t, { holdDisconnect: true, events });
 
       await client.actor(ACTOR_ID).send({ seq: 0 }).packetName('Relay').submit();
       await until(() => events.includes('relay:0'), 'warmup relay was not received');
@@ -349,6 +523,15 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       );
       await until(() => events.includes('disconnect'), 'remote actor did not receive disconnect');
       assert.equal(events.filter((entry) => entry === 'disconnect').length, 1);
+
+      await releaseRemoteDisconnect();
+      await until(
+        () => events.includes('disconnect:done'),
+        'blocked onDisconnectActor did not finish after release'
+      );
+      await flushRemoteActor(99);
+      assertChildAlive();
+      assert.equal(events.filter((entry) => entry === 'disconnect').length, 1);
     }
   );
 
@@ -360,7 +543,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       const relayEntered = deferred();
       const releaseRelay = deferred();
       let heldFirst = false;
-      const { sessionHost, client } = await startTwoHosts(t, {
+      const { sessionHost, client, flushRemoteActor, assertChildAlive } = await startTwoHosts(t, {
         events,
         async onRelayDispatch(dispatch, payload) {
           if (!heldFirst) {
@@ -383,10 +566,15 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         reason: ZLinkFrameworkTerminationReason.None
       });
       await until(
-        () => events.includes('disconnect') && events.includes('relay:1'),
+        () => events.includes('disconnect:done') && events.includes('relay:1'),
         `expected relay and disconnect, observed ${JSON.stringify(events)}`
       );
-      assert.deepEqual(events, ['relay:1', 'disconnect']);
+      await flushRemoteActor(99);
+      assertChildAlive();
+      assert.deepEqual(
+        events.filter((entry) => entry !== 'disconnect:done'),
+        ['relay:1', 'disconnect', 'relay:99']
+      );
     }
   );
 
@@ -395,15 +583,26 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     { timeout: 30_000 },
     async (t) => {
       const events = [];
-      const { sessionHost, client, findRemoteActorId } = await startTwoHosts(t, { events });
+      const {
+        sessionHost,
+        client,
+        findRemoteActor,
+        flushRemoteActor,
+        assertChildAlive
+      } = await startTwoHosts(t, { events });
 
       assert.deepEqual(await client.request({}).packetName('NotifyDisconnect').submit(), {
         notified: true
       });
-      await until(() => events.includes('disconnect'), 'remote actor did not receive disconnect');
+      assert.deepEqual(await client.request({}).packetName('CheckBound').submit(), {
+        bound: false
+      });
+      await until(() => events.includes('disconnect:done'), 'remote actor did not receive disconnect');
+      await flushRemoteActor(91);
       assert.equal(events.filter((entry) => entry === 'disconnect').length, 1);
 
-      assert.equal(await findRemoteActorId(), ACTOR_ID);
+      const actorAfterFirst = await findRemoteActor();
+      assert.equal(actorAfterFirst.actorId, ACTOR_ID);
 
       const endpoint = sessionHost.getListenerStatus('stream', 'clients').endpoint;
       const secondClient = connector.zlinkStreamConnectorFactory.create({
@@ -415,24 +614,29 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       t.after(() => secondClient.close().catch(() => undefined));
       await secondClient.connect();
       assert.deepEqual(await secondClient.request({}).packetName('Bind').submit(), { bound: true });
+      const actorAfterRebind = await findRemoteActor();
+      assert.equal(actorAfterRebind.duplicateBindCount, 0);
 
       assert.deepEqual(await sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS }), {
         outcome: ZLinkFrameworkTerminationOutcome.Stopped,
         reason: ZLinkFrameworkTerminationReason.None
       });
       await until(
-        () => events.filter((entry) => entry === 'disconnect').length === 2,
+        () => events.filter((entry) => entry === 'disconnect:done').length === 2,
         `expected disconnect for second binding, observed ${JSON.stringify(events)}`
       );
+      await flushRemoteActor(92);
+      assertChildAlive();
+      assert.equal(events.filter((entry) => entry === 'disconnect').length, 2);
     }
   );
 
   test(
-    'graceful host shutdown caps mesh router linger at 1000ms and delivers disconnect to live peer',
+    'graceful host shutdown caps mesh router linger at min(1000ms, remaining) and delivers disconnect to live peer',
     { timeout: 30_000 },
     async (t) => {
       const createRouterSocket = binding.createRouterSocket;
-      const closeObservations = [];
+      let closeObservations = [];
       t.mock.method(binding, 'createRouterSocket', function (...args) {
         const socket = createRouterSocket.apply(this, args);
         const origClose = socket.close;
@@ -443,23 +647,64 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         return socket;
       });
 
-      const events = [];
-      const { sessionHost, client } = await startTwoHosts(t, { events });
-      await client.actor(ACTOR_ID).send({ seq: 0 }).packetName('Relay').submit();
-      await until(() => events.includes('relay:0'), 'warmup relay was not received');
+      const eventsLong = [];
+      const longHost = await startTwoHosts(t, { events: eventsLong });
+      await longHost.client.actor(ACTOR_ID).send({ seq: 0 }).packetName('Relay').submit();
+      await until(() => eventsLong.includes('relay:0'), 'warmup relay was not received');
 
-      const result = await sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS });
-      assert.deepEqual(result, {
+      const longResult = await longHost.sessionHost.shutdown({
+        deadlineMs: SHUTDOWN_DEADLINE_MS
+      });
+      assert.deepEqual(longResult, {
         outcome: ZLinkFrameworkTerminationOutcome.Stopped,
         reason: ZLinkFrameworkTerminationReason.None
       });
       assert.ok(closeObservations.length > 0, 'expected router socket close observation');
-      assert.ok(
-        closeObservations[0] > 0 && closeObservations[0] <= 1_000,
-        `expected bounded linger in (0, 1000], got ${closeObservations[0]}`
+      for (const linger of closeObservations) {
+        assert.equal(
+          linger,
+          1_000,
+          `expected 5000ms shutdown deadline to cap router linger at 1000ms, got ${linger}`
+        );
+      }
+      await until(
+        () => eventsLong.includes('disconnect:done'),
+        'remote actor did not receive disconnect'
       );
-      await until(() => events.includes('disconnect'), 'remote actor did not receive disconnect');
-      assert.equal(events.filter((entry) => entry === 'disconnect').length, 1);
+      await longHost.flushRemoteActor(99);
+      longHost.assertChildAlive();
+      assert.equal(eventsLong.filter((entry) => entry === 'disconnect').length, 1);
+
+      closeObservations = [];
+      const eventsShort = [];
+      const shortHost = await startTwoHosts(t, { events: eventsShort });
+      await shortHost.client.actor(ACTOR_ID).send({ seq: 0 }).packetName('Relay').submit();
+      await until(() => eventsShort.includes('relay:0'), 'short-deadline warmup relay was not received');
+
+      const shortResult = await shortHost.sessionHost.shutdown({
+        deadlineMs: SHORT_SHUTDOWN_DEADLINE_MS
+      });
+      assert.deepEqual(shortResult, {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
+      assert.ok(
+        closeObservations.length > 0,
+        'expected router socket close observation for short deadline'
+      );
+      for (const linger of closeObservations) {
+        assert.ok(
+          linger > 0 && linger <= SHORT_SHUTDOWN_DEADLINE_MS,
+          `expected short-deadline router linger in (0, ${SHORT_SHUTDOWN_DEADLINE_MS}], got ${linger}`
+        );
+      }
+      await until(
+        () => eventsShort.includes('disconnect:done'),
+        'remote actor did not receive disconnect under short deadline'
+      );
+      await shortHost.flushRemoteActor(98);
+      shortHost.assertChildAlive();
+      assert.equal(eventsShort.filter((entry) => entry === 'disconnect').length, 1);
     }
   );
 }
