@@ -225,6 +225,12 @@ export class ZLinkActorPlacementCoordinator {
                 actor: withActorAuthorityFence(identity.actor, current)
               };
             }
+            if (createOnly) {
+              throw createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.ActorAlreadyExists,
+                `Actor '${actorId}' already exists.`
+              );
+            }
             await waitForAuthorityChange(deadline.signal);
             continue;
           }
