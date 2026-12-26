@@ -65,11 +65,17 @@ interface VerifiedOwner {
   readonly storeExpiresAt: Date;
 }
 
-interface InFlightVerification {
-  readonly promise: Promise<ZLinkRequestSourceFence | undefined>;
+interface InFlightOperation<T> {
+  promise: Promise<T>;
   readonly controller: AbortController;
   waiters: number;
+  settled?: boolean;
+  abortedByWaiters?: boolean;
+  error?: unknown;
 }
+
+type InFlightVerification = InFlightOperation<ZLinkRequestSourceFence | undefined>;
+type InFlightPublication = InFlightOperation<readonly ZLinkMeshNodeDescriptor[]>;
 
 interface PeerEntry {
   readonly meshName: string;
@@ -94,6 +100,8 @@ interface LiveDescriptorSnapshot {
 interface MeshObservation {
   /** Start order of the Store read that listed the whole mesh; 0 when none did. */
   read: number;
+  /** Latest full-mesh publication matching `read` so superseded selectors wait for its outcome. */
+  latestPublication?: InFlightPublication;
   /** Source-verification entries kept per §4.1/§5 even if a descriptor disappears from a scan. */
   readonly entries: Map<string, PeerEntry | PeerEntry[]>;
   /**
@@ -257,6 +265,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     signal: AbortSignal | undefined,
     order: ZLinkPeerOwnerReadOrder
   ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
+    signal?.throwIfAborted();
     if (order.epoch !== this.state.epoch || current !== this.state) return [];
     const observation = this.getOrCreateMesh(current, meshName);
     if (order.sequence <= observation.read) return [];
@@ -303,81 +312,134 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       observation.liveEntries = retained;
     }
 
-    const combined = combineSignals(current.controller.signal, signal);
+    const controller = new AbortController();
+    const combined = combineSignals(current.controller.signal, controller.signal);
     const orderedOwners = [...ownerIds];
-    const leaseResults = await Promise.allSettled(
-      orderedOwners.map(async (ownerId) => {
-        await this.readExactOwnerLease(ownerId, current, combined);
-      })
-    );
-    if (signal?.aborted === true) {
-      signal.throwIfAborted();
-    }
-    if (current !== this.state || order.epoch !== this.state.epoch) return [];
-
-    const verifiedOwners = new Set<string>();
-    let firstRejected: PromiseRejectedResult | undefined;
-    for (let i = 0; i < leaseResults.length; i++) {
-      const result = leaseResults[i]!;
-      if (result.status === 'fulfilled') {
-        verifiedOwners.add(orderedOwners[i]!);
-      } else {
-        firstRejected ??= result;
-      }
-    }
-    if (order.sequence < observation.read) {
-      if (firstRejected !== undefined) {
-        throw firstRejected.reason;
-      }
-      return [];
-    }
-
-    // Keep unseen entries that still have a usable remembered owner (for source verification) or
-    // an active read, while keeping them excluded from `observation.liveEntries` (placement).
-    this.pruneUnseenEntries(current, observation, seen, order.sequence);
-
-    const previousByEntry = new Map<PeerEntry, LiveDescriptorSnapshot>();
-    for (const previous of observation.liveEntries) {
-      previousByEntry.set(previous.entry, previous);
-    }
-
-    const liveEntries: LiveDescriptorSnapshot[] = [];
-    const live: ZLinkMeshNodeDescriptor[] = [];
-    for (const entry of seen) {
-      if (entry.removed) continue;
-      const published = snapshots.get(entry);
-      const currentDescriptor = entry.descriptor;
-      const usable = this.usableVerified(entry);
-      if (
-        published === undefined ||
-        currentDescriptor === undefined ||
-        !hasValidDescriptorIdentity(currentDescriptor) ||
-        usable === undefined ||
-        !sameToken(usable.token, tokenOf(currentDescriptor)) ||
-        !sameToken(usable.token, tokenOf(published))
-      ) {
-        continue;
-      }
-      if (verifiedOwners.has(published.ownerId)) {
-        liveEntries.push({
-          entry,
-          token: usable.token,
-          descriptor: published
-        });
-        live.push(published);
-      } else {
-        const previous = previousByEntry.get(entry);
-        if (previous !== undefined && sameToken(previous.token, usable.token)) {
-          liveEntries.push(previous);
+    const publication: InFlightPublication = {
+      promise: Promise.resolve([]),
+      controller,
+      waiters: 0,
+      settled: false,
+      abortedByWaiters: false
+    };
+    const run = async (): Promise<readonly ZLinkMeshNodeDescriptor[]> => {
+      try {
+        const leaseResults = await Promise.allSettled(
+          orderedOwners.map(async (ownerId) => {
+            await this.readExactOwnerLease(ownerId, current, combined);
+          })
+        );
+        if (current !== this.state || order.epoch !== this.state.epoch) {
+          publication.settled = true;
+          return [];
         }
+        if (controller.signal.aborted) {
+          controller.signal.throwIfAborted();
+        }
+
+        const verifiedOwners = new Set<string>();
+        let firstRejected: PromiseRejectedResult | undefined;
+        for (let i = 0; i < leaseResults.length; i++) {
+          const result = leaseResults[i]!;
+          if (result.status === 'fulfilled') {
+            verifiedOwners.add(orderedOwners[i]!);
+          } else {
+            firstRejected ??= result;
+          }
+        }
+        if (order.sequence < observation.read) {
+          if (firstRejected !== undefined) {
+            throw firstRejected.reason;
+          }
+          publication.settled = true;
+          return [];
+        }
+
+        // Keep unseen entries that still have a usable remembered owner (for source verification)
+        // or an active read, while keeping them excluded from `observation.liveEntries` (placement).
+        this.pruneUnseenEntries(current, observation, seen, order.sequence);
+
+        const previousByEntry = new Map<PeerEntry, LiveDescriptorSnapshot>();
+        for (const previous of observation.liveEntries) {
+          previousByEntry.set(previous.entry, previous);
+        }
+
+        const liveEntries: LiveDescriptorSnapshot[] = [];
+        const live: ZLinkMeshNodeDescriptor[] = [];
+        for (const entry of seen) {
+          if (entry.removed) continue;
+          const published = snapshots.get(entry);
+          const currentDescriptor = entry.descriptor;
+          const usable = this.usableVerified(entry);
+          if (
+            published === undefined ||
+            currentDescriptor === undefined ||
+            !hasValidDescriptorIdentity(currentDescriptor) ||
+            usable === undefined ||
+            !sameToken(usable.token, tokenOf(currentDescriptor)) ||
+            !sameToken(usable.token, tokenOf(published))
+          ) {
+            continue;
+          }
+          if (verifiedOwners.has(published.ownerId)) {
+            liveEntries.push({
+              entry,
+              token: usable.token,
+              descriptor: published
+            });
+            live.push(published);
+          } else {
+            const previous = previousByEntry.get(entry);
+            if (previous !== undefined && sameToken(previous.token, usable.token)) {
+              liveEntries.push(previous);
+            }
+          }
+        }
+        observation.liveEntries = liveEntries;
+        publication.error = firstRejected?.reason;
+        publication.settled = true;
+        this.notifyPlacementChange(meshName);
+        if (firstRejected !== undefined) {
+          throw firstRejected.reason;
+        }
+        return live;
+      } catch (error) {
+        publication.settled = true;
+        if (publication.abortedByWaiters !== true) {
+          publication.error = error;
+        }
+        throw error;
+      }
+    };
+    publication.promise = run();
+    observation.latestPublication = publication;
+    return this.awaitInFlight(publication, signal);
+  }
+
+  private async awaitRefreshForPlacement(
+    meshName: string,
+    current: StoreState,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const refreshed = await this.refreshLiveDescriptors(meshName, signal);
+    if (current !== this.state) return true;
+    const observation = current.meshes.get(meshName);
+    if (refreshed.length > 0 || observation === undefined) return false;
+    for (;;) {
+      signal?.throwIfAborted();
+      const latest = observation.latestPublication;
+      if (latest === undefined || latest.abortedByWaiters === true) {
+        return latest?.abortedByWaiters === true;
+      }
+      if (latest.settled === true && latest.error === undefined) {
+        return false;
+      }
+      await this.awaitInFlight(latest, signal);
+      if (current !== this.state) return true;
+      if (observation.latestPublication === latest) {
+        return false;
       }
     }
-    observation.liveEntries = liveEntries;
-    this.notifyPlacementChange(meshName);
-    if (firstRejected !== undefined) {
-      throw firstRejected.reason;
-    }
-    return live;
   }
 
   /** MeshNode §5.2: selection and convergence use the same discovery observation. */
@@ -415,11 +477,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       );
       if (candidates.length === 0) {
         if (!refreshAvailable) return undefined;
-        refreshAvailable = false;
-        await this.refreshLiveDescriptors(meshName, signal);
-        if (current !== this.state) {
-          refreshAvailable = true;
-        }
+        refreshAvailable = await this.awaitRefreshForPlacement(meshName, current, signal);
         continue;
       }
       const status = node?.status();
@@ -498,11 +556,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
           kind: stableType !== undefined && types.has(stableType) ? 'capacity' : 'unsupported'
         };
       }
-      refreshAvailable = false;
-      await this.refreshLiveDescriptors(meshName, signal);
-      if (current !== this.state) {
-        refreshAvailable = true;
-      }
+      refreshAvailable = await this.awaitRefreshForPlacement(meshName, current, signal);
     }
   }
 
@@ -649,14 +703,12 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     return this.awaitInFlight(inFlight, signal);
   }
 
-  private awaitInFlight(
-    inFlight: InFlightVerification,
-    signal?: AbortSignal
-  ): Promise<ZLinkRequestSourceFence | undefined> {
+  private awaitInFlight<T>(inFlight: InFlightOperation<T>, signal?: AbortSignal): Promise<T> {
     if (signal === undefined) {
       inFlight.waiters += 1;
       return inFlight.promise;
     }
+    signal.throwIfAborted();
     inFlight.waiters += 1;
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -668,7 +720,10 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
         settled = true;
         cleanup();
         inFlight.waiters -= 1;
-        if (inFlight.waiters === 0) inFlight.controller.abort(signal.reason);
+        if (inFlight.waiters === 0) {
+          if (inFlight.settled !== true) inFlight.abortedByWaiters = true;
+          inFlight.controller.abort(signal.reason);
+        }
         reject(signal.reason);
       };
       signal.addEventListener('abort', onAbort, { once: true });

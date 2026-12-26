@@ -2421,3 +2421,182 @@ test('overlapping full scans keep vanished candidate excluded when older lease f
     list1Gate.resolve();
   }
 });
+
+test('concurrent placement refreshes wait for the latest publication before returning empty', async () => {
+  const actorNodeB = makeDescriptor({
+    rid: 'node-b',
+    lifecycleGeneration: 2n,
+    ownerId: 'owner-b',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-b',
+    objectCapabilities: [
+      { objectKind: 'actor', stableType: 'room', entryAccepted: true },
+      { objectKind: 'instance_spot', stableType: 'room' }
+    ],
+    populationCapacity: {
+      actors: { active: 0, reserved: 0, limit: 1 },
+      spots: { active: 0, reserved: 0, limit: 1 },
+      spotTypes: []
+    }
+  });
+  const fakeNode = {
+    status: () => ({ routingId: 'caller', lifecycleGeneration: 1n }),
+    isPeerRouteReady: () => true
+  };
+  const validLease = (ownerId) => ({
+    kind: 'found',
+    token: { ownerId, leaseGeneration: 1n },
+    leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+    storeNow: new Date(BASE_STORE_MS)
+  });
+
+  const makeHeldFixture = () => {
+    let rows = [];
+    const leases = [];
+    const resolver = new ZLinkRequestSourceResolver({
+      listMeshNodes: async () => rows,
+      readOwnerLease: async (ownerId, signal) => {
+        const entry = { ownerId, signal, entered: deferred(), gate: deferred() };
+        leases.push(entry);
+        entry.entered.resolve();
+        return await entry.gate.promise;
+      },
+      hasStoreTimeReached: () => false
+    });
+    return {
+      resolver,
+      leases,
+      setRows: (next) => {
+        rows = next;
+      }
+    };
+  };
+
+  // Case 1: two selectPlacement calls both read B from an empty initial mesh.
+  {
+    const { resolver, leases, setRows } = makeHeldFixture();
+    await resolver.observeLiveDescriptors('mesh-a', []);
+    setRows([actorNodeB]);
+    const first = resolver.selectPlacement('mesh-a', 'actor', 'room', fakeNode);
+    const second = resolver.selectPlacement('mesh-a', 'actor', 'room', fakeNode);
+    let firstSettled = false;
+    let secondSettled = false;
+    first.finally(() => {
+      firstSettled = true;
+    });
+    second.finally(() => {
+      secondSettled = true;
+    });
+    try {
+      while (leases.length < 2) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await Promise.all([leases[0].entered.promise, leases[1].entered.promise]);
+      leases[0].gate.resolve(validLease('owner-b'));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(firstSettled, false);
+      assert.equal(secondSettled, false);
+
+      leases[1].gate.resolve(validLease('owner-b'));
+      assert.equal((await first)?.rid, 'node-b');
+      assert.equal((await second)?.rid, 'node-b');
+    } finally {
+      for (const lease of leases) lease.gate.resolve(validLease(lease.ownerId));
+    }
+  }
+
+  // Case 2: two selectInstancePlacement calls both read B from an empty initial mesh.
+  {
+    const { resolver, leases, setRows } = makeHeldFixture();
+    await resolver.observeLiveDescriptors('mesh-a', []);
+    setRows([actorNodeB]);
+    const first = resolver.selectInstancePlacement('mesh-a', 'room', fakeNode);
+    const second = resolver.selectInstancePlacement('mesh-a', 'room', fakeNode);
+    let firstSettled = false;
+    let secondSettled = false;
+    first.finally(() => {
+      firstSettled = true;
+    });
+    second.finally(() => {
+      secondSettled = true;
+    });
+    try {
+      while (leases.length < 2) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await Promise.all([leases[0].entered.promise, leases[1].entered.promise]);
+      leases[0].gate.resolve(validLease('owner-b'));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(firstSettled, false);
+      assert.equal(secondSettled, false);
+
+      leases[1].gate.resolve(validLease('owner-b'));
+      const firstResult = await first;
+      const secondResult = await second;
+      assert.equal(firstResult.kind, 'selected');
+      assert.equal(firstResult.descriptor.rid, 'node-b');
+      assert.equal(secondResult.kind, 'selected');
+      assert.equal(secondResult.descriptor.rid, 'node-b');
+    } finally {
+      for (const lease of leases) lease.gate.resolve(validLease(lease.ownerId));
+    }
+  }
+
+  // Case 3: cancelling the second caller must not abort the latest publication awaited by the first.
+  {
+    const { resolver, leases, setRows } = makeHeldFixture();
+    await resolver.observeLiveDescriptors('mesh-a', []);
+    setRows([actorNodeB]);
+    const controller2 = new AbortController();
+    const first = resolver.selectPlacement('mesh-a', 'actor', 'room', fakeNode);
+    const second = resolver.selectPlacement(
+      'mesh-a',
+      'actor',
+      'room',
+      fakeNode,
+      controller2.signal
+    );
+    try {
+      while (leases.length < 2) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await Promise.all([leases[0].entered.promise, leases[1].entered.promise]);
+      leases[0].gate.resolve(validLease('owner-b'));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      controller2.abort();
+      await assert.rejects(second, { name: 'AbortError' });
+      assert.equal(leases[1].signal?.aborted, false);
+
+      leases[1].gate.resolve(validLease('owner-b'));
+      assert.equal((await first)?.rid, 'node-b');
+    } finally {
+      for (const lease of leases) lease.gate.resolve(validLease(lease.ownerId));
+    }
+  }
+
+  // Case 4: failure of the latest publication propagates to a superseded placement waiter.
+  {
+    const { resolver, leases, setRows } = makeHeldFixture();
+    const outage = new Error('lease store unavailable');
+    await resolver.observeLiveDescriptors('mesh-a', []);
+    setRows([actorNodeB]);
+    const first = resolver.selectPlacement('mesh-a', 'actor', 'room', fakeNode);
+    const second = resolver.selectPlacement('mesh-a', 'actor', 'room', fakeNode);
+    try {
+      while (leases.length < 2) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await Promise.all([leases[0].entered.promise, leases[1].entered.promise]);
+      leases[0].gate.resolve(validLease('owner-b'));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      leases[1].gate.reject(outage);
+      await assert.rejects(second, (error) => error === outage);
+      await assert.rejects(first, (error) => error === outage);
+    } finally {
+      for (const lease of leases) lease.gate.resolve(validLease(lease.ownerId));
+    }
+  }
+});
