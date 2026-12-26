@@ -34,6 +34,17 @@ struct auto_connect_cache_test_access_t
         });
     }
 
+    static std::size_t spot_in_flight_attempts (store_location_resolvers_t &cache)
+    {
+        return cache._lane.run_sync ([&] { return cache._spot_routes.in_flight_attempt_count (); });
+    }
+
+    static std::size_t actor_in_flight_attempts (store_location_resolvers_t &cache)
+    {
+        return cache._lane.run_sync (
+          [&] { return cache._actor_routes.in_flight_attempt_count (); });
+    }
+
     static std::chrono::steady_clock::time_point
     cache_expiry (store_location_resolvers_t &resolver,
                   std::string key,

@@ -122,6 +122,8 @@ class controllable_repository_t final : public rt::in_memory_location_repository
     read_owner_lease (std::string owner_id, fw::location_store_cancellation_t cancel = {}) override
     {
         reads.fetch_add (1, std::memory_order_relaxed);
+        if (on_read_owner_lease)
+            return on_read_owner_lease (std::move (owner_id));
         if (_fail.load (std::memory_order_acquire)) {
             failed_reads.fetch_add (1, std::memory_order_relaxed);
             return failed_task<fw::owner_lease_read_result_t> ();
@@ -142,6 +144,8 @@ class controllable_repository_t final : public rt::in_memory_location_repository
     {
         reads.fetch_add (1, std::memory_order_relaxed);
         authority_reads.fetch_add (1, std::memory_order_relaxed);
+        if (on_read_authority)
+            return on_read_authority (std::move (key));
         if (_fail.load (std::memory_order_acquire)) {
             failed_reads.fetch_add (1, std::memory_order_relaxed);
             return failed_task<fw::authority_read_result_t> ();
@@ -157,6 +161,8 @@ class controllable_repository_t final : public rt::in_memory_location_repository
     std::atomic<int> reads{0};
     std::atomic<int> failed_reads{0};
     std::atomic<int> authority_reads{0};
+    std::function<fw::task_t<fw::owner_lease_read_result_t> (std::string)> on_read_owner_lease;
+    std::function<fw::task_t<fw::authority_read_result_t> (fw::authority_key_t)> on_read_authority;
 
   private:
     template <typename T> static fw::task_t<T> failed_task ()
@@ -937,4 +943,118 @@ TEST (RememberedPeerOwner, ExistingInstanceSpot_MessageDuringStoreOutage)
     EXPECT_EQ (store->reads.load (std::memory_order_relaxed), 0);
 
     target->close ();
+}
+
+TEST (RememberedPeerOwner, ActorForegroundCommFailureRechecksConfirmedTimeAndStoreEpoch)
+{
+    controllable_repository_t store;
+    const auto core_context = std::make_shared<zlink::context_t> ();
+    const auto make_runtime = [core_context] (std::string rid) {
+        auto state = fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> (
+          "mesh-actor-fg");
+        state->listen_endpoint = "tcp://127.0.0.1:0";
+        state->routing_id = zlink::routing_id_t::from (std::move (rid));
+        state->core_context = core_context;
+        return std::make_shared<fw::detail::mesh_node_runtime_t> (state);
+    };
+    auto source = make_runtime ("actor-fg-source");
+    auto target = make_runtime ("actor-fg-target");
+    target->configure_stateful_dispatch (
+      [] (sf::accepted_record_authority_query_t query)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
+          co_return sf::accepted_record_authority_t{{"actor-fg-source-owner", 1,
+                                                     query.source_node_routing_id,
+                                                     query.source_node_generation},
+                                                    1};
+      });
+    target->start ().result ().value ();
+    source->start ().result ().value ();
+
+    fw::location_owner_token_t owner;
+    const auto desc =
+      register_peer (store, "mesh-actor-fg", "actor-fg-target",
+                     target->status ().lifecycle_generation (), "actor-fg-owner", owner);
+    seed_actor_and_spot (store, "mesh-actor-fg", desc, owner, "actor-fg", "spot-fg");
+
+    const auto target_status = target->status ();
+    source->connect_peer (target_status.routing_id (), target_status.local_endpoint (),
+                          target_status.lifecycle_generation ());
+    const auto discard = [] (const host::ready_record_t &, const host::receive_record_t &,
+                             std::vector<zlink::message_t>, auto) {};
+    const auto connect_deadline = std::chrono::steady_clock::now () + 5s;
+    while (!source->has_admitted_peer (target_status.routing_id (),
+                                       target_status.lifecycle_generation ())
+           && std::chrono::steady_clock::now () < connect_deadline) {
+        (void) source->dispatch_ready (discard).result ();
+        (void) target->dispatch_ready (discard).result ();
+        std::this_thread::sleep_for (1ms);
+    }
+    ASSERT_TRUE (source->has_admitted_peer (target_status.routing_id (),
+                                            target_status.lifecycle_generation ()));
+
+    const auto base = std::chrono::system_clock::time_point{std::chrono::seconds{10}};
+    const auto expires_at = std::chrono::system_clock::time_point{std::chrono::seconds{100}};
+    std::atomic<std::int64_t> confirmed_sec{10};
+    auto tracker = std::make_shared<rt::peer_owner_tracker_t> (store);
+
+    fw::location_options_t options;
+    options.route_cache_max_age = 30ms;
+    options.owner_lease_renew_interval = 10s;
+    auto reader = std::make_shared<rt::live_location_reader_t> (store, options, tracker);
+    reader->configure_confirmed_store_time (
+      [&confirmed_sec] () -> std::optional<std::chrono::system_clock::time_point> {
+          return std::chrono::system_clock::time_point{
+            std::chrono::seconds{confirmed_sec.load (std::memory_order_acquire)}};
+      });
+    fw::serializer_registry_t serializers;
+    serializers.add<std::string> (
+      [] (const std::string &value) { return fw::encoded_payload_t::from_string (value); },
+      [] (const fw::encoded_payload_t &value) { return value.to_string (); }, "application/json");
+    auto client = rt::make_actor_client (reader, serializers, {source}, {}, options);
+
+    store.on_read_owner_lease = [owner, base, expires_at] (std::string) {
+        return fw::task_t<fw::owner_lease_read_result_t> (
+          fw::result_t<fw::owner_lease_read_result_t>::success (
+            fw::owner_lease_found_t{owner, expires_at, base}));
+    };
+
+    // 1. Warm via send, expire, advance confirmed_store_time to ExpiresAt without touching actor-fg.
+    ASSERT_TRUE (
+      client->send (fw::actor_id_t ("actor-fg"), std::string ("warmup-1")).async ().result ());
+    ASSERT_TRUE (rt::actor_client_test_access_t::cached (*client, "actor-fg"));
+    std::this_thread::sleep_for (60ms);
+
+    auto hang_time = std::make_shared<fw::task_completion_source_t<fw::authority_read_result_t>> ();
+    store.on_read_authority = [hang_time] (fw::authority_key_t) { return hang_time->task (); };
+    auto time_req =
+      client->request (fw::actor_id_t ("actor-fg"), std::string ("req-time")).async_message ();
+    confirmed_sec.store (100, std::memory_order_release);
+    hang_time->complete (fw::result_t<fw::authority_read_result_t>::failure (
+      fw::framework_error_kind_t::unavailable, "simulated outage"));
+    EXPECT_FALSE (time_req.result ().has_value ());
+    EXPECT_FALSE (rt::actor_client_test_access_t::cached (*client, "actor-fg"));
+    EXPECT_EQ (rt::actor_client_test_access_t::in_flight_attempt_count (*client), 0U);
+
+    // 2. Warm again, expire, bump Store epoch outside the cache table while read is suspended.
+    confirmed_sec.store (10, std::memory_order_release);
+    store.on_read_authority = nullptr;
+    ASSERT_TRUE (
+      client->send (fw::actor_id_t ("actor-fg"), std::string ("warmup-2")).async ().result ());
+    ASSERT_TRUE (rt::actor_client_test_access_t::cached (*client, "actor-fg"));
+    std::this_thread::sleep_for (60ms);
+
+    auto hang_epoch =
+      std::make_shared<fw::task_completion_source_t<fw::authority_read_result_t>> ();
+    store.on_read_authority = [hang_epoch] (fw::authority_key_t) { return hang_epoch->task (); };
+    auto epoch_req =
+      client->request (fw::actor_id_t ("actor-fg"), std::string ("req-epoch")).async_message ();
+    tracker->store_replaced ();
+    hang_epoch->complete (fw::result_t<fw::authority_read_result_t>::failure (
+      fw::framework_error_kind_t::unavailable, "simulated outage"));
+    EXPECT_FALSE (epoch_req.result ().has_value ());
+    EXPECT_FALSE (rt::actor_client_test_access_t::cached (*client, "actor-fg"));
+    EXPECT_EQ (rt::actor_client_test_access_t::in_flight_attempt_count (*client), 0U);
+
+    source->stop ();
+    target->stop ();
 }

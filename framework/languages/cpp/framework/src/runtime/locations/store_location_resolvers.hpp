@@ -148,6 +148,20 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                               std::string_view key,
                               const route_revalidation_handle_t &handle);
 
+    struct route_retry_guard_t
+    {
+        store_location_resolvers_t *self;
+        route_cache_table_t<spot_address_t> &routes;
+        const std::string &key;
+        const route_revalidation_handle_t &handle;
+
+        ~route_retry_guard_t () noexcept
+        {
+            if (handle)
+                self->release_route_retry (routes, key, handle);
+        }
+    };
+
     void evict_route_if_matches (route_cache_table_t<spot_address_t> &routes,
                                  std::string_view key,
                                  const route_revalidation_handle_t &handle);

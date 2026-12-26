@@ -256,15 +256,29 @@ template <typename TValue> class route_cache_table_t final
         return found->second.value;
     }
 
-    bool record_retry_failed (std::string_view key,
-                              const route_revalidation_handle_t &handle,
-                              std::chrono::steady_clock::time_point now) noexcept
+    bool record_retry_failed (
+      std::string_view key,
+      const route_revalidation_handle_t &handle,
+      std::chrono::steady_clock::time_point now,
+      const location_options_t &options,
+      std::uint64_t current_recovery_generation,
+      const std::optional<std::chrono::system_clock::time_point> &confirmed_store_time) noexcept
     {
         erase_in_flight_attempt (handle);
+        if (!sync_recovery_generation (current_recovery_generation))
+            return false;
+        if (handle.recovery_generation != current_recovery_generation)
+            return false;
         const auto found = _entries.find (key);
         if (found == _entries.end ()
             || !route_cache_policy_t::matches_attempt (
               found->second.meta, handle.recovery_generation, handle.entry_id, handle.attempt_id)) {
+            return false;
+        }
+        if (route_cache_policy_t::evaluate (found->second.meta, now, options,
+                                            current_recovery_generation, confirmed_store_time)
+            == route_cache_action_t::evict) {
+            erase_entry_keeping_sequence (found);
             return false;
         }
         return route_cache_policy_t::record_retry_failed (found->second.meta, handle.attempt_id,
@@ -349,10 +363,15 @@ template <typename TValue> class route_cache_table_t final
     {
         if (max_age <= std::chrono::milliseconds::zero ()
             || start_recovery_generation != current_recovery_generation) {
+            if (expected_handle)
+                erase_in_flight_attempt (*expected_handle);
             return false;
         }
-        if (!sync_recovery_generation (current_recovery_generation))
+        if (!sync_recovery_generation (current_recovery_generation)) {
+            if (expected_handle)
+                erase_in_flight_attempt (*expected_handle);
             return false;
+        }
         const auto found = _entries.find (key);
         const auto obs = _observed.find (key);
         const bool self_observed =
@@ -412,6 +431,7 @@ template <typename TValue> class route_cache_table_t final
     }
 
     std::size_t size () const noexcept { return _entries.size (); }
+    std::size_t in_flight_attempt_count () const noexcept { return _in_flight_attempts.size (); }
     void erase (std::string_view key) noexcept
     {
         const auto found = _entries.find (key);

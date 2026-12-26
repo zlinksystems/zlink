@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/auto_connect_cache_test_access.hpp"
 #include "../support/in_memory_location_repository_test_access.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -824,6 +825,8 @@ TEST (PeerOwnerTracker, RouteCache_ConfirmedInvalidLeaseAndNewAuthorityLeaseFail
     EXPECT_EQ (detail::failure_kind (spot_res), framework_error_kind_t::unavailable);
     EXPECT_FALSE (actor_res.has_value ());
     EXPECT_EQ (detail::failure_kind (actor_res), framework_error_kind_t::unavailable);
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 0U);
+    EXPECT_EQ (auto_connect_cache_test_access_t::actor_in_flight_attempts (resolvers), 0U);
 
     // Immediately re-resolving with a live lease succeeds (not throttled).
     store.on_read_owner_lease = nullptr;
@@ -846,6 +849,8 @@ TEST (PeerOwnerTracker, RouteCache_ConfirmedInvalidLeaseAndNewAuthorityLeaseFail
     };
     EXPECT_FALSE (resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ().has_value ());
     EXPECT_FALSE (resolvers.resolve_actor_address ("actor-inv").result ().has_value ());
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 0U);
+    EXPECT_EQ (auto_connect_cache_test_access_t::actor_in_flight_attempts (resolvers), 0U);
 
     // Entry was evicted, so next call immediately queries Store again.
     store.on_read_owner_lease = nullptr;
@@ -854,6 +859,39 @@ TEST (PeerOwnerTracker, RouteCache_ConfirmedInvalidLeaseAndNewAuthorityLeaseFail
     ASSERT_TRUE (spot_v2);
     EXPECT_EQ (spot_v2->store_version, "2");
     EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+
+    // Overlapping revalidation on the same key: old guard finishing after eviction must drop only
+    // its own attempt record and must not disturb the newer attempt protecting v3.
+    std::this_thread::sleep_for (60ms);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-inv"), make_ready_spot_authority ("spot-inv", owner, "3"));
+    auto hang_lease_1 = std::make_shared<task_completion_source_t<owner_lease_read_result_t>> ();
+    store.on_read_owner_lease = [hang_lease_1] (std::string) { return hang_lease_1->task (); };
+    auto reval_1 = resolvers.resolve_spot_address ("mesh-a", "spot-inv");
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 1U);
+
+    store.on_read_owner_lease = nullptr;
+    const auto spot_v3 = resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ().value ();
+    ASSERT_TRUE (spot_v3);
+    EXPECT_EQ (spot_v3->store_version, "3");
+
+    std::this_thread::sleep_for (60ms);
+    auto hang_lease_2 = std::make_shared<task_completion_source_t<owner_lease_read_result_t>> ();
+    store.on_read_owner_lease = [hang_lease_2] (std::string) { return hang_lease_2->task (); };
+    auto reval_2 = resolvers.resolve_spot_address ("mesh-a", "spot-inv");
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 2U);
+
+    hang_lease_1->complete (result_t<owner_lease_read_result_t>::failure (
+      framework_error_kind_t::unavailable, "stale attempt lease failure"));
+    EXPECT_FALSE (reval_1.result ().has_value ());
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 1U);
+
+    hang_lease_2->complete (result_t<owner_lease_read_result_t>::success (
+      owner_lease_found_t{owner, at_sec (60), at_sec (10)}));
+    const auto reval_2_res = reval_2.result ().value ();
+    ASSERT_TRUE (reval_2_res);
+    EXPECT_EQ (reval_2_res->store_version, "3");
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 0U);
 }
 
 TEST (PeerOwnerTracker, RouteCache_OpaqueStoreVersionAndReadOrder)
@@ -1109,9 +1147,12 @@ TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrC
     ASSERT_NE (lookup_v1_new.handle.entry_id, lookup_v1.handle.entry_id);
 
     // Stale handle from e1 must NOT evict, overwrite, fail, or release e2's active attempt.
+    EXPECT_EQ (table.in_flight_attempt_count (), 2U);
     EXPECT_FALSE (table.evict_if_matches ("k", lookup_v1.handle));
-    EXPECT_FALSE (table.record_retry_failed ("k", lookup_v1.handle, t0 + 310ms));
+    EXPECT_FALSE (
+      table.record_retry_failed ("k", lookup_v1.handle, t0 + 310ms, options, 0, at_sec (10)));
     EXPECT_FALSE (table.release_retry ("k", lookup_v1.handle));
+    EXPECT_EQ (table.in_flight_attempt_count (), 1U);
     EXPECT_FALSE (table.commit ("k", "v2-late", t0 + 310ms, options.route_cache_max_age,
                                 at_sec (60), "2", 0, 0, 4, lookup_v1.handle));
     EXPECT_EQ (table.at_for_test ("k").value, "v1-reinserted");
@@ -1119,6 +1160,7 @@ TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrC
 
     // 3. Same entry, different attempt_id: stale attempt 1 must NOT evict attempt 2.
     ASSERT_TRUE (table.release_retry ("k", lookup_v1_new.handle));
+    EXPECT_EQ (table.in_flight_attempt_count (), 0U);
     const auto lookup_v1_attempt2 = table.lookup ("k", t0 + 315ms, options, 0, at_sec (10));
     ASSERT_EQ (lookup_v1_attempt2.action, route_cache_action_t::revalidate);
     EXPECT_EQ (lookup_v1_attempt2.handle.entry_id, lookup_v1_new.handle.entry_id);
@@ -1127,6 +1169,18 @@ TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrC
     EXPECT_TRUE (table.contains ("k"));
     EXPECT_EQ (table.at_for_test ("k").meta.active_attempt_id,
                lookup_v1_attempt2.handle.attempt_id);
+    EXPECT_EQ (table.in_flight_attempt_count (), 1U);
+
+    // evict_if_matches removes the entry without releasing the attempt until release_retry runs.
+    ASSERT_TRUE (
+      table.commit ("ev", "v1", t0, options.route_cache_max_age, at_sec (60), "1", 0, 0, 30));
+    const auto lookup_ev = table.lookup ("ev", t0 + 150ms, options, 0, at_sec (10));
+    ASSERT_EQ (lookup_ev.action, route_cache_action_t::revalidate);
+    EXPECT_TRUE (table.evict_if_matches ("ev", lookup_ev.handle));
+    EXPECT_FALSE (table.contains ("ev"));
+    EXPECT_EQ (table.in_flight_attempt_count (), 2U);
+    EXPECT_FALSE (table.release_retry ("ev", lookup_ev.handle));
+    EXPECT_EQ (table.in_flight_attempt_count (), 1U);
 
     // 4. Same-version refresh 1 -> 3 blocks delayed observation/commit of B at sequence 2.
     ASSERT_TRUE (
@@ -1411,4 +1465,84 @@ TEST (PeerOwnerTracker, RouteCache_EvictedExpiredSpotDoesNotReturnRetainedOnComm
       framework_error_kind_t::unavailable, "simulated outage"));
     const auto reval_res = reval_pending.result ();
     EXPECT_FALSE (reval_res.has_value ());
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 0U);
+
+    // Confirmed Store time advancing to ExpiresAt without touching the same key must evict and
+    // fail the very first Spot/Actor foreground call when its read fails with unavailable.
+    auto tracker = std::make_shared<peer_owner_tracker_t> (store);
+    std::atomic<std::int64_t> confirmed_sec{10};
+    live_location_reader_t reader (store, options, tracker);
+    reader.configure_confirmed_store_time (
+      [&confirmed_sec] () -> std::optional<std::chrono::system_clock::time_point> {
+          return at_sec (confirmed_sec.load (std::memory_order_acquire));
+      });
+    store_location_resolvers_t observed_resolvers (reader, options);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-time"), make_ready_spot_authority ("spot-time", owner, "1"));
+    in_memory_location_repository_test_access_t::seed (
+      store, actor_authority_key ("actor-time"),
+      make_ready_actor_authority ("actor-time", "spot-time", owner, "1"));
+    store.on_read_owner_lease = [owner] (std::string) {
+        return ready_task<owner_lease_read_result_t> (
+          owner_lease_found_t{owner, at_sec (100), at_sec (10)});
+    };
+    store.on_read_authority = nullptr;
+    ASSERT_TRUE (
+      observed_resolvers.resolve_spot_address ("mesh-a", "spot-time").result ().value ());
+    ASSERT_TRUE (observed_resolvers.resolve_actor_address ("actor-time").result ().value ());
+
+    std::this_thread::sleep_for (60ms);
+    auto hang_spot_time = std::make_shared<task_completion_source_t<authority_read_result_t>> ();
+    auto hang_actor_time = std::make_shared<task_completion_source_t<authority_read_result_t>> ();
+    store.on_read_authority = [hang_spot_time, hang_actor_time] (authority_key_t key) {
+        return key.value == spot_authority_key ("spot-time").value ? hang_spot_time->task ()
+                                                                   : hang_actor_time->task ();
+    };
+    auto spot_time_pending = observed_resolvers.resolve_spot_address ("mesh-a", "spot-time");
+    auto actor_time_pending = observed_resolvers.resolve_actor_address ("actor-time");
+    confirmed_sec.store (100, std::memory_order_release);
+    hang_spot_time->complete (result_t<authority_read_result_t>::failure (
+      framework_error_kind_t::unavailable, "simulated outage"));
+    hang_actor_time->complete (result_t<authority_read_result_t>::failure (
+      framework_error_kind_t::unavailable, "simulated outage"));
+    EXPECT_FALSE (spot_time_pending.result ().has_value ());
+    EXPECT_FALSE (actor_time_pending.result ().has_value ());
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (observed_resolvers), 0U);
+    EXPECT_EQ (auto_connect_cache_test_access_t::actor_in_flight_attempts (observed_resolvers), 0U);
+
+    // Entries were evicted, so the next calls immediately query Store again.
+    confirmed_sec.store (10, std::memory_order_release);
+    store.on_read_authority = nullptr;
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    ASSERT_TRUE (
+      observed_resolvers.resolve_spot_address ("mesh-a", "spot-time").result ().value ());
+    ASSERT_TRUE (observed_resolvers.resolve_actor_address ("actor-time").result ().value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 2);
+
+    // Store epoch change outside the cache table must also evict and fail the first call.
+    std::this_thread::sleep_for (60ms);
+    auto hang_spot_epoch = std::make_shared<task_completion_source_t<authority_read_result_t>> ();
+    auto hang_actor_epoch = std::make_shared<task_completion_source_t<authority_read_result_t>> ();
+    store.on_read_authority = [hang_spot_epoch, hang_actor_epoch] (authority_key_t key) {
+        return key.value == spot_authority_key ("spot-time").value ? hang_spot_epoch->task ()
+                                                                   : hang_actor_epoch->task ();
+    };
+    auto spot_epoch_pending = observed_resolvers.resolve_spot_address ("mesh-a", "spot-time");
+    auto actor_epoch_pending = observed_resolvers.resolve_actor_address ("actor-time");
+    tracker->store_replaced ();
+    hang_spot_epoch->complete (result_t<authority_read_result_t>::failure (
+      framework_error_kind_t::unavailable, "simulated outage"));
+    hang_actor_epoch->complete (result_t<authority_read_result_t>::failure (
+      framework_error_kind_t::unavailable, "simulated outage"));
+    EXPECT_FALSE (spot_epoch_pending.result ().has_value ());
+    EXPECT_FALSE (actor_epoch_pending.result ().has_value ());
+    EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (observed_resolvers), 0U);
+    EXPECT_EQ (auto_connect_cache_test_access_t::actor_in_flight_attempts (observed_resolvers), 0U);
+
+    store.on_read_authority = nullptr;
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    ASSERT_TRUE (
+      observed_resolvers.resolve_spot_address ("mesh-a", "spot-time").result ().value ());
+    ASSERT_TRUE (observed_resolvers.resolve_actor_address ("actor-time").result ().value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 2);
 }

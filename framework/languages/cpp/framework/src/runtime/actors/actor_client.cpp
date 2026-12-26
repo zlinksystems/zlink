@@ -430,11 +430,10 @@ class actor_client_impl_t final : public actor_client_t,
         std::weak_ptr<actor_client_impl_t> weak_self;
         std::string actor_id;
         route_revalidation_handle_t handle;
-        bool settled = false;
 
         ~bg_revalidation_guard_t () noexcept
         {
-            if (settled || !handle)
+            if (!handle)
                 return;
             if (const auto self = weak_self.lock ())
                 self->release_retry (actor_id, handle);
@@ -447,7 +446,7 @@ class actor_client_impl_t final : public actor_client_t,
                                              resolved_actor_t retained,
                                              route_revalidation_handle_t handle)
     {
-        bg_revalidation_guard_t guard{weak_self, actor_id, handle, false};
+        bg_revalidation_guard_t guard{weak_self, actor_id, handle};
         const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
         task_t<authority_read_result_t> read_task;
         {
@@ -463,7 +462,6 @@ class actor_client_impl_t final : public actor_client_t,
                 if (const auto self = weak_self.lock ();
                     self && !self->_stopping.load (std::memory_order_acquire)) {
                     self->record_retry_failed (actor_id, handle);
-                    guard.settled = true;
                 }
             }
             co_return;
@@ -482,7 +480,6 @@ class actor_client_impl_t final : public actor_client_t,
                 self && !self->_stopping.load (std::memory_order_acquire)) {
                 (void) self->observe_route_version (actor_id, handle.recovery_generation,
                                                     std::nullopt, read_sequence);
-                guard.settled = true;
             }
             co_return;
         }
@@ -517,7 +514,6 @@ class actor_client_impl_t final : public actor_client_t,
             if (route_cache_policy_t::is_communication_failure (detail::failure_kind (lease))) {
                 if (!saw_new_authority)
                     self->record_retry_failed (actor_id, handle);
-                guard.settled = true;
             }
             co_return;
         }
@@ -526,7 +522,6 @@ class actor_client_impl_t final : public actor_client_t,
         if (window == nullptr) {
             (void) self->observe_route_version (actor_id, handle.recovery_generation, std::nullopt,
                                                 read_sequence);
-            guard.settled = true;
             co_return;
         }
         (void) self->store_cached_route (actor_id, std::move (resolved), window->expires_at,
@@ -538,9 +533,12 @@ class actor_client_impl_t final : public actor_client_t,
     bool record_retry_failed (const std::string &actor_id,
                               const route_revalidation_handle_t &handle)
     {
+        const auto current_recovery_generation = _store->store_recovery_generation ();
+        const auto confirmed = _store->confirmed_store_time ();
         const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
-        return _route_cache.record_retry_failed (actor_id, handle, now);
+        return _route_cache.record_retry_failed (actor_id, handle, now, _location_options,
+                                                 current_recovery_generation, confirmed);
     }
 
     void release_retry (const std::string &actor_id,
@@ -613,14 +611,14 @@ class actor_client_impl_t final : public actor_client_t,
             actor_client_impl_t *self;
             const std::string &actor_id;
             route_revalidation_handle_t handle;
-            bool settled;
+            bool disarmed = false;
 
             ~fg_revalidation_guard_t () noexcept
             {
-                if (!settled && handle)
+                if (!disarmed && handle)
                     self->release_retry (actor_id, handle);
             }
-        } guard{this, actor_id, {}, true};
+        } guard{this, actor_id, {}, false};
 
         std::optional<resolved_actor_t> retained;
         bool revalidating = false;
@@ -639,7 +637,6 @@ class actor_client_impl_t final : public actor_client_t,
                 // Move handle into the outer guard before touching lookup.value so the attempt is
                 // released after unlocking even if a subsequent move/copy throws.
                 guard.handle = std::move (lookup.handle);
-                guard.settled = false;
                 if (lookup.value) {
                     retained = std::move (*lookup.value);
                     revalidating = true;
@@ -649,7 +646,7 @@ class actor_client_impl_t final : public actor_client_t,
         const auto &handle = guard.handle;
 
         if (revalidating && background_retry) {
-            guard.settled = true;
+            guard.disarmed = true;
             try {
                 auto pending = std::make_shared<task_t<void>> (revalidate_actor_bg (
                   weak_from_this (), _owned_store, actor_id, *retained, handle));
@@ -676,7 +673,6 @@ class actor_client_impl_t final : public actor_client_t,
         if (!read) {
             if (revalidating
                 && route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
-                guard.settled = true;
                 if (record_retry_failed (actor_id, handle))
                     co_return result_t<resolved_actor_t>::success (std::move (*retained));
             }
@@ -696,16 +692,12 @@ class actor_client_impl_t final : public actor_client_t,
         if (!projection) {
             (void) observe_route_version (actor_id, start_recovery_generation, std::nullopt,
                                           read_sequence);
-            if (revalidating)
-                guard.settled = true;
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::not_found,
                                                            "actor route was not found");
         }
         if (projection->spot_id.empty ()) {
             (void) observe_route_version (actor_id, start_recovery_generation, std::nullopt,
                                           read_sequence);
-            if (revalidating)
-                guard.settled = true;
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::not_found,
                                                            "actor SPOT route was not found");
         }
@@ -730,11 +722,9 @@ class actor_client_impl_t final : public actor_client_t,
                 && route_cache_policy_t::is_communication_failure (
                   detail::failure_kind (lease_result))) {
                 if (saw_new_authority) {
-                    guard.settled = true;
                     co_return detail::propagate_failure<resolved_actor_t> (
                       lease_result, "actor owner lease lookup failed");
                 }
-                guard.settled = true;
                 if (record_retry_failed (actor_id, handle))
                     co_return result_t<resolved_actor_t>::success (std::move (*retained));
             }
@@ -746,8 +736,6 @@ class actor_client_impl_t final : public actor_client_t,
         if (window == nullptr) {
             (void) observe_route_version (actor_id, start_recovery_generation, std::nullopt,
                                           read_sequence);
-            if (revalidating)
-                guard.settled = true;
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable, "Location authority owner lease is unavailable");
         }
@@ -755,8 +743,6 @@ class actor_client_impl_t final : public actor_client_t,
                                  start_recovery_generation, read_sequence,
                                  revalidating ? std::optional<route_revalidation_handle_t>{handle}
                                               : std::nullopt)) {
-            if (revalidating)
-                guard.settled = true;
             if (start_recovery_generation != _store->store_recovery_generation ()) {
                 co_return result_t<resolved_actor_t>::failure (
                   framework_error_kind_t::unavailable,
@@ -767,8 +753,6 @@ class actor_client_impl_t final : public actor_client_t,
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable, "actor route was invalidated during resolution");
         }
-        if (revalidating)
-            guard.settled = true;
         co_return result_t<resolved_actor_t>::success (std::move (resolved));
     }
 
@@ -1167,6 +1151,13 @@ bool actor_client_test_access_t::cached (actor_client_t &base, const std::string
     auto &client = dynamic_cast<actor_client_impl_t &> (base);
     std::lock_guard lock (client._route_cache_gate);
     return client._route_cache.contains (actor_id);
+}
+
+std::size_t actor_client_test_access_t::in_flight_attempt_count (actor_client_t &base)
+{
+    auto &client = dynamic_cast<actor_client_impl_t &> (base);
+    std::lock_guard lock (client._route_cache_gate);
+    return client._route_cache.in_flight_attempt_count ();
 }
 
 detail::request_receiver_t<result_t<messaging::message_parts_t>>
