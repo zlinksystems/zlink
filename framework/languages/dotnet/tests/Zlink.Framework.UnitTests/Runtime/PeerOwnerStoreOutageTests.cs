@@ -2240,6 +2240,156 @@ public sealed class PeerOwnerStoreOutageTests
         Assert.Null(deleteResult.Authority);
     }
 
+    [Theory]
+    [InlineData("spot")]
+    [InlineData("actor")]
+    public async Task LookupHeldOnLeaseInvalidatedByPeerCreatedIsolationMarkerReturnsKnownUnavailable(
+        string objectKind
+    )
+    {
+        var time = new ManualTimeProvider();
+        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var repositoryA = new ZLinkProviderLocationRepository(backing, time);
+        var repositoryB = new ZLinkProviderLocationRepository(backing, time);
+        var ownerA = await ClaimOwnerAsync(repositoryA, "owner-a");
+        var id = $"{objectKind}-peer-datalost-isolation-lease";
+        var authorityKey =
+            objectKind == "spot"
+                ? ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(id)
+                : ZLinkActorAuthorityPayloadCodec.AuthorityKey(id);
+        var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(authorityKey);
+        var markerKey = new ZLinkStoreKey($"authority-isolation\0{objectKind}\0{id}");
+        var meshRid = RoutingId.From("node-a");
+        _ = Assert.IsType<ZLinkAuthoritySnapshot>(
+            objectKind == "spot"
+                ? await AuthorityLocationTestFixture.PublishSpotAsync(
+                    repositoryA,
+                    InMemoryLocationStoreTests.Spot("owner-a", id) with
+                    {
+                        OwnerNodeRid = meshRid,
+                        OwnerNodeGeneration = 1,
+                        LeaseGeneration = ownerA.LeaseGeneration,
+                    },
+                    replace: true
+                )
+                : await AuthorityLocationTestFixture.PublishActorAsync(
+                    repositoryA,
+                    InMemoryLocationStoreTests.Actor("owner-a") with
+                    {
+                        ActorId = id,
+                        OwnerNodeRid = meshRid,
+                        OwnerNodeGeneration = 1,
+                        LeaseGeneration = ownerA.LeaseGeneration,
+                    },
+                    replace: true
+                )
+        );
+
+        var leaseStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseLease = new TaskCompletionSource<ZLinkOwnerLeaseReadResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var storeA = BlockingLeaseStore.Create(
+            repositoryA,
+            ownerA.OwnerId,
+            () =>
+            {
+                leaseStarted.TrySetResult();
+                return releaseLease.Task;
+            }
+        );
+        var options = new ZLinkLocationOptions
+        {
+            RouteCacheMaxAge = TimeSpan.FromSeconds(5),
+            PollingInterval = TimeSpan.Zero,
+            OwnerLeaseTtl = LeaseTtl,
+        };
+        var leasesA = new ZLinkOwnerLeaseTracker(storeA, options, time);
+        var confirmedStoreTime = time.GetUtcNow();
+        leasesA.BindStoreTimeObserver(expiresAt => confirmedStoreTime >= expiresAt);
+        var resolversA = new ZLinkStoreLocationResolvers(
+            storeA,
+            leasesA,
+            options: options,
+            timeProvider: time
+        );
+        repositoryA.AuthorityObservedAsync = resolversA.ObserveAuthorityAsync;
+        repositoryA.AuthorityInvalidatedAsync = resolversA.InvalidateAuthorityAsync;
+
+        var lookup =
+            objectKind == "spot"
+                ? resolversA
+                    .ResolveSpotRowWithStatusAsync(new ZLinkSpotLocationKey(id))
+                    .AsTask()
+                    .ContinueWith(
+                        t => (HasRow: t.Result.Row is not null, t.Result.Kind, t.Result.Authority),
+                        TaskScheduler.Default
+                    )
+                : resolversA
+                    .ResolveActorRowWithStatusAsync(new ZLinkActorLocationKey(id))
+                    .AsTask()
+                    .ContinueWith(
+                        t =>
+                            (
+                                HasRow: t.Result.Row is not null,
+                                t.Result.Kind,
+                                Authority: (ZLinkAuthoritySnapshot?)null
+                            ),
+                        TaskScheduler.Default
+                    );
+        await leaseStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var currentRaw = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await backing.ReadAsync(metaKey)
+        );
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await backing.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Version(metaKey, currentRaw.Value.Version)],
+                    [new ZLinkStoreMutation.Put(metaKey, "{not-json"u8.ToArray(), null)]
+                )
+            )
+        );
+        var peerIsolationError = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            repositoryB.ReadAuthorityAsync(authorityKey).AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, peerIsolationError.Kind);
+        Assert.IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(markerKey));
+        Assert.IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(metaKey));
+
+        var observedIsolationError = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            repositoryA.ReadAuthorityAsync(authorityKey).AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, observedIsolationError.Kind);
+
+        releaseLease.TrySetResult(
+            new ZLinkOwnerLeaseReadResult.Found(
+                ownerA,
+                time.GetUtcNow() + LeaseTtl,
+                time.GetUtcNow()
+            )
+        );
+
+        var result = await lookup.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(result.HasRow);
+        Assert.Equal(ZLinkLocationResolutionKind.KnownUnavailable, result.Kind);
+        Assert.Null(result.Authority);
+        if (objectKind == "spot")
+        {
+            var followUp = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                resolversA
+                    .ResolveSpotRowWithStatusAsync(new ZLinkSpotLocationKey(id))
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, followUp.Kind);
+        }
+        else
+            Assert.False(resolversA.HasCachedActorRoute(new ZLinkActorLocationKey(id)));
+    }
+
     [Fact]
     public async Task InstanceSpotLookupHeldOnLeaseInvalidatedByDataLostIsolationIsUnavailableWithoutPendingCreationTarget()
     {
