@@ -1117,9 +1117,145 @@ TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrC
     EXPECT_EQ (table.at_for_test ("k").value, "v1-reinserted");
     EXPECT_EQ (table.at_for_test ("k").meta.active_attempt_id, lookup_v1_new.handle.attempt_id);
 
-    // 3. Recovery generation bump rejects stale commit from generation 0.
+    // 3. Same entry, different attempt_id: stale attempt 1 must NOT evict attempt 2.
+    ASSERT_TRUE (table.release_retry ("k", lookup_v1_new.handle));
+    const auto lookup_v1_attempt2 = table.lookup ("k", t0 + 315ms, options, 0, at_sec (10));
+    ASSERT_EQ (lookup_v1_attempt2.action, route_cache_action_t::revalidate);
+    EXPECT_EQ (lookup_v1_attempt2.handle.entry_id, lookup_v1_new.handle.entry_id);
+    EXPECT_NE (lookup_v1_attempt2.handle.attempt_id, lookup_v1_new.handle.attempt_id);
+    EXPECT_FALSE (table.evict_if_matches ("k", lookup_v1_new.handle));
+    EXPECT_TRUE (table.contains ("k"));
+    EXPECT_EQ (table.at_for_test ("k").meta.active_attempt_id,
+               lookup_v1_attempt2.handle.attempt_id);
+
+    // 4. Same-version refresh 1 -> 3 blocks delayed observation/commit of B at sequence 2.
+    ASSERT_TRUE (
+      table.commit ("same", "A", t0, options.route_cache_max_age, at_sec (60), "vA", 0, 0, 10));
+    EXPECT_FALSE (table.observe_version ("same", 0, "vA", 12));
+    EXPECT_FALSE (table.observe_version ("same", 0, "vB", 11));
+    EXPECT_FALSE (table.commit ("same", "B", t0 + 10ms, options.route_cache_max_age, at_sec (60),
+                                "vB", 0, 0, 11));
+    EXPECT_TRUE (table.contains ("same"));
+    EXPECT_EQ (table.at_for_test ("same").value, "A");
+
+    // 5. Missing observation at sequence 2 blocks delayed initial commit of A at sequence 1.
+    EXPECT_FALSE (table.observe_version ("miss-race", 0, std::nullopt, 20));
+    EXPECT_FALSE (table.commit ("miss-race", "A", t0, options.route_cache_max_age, at_sec (60),
+                                "vA", 0, 0, 19));
+    EXPECT_FALSE (table.contains ("miss-race"));
+
+    // 6. Recovery generation bump rejects stale commit from generation 0 and clears tombstones.
     EXPECT_FALSE (table.commit ("k", "v2-old-gen", t0 + 320ms, options.route_cache_max_age,
-                                at_sec (60), "2", 0, 1, 5, lookup_v1_new.handle));
+                                at_sec (60), "2", 0, 1, 5, lookup_v1_attempt2.handle));
     EXPECT_FALSE (table.commit ("k", "v3-old-gen", t0 + 320ms, options.route_cache_max_age,
                                 at_sec (60), "3", 0, 1, 6));
+    EXPECT_TRUE (table.commit ("miss-race", "A-recovered", t0 + 330ms, options.route_cache_max_age,
+                               at_sec (60), "vA", 1, 1, 1));
+}
+
+TEST (PeerOwnerTracker, RouteCache_SelfObserveOnRevalidationPublishesBAndSameVersionSurvivesOutage)
+{
+    controlled_repository_t store;
+    const auto owner_a = std::get<owner_lease_claimed_t> (
+                           store.claim_owner_lease ("owner-self-a", 60s).result ().value ())
+                           .token;
+    const auto owner_b = std::get<owner_lease_claimed_t> (
+                           store.claim_owner_lease ("owner-self-b", 60s).result ().value ())
+                           .token;
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-self"),
+      make_ready_spot_authority ("spot-self", owner_a, "opaque-a"));
+
+    location_options_t options;
+    options.route_cache_max_age = 30ms;
+    options.owner_lease_renew_interval = 10s;
+    store_location_resolvers_t resolvers (store, options);
+    auto access = std::make_shared<location_repository_t::access_t> ();
+    access->admit = [] { return true; };
+    access->observe_route = [&resolvers] (authority_key_t key, std::optional<std::string> version,
+                                          std::optional<std::uint64_t> read_sequence) {
+        resolvers.observe_authority_version (key, std::move (version), read_sequence);
+    };
+    store.configure_access (access);
+
+    // Initial resolve stores "opaque-a" (verifies store_version is not moved-from/empty).
+    const auto first = resolvers.resolve_spot_address ("mesh-a", "spot-self").result ().value ();
+    ASSERT_TRUE (first);
+    EXPECT_EQ (first->store_version, "opaque-a");
+
+    // Observing the same version with a newer sequence must NOT misclassify it as changed/evicted.
+    const auto same_seq = owner_lease_read_order_t::begin (0).sequence;
+    resolvers.observe_authority_version (spot_authority_key ("spot-self"), "opaque-a", same_seq);
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    const auto same_hit = resolvers.resolve_spot_address ("mesh-a", "spot-self").result ().value ();
+    ASSERT_TRUE (same_hit);
+    EXPECT_EQ (same_hit->store_version, "opaque-a");
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 0);
+
+    // Expire cache, update Store to "opaque-b", revalidate with live observe_route wired.
+    std::this_thread::sleep_for (60ms);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-self"),
+      make_ready_spot_authority ("spot-self", owner_b, "opaque-b",
+                                 user_spot_authority_state_t::ready, 2));
+    const auto moved = resolvers.resolve_spot_address ("mesh-a", "spot-self").result ().value ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved->store_version, "opaque-b");
+
+    // Immediately fail all Store reads: B must already be cached and served without Store access.
+    store.on_read_authority = [] (authority_key_t) {
+        return task_t<authority_read_result_t> (result_t<authority_read_result_t>::failure (
+          framework_error_kind_t::unavailable, "simulated outage"));
+    };
+    store.on_read_owner_lease = [] (std::string) {
+        return task_t<owner_lease_read_result_t> (result_t<owner_lease_read_result_t>::failure (
+          framework_error_kind_t::unavailable, "simulated outage"));
+    };
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    store.lease_reads.store (0, std::memory_order_relaxed);
+    const auto cached_b = resolvers.resolve_spot_address ("mesh-a", "spot-self").result ().value ();
+    ASSERT_TRUE (cached_b);
+    EXPECT_EQ (cached_b->store_version, "opaque-b");
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 0);
+    EXPECT_EQ (store.lease_reads.load (std::memory_order_relaxed), 0);
+}
+
+TEST (PeerOwnerTracker, RouteCache_ConcurrentInitialSpotMissDoesNotResurrectAfterMissing)
+{
+    controlled_repository_t store;
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-race", 60s).result ().value ())
+                         .token;
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-race"), make_ready_spot_authority ("spot-race", owner, "1"));
+
+    auto hang_lease = std::make_shared<task_completion_source_t<owner_lease_read_result_t>> ();
+    store.on_read_owner_lease = [hang_lease] (std::string) { return hang_lease->task (); };
+
+    location_options_t options;
+    options.route_cache_max_age = 10s;
+    store_location_resolvers_t resolvers (store, options);
+
+    // Lookup 1 reads authority "1" and suspends waiting for its owner lease.
+    auto lookup_1 = resolvers.resolve_spot_address ("mesh-a", "spot-race");
+    ASSERT_EQ (store.lease_reads.load (std::memory_order_relaxed), 1);
+
+    // Delete the authority and run lookup 2, which observes Missing with a newer read sequence.
+    const auto deleted =
+      store.compare_exchange_authority (spot_authority_key ("spot-race"), "1", authority_delete_t{})
+        .result ()
+        .value ();
+    ASSERT_TRUE (std::holds_alternative<authority_deleted_t> (deleted));
+    const auto lookup_2 = resolvers.resolve_spot_address ("mesh-a", "spot-race").result ().value ();
+    EXPECT_FALSE (lookup_2.has_value ());
+
+    // Complete lookup 1's lease read; it must NOT resurrect "1" into the cache.
+    hang_lease->complete (result_t<owner_lease_read_result_t>::success (
+      owner_lease_found_t{owner, at_sec (60), at_sec (10)}));
+    (void) lookup_1.result ();
+
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    const auto after = resolvers.resolve_spot_address ("mesh-a", "spot-race").result ().value ();
+    EXPECT_FALSE (after.has_value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
 }

@@ -28,6 +28,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -66,11 +67,34 @@ class controllable_repository_t final : public rt::in_memory_location_repository
         {
             const std::lock_guard lock (_hold_mutex);
             _hold = value;
-            if (!value)
+            if (!value) {
                 release.swap (_held);
+                for (auto &fn : _held_leases)
+                    release.push_back (std::move (fn));
+                _held_leases.clear ();
+            }
         }
         for (auto &fn : release)
             fn ();
+    }
+
+    void hold_leases (bool value)
+    {
+        std::vector<std::function<void ()>> release;
+        {
+            const std::lock_guard lock (_hold_mutex);
+            _hold_leases = value;
+            if (!value)
+                release.swap (_held_leases);
+        }
+        for (auto &fn : release)
+            fn ();
+    }
+
+    bool wait_for_held_completed (int expected, std::chrono::milliseconds timeout)
+    {
+        std::unique_lock lock (_hold_mutex);
+        return _held_cv.wait_for (lock, timeout, [&] { return _held_completed >= expected; });
     }
 
     void fail_all (bool value) noexcept { _fail.store (value, std::memory_order_release); }
@@ -102,9 +126,11 @@ class controllable_repository_t final : public rt::in_memory_location_repository
             failed_reads.fetch_add (1, std::memory_order_relaxed);
             return failed_task<fw::owner_lease_read_result_t> ();
         }
-        if (auto held = maybe_hold<fw::owner_lease_read_result_t> ([this, owner_id, cancel] {
-                return rt::in_memory_location_repository_t::read_owner_lease (owner_id, cancel);
-            })) {
+        if (auto held = maybe_hold<fw::owner_lease_read_result_t> (
+              [this, owner_id, cancel] {
+                  return rt::in_memory_location_repository_t::read_owner_lease (owner_id, cancel);
+              },
+              true)) {
             return std::move (*held);
         }
         return rt::in_memory_location_repository_t::read_owner_lease (std::move (owner_id), cancel);
@@ -140,18 +166,25 @@ class controllable_repository_t final : public rt::in_memory_location_repository
     }
 
     template <typename T>
-    std::optional<fw::task_t<T>> maybe_hold (std::function<fw::task_t<T> ()> resume)
+    std::optional<fw::task_t<T>> maybe_hold (std::function<fw::task_t<T> ()> resume,
+                                             bool lease_only = false)
     {
         const std::lock_guard lock (_hold_mutex);
-        if (!_hold)
+        if (!_hold && !(lease_only && _hold_leases))
             return std::nullopt;
         auto completion = std::make_shared<fw::task_completion_source_t<T>> ();
         auto task = completion->task ();
-        _held.push_back ([completion, resume = std::move (resume)] () mutable {
+        auto &queue = lease_only && !_hold ? _held_leases : _held;
+        queue.push_back ([this, completion, resume = std::move (resume)] () mutable {
             auto pending = std::make_shared<fw::task_t<T>> (resume ());
             fw::detail::observe_task_terminal (
-              *pending, [pending, completion] (const fw::result_t<T> &result) {
+              *pending, [this, pending, completion] (const fw::result_t<T> &result) {
                   completion->complete (result);
+                  {
+                      const std::lock_guard lock (_hold_mutex);
+                      ++_held_completed;
+                  }
+                  _held_cv.notify_all ();
               });
         });
         return std::move (task);
@@ -159,8 +192,12 @@ class controllable_repository_t final : public rt::in_memory_location_repository
 
     std::atomic<bool> _fail{false};
     std::mutex _hold_mutex;
+    std::condition_variable _held_cv;
     bool _hold = false;
+    bool _hold_leases = false;
+    int _held_completed = 0;
     std::vector<std::function<void ()>> _held;
+    std::vector<std::function<void ()>> _held_leases;
 };
 
 fw::mesh_node_descriptor_t register_peer (controllable_repository_t &store,
@@ -549,12 +586,213 @@ TEST (RememberedPeerOwner,
     EXPECT_EQ (store.failed_reads.load (std::memory_order_relaxed), 0);
 
     // Destroy client and reader handle while the background revalidation is still held, then
-    // release the Store read and confirm late completion is harmless.
+    // release the Store read and wait for actual background completion and reader release.
+    std::weak_ptr<fw::actor_client_t> weak_client = client;
+    std::weak_ptr<rt::live_location_reader_t> weak_reader = reader;
     source->stop ();
     target->stop ();
     client.reset ();
     reader.reset ();
+    EXPECT_TRUE (weak_client.expired ());
+    EXPECT_FALSE (weak_reader.expired ());
     store.hold_all (false);
+    ASSERT_TRUE (store.wait_for_held_completed (1, 2s));
+    const auto reader_deadline = std::chrono::steady_clock::now () + 2s;
+    while (!weak_reader.expired () && std::chrono::steady_clock::now () < reader_deadline)
+        std::this_thread::sleep_for (1ms);
+    EXPECT_TRUE (weak_reader.expired ());
+    EXPECT_EQ (store.failed_reads.load (std::memory_order_relaxed), 0);
+}
+
+TEST (RememberedPeerOwner,
+      ExpiredRouteCache_ActorNewAuthorityPendingLeaseAndImmediateMissingBlockOldRoute)
+{
+    controllable_repository_t store;
+    const auto core_context = std::make_shared<zlink::context_t> ();
+    const auto make_runtime = [core_context] (std::string rid) {
+        auto state = fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> (
+          "mesh-actor-move");
+        state->listen_endpoint = "tcp://127.0.0.1:0";
+        state->routing_id = zlink::routing_id_t::from (std::move (rid));
+        state->core_context = core_context;
+        return std::make_shared<fw::detail::mesh_node_runtime_t> (state);
+    };
+    auto source = make_runtime ("actor-move-source");
+    auto target_a = make_runtime ("actor-move-target-a");
+    auto target_b = make_runtime ("actor-move-target-b");
+    const auto accept_any = [] (sf::accepted_record_authority_query_t query)
+      -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
+        co_return sf::accepted_record_authority_t{{"actor-move-source-owner", 1,
+                                                   query.source_node_routing_id,
+                                                   query.source_node_generation},
+                                                  1};
+    };
+    target_a->configure_stateful_dispatch (accept_any);
+    target_b->configure_stateful_dispatch (accept_any);
+    target_a->start ().result ().value ();
+    target_b->start ().result ().value ();
+    source->start ().result ().value ();
+
+    const auto owner_a = std::get<fw::owner_lease_claimed_t> (
+                           store.claim_owner_lease ("actor-move-owner-a", 60s).result ().value ())
+                           .token;
+    const auto owner_b = std::get<fw::owner_lease_claimed_t> (
+                           store.claim_owner_lease ("actor-move-owner-b", 60s).result ().value ())
+                           .token;
+    const auto make_desc = [] (const fw::detail::mesh_node_runtime_t &node,
+                               const fw::location_owner_token_t &owner) {
+        const auto status = node.status ();
+        return fw::mesh_node_descriptor_t{.mesh_name = "mesh-actor-move",
+                                          .rid = status.routing_id (),
+                                          .lifecycle_generation = status.lifecycle_generation (),
+                                          .descriptor_revision = 1,
+                                          .endpoint = status.local_endpoint (),
+                                          .object_role = fw::object_role_t::server,
+                                          .state = fw::framework_runtime_state_t::serving,
+                                          .security_identity = "actor-move-test",
+                                          .owner_id = owner.owner_id,
+                                          .lease_generation = owner.lease_generation};
+    };
+    const auto desc_a = make_desc (*target_a, owner_a);
+    const auto desc_b = make_desc (*target_b, owner_b);
+    ASSERT_EQ (store.update_mesh_node (desc_a, fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               fw::location_write_status_t::stored);
+    ASSERT_EQ (store.update_mesh_node (desc_b, fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               fw::location_write_status_t::stored);
+    seed_actor_and_spot (store, "mesh-actor-move", desc_a, owner_a, "actor-move", "spot-move");
+
+    const auto discard = [] (const host::ready_record_t &, const host::receive_record_t &,
+                             std::vector<zlink::message_t>, auto) {};
+    const auto connect_and_wait = [&] (const std::shared_ptr<fw::detail::mesh_node_runtime_t> &t) {
+        const auto s = t->status ();
+        source->connect_peer (s.routing_id (), s.local_endpoint (), s.lifecycle_generation ());
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!source->has_admitted_peer (s.routing_id (), s.lifecycle_generation ())
+               && std::chrono::steady_clock::now () < deadline) {
+            (void) source->dispatch_ready (discard).result ();
+            (void) t->dispatch_ready (discard).result ();
+            std::this_thread::sleep_for (1ms);
+        }
+        ASSERT_TRUE (source->has_admitted_peer (s.routing_id (), s.lifecycle_generation ()));
+    };
+    connect_and_wait (target_a);
+    connect_and_wait (target_b);
+
+    fw::location_options_t options;
+    options.route_cache_max_age = 40ms;
+    options.owner_lease_renew_interval = 5s;
+    auto tracker = std::make_shared<rt::peer_owner_tracker_t> (store);
+    auto reader = std::make_shared<rt::live_location_reader_t> (store, options, tracker);
+    fw::serializer_registry_t serializers;
+    serializers.add<std::string> (
+      [] (const std::string &value) { return fw::encoded_payload_t::from_string (value); },
+      [] (const fw::encoded_payload_t &value) { return value.to_string (); }, "application/json");
+    auto client = rt::make_actor_client (reader, serializers, {source}, {}, options);
+
+    const auto collect = [] (const std::shared_ptr<fw::detail::mesh_node_runtime_t> &node,
+                             std::size_t expected_count, std::chrono::milliseconds budget) {
+        std::vector<std::string> payloads;
+        const auto deadline = std::chrono::steady_clock::now () + budget;
+        while (payloads.size () < expected_count && std::chrono::steady_clock::now () < deadline) {
+            const auto pumped = node->native_node ()
+                                  .transport ()
+                                  .pump_one (mesh::service_liveness_registry_t::clock_t::now ())
+                                  .result ()
+                                  .value ();
+            EXPECT_NE (pumped, mesh::raw_mesh_pump_result_t::protocol_error);
+            while (auto claim = node->native_node ().transport ().mailbox ().try_claim (
+                     mesh::service_mailbox_domain_t::application, 16, 1024 * 1024)) {
+                for (const auto &slot : claim->records) {
+                    const auto &record = *slot;
+                    if (record.service_header ().kind == protocol::service_command_t::kActorSend) {
+                        auto parts =
+                          protocol::decode_service_multipart (record.parts ().back ().copy ());
+                        if (!parts.empty ()) {
+                            const auto bytes = protocol::message_bytes (parts.back ());
+                            payloads.emplace_back (reinterpret_cast<const char *> (bytes.data ()),
+                                                   bytes.size ());
+                        }
+                    }
+                }
+                EXPECT_TRUE (node->native_node ().transport ().mailbox ().release (*claim));
+            }
+            if (payloads.size () < expected_count)
+                std::this_thread::sleep_for (1ms);
+        }
+        return payloads;
+    };
+
+    // Warm route cache on target A.
+    ASSERT_TRUE (
+      client->send (fw::actor_id_t ("actor-move"), std::string ("warmup")).async ().result ());
+    ASSERT_EQ (collect (target_a, 1, 2s), std::vector<std::string>{"warmup"});
+
+    // Expire route cache and move authority to target B (version "2"), holding only lease reads.
+    std::this_thread::sleep_for (80ms);
+    const auto node_rid_b = fw::node_rid_t::from_string (desc_b.rid.to_string ());
+    const auto actor_payload_b = rt::encode_actor_authority_payload (
+      {.stable_type = "worker-actor",
+       .actor_id = "actor-move",
+       .current_spot_id = "spot-move",
+       .current_spot_generation = 1,
+       .current_spot_kind = rt::actor_authority_spot_kind_t::user,
+       .owner_id = owner_b.owner_id,
+       .owner_lease_generation = static_cast<std::uint64_t> (owner_b.lease_generation),
+       .mesh_name = "mesh-actor-move",
+       .node_rid = node_rid_b,
+       .node_generation = desc_b.lifecycle_generation});
+    rt::in_memory_location_repository_test_access_t::seed (
+      store, rt::actor_authority_key ("actor-move"),
+      fw::authority_snapshot_t{.store_version = "2",
+                               .payload = actor_payload_b,
+                               .object_generation = 1,
+                               .authority_owner_generation = 2,
+                               .owner = owner_b,
+                               .allocation = {.state = fw::placement_allocation_state_t::active,
+                                              .object_kind = fw::placement_object_kind_t::actor,
+                                              .stable_type = "worker-actor",
+                                              .target = {"mesh-actor-move", node_rid_b,
+                                                         desc_b.lifecycle_generation, owner_b}}});
+
+    store.hold_leases (true);
+    const auto first_after_move =
+      client->send (fw::actor_id_t ("actor-move"), std::string ("after-move-1")).async ().result ();
+    EXPECT_FALSE (first_after_move.has_value ());
+    EXPECT_TRUE (collect (target_a, 1, 30ms).empty ());
+
+    // Subsequent send must NOT route to old target A while B's lease read is still held.
+    auto second_after_move =
+      client->send (fw::actor_id_t ("actor-move"), std::string ("after-move-2")).async ();
+    EXPECT_TRUE (collect (target_a, 1, 30ms).empty ());
+
+    // Release B's lease hold; subsequent send delivers to B and target A stays empty.
+    store.hold_leases (false);
+    ASSERT_TRUE (second_after_move.result ().has_value ());
+    EXPECT_EQ (collect (target_b, 1, 2s), std::vector<std::string>{"after-move-2"});
+    EXPECT_TRUE (collect (target_a, 1, 20ms).empty ());
+
+    // Immediate Missing response during background revalidation must block the first send.
+    std::this_thread::sleep_for (80ms);
+    const auto deleted = store
+                           .compare_exchange_authority (rt::actor_authority_key ("actor-move"), "2",
+                                                        fw::authority_delete_t{})
+                           .result ()
+                           .value ();
+    ASSERT_TRUE (std::holds_alternative<fw::authority_deleted_t> (deleted));
+    const auto after_delete =
+      client->send (fw::actor_id_t ("actor-move"), std::string ("after-delete")).async ().result ();
+    EXPECT_FALSE (after_delete.has_value ());
+    EXPECT_TRUE (collect (target_b, 1, 30ms).empty ());
+
+    source->stop ();
+    target_a->stop ();
+    target_b->stop ();
 }
 
 TEST (RememberedPeerOwner, ExistingInstanceSpot_MessageDuringStoreOutage)

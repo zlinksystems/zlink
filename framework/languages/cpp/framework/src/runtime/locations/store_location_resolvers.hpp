@@ -131,12 +131,6 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     task_t<project_actor_result_t> project_actor_address (std::string actor_id,
                                                           authority_read_result_t read);
 
-    struct spot_route_read_t
-    {
-        std::uint64_t read_sequence = 0;
-        std::optional<std::string> version;
-    };
-
     using route_lookup_t = route_cache_table_t<spot_address_t>::lookup_result_t;
 
     std::uint64_t current_recovery_generation_owned () const noexcept;
@@ -155,6 +149,13 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                                  std::string_view key,
                                  const route_revalidation_handle_t &handle);
 
+    void observe_route_version (route_cache_table_t<spot_address_t> &routes,
+                                std::string_view key,
+                                std::uint64_t start_recovery_generation,
+                                const std::optional<std::string> &version,
+                                std::uint64_t read_sequence,
+                                const route_revalidation_handle_t *evict_handle = nullptr);
+
     task_t<void>
     cache_ready_route (route_cache_table_t<spot_address_t> &routes,
                        std::string key,
@@ -162,8 +163,7 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                        std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at,
                        std::uint64_t start_recovery_generation,
                        std::uint64_t read_sequence,
-                       std::optional<route_revalidation_handle_t> expected_handle = std::nullopt,
-                       std::shared_ptr<spot_route_read_t> read = {});
+                       std::optional<route_revalidation_handle_t> expected_handle = std::nullopt);
 
     task_t<bool> creation_target_is_live (const object_creation_target_t &target);
 
@@ -185,7 +185,6 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     std::string _actor_mesh_name;
 
     mutable state_lane_t _lane;
-    std::map<std::string, std::shared_ptr<spot_route_read_t>> _spot_route_reads;
     route_cache_table_t<spot_address_t> _spot_routes;
     route_cache_table_t<spot_address_t> _actor_routes;
     std::uint64_t _store_recovery_generation = 0;

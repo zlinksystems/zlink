@@ -357,9 +357,10 @@ class live_location_reader_t final
         return _store->read_stored_authority (std::move (key));
     }
 
-    task_t<authority_read_result_t> read_authority (authority_key_t key)
+    task_t<authority_read_result_t> read_authority (authority_key_t key,
+                                                    std::uint64_t read_sequence = 0)
     {
-        return _store->read_authority (std::move (key));
+        return _store->read_authority (std::move (key), {}, read_sequence);
     }
 
     task_t<bool> owner_available (location_owner_token_t owner,

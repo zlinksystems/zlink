@@ -935,11 +935,12 @@ class location_repository_t
     virtual task_t<owner_lease_release_result_t>
     release_owner_lease (location_owner_token_t token) = 0;
     task_t<authority_read_result_t> read_authority (authority_key_t key,
-                                                    location_store_cancellation_t cancellation = {})
+                                                    location_store_cancellation_t cancellation = {},
+                                                    std::uint64_t read_sequence = 0)
     {
         try {
             require_admission ();
-            return read_stored_authority (std::move (key), std::move (cancellation));
+            return read_stored_authority (std::move (key), std::move (cancellation), read_sequence);
         }
         catch (...) {
             return task_t<authority_read_result_t> (
@@ -947,16 +948,20 @@ class location_repository_t
         }
     }
     task_t<authority_read_result_t>
-    read_stored_authority (authority_key_t key, location_store_cancellation_t cancellation = {})
+    read_stored_authority (authority_key_t key,
+                           location_store_cancellation_t cancellation = {},
+                           std::uint64_t read_sequence = 0)
     {
-        const auto read_sequence = runtime::owner_lease_read_order_t::begin (0).sequence;
+        const auto effective_sequence = read_sequence != 0
+                                          ? read_sequence
+                                          : runtime::owner_lease_read_order_t::begin (0).sequence;
         auto result = co_await read_authority_core (key, cancellation);
         const auto access = std::atomic_load (&_access);
         const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
         if (access && access->observe_route)
             access->observe_route (
               key, snapshot ? std::make_optional (snapshot->store_version) : std::nullopt,
-              read_sequence);
+              effective_sequence);
         if (access && access->observe && snapshot)
             access->observe (std::move (key), *snapshot);
         co_return result;

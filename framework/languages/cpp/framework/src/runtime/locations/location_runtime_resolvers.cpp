@@ -59,12 +59,7 @@ store_location_resolvers_t::store_location_resolvers_t (
 
 void store_location_resolvers_t::invalidate_spot_address (std::string_view spot_id)
 {
-    _lane
-      .run ([&] {
-          _spot_route_reads.erase (std::string (spot_id));
-          _spot_routes.erase (std::string (spot_id));
-      })
-      .get ();
+    _lane.run ([&] { _spot_routes.erase (spot_id); }).get ();
 }
 
 bool store_location_resolvers_t::invalidate_spot_address_if_matches (std::string_view spot_id,
@@ -72,7 +67,7 @@ bool store_location_resolvers_t::invalidate_spot_address_if_matches (std::string
 {
     return _lane
       .run ([&] {
-          const bool erased = _spot_routes.erase_if_matches (spot_id, [&] (const auto &entry) {
+          return _spot_routes.erase_if_matches (spot_id, [&] (const auto &entry) {
               const auto &cached = entry.value;
               return cached.spot_id == spot_id && cached.node_rid == expected.node_rid
                      && cached.node_generation == expected.node_generation
@@ -82,9 +77,6 @@ bool store_location_resolvers_t::invalidate_spot_address_if_matches (std::string
                          || cached.owner.owner_id == expected.owner.owner_id)
                      && cached.owner.lease_generation == expected.owner.lease_generation;
           });
-          if (erased)
-              _spot_route_reads.erase (std::string (spot_id));
-          return erased;
       })
       .get ();
 }
@@ -99,24 +91,8 @@ void store_location_resolvers_t::observe_authority_version (
         return;
     _lane
       .run ([&] {
-          const auto &id = identity->object_id;
-          if (const auto found = _spot_route_reads.find (id); found != _spot_route_reads.end ()) {
-              auto &read = *found->second;
-              const bool newer =
-                !read_sequence
-                || owner_lease_read_order_t::should_apply (read.read_sequence, *read_sequence);
-              if (newer) {
-                  if (!version
-                      || (read.version
-                          && !route_cache_policy_t::store_versions_equal (*read.version,
-                                                                          *version))) {
-                      _spot_route_reads.erase (found);
-                  } else {
-                      read.version = version;
-                  }
-              }
-          }
-          (void) _spot_routes.observe_version (id, version, read_sequence);
+          (void) _spot_routes.observe_version (
+            identity->object_id, current_recovery_generation_owned (), version, read_sequence);
       })
       .get ();
 }
@@ -167,7 +143,6 @@ store_location_resolvers_t::invalidate_actor_address_if_matches_async (std::stri
 
 void store_location_resolvers_t::invalidate_routes_after_recovery_owned ()
 {
-    _spot_route_reads.clear ();
     _spot_routes.clear ();
     _actor_routes.clear ();
     ++_store_recovery_generation;
