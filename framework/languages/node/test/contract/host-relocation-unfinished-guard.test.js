@@ -16,7 +16,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
 function deferred() {
   let resolve;
@@ -126,7 +125,6 @@ test(
     const targetRid = `target-${nonce}`;
     const observerRid = `observer-${nonce}`;
     const locationStore = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const apps = [];
     let sourceMove;
     const release = deferred();
@@ -175,7 +173,7 @@ test(
       }
     });
 
-    const start = createHostStarter(t, mesh, provider, relocationStore, apps);
+    const start = createHostStarter(t, mesh, provider, apps);
     async function waitForPeer(app, peerRid) {
       const routeMesh = app.get(nest.ZLINK_ROUTE_MESH_RUNTIME);
       for await (const event of routeMesh.observe(mesh, 64, AbortSignal.timeout(10_000))) {
@@ -242,7 +240,7 @@ test(
   }
 );
 
-function createHostStarter(t, mesh, provider, relocationStore, apps) {
+function createHostStarter(t, mesh, provider, apps) {
   class Room {
     onCreate() {
       return { accepted: true };
@@ -254,8 +252,7 @@ function createHostStarter(t, mesh, provider, relocationStore, apps) {
   return async function start(rid, locationStore = provider) {
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(locationStore)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(locationStore);
     builder
       .configureLocations()
       .pollingIntervalMs(20)
@@ -300,12 +297,11 @@ test('RouteMesh draining peer keeps the target and a new host ready after reloca
   const mesh = `mesh-${nonce}`;
   const sourceRid = `source-${nonce}`;
   const provider = new ZLinkInMemoryProviderLocationStore();
-  const relocationStore = new MemoryRelocationStore();
   const apps = [];
   t.after(async () => {
     for (const app of apps.reverse()) await app.close();
   });
-  const start = createHostStarter(t, mesh, provider, relocationStore, apps);
+  const start = createHostStarter(t, mesh, provider, apps);
   const source = await start(sourceRid);
   const target = await start(`target-${nonce}`);
   const targetMesh = target.app.get(nest.ZLINK_ROUTE_MESH_RUNTIME);
@@ -374,7 +370,7 @@ test('RouteMesh required peer is not connected after a crash whichever side conn
     // The crashed hosts have no transport or Store left to stop cleanly.
     for (const app of apps.reverse()) await app.close().catch(() => {});
   });
-  const start = createHostStarter(t, mesh, provider, new MemoryRelocationStore(), apps);
+  const start = createHostStarter(t, mesh, provider, apps);
   const lost = async () => {
     throw new Error('The crashed host has no Store.');
   };

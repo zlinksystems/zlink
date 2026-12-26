@@ -293,34 +293,6 @@ for (const variant of [
       const restored = [];
       const cachedSourceRoute = variant === 'relocated Table with a cached source route';
       let acceptTableJoin = !cachedSourceRoute;
-      const blobs = new Map();
-      const relocationStore = {
-        async put(reference, bytes, retentionMs) {
-          const storeNow = new Date();
-          const value = {
-            bytes: Buffer.from(bytes),
-            storeNow,
-            expiresAt: new Date(storeNow.getTime() + retentionMs)
-          };
-          blobs.set(reference.value, value);
-          return { kind: 'stored', ...value };
-        },
-        async read(reference) {
-          return blobs.has(reference.value)
-            ? { kind: 'found', ...blobs.get(reference.value) }
-            : { kind: 'missing', storeNow: new Date() };
-        },
-        async renew(reference, retentionMs) {
-          const value = blobs.get(reference.value);
-          const storeNow = new Date();
-          if (value === undefined) return { kind: 'missing', storeNow };
-          value.expiresAt = new Date(storeNow.getTime() + retentionMs);
-          return { kind: 'renewed', storeNow, expiresAt: value.expiresAt };
-        },
-        async delete(reference) {
-          blobs.delete(reference.value);
-        }
-      };
       let complete;
       class Move {
         constructor(spotId) {
@@ -403,8 +375,7 @@ for (const variant of [
       async function start(node) {
         const builder = nestjs
           .zlinkFramework()
-          .addLocationStore(provider)
-          .addRelocationStore(relocationStore);
+          .addLocationStore(provider);
         if (process.env.ZLINK_JOIN_TEST_FLOW_FILE)
           builder.configureDispatch().messageFlow('normal');
         const locations = builder

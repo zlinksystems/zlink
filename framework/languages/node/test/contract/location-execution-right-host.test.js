@@ -854,7 +854,6 @@ test('host runtime rejoins and opens execution right through descriptor republis
   const { Module } = require('@nestjs/common');
   const { NestFactory } = require('@nestjs/core');
   const nestjs = require('../../packages/nestjs/dist');
-  const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
   class Entry {}
   class Player {
@@ -879,7 +878,7 @@ test('host runtime rejoins and opens execution right through descriptor republis
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(provider)
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   builder
     .configureLocations()
     .ownerLeaseRenewIntervalMs(100)

@@ -8,7 +8,6 @@ const deferred = require('./helpers/deferred.cjs');
 const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   createFrameworkRegistration,
@@ -687,7 +686,6 @@ async function twoHosts(t, beforeWrite) {
   const clock = fixedRidHostClock(t);
   const meshName = 'mesh';
   const provider = new ZLinkInMemoryProviderLocationStore();
-  const relocations = new MemoryRelocationStore();
   const joins = [];
   const apps = [];
   class Count {}
@@ -753,8 +751,7 @@ async function twoHosts(t, beforeWrite) {
           await beforeWrite(rid, request);
           return provider.write(request, signal);
         }
-      })
-      .addRelocationStore(relocations);
+      });
     builder
       .configureLocations()
       .pollingIntervalMs(20)

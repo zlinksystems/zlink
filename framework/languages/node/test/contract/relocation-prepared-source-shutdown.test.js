@@ -14,7 +14,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 const deferred = require('./helpers/deferred.cjs');
 
@@ -40,7 +39,6 @@ test(
     const key = encodeAuthorityKey('user_spot', spotId);
     const provider = new ZLinkInMemoryProviderLocationStore();
     const reader = new ZLinkLocationStoreRepository(provider);
-    const relocationStore = new MemoryRelocationStore();
     const held = deferred();
     const release = deferred();
     const committed = deferred();
@@ -85,8 +83,7 @@ test(
     async function start(rid) {
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(provider)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(provider);
       builder.configureDispatch().messageFlow('normal');
       builder
         .configureLocations()

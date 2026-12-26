@@ -12,7 +12,6 @@ export { ZLinkSpotActorSend, ZLinkSpotActorRequest } from './contracts/Handlers/
 export {
   registerActorFactory,
   registerLocationStore,
-  registerRelocationStore,
   validateRoutingIdPrefix,
   registerEntrySpot,
   registerSpotFactory,
