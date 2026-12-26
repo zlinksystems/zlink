@@ -8,11 +8,15 @@ const test = require('node:test');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException,
+  ZLinkLocationRole,
   ZLinkSpotKind
 } = require('../../packages/framework/dist');
 const {
   ZLinkRequestSourceResolver
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
+const {
+  ZLinkAutoConnectReconciler
+} = require('../../packages/framework/dist/runtime/locations/auto-connect-reconciler');
 const {
   ZLinkExecutionRight
 } = require('../../packages/framework/dist/runtime/locations/execution-right');
@@ -29,6 +33,7 @@ const {
 const {
   ServiceStatefulRuntime,
   ZLinkInMemoryProviderLocationStore,
+  ZLinkLocationAutoConnectType,
   ZLinkLocationStoreRepository,
   ZLinkLocationRuntime,
   ZLinkLocationWriteIntent
@@ -2318,9 +2323,15 @@ test('overlapping full scans keep vanished candidate excluded when older lease f
     const scan2 = resolver.refreshLiveDescriptors('mesh-a');
     await leaseBEntered.promise;
 
-    // Older scan's lease finishes first; it must not republish A into placement.
+    // Older scan's lease finishes first; it must wait for the superseding scan instead of
+    // returning a fake empty list or republishing A into placement.
+    let scan1Settled = false;
+    scan1.finally(() => {
+      scan1Settled = true;
+    });
     leaseAGate.resolve();
-    assert.deepEqual(await scan1, []);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(scan1Settled, false);
 
     const duringPending = resolver.selectPlacement(
       'mesh-a',
@@ -2354,9 +2365,16 @@ test('overlapping full scans keep vanished candidate excluded when older lease f
     assert.equal(leaseCalls, leaseCallsBeforeAccept);
 
     leaseBGate.resolve();
-    // duringPending issued a newer full scan for [node-b], so scan2 is superseded; placement
-    // still converges to node-b and A remains remembered for source verification.
-    assert.deepEqual(await scan2, []);
+    // Superseded scans wait for the latest publication and return its verified live list [node-b]
+    // while keeping A excluded from placement and remembered for source verification.
+    assert.deepEqual(
+      (await scan1).map((descriptor) => descriptor.rid),
+      ['node-b']
+    );
+    assert.deepEqual(
+      (await scan2).map((descriptor) => descriptor.rid),
+      ['node-b']
+    );
     assert.equal((await duringPending)?.rid, 'node-b');
     assert.deepEqual(resolver.accept('mesh-a', 'node-a', 1n, encodeRoutingIdStorageHex('node-a')), {
       ownerId: 'owner-a',
@@ -2410,7 +2428,10 @@ test('overlapping full scans keep vanished candidate excluded when older lease f
     );
     const leasesBeforeLate = lateLeaseCalls;
     list1Gate.resolve();
-    assert.deepEqual(await lateScan1, []);
+    assert.deepEqual(
+      (await lateScan1).map((descriptor) => descriptor.rid),
+      ['node-b']
+    );
     assert.equal(lateLeaseCalls, leasesBeforeLate);
 
     const listsBeforeSelect = lateListCalls;
@@ -2598,5 +2619,149 @@ test('concurrent placement refreshes wait for the latest publication before retu
     } finally {
       for (const lease of leases) lease.gate.resolve(validLease(lease.ownerId));
     }
+  }
+});
+
+test('scheduled peer discovery waits for a concurrent placement refresh and only removes on a real empty scan', async () => {
+  const nodeA = makeDescriptor({
+    rid: 'node-a',
+    lifecycleGeneration: 1n,
+    ownerId: 'owner-a',
+    leaseGeneration: 1n,
+    endpoint: 'tcp://127.0.0.1:4401',
+    state: 1,
+    entrySpotId: 'entry-a',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+  let rows = [nodeA];
+  let nowMs = 1_000;
+  let holdLease = false;
+  const leases = [];
+  const validLease = (ownerId) => ({
+    kind: 'found',
+    token: { ownerId, leaseGeneration: 1n },
+    leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+    storeNow: new Date(BASE_STORE_MS)
+  });
+
+  const locationStore = {
+    listMeshNodes: async () => ({ items: rows })
+  };
+  const ownerLeaseStore = {
+    readOwnerLease: async (ownerId) => {
+      if (!holdLease) return validLease(ownerId);
+      const entry = { ownerId, entered: deferred(), gate: deferred() };
+      leases.push(entry);
+      entry.entered.resolve();
+      return await entry.gate.promise;
+    }
+  };
+  const context = createSpotNodeLocationAutoConnectContext(
+    { hasStoreTimeReached: () => false },
+    { locationStore, ownerLeaseStore },
+    { pollingIntervalMs: 5_000, ownerLeaseTtlMs: LEASE_TTL_MS }
+  );
+
+  const connected = [];
+  const disconnected = [];
+  const reconciler = new ZLinkAutoConnectReconciler({
+    local: {
+      autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
+      meshName: 'mesh-a',
+      role: ZLinkLocationRole.Router,
+      nodeRid: 'caller',
+      endpoint: 'tcp://127.0.0.1:4400',
+      objectRole: 'client'
+    },
+    runtime: {
+      writePeer: async () => {
+        throw new Error('unexpected local write');
+      },
+      removePeer: async () => {}
+    },
+    peerResolver: context.resolver,
+    executor: {
+      connect: async (target) => {
+        connected.push(target.nodeRid);
+        return true;
+      },
+      disconnect: (target) => {
+        disconnected.push(target.endpoint);
+      }
+    },
+    options: { ownerLeaseTtlMs: LEASE_TTL_MS },
+    monotonicNowMs: () => nowMs,
+    errorSink: {
+      reportRuntimeTaskException(task, error) {
+        assert.fail(`unexpected runtime task error ${task}: ${String(error)}`);
+      }
+    }
+  });
+
+  const fakeNode = {
+    status: () => ({ routingId: 'caller', lifecycleGeneration: 1n }),
+    isPeerRouteReady: () => true
+  };
+
+  try {
+    await reconciler.tick();
+    assert.equal(reconciler.knowsPeer('node-a'), true);
+    assert.deepEqual(connected, ['node-a']);
+    assert.deepEqual(disconnected, []);
+
+    // Move past the recovery grace window so only the real scan outcome decides membership.
+    nowMs += LEASE_TTL_MS + 1_000;
+    holdLease = true;
+
+    const scheduledTick = reconciler.tick();
+    let tickSettled = false;
+    scheduledTick.finally(() => {
+      tickSettled = true;
+    });
+    while (leases.length < 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await leases[0].entered.promise;
+
+    // A placement refresh for the same mesh supersedes the scheduled scan's read order.
+    const placementRefresh = context.requestSources.selectPlacement(
+      'mesh-a',
+      'actor',
+      'missing-type',
+      fakeNode
+    );
+    while (leases.length < 2) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await leases[1].entered.promise;
+
+    // The scheduled scan's lease finishes first; it must wait for the placement publication
+    // instead of passing an empty peer list to the reconciler.
+    leases[0].gate.resolve(validLease('owner-a'));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(tickSettled, false);
+    assert.equal(reconciler.knowsPeer('node-a'), true);
+    assert.deepEqual(disconnected, []);
+
+    leases[1].gate.resolve(validLease('owner-a'));
+    await scheduledTick;
+    assert.equal(await placementRefresh, undefined);
+    assert.equal(reconciler.knowsPeer('node-a'), true);
+    assert.deepEqual(
+      reconciler.activeTargets.map((target) => target.nodeRid),
+      ['node-a']
+    );
+    assert.deepEqual(disconnected, []);
+
+    // A genuine empty Store scan still removes peer membership and disconnects A.
+    holdLease = false;
+    rows = [];
+    await reconciler.tick();
+    assert.equal(reconciler.knowsPeer('node-a'), false);
+    assert.deepEqual(reconciler.activeTargets, []);
+    assert.deepEqual(disconnected, [nodeA.endpoint]);
+  } finally {
+    for (const lease of leases) lease.gate.resolve(validLease(lease.ownerId));
+    context.requestSources.dispose();
   }
 });

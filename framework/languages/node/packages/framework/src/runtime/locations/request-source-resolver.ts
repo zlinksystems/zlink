@@ -119,6 +119,8 @@ interface StoreState {
   readonly peersByOwner: Map<string, Set<PeerEntry>>;
 }
 
+const SUPERSEDED_BY_ABORT = Symbol('superseded-by-abort');
+
 function createStoreState(epoch: number): StoreState {
   return { epoch, controller: new AbortController(), meshes: new Map(), peersByOwner: new Map() };
 }
@@ -230,21 +232,30 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     meshName: string,
     signal?: AbortSignal
   ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
-    signal?.throwIfAborted();
-    const current = this.state;
-    if (this.disposed) return [];
-    const order = this.beginRead();
-    const combined = combineSignals(current.controller.signal, signal);
-    let descriptors: readonly ZLinkMeshNodeDescriptor[];
-    try {
-      descriptors = await awaitWithAbort(this.scanDescriptors(meshName, combined), combined);
-    } catch (error) {
-      if (current.controller.signal.aborted && signal?.aborted !== true) return [];
-      throw error;
+    for (;;) {
+      signal?.throwIfAborted();
+      const current = this.state;
+      if (this.disposed) return [];
+      const order = this.beginRead();
+      const combined = combineSignals(current.controller.signal, signal);
+      let descriptors: readonly ZLinkMeshNodeDescriptor[];
+      try {
+        descriptors = await awaitWithAbort(this.scanDescriptors(meshName, combined), combined);
+      } catch (error) {
+        if (current.controller.signal.aborted && signal?.aborted !== true) return [];
+        throw error;
+      }
+      signal?.throwIfAborted();
+      if (current !== this.state) return [];
+      const published = await this.publishWithExactLeases(
+        meshName,
+        descriptors,
+        current,
+        signal,
+        order
+      );
+      if (published !== SUPERSEDED_BY_ABORT) return published;
     }
-    signal?.throwIfAborted();
-    if (current !== this.state) return [];
-    return await this.publishWithExactLeases(meshName, descriptors, current, signal, order);
   }
 
   /** Replaces the polled descriptors of one mesh with a live descriptor listing. */
@@ -264,11 +275,13 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     current: StoreState,
     signal: AbortSignal | undefined,
     order: ZLinkPeerOwnerReadOrder
-  ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
+  ): Promise<readonly ZLinkMeshNodeDescriptor[] | typeof SUPERSEDED_BY_ABORT> {
     signal?.throwIfAborted();
     if (order.epoch !== this.state.epoch || current !== this.state) return [];
     const observation = this.getOrCreateMesh(current, meshName);
-    if (order.sequence <= observation.read) return [];
+    if (order.sequence <= observation.read) {
+      return await this.awaitLatestPublication(observation, current, signal);
+    }
     observation.read = order.sequence;
 
     const seen = new Set<PeerEntry>();
@@ -413,31 +426,36 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     };
     publication.promise = run();
     observation.latestPublication = publication;
-    return this.awaitInFlight(publication, signal);
+    const result = await this.awaitInFlight(publication, signal);
+    if (current !== this.state || order.epoch !== this.state.epoch) return [];
+    if (order.sequence < observation.read) {
+      return await this.awaitLatestPublication(observation, current, signal);
+    }
+    return result;
   }
 
-  private async awaitRefreshForPlacement(
-    meshName: string,
+  private async awaitLatestPublication(
+    observation: MeshObservation,
     current: StoreState,
     signal?: AbortSignal
-  ): Promise<boolean> {
-    const refreshed = await this.refreshLiveDescriptors(meshName, signal);
-    if (current !== this.state) return true;
-    const observation = current.meshes.get(meshName);
-    if (refreshed.length > 0 || observation === undefined) return false;
+  ): Promise<readonly ZLinkMeshNodeDescriptor[] | typeof SUPERSEDED_BY_ABORT> {
     for (;;) {
       signal?.throwIfAborted();
+      if (current !== this.state) return [];
       const latest = observation.latestPublication;
-      if (latest === undefined || latest.abortedByWaiters === true) {
-        return latest?.abortedByWaiters === true;
+      if (latest === undefined) {
+        return this.liveDescriptors(observation);
+      }
+      if (latest.abortedByWaiters === true) {
+        return SUPERSEDED_BY_ABORT;
       }
       if (latest.settled === true && latest.error === undefined) {
-        return false;
+        return this.liveDescriptors(observation);
       }
       await this.awaitInFlight(latest, signal);
-      if (current !== this.state) return true;
+      if (current !== this.state) return [];
       if (observation.latestPublication === latest) {
-        return false;
+        return this.liveDescriptors(observation);
       }
     }
   }
@@ -477,7 +495,8 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       );
       if (candidates.length === 0) {
         if (!refreshAvailable) return undefined;
-        refreshAvailable = await this.awaitRefreshForPlacement(meshName, current, signal);
+        await this.refreshLiveDescriptors(meshName, signal);
+        refreshAvailable = current !== this.state;
         continue;
       }
       const status = node?.status();
@@ -556,7 +575,8 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
           kind: stableType !== undefined && types.has(stableType) ? 'capacity' : 'unsupported'
         };
       }
-      refreshAvailable = await this.awaitRefreshForPlacement(meshName, current, signal);
+      await this.refreshLiveDescriptors(meshName, signal);
+      refreshAvailable = current !== this.state;
     }
   }
 
