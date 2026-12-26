@@ -315,7 +315,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 new systems.zlink.framework.runtime.actors.ZLinkActorManagerCalls(
                         () -> admitCall().actors(),
                         registration.defaultRequestTimeout(),
-                        this::selectObjectMesh);
+                        registration.meshNodes().isEmpty()
+                                        && registration.spotNodes().stream()
+                                                .anyMatch(node -> !node.actorFactories().isEmpty())
+                                ? java.util.function.UnaryOperator.identity()
+                                : this::selectObjectMesh);
         this.spotManagerCalls =
                 new systems.zlink.framework.runtime.spots.ZLinkSpotManagerCalls(
                         () -> admitCall().spots(), this::selectObjectMesh);
