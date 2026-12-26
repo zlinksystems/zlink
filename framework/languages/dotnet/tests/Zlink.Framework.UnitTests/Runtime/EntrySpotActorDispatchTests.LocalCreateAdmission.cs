@@ -142,11 +142,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             ZLinkPlacementObjectKind.Actor,
                             ZLinkActorAuthorityPayloadCodec.AuthorityKey(existingActorId),
                             "probe",
-                            ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                                ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
-                                ZLinkEnvelopeCodec.DefaultContentType,
-                                "{}"u8
-                            ),
+                            ReadOnlyMemory<byte>.Empty,
                             new("entry", node.RoutingId),
                             descriptor.LifecycleGeneration,
                             owner,
@@ -199,11 +195,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             ZLinkPlacementObjectKind.UserSpot,
                             ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(existingSpotId),
                             spotStableType,
-                            ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                                ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
-                                ZLinkEnvelopeCodec.DefaultContentType,
-                                "{}"u8
-                            ),
+                            ReadOnlyMemory<byte>.Empty,
                             new("entry", node.RoutingId),
                             descriptor.LifecycleGeneration,
                             owner,

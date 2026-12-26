@@ -103,6 +103,7 @@ public sealed class PreReadyLogicalMulticastTests
                 var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     creation.WaitAsync(Hang)
                 );
+                Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
                 Assert.Contains(ReadyStoreFailureMessage, failure.ToString());
             }
             else
@@ -371,8 +372,13 @@ public sealed class PreReadyLogicalMulticastTests
             {
                 probe.StoreEntered.TrySetResult();
                 await probe.StoreRelease.Task.WaitAsync(cancellationToken);
+                // Location runtime §7: indeterminate write failures are verified and resubmitted.
+                // Inject a terminal Store failure to exercise retained-publish disposal on failure.
                 if (probe.Outcome == Outcome.StoreFailure)
-                    throw new InvalidOperationException(ReadyStoreFailureMessage);
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DataLost,
+                        ReadyStoreFailureMessage
+                    );
             }
             return await _inner.WriteAsync(request, cancellationToken);
         }
