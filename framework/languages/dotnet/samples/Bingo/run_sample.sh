@@ -21,7 +21,7 @@ cleanup() {
   set +e
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
-  zlink_location_remove_by_id "${LOCATION_CONTAINER:-}" || cleanup_status=$?
+  zlink_location_remove_by_id "${LOCATION_OUTPUT%% *}" || cleanup_status=$?
   if [[ -n "${REDIS_CONTAINER}" ]]; then
     zlink_redis_remove_by_id "${REDIS_CONTAINER}" || cleanup_status=$?
   fi
@@ -34,10 +34,10 @@ cleanup() {
   return "${cleanup_status}"
 
 }
+LOCATION_OUTPUT=""
 trap zlink_sample_exit_trap EXIT
-LOCATION_CONTAINER=""
-location_output="$(zlink_location_start_scoped dotnet-bingo)" || exit $?
-read -r LOCATION_CONTAINER ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${location_output}"
+LOCATION_OUTPUT="$(zlink_location_start_scoped dotnet-bingo)" || exit $?
+read -r _ ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${LOCATION_OUTPUT}" || exit $?
 
 read -r -a PORTS <<<"$(zlink_sample_pick_ports 11)"
 

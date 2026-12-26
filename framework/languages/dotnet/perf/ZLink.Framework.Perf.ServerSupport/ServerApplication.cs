@@ -75,7 +75,7 @@ public static class ServerApplication
                 );
             options.ConfigureNetwork().BindHost = "127.0.0.1";
             options.ConfigureNetwork().AdvertiseHost = "127.0.0.1";
-            // Perf spec §20: the run-owned etcd Location server, one namespace per cell; only Store scenarios carry it.
+            // Perf spec §20: each Store cell uses the namespace initialized by its own Location server.
             if (config.store is not null)
                 options.AddLocationStore(
                     new ZLinkEtcdLocationStore(etcd =>

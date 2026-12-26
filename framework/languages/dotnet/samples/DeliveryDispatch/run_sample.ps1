@@ -38,7 +38,7 @@ function Wait-DeliveryDispatchTcpEndpoint {
     throw "Timed out waiting for $Name at $Endpoint."
 }
 
-$Error.Clear()
+$runFailure = $null
 try {
     $basePort = if (Get-Variable -Name DELIVERYDISPATCH_BASE_PORT -ErrorAction SilentlyContinue) {
         [int]$DELIVERYDISPATCH_BASE_PORT
@@ -157,6 +157,9 @@ $LocationContainer = $location.ContainerId
     Write-Host "deliverydispatch-placement=completed"
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
     $cleanupFailures = @()
     try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
@@ -171,6 +174,6 @@ finally {
         try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
         catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
     }
-    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
     if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

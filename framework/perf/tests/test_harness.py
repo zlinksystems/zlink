@@ -445,10 +445,20 @@ class HarnessTests(unittest.TestCase):
             self.assertNotIn(removed, workload)
         self.assertNotIn("workerTimeoutMs", comparable["worker"])
 
-    def test_store_waits_for_published_location_endpoint(self):
+    def test_store_readiness_and_language_specific_cell_configuration(self):
+        namespaces = []
         def docker_result(*command, **_kwargs):
+            if command[0] == "inspect":
+                return "true"
+            if command[0] == "run":
+                self.assertEqual(command[-1], "redis:7-alpine")
+                return "b" * 64
+            if command[-1] == "ping":
+                return "PONG"
+            if command[0] == "cp":
+                namespaces.append(json.loads(Path(command[1]).read_text())["namespace"])
             if command[0] == "create":
-                return "a" * 64
+                return f"{len(namespaces) + 1:064x}"
             if command[0] == "port":
                 return "127.0.0.1:54321"
             if command[0] == "image":
@@ -463,7 +473,9 @@ class HarnessTests(unittest.TestCase):
                 patch("socket.socket") as socket_factory:
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.side_effect = [errno.ECONNREFUSED, 0]
-            info = RunStore("store-readiness-contract", Path(output)).acquire()
+            store = RunStore("store-readiness-contract", Path(output), "dotnet")
+            info = store.config("a" * 64)
+            self.assertEqual(namespaces, [info["namespace"]])
             self.assertEqual(info["endpoint"], "http://127.0.0.1:54321")
             self.assertEqual(info["provider"], "etcd")
             self.assertEqual(connection.connect_ex.call_count, 2)
@@ -476,7 +488,14 @@ class HarnessTests(unittest.TestCase):
                 patch("socket.socket") as socket_factory:
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.return_value = 0
-            info = RunStore("store-ready-contract", Path(output)).acquire()
+            store = RunStore("store-ready-contract", Path(output), "dotnet")
+            info = store.config("b" * 64)
+            self.assertEqual(namespaces[-1], info["namespace"])
+            self.assertEqual(store.release_cell("b" * 64), [])
+            other = store.config("c" * 64)
+            self.assertNotEqual(info["containerId"], other["containerId"])
+            self.assertNotEqual(info["namespace"], other["namespace"])
+            self.assertEqual(namespaces[-1], other["namespace"])
             self.assertEqual(info["endpoint"], "http://127.0.0.1:54321")
             self.assertEqual(info["provider"], "etcd")
             wait.assert_not_called()
@@ -489,8 +508,17 @@ class HarnessTests(unittest.TestCase):
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.return_value = errno.ECONNREFUSED
             with self.assertRaisesRegex(RuntimeError, "did not become ready within 60s"):
-                RunStore("store-unreachable-contract", Path(output)).acquire()
+                RunStore("store-unreachable-contract", Path(output), "dotnet").acquire("c" * 64)
             wait.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as output, \
+                patch("store.docker", side_effect=docker_result), \
+                patch("socket.socket") as socket_factory:
+            socket_factory.return_value.__enter__.return_value.connect_ex.return_value = 0
+            info = RunStore("store-cpp", Path(output), "cpp").config("d" * 64)
+            self.assertEqual(info["provider"], "redis")
+            self.assertEqual(info["image"], "redis:7-alpine")
+            self.assertEqual(info["endpoint"], "127.0.0.1:54321")
 
     def test_cli_rejects_missing_consumer_and_nonfinite_values(self):
         bad = [

@@ -51,7 +51,7 @@ function Wait-LogCount {
     throw "Expected $Expected matches for '$Pattern' in $Path, found $count."
 }
 
-$Error.Clear()
+$runFailure = $null
 try {
     $BINGO_REDIS_KEY_PREFIX = "bingo:dotnet:${RunId}:"
 
@@ -180,6 +180,9 @@ $redis = Start-SampleRedisContainer "zlink-bingo-dotnet-redis"
     Write-Host "bingo-placement=completed"
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
     $cleanupFailures = @()
     try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
@@ -197,6 +200,6 @@ finally {
         try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
         catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
     }
-    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
     if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

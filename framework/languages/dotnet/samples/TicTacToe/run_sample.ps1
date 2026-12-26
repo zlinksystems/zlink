@@ -35,7 +35,7 @@ function Wait-LogCount {
     throw "Expected $Expected '$Pattern' entries in $($Path -join ', '), but the count did not converge."
 }
 
-$Error.Clear()
+$runFailure = $null
 try {
     $ports = New-SamplePorts -Count 10 -BasePort 0
 
@@ -160,6 +160,9 @@ function New-TicTacToeApiSettings {
     $RunSucceeded = $true
     Write-Host "tictactoe-placement=completed"
 }
+catch {
+    $runFailure = $_
+}
 finally {
     $cleanupFailures = @()
     try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
@@ -174,6 +177,6 @@ finally {
         try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
         catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
     }
-    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
     if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

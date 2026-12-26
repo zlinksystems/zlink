@@ -529,7 +529,7 @@ function Invoke-ZoneWorldBrowserSmoke {
     Stop-SampleProcess -Process $preview -Force
 }
 
-$Error.Clear()
+$runFailure = $null
 try {
     if (-not $BrowserChild -and -not $G4Child -and (Test-ZoneWorldScenario "ZW-G4")) {
         Invoke-ZoneWorldChild "g4-child" @("--g4-child", "--no-browser-smoke", "ZW-G4")
@@ -830,9 +830,10 @@ $redis = Start-SampleRedisContainer "zlink-zoneworld-dotnet-redis"
     }
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
-    $runFailure = $null
-    if ($Error.Count -gt 0) { $runFailure = $Error[0].Exception.Message }
     $cleanupFailures = @()
     try { Remove-SampleConfigurationFiles -RunDirectory $RunDir }
     catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
@@ -849,7 +850,7 @@ finally {
         }
         catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
     }
-    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
     if (-not $RunSucceeded -or $cleanupFailures.Count -gt 0 -or $env:ZONEWORLD_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }

@@ -22,7 +22,7 @@ cleanup() {
   local cleanup_status=0
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
-  zlink_location_remove_by_id "${LOCATION_CONTAINER:-}" || cleanup_status=$?
+  zlink_location_remove_by_id "${LOCATION_OUTPUT%% *}" || cleanup_status=$?
   if [[ -n "${REDIS_CONTAINER}" ]]; then
     zlink_redis_remove_by_id "${REDIS_CONTAINER}" || cleanup_status=$?
   fi
@@ -35,10 +35,10 @@ cleanup() {
   return "${cleanup_status}"
 
 }
+LOCATION_OUTPUT=""
 trap zlink_sample_exit_trap EXIT
-LOCATION_CONTAINER=""
-location_output="$(zlink_location_start_scoped dotnet-gamequest)" || exit $?
-read -r LOCATION_CONTAINER ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${location_output}"
+LOCATION_OUTPUT="$(zlink_location_start_scoped dotnet-gamequest)" || exit $?
+read -r _ ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${LOCATION_OUTPUT}" || exit $?
 
 dotnet build "${SCRIPT_DIR}/GameQuest.csproj" --maxcpucount:1
 
@@ -327,7 +327,6 @@ wait_log_contains "${LOG_DIR}/client.log" "gamequest-server-evidence=completed"
 [[ "$(count_log_matches "${LOG_DIR}/client.log" "gamequest-server-evidence=completed")" == "1" ]]
 
 RUN_SUCCEEDED=1
-cleanup >/dev/null 2>&1
 trap - EXIT
-zlink_sample_assert_graceful_teardown
+zlink_sample_teardown 0 || exit $?
 echo "gamequest-placement=completed"

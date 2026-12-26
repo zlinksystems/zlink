@@ -12,24 +12,24 @@ function Remove-SampleLocationContainer {
 }
 
 function Remove-SampleLocationAttempt {
-    param([string]$ContainerId, [string]$Name)
-    if ($ContainerId -notmatch '^[0-9a-f]{12,64}$' -and $Name) {
+    param([ref]$ContainerId, [string]$Name)
+    if ($ContainerId.Value -notmatch '^[0-9a-f]{12,64}$' -and $Name) {
         $lookupFailure = $null
         for ($attempt = 0; $attempt -lt 5; $attempt++) {
             $lookup = Invoke-SampleDockerCommand -Arguments @("inspect", "--type", "container", "-f", "{{.Id}}", $Name) -TimeoutSeconds 5 -AllowFailure
             if ($lookup.ExitCode -eq 0) {
-                $ContainerId = $lookup.StdOut
+                $ContainerId.Value = $lookup.StdOut.Trim()
                 break
             }
             $lookupFailure = "$($lookup.StdOut)`n$($lookup.StdErr)"
             Start-Sleep -Milliseconds 200
         }
-        if ($ContainerId -notmatch '^[0-9a-f]{12,64}$' -and $lookupFailure) {
+        if ($ContainerId.Value -notmatch '^[0-9a-f]{12,64}$') {
             if ($lookupFailure -match '(?i)no such (object|container)') { return }
             throw "Could not inspect Location server attempt $Name. $lookupFailure"
         }
     }
-    Remove-SampleLocationContainer $ContainerId
+    Remove-SampleLocationContainer $ContainerId.Value
 }
 
 function Start-SampleLocationContainer {
@@ -44,6 +44,8 @@ function Start-SampleLocationContainer {
     $config = [System.IO.Path]::GetTempFileName()
     [System.IO.File]::WriteAllText($config, '{"data":"/data/store","namespace":"' + $namespace + '","listen":"0.0.0.0:2379","allowPlaintext":true}' + "`n")
     $containerId = ""
+    $name = $null
+    $failures = @()
     try {
         for ($attempt = 0; $attempt -lt 100; $attempt++) {
             $port = Get-Random -Minimum 22000 -Maximum 22100
@@ -54,11 +56,6 @@ function Start-SampleLocationContainer {
                 $containerId = $created.StdOut
                 if ($created.ExitCode -ne 0 -or $containerId -notmatch '^[0-9a-f]{12,64}$') {
                     $failure = "$($created.StdOut)`n$($created.StdErr)"
-                    if ($failure -match '(?i)(address already in use|port is already allocated|failed to bind host port)') {
-                        Remove-SampleLocationAttempt $containerId $name
-                        $containerId = ""
-                        continue
-                    }
                     throw "Failed to create Location server container $name. $failure"
                 }
                 Invoke-SampleDockerCommand -Arguments @("cp", $config, "${containerId}:/etc/zlink-location/location.json") | Out-Null
@@ -73,7 +70,7 @@ function Start-SampleLocationContainer {
                             throw "Location server container $name did not bind the selected host port $port."
                         }
                         $result = [pscustomobject]@{ ContainerId = $containerId; Endpoint = "http://127.0.0.1:$port"; Namespace = $namespace }
-                        $containerId = ""
+                        $name = $null
                         return $result
                     }
                     Start-Sleep -Milliseconds 100
@@ -82,17 +79,29 @@ function Start-SampleLocationContainer {
             } catch {
                 $failure = $_.Exception.Message
                 try {
-                    Remove-SampleLocationAttempt $containerId $name
+                    Remove-SampleLocationAttempt ([ref]$containerId) $name
+                    $name = $null
                     $containerId = ""
                 } catch {
-                    throw "$failure`nLocation cleanup also failed: $($_.Exception.Message)"
+                    $failures += $failure
+                    $failures += "Location cleanup failed: $($_.Exception.Message)"
+                    break
                 }
-                if ($failure -notmatch '(?i)(address already in use|port is already allocated|failed to bind host port)') { throw $failure }
+                if ($failure -notmatch '(?i)(address already in use|port is already allocated|failed to bind host port)') {
+                    $failures += $failure
+                    break
+                }
             }
         }
-        throw "No Location server port became available."
+        if (!$failures.Count) { $failures += "No Location server port became available." }
+    } catch {
+        $failures += $_.Exception.Message
     } finally {
         Remove-Item -LiteralPath $config -Force -ErrorAction SilentlyContinue
-        Remove-SampleLocationContainer $containerId
+        if ($name) {
+            try { Remove-SampleLocationAttempt ([ref]$containerId) $name }
+            catch { $failures += "Final Location cleanup failed: $($_.Exception.Message)" }
+        }
     }
+    throw ($failures -join [Environment]::NewLine)
 }

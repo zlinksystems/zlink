@@ -914,8 +914,8 @@ public sealed partial class RegressionTests
         // graceful stop to a forced kill. On bash that is zlink_sample_stop_processes in
         // redis-common.sh, whose verdict is zlink_sample_assert_graceful_teardown; because bash
         // keeps the shell's exit status across an EXIT trap unless the trap itself exits, every
-        // run_sample.sh installs zlink_sample_exit_trap rather than its own cleanup, and the two
-        // samples that tear down early and drop the trap call the assertion themselves. The
+        // run_sample.sh installs zlink_sample_exit_trap rather than its own cleanup, and early teardown uses
+        // the same function before printing a completion marker. The
         // aggregate run_samples.sh that used to carry the bash half through
         // ZLINK_SAMPLE_TEARDOWN_STATUS_FILE is gone (e106104ffe, #405), and that env-var and
         // status-file protocol went with it (#575). On PowerShell the rule lives in
@@ -939,11 +939,19 @@ public sealed partial class RegressionTests
         );
         Assert.Contains("  exit 137\n}", shellHelper, StringComparison.Ordinal);
         Assert.Contains(
-            "zlink_sample_exit_trap() {\n  local status=$?\n  local cleanup_status=0\n"
-                + "  cleanup || cleanup_status=$?\n"
-                + "  zlink_sample_assert_graceful_teardown\n"
-                + "  if [[ \"${status}\" == 0 && \"${cleanup_status}\" != 0 ]]; then status=\"${cleanup_status}\"; fi\n"
-                + "  exit \"${status}\"\n}",
+            "zlink_sample_exit_trap() {\n  zlink_sample_teardown \"$?\" || exit $?\n}",
+            shellHelper,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("cleanup || cleanup_status=$?", shellHelper, StringComparison.Ordinal);
+        Assert.Contains(
+            "Sample run exit %s, cleanup exit %s.",
+            shellHelper,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("Failed to remove Redis container", shellHelper, StringComparison.Ordinal);
+        Assert.Contains(
+            "  zlink_sample_assert_graceful_teardown\n  return \"${status}\"",
             shellHelper,
             StringComparison.Ordinal
         );
@@ -971,14 +979,12 @@ public sealed partial class RegressionTests
             // the verdict, otherwise the forced kill is observed and nothing acts on it.
             if (runner.Contains("\ntrap - EXIT\n", StringComparison.Ordinal))
             {
-                Assert.True(
-                    runner.IndexOf("\ntrap - EXIT\n", StringComparison.Ordinal)
-                        < runner.IndexOf(
-                            "\nzlink_sample_assert_graceful_teardown\n",
-                            StringComparison.Ordinal
-                        ),
-                    $"{path} drops its EXIT trap without asserting graceful teardown."
+                Assert.Contains(
+                    "\ntrap - EXIT\nzlink_sample_teardown 0 || exit $?\n",
+                    runner,
+                    StringComparison.Ordinal
                 );
+                Assert.DoesNotContain("cleanup >/dev/null", runner, StringComparison.Ordinal);
             }
         }
 

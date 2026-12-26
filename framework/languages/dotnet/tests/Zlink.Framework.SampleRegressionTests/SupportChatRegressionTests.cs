@@ -162,11 +162,9 @@ public sealed partial class RegressionTests
     }
 
     [Fact]
-    public void SupportChat_Disables_Relocation_For_Actors_And_The_Conversation_Spot_And_Registers_No_Store()
+    public void SupportChat_Support_Host_Disables_Actor_And_Spot_Relocation()
     {
-        // Contract §4: "Support가 등록하는 identity·roster·conversation Actor factory와
-        // Conversation Spot factory는 모두 DisableRelocation을 선택한다. Planned relocation은
-        // 완료 조건이 아니므로 Relocation Store를 등록하지 않는다."
+        // Support의 Actor와 Conversation Spot은 모두 DisableRelocation을 선택한다.
         var sampleRoot = ResolveSampleRoot("SupportChat");
         var host = ReadSource(
             Path.Combine(sampleRoot, "Server", "Support", "SupportServerHostFactory.cs")

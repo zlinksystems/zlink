@@ -88,16 +88,19 @@ zlink_sample_assert_graceful_teardown() {
   exit 137
 }
 
-# Every sample installs this as its EXIT trap instead of its own `cleanup`, so the
-# teardown verdict is stated once for all of them. Samples that tear down early and
-# then drop the trap call `zlink_sample_assert_graceful_teardown` themselves.
-zlink_sample_exit_trap() {
-  local status=$?
-  local cleanup_status=0
+zlink_sample_teardown() {
+  local status="$1" cleanup_status=0
   cleanup || cleanup_status=$?
+  if (( cleanup_status != 0 )); then
+    printf 'Sample run exit %s, cleanup exit %s.\n' "${status}" "${cleanup_status}" >&2
+    if (( status == 0 )); then status="${cleanup_status}"; fi
+  fi
   zlink_sample_assert_graceful_teardown
-  if [[ "${status}" == 0 && "${cleanup_status}" != 0 ]]; then status="${cleanup_status}"; fi
-  exit "${status}"
+  return "${status}"
+}
+
+zlink_sample_exit_trap() {
+  zlink_sample_teardown "$?" || exit $?
 }
 
 remove_owned_pid() {
@@ -193,8 +196,12 @@ zlink_redis_remove_by_id() {
   local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
-  timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" \
-    >/dev/null 2>&1
+  local status
+  timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" >/dev/null || {
+    status=$?
+    printf 'Failed to remove Redis container %s (exit %s).\n' "${container_id}" "${status}" >&2
+    return "${status}"
+  }
 }
 
 zlink_redis_remove_attempt() {

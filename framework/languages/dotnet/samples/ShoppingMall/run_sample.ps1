@@ -157,7 +157,7 @@ function Wait-ShoppingMallWorkflowMeshReady {
     throw "Timed out waiting for workflow RouteMesh readiness"
 }
 
-$Error.Clear()
+$runFailure = $null
 try {
     $ports = New-SamplePorts -Count 8 -BasePort 0
 
@@ -309,6 +309,9 @@ $redis = Start-SampleRedisContainer "zlink-shoppingmall-dotnet-redis"
     Wait-ShoppingMallLogExactCount "no-external-effect-repeat" @((Join-Path $LogDir "workflow-a.out.log"), (Join-Path $LogDir "workflow-b.out.log")) "shoppingmall-order external-effect-repeated order=" 0
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
     $cleanupFailures = @()
     try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
@@ -329,6 +332,6 @@ finally {
         try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
         catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
     }
-    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
     if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }
