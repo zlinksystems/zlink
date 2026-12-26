@@ -53,6 +53,36 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         HashSet<RouteRead<ZLinkActorLocationKey>>
     > _actorRouteReads = [];
 
+    private readonly record struct AuthorityGeneration(
+        ulong ObjectGeneration,
+        ulong AuthorityOwnerGeneration
+    )
+    {
+        internal bool IsPositive => ObjectGeneration > 0 && AuthorityOwnerGeneration > 0;
+    }
+
+    private static AuthorityGeneration GenerationOf(ZLinkAuthoritySnapshot? snapshot) =>
+        snapshot is null
+            ? default
+            : new AuthorityGeneration(snapshot.ObjectGeneration, snapshot.AuthorityOwnerGeneration);
+
+    private static AuthorityGeneration GenerationOf<TRow>(CachedRoute<TRow> cached)
+        where TRow : class => new(cached.ObjectGeneration, cached.AuthorityOwnerGeneration);
+
+    private static bool IsStrictlyOlderGeneration(
+        AuthorityGeneration candidate,
+        AuthorityGeneration reference
+    ) =>
+        candidate.IsPositive
+        && reference.IsPositive
+        && (
+            candidate.ObjectGeneration < reference.ObjectGeneration
+            || (
+                candidate.ObjectGeneration == reference.ObjectGeneration
+                && candidate.AuthorityOwnerGeneration < reference.AuthorityOwnerGeneration
+            )
+        );
+
     private sealed class RouteRead<TKey>(TKey key)
     {
         internal TKey Key { get; } = key;
@@ -61,12 +91,15 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         internal bool Invalidated { get; private set; }
         internal bool HasReadVersion { get; private set; }
         internal string? ReadVersion { get; private set; }
+        internal AuthorityGeneration ReadGeneration { get; private set; }
         private bool _sawMissing;
         private string? _firstNonNullVersion;
         private bool _multipleNonNullVersions;
         private bool _hasPeerReadVersion;
         private string? _peerReadVersion;
         private bool _peerReadVersionMismatch;
+        private AuthorityGeneration _highestPeerGeneration;
+        private string? _highestPeerVersion;
 
         internal void Observe(string? storeVersion)
         {
@@ -89,10 +122,12 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 Invalidated = true;
         }
 
-        internal void ObservePeerRead(string? storeVersion)
+        internal void ObservePeerRead(string? storeVersion, AuthorityGeneration generation)
         {
             if (HasReadVersion)
             {
+                if (IsStrictlyOlderGeneration(generation, ReadGeneration))
+                    return;
                 if (!string.Equals(ReadVersion, storeVersion, StringComparison.Ordinal))
                     Observe(storeVersion);
                 return;
@@ -106,14 +141,32 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             {
                 _peerReadVersionMismatch = true;
             }
+            if (
+                generation.IsPositive
+                && (
+                    !_highestPeerGeneration.IsPositive
+                    || IsStrictlyOlderGeneration(_highestPeerGeneration, generation)
+                )
+            )
+            {
+                _highestPeerGeneration = generation;
+                _highestPeerVersion = storeVersion;
+            }
         }
 
-        internal void RecordReadVersion(string? storeVersion)
+        internal void RecordReadVersion(string? storeVersion, AuthorityGeneration generation)
         {
             if (HasReadVersion)
                 return;
             HasReadVersion = true;
             ReadVersion = storeVersion;
+            ReadGeneration = generation;
+            if (IsStrictlyOlderGeneration(generation, _highestPeerGeneration))
+            {
+                Observe(_highestPeerVersion);
+                Observe(storeVersion);
+                Invalidated = true;
+            }
         }
 
         internal bool Matches(string? storeVersion) =>
@@ -1039,20 +1092,6 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             routes.Remove(key);
     }
 
-    private static bool IsStrictlyOlderAuthority<TRow>(
-        CachedRoute<TRow> cached,
-        ZLinkAuthoritySnapshot? snapshot
-    )
-        where TRow : class =>
-        snapshot is { ObjectGeneration: > 0, AuthorityOwnerGeneration: > 0 }
-        && (
-            snapshot.ObjectGeneration < cached.ObjectGeneration
-            || (
-                snapshot.ObjectGeneration == cached.ObjectGeneration
-                && snapshot.AuthorityOwnerGeneration < cached.AuthorityOwnerGeneration
-            )
-        );
-
     private static void ObserveRouteReadLocked<TKey, TRow>(
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
         Dictionary<TKey, CachedRoute<TRow>> routes,
@@ -1064,28 +1103,36 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         where TRow : class
     {
         var storeVersion = snapshot?.StoreVersion;
+        var generation = GenerationOf(snapshot);
         if (sourceRead is not null)
         {
             if (!reads.TryGetValue(key, out var activeReads) || !activeReads.Contains(sourceRead))
                 return;
-            sourceRead.RecordReadVersion(storeVersion);
+            sourceRead.RecordReadVersion(storeVersion, generation);
             foreach (var read in activeReads)
             {
-                if (!ReferenceEquals(read, sourceRead))
-                    read.ObservePeerRead(storeVersion);
+                if (ReferenceEquals(read, sourceRead))
+                    continue;
+                read.ObservePeerRead(storeVersion, generation);
+                if (
+                    read.HasReadVersion
+                    && IsStrictlyOlderGeneration(generation, read.ReadGeneration)
+                )
+                    sourceRead.ObservePeerRead(read.ReadVersion, read.ReadGeneration);
             }
         }
         else if (reads.TryGetValue(key, out var activeReads))
         {
             foreach (var read in activeReads)
-                read.ObservePeerRead(storeVersion);
+                read.ObservePeerRead(storeVersion, generation);
         }
         // Location runtime §7.3: retain a cached route when a strictly older generation read
         // arrives late, and evict on Missing or any other opaque StoreVersion change.
         if (routes.TryGetValue(key, out var cached))
         {
-            if (IsStrictlyOlderAuthority(cached, snapshot))
-                sourceRead?.ObservePeerRead(cached.StoreVersion);
+            var cachedGeneration = GenerationOf(cached);
+            if (IsStrictlyOlderGeneration(generation, cachedGeneration))
+                sourceRead?.ObservePeerRead(cached.StoreVersion, cachedGeneration);
             else if (!string.Equals(cached.StoreVersion, storeVersion, StringComparison.Ordinal))
                 routes.Remove(key);
         }
@@ -1108,7 +1155,10 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             )
                 return (ZLinkLocationResolutionKind?)invalidated;
             if (!read.HasReadVersion)
+            {
                 ObserveRouteReadLocked(reads, routes, read.Key, read, snapshot);
+                return GetInvalidationKindLocked(reads, read, snapshot.StoreVersion, readEpoch);
+            }
             return null;
         });
 
@@ -1129,7 +1179,14 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             )
                 return (ZLinkLocationResolutionKind?)invalidated;
             if (!read.HasReadVersion)
+            {
                 ObserveRouteReadLocked(reads, routes, read.Key, read, snapshot);
+                if (
+                    GetInvalidationKindLocked(reads, read, snapshot?.StoreVersion, readEpoch) is
+                    { } recordedInvalidated
+                )
+                    return (ZLinkLocationResolutionKind?)recordedInvalidated;
+            }
             routes.Remove(read.Key);
             return null;
         });
