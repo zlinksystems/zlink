@@ -5971,8 +5971,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                         admission,
                                                         requestAdmission,
                                                         completion),
-                                        0,
-                                        ZLinkFrameworkErrorKind.SHUTTING_DOWN),
+                                        0),
                         ZLinkBackendReceived::close,
                         completion)
                 .whenComplete(
@@ -10283,28 +10282,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletableFuture<Void> requestAdmission,
             Function<Duration, CompletionStage<?>> submit,
             long targetLifecycleGeneration) {
-        return admitRequest(
-                target,
-                registry,
-                caller,
-                terminal,
-                frames,
-                requestAdmission,
-                submit,
-                targetLifecycleGeneration,
-                ZLinkFrameworkErrorKind.UNAVAILABLE);
-    }
-
-    private <T> CompletionStage<?> admitRequest(
-            RoutingId target,
-            ZLinkServiceOperationRegistry registry,
-            ZLinkServiceOperationRegistry.Operation<?> caller,
-            BiConsumer<T, Throwable> terminal,
-            List<Message> frames,
-            CompletableFuture<Void> requestAdmission,
-            Function<Duration, CompletionStage<?>> submit,
-            long targetLifecycleGeneration,
-            ZLinkFrameworkErrorKind drainFailureKind) {
         if (requestAdmission != null)
             caller.whenComplete(
                     (reply, failure) -> {
@@ -10323,8 +10300,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 requestAdmission,
                 () -> Message.closeAll(frames),
                 telemetryHost,
-                this::isDraining,
-                drainFailureKind);
+                this::isDraining);
     }
 
     /** A request that waits for its connection is not out, even when an earlier attempt was. */

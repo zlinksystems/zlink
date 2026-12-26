@@ -815,7 +815,7 @@ final class ZLinkJavaDurableRequestTest {
     }
 
     @Test
-    void failFastWhenDrainingEndsInFlightReconnectWaitWithUnavailable() throws Exception {
+    void failFastWhenDrainingEndsInFlightReconnectWaitWithShuttingDown() throws Exception {
         var draining = new AtomicBoolean(false);
         var route =
                 new java.util.concurrent.atomic.AtomicReference<>(
@@ -865,11 +865,11 @@ final class ZLinkJavaDurableRequestTest {
 
             var failure = assertThrows(CompletionException.class, result::join);
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             var admissionFailure = assertThrows(CompletionException.class, admission::join);
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, admissionFailure.getCause())
                             .kind());
             assertFalse(submitted.get());
@@ -932,11 +932,11 @@ final class ZLinkJavaDurableRequestTest {
 
             var failure = assertThrows(CompletionException.class, caller::join);
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             var admissionFailure = assertThrows(CompletionException.class, admission::join);
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, admissionFailure.getCause())
                             .kind());
             assertFalse(submitted.get());
@@ -977,14 +977,14 @@ final class ZLinkJavaDurableRequestTest {
                             java.util.concurrent.ExecutionException.class,
                             () -> unbind.get(2, TimeUnit.SECONDS));
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             var admissionFailure =
                     assertThrows(
                             java.util.concurrent.ExecutionException.class,
                             () -> admission.get(2, TimeUnit.SECONDS));
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, admissionFailure.getCause())
                             .kind());
         }
@@ -1152,30 +1152,23 @@ final class ZLinkJavaDurableRequestTest {
 
             node.markServiceDraining();
 
-            for (var pending :
-                    List.of(
-                            join,
-                            actorCreate,
-                            spotCreate,
-                            spotClose,
-                            relocationPrepare,
-                            sessionBind,
-                            sessionClose,
-                            exactActor)) {
+            for (var entry : named) {
                 var failure =
                         assertThrows(
                                 java.util.concurrent.ExecutionException.class,
-                                () -> pending.get(2, TimeUnit.SECONDS));
+                                () -> entry.getValue().get(2, TimeUnit.SECONDS),
+                                () -> entry.getKey() + " should fail during draining");
                 assertEquals(
-                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind(),
+                        () -> entry.getKey() + " should fail with SHUTTING_DOWN");
             }
             var bindAdmissionFailure =
                     assertThrows(
                             java.util.concurrent.ExecutionException.class,
                             () -> bindAdmission.get(2, TimeUnit.SECONDS));
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, bindAdmissionFailure.getCause())
                             .kind());
             var exactActorAdmissionFailure =
@@ -1183,18 +1176,11 @@ final class ZLinkJavaDurableRequestTest {
                             java.util.concurrent.ExecutionException.class,
                             () -> exactActorAdmission.get(2, TimeUnit.SECONDS));
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(
                                     ZLinkFrameworkException.class,
                                     exactActorAdmissionFailure.getCause())
                             .kind());
-            var nodeFailure =
-                    assertThrows(
-                            java.util.concurrent.ExecutionException.class,
-                            () -> nodeRequest.get(2, TimeUnit.SECONDS));
-            assertEquals(
-                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                    assertInstanceOf(ZLinkFrameworkException.class, nodeFailure.getCause()).kind());
         }
     }
 

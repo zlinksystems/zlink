@@ -146,7 +146,7 @@ final class PendingDurableRequestShutdownIntegrationTest {
 
             Throwable joinFailure = state.pendingFailure.get(2, TimeUnit.SECONDS);
             var framework = assertInstanceOf(ZLinkFrameworkException.class, unwrap(joinFailure));
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, framework.kind());
+            assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, framework.kind());
 
             Pong pong = call.get(5, TimeUnit.SECONDS);
             assertEquals("failed", pong.value());
