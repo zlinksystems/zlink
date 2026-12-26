@@ -224,6 +224,7 @@ import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
 import { MeshRouterResolver } from './mesh-router-resolver';
 import {
   type ZLinkDrainForceReason,
+  type ZLinkMeshDrainOutcome,
   ZLinkDrainingStatePublishError,
   ZLinkRetiringRollbackError,
   ZLinkRouteMeshRuntimeCoordinator
@@ -1366,6 +1367,21 @@ export class ZLinkFrameworkRuntimeHost
         remainingDeadlineMs(),
         stopStartingSignal
       );
+      // Host relocation flow §14: once shutdown starts, committed units stay on
+      // the target, the host remains Draining, and relocate reports ShutdownRequested.
+      if (
+        this.isRelocationShutdownRequested(stopStartingSignal) ||
+        this.shutdownOperation !== undefined
+      ) {
+        this.clearRetiringPrepared();
+        return this.resetBlockedRelocation(
+          blockedRelocation(
+            mode,
+            effectiveTargetApplicationVersion,
+            ZLinkFrameworkRelocationReason.ShutdownRequested
+          )
+        );
+      }
       if (drained.kind === 'forceStopped') {
         // Settled authority on both sides or an expired source owner lease
         // ends the host in Error (spec 30 §13).
@@ -1382,11 +1398,9 @@ export class ZLinkFrameworkRuntimeHost
           blockedRelocation(
             mode,
             effectiveTargetApplicationVersion,
-            this.isRelocationShutdownRequested(stopStartingSignal)
-              ? ZLinkFrameworkRelocationReason.ShutdownRequested
-              : drained.error instanceof ZLinkRelocationStateIncompatibleError
-                ? ZLinkFrameworkRelocationReason.StateIncompatible
-                : relocationReason(drained.reason)
+            drained.error instanceof ZLinkRelocationStateIncompatibleError
+              ? ZLinkFrameworkRelocationReason.StateIncompatible
+              : relocationReason(drained.reason)
           )
         );
       }
@@ -2441,8 +2455,8 @@ export class ZLinkFrameworkRuntimeHost
     meshName: string,
     signal: AbortSignal,
     stopStartingSignal?: AbortSignal
-  ): Promise<void> {
-    await this.serviceRelocation.relocateMesh(
+  ): Promise<ZLinkMeshDrainOutcome> {
+    return this.serviceRelocation.relocateMesh(
       meshName,
       this.relocationTargetApplicationVersion,
       signal,
