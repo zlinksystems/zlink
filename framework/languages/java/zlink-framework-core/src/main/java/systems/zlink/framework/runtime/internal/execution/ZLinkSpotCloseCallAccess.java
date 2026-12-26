@@ -111,6 +111,8 @@ public final class ZLinkSpotCloseCallAccess {
 
         ZLinkHandlerTurn currentHandlerTurn();
 
+        <T> CompletionStage<T> manageOneWayInTurn(CompletionStage<T> stage);
+
         CompletionStage<Void> enqueueApplication(
                 ZLinkSerialExecutionQueue queue,
                 Supplier<CompletionStage<Void>> operation,
@@ -194,6 +196,16 @@ public final class ZLinkSpotCloseCallAccess {
         // No turn can run before the queue class registers this bridge.
         SpotCloseCallAccess selected = access;
         return selected == null ? null : selected.currentHandlerTurn();
+    }
+
+    /**
+     * Restores the current serial turn for an asynchronous one-way continuation without suspending
+     * a returning-gate lane that would hold relocation or quiescence on an unawaited send.
+     */
+    public static <T> CompletionStage<T> manageOneWayInTurn(CompletionStage<T> stage) {
+        Objects.requireNonNull(stage, "stage");
+        SpotCloseCallAccess selected = access;
+        return selected == null ? stage : selected.manageOneWayInTurn(stage);
     }
 
     public static CompletionStage<Void> enqueueApplication(

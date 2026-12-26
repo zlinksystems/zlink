@@ -7,6 +7,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
@@ -151,7 +152,10 @@ public final class ZLinkOneWayCalls {
      */
     public static CompletionStage<Void> adaptBoundSession(
             CompletionStage<Void> submission, int channel) {
-        return adaptOneWay(submission, false, ignored -> {}, channel >= 0);
+        CompletionStage<Void> adapted = adaptOneWay(submission, false, ignored -> {}, channel >= 0);
+        return isImmediateAdmission(adapted) || ((CompletableFuture<Void>) adapted).isDone()
+                ? adapted
+                : ZLinkSpotCloseCallAccess.manageOneWayInTurn(adapted);
     }
 
     public static ZLinkFrameworkException noUnreliableBoundSessionRoute(Throwable cause) {

@@ -386,7 +386,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                                 ZLinkFrameworkException.class,
                                                 () -> context.relocationReady().defer());
                                 assertEquals(
-                                        ZLinkFrameworkErrorKind.NOT_CONFIGURED, failure.kind());
+                                        ZLinkFrameworkErrorKind.INVALID_OPERATION, failure.kind());
                                 return CompletableFuture.completedFuture(null);
                             });
             turn.toCompletableFuture().get();

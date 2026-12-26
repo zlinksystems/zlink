@@ -619,6 +619,39 @@ bool zlink::socket_base_t::send_local_peer_weight (pipe_t *pipe_)
     return true;
 }
 
+bool zlink::socket_base_t::sync_local_peer_weight_if_needed (pipe_t *pipe_)
+{
+    if (!pipe_ || pipe_->get_transport_lane () != transport_lane_application)
+        return false;
+
+    const uint64_t pair_id = pipe_->get_transport_pair_id ();
+    if (pair_id == 0) {
+        uint32_t advertised_weight = 100;
+        (void) pipe_->local_advertised_peer_weight (&advertised_weight);
+        if (local_peer_weight () == advertised_weight)
+            return true;
+        return send_local_peer_weight (pipe_);
+    }
+
+    const uint64_t pair_generation =
+      pipe_->get_transport_pair_generation ();
+    if (pair_generation == 0)
+        return false;
+    {
+        scoped_lock_t pair_lock (_transport_pairs_sync);
+        const transport_pair_key_t key (pair_id, pair_generation);
+        const transport_pairs_t::const_iterator it =
+          _transport_pairs.find (key);
+        if (it == _transport_pairs.end () || !it->second.ready
+            || it->second.application != pipe_
+            || !pipe_->transport_pair_writes_released ())
+            return false;
+        if (it->second.local_peer_weight_advertised == local_peer_weight ())
+            return true;
+    }
+    return send_local_peer_weight (pipe_);
+}
+
 #ifdef ZLINK_BUILD_TESTS
 uint64_t zlink::socket_base_t::test_local_peer_weight_send_attempt_count ()
 {
