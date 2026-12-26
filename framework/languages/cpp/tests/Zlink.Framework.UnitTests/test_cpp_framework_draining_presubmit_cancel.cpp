@@ -1886,7 +1886,7 @@ void verify_source_reserved_cancel_preserves_queued_messages ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::runtime::install_host_context_hooks ();
     verify_single_owner_race_cancel_wins ();
