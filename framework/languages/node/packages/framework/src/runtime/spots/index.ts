@@ -1401,7 +1401,8 @@ export class DefaultZLinkSpotManager {
     return undefined;
   }
 
-  private closeFromContext(
+  /** @internal */
+  closeFromContext(
     activation: ZLinkSpotActivation,
     objectGeneration: bigint,
     signal?: AbortSignal

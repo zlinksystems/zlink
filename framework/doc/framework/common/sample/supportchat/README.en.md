@@ -446,12 +446,12 @@ registration method and doesn't change the message or processing responsibility.
    `JoinConversationReq(conversationId)`, gets `scheduled=true`, and finds that room's Actor handle
    from `JoinConversationRes.actorId`.
 5. Confirm both sides receive an Active `ParticipantJoinedNotify` with the same Subject.
-6. Confirm the Agent greeting's `SendChatMessageRes(MessageSeq=1)` and the Customer's
-   `ChatMessageNotify`.
-7. Confirm the Customer reply's MessageSeq=2 and the Agent's notify.
-8. Confirm the same Agent joins a second customer conversation, sends through each room's Actor
+6. Confirm the same Agent joins a second customer conversation, sends through each room's Actor
    handle, tells rooms apart by the Actor ID of received pushes, and that the two rooms'
    ConversationId, MessageSeq, and state don't get mixed up.
+7. Confirm the Agent greeting's `SendChatMessageRes(MessageSeq=1)` and the Customer's
+   `ChatMessageNotify`.
+8. Confirm the Customer reply's MessageSeq=2 and the Agent's notify.
 9. Confirm `SetTypingMsg` produces `TypingChangedNotify` for the counterpart and that the requester
    receives no response.
 10. After reconnecting, confirm the customer gets `JoinConversationRes(scheduled=false)` and the
@@ -465,6 +465,11 @@ registration method and doesn't change the message or processing responsibility.
     WaitingForAgent.
 14. Confirm that owner NodeRid, ActorRef, and the session route aren't included in the response or
     push.
+
+Finish step 6, including the second conversation's open, join, and chat, before the first
+conversation's idle deadline starts. If the first conversation stays quiet while the second one is
+checked, a slow environment closes the first one as idle in the meantime. When checks after the
+deadline has started can take long, refresh it with `SendChatMessageReq` as §7.3 describes.
 
 Push waits use the stream connector's public wait interface and a bounded timeout. Sleep and
 specific log lines are not used as success criteria.

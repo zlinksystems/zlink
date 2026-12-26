@@ -889,7 +889,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 .findFirst()
                 .orElseThrow(
                         () ->
-                                new IllegalArgumentException(
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
                                         "direct Join target descriptor fence is stale"));
     }
 
@@ -916,7 +917,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                             != goal.targetSpotAuthorityOwnerGeneration()
                                     || snapshot.ownerLeaseGeneration()
                                             != goal.targetOwnerLeaseGeneration()) {
-                                throw new IllegalArgumentException(
+                                throw new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
                                         "direct Join target Spot authority fence is stale");
                             }
                             return null;

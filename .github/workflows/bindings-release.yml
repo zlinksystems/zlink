@@ -710,19 +710,43 @@ jobs:
           cd bindings/java
           ./gradlew publish ${KEEP_JARS}
 
+      - name: Stage Maven Central publications
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+          MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-java-central-staging
+        run: |
+          rm -rf "${MAVEN_CENTRAL_BUNDLE_DIR}"
+          cd bindings/java
+          ./gradlew publishAllPublicationsToCentralStagingRepository ${KEEP_JARS}
+
       - name: Upload to Maven Central Portal
         if: needs.resolve.outputs.publish_registry == 'true'
         env:
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
           MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-java-central-staging
           MAVEN_CENTRAL_BUNDLE_PATH: ${{ runner.temp }}/zlink-java-central-bundle.zip
         run: |
           cd bindings/java
-          ./gradlew publishAllPublicationsToCentralStagingRepository ${KEEP_JARS}
           bash scripts/upload-central-bundle.sh
+
+      - name: Stage GitHub Release metadata
+        if: needs.resolve.outputs.create_release == 'true'
+        env:
+          JAVA_VERSION: ${{ needs.resolve.outputs.java_version }}
+          MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-java-central-staging
+        run: |
+          staged_dir="${MAVEN_CENTRAL_BUNDLE_DIR}/systems/zlink/zlink/${JAVA_VERSION}"
+          release_dir="dist/java-release"
+          rm -rf "${release_dir}"
+          mkdir -p "${release_dir}"
+          for ext in pom module; do
+            src="${staged_dir}/zlink-${JAVA_VERSION}.${ext}"
+            dst="${release_dir}/zlink-java-${JAVA_VERSION}.${ext}"
+            test -s "${src}" || { echo "Missing Maven metadata: ${src}" >&2; exit 1; }
+            cp "${src}" "${dst}"
+          done
 
       - name: Create GitHub Release
         if: needs.resolve.outputs.create_release == 'true'
@@ -730,7 +754,10 @@ jobs:
         with:
           tag_name: java/v${{ needs.resolve.outputs.java_version }}
           name: java binding v${{ needs.resolve.outputs.java_version }}
-          files: bindings/java/build/libs/*.jar
+          files: |
+            bindings/java/build/libs/*.jar
+            dist/java-release/zlink-java-${{ needs.resolve.outputs.java_version }}.pom
+            dist/java-release/zlink-java-${{ needs.resolve.outputs.java_version }}.module
 
   release-cpp:
     name: Release C++ Binding
