@@ -594,3 +594,118 @@ test('lease read failures reject the capped permit and report requests', async (
   fail = false;
   assert.equal((await admit(retry)).granted, true);
 });
+
+function indexedQueue(limit) {
+  let utc = 100000;
+  const queue = new AdmissionQueueSpot(
+    { issue: (connection) => connection.sessionRid },
+    limit,
+    1n,
+    () => 0,
+    () => utc
+  );
+  const report = (node, available, used = [], ended = []) =>
+    queue.report(
+      {
+        ...local({ node }),
+        limit: available,
+        inFlight: 0,
+        usedTickets: used.map(sessionIdentity),
+        endedSessions: ended.map(sessionIdentity),
+        heldPermits: [],
+        resolvedRequestSeq: '0'
+      },
+      async () => {}
+    );
+  return {
+    queue,
+    report,
+    setTime(value) {
+      utc = value;
+    }
+  };
+}
+
+test('reports preserve interleaved node order and repeated enqueue positions', async () => {
+  const { queue, report } = indexedQueue(2);
+  const a = identity('a'),
+    b = identity('b', { node: 'b' }),
+    c = identity('c'),
+    d = identity('d');
+  for (const session of [a, b, c, d]) queue.enqueue(session);
+  assert.equal(queue.enqueue(c).delivery.position, 3);
+  await report('b', 1);
+  const reply = await report('n', 3);
+  assert.deepEqual(
+    reply.deliveries.map((x) => [x.kind, x.sessionRid]),
+    [
+      ['ticket', a.sessionRid],
+      ['position', c.sessionRid],
+      ['position', d.sessionRid]
+    ]
+  );
+  assert.equal(queue.enqueue(d).delivery.position, 2);
+  assert.equal(queue.enqueue(a).delivery.kind, 'ticket');
+});
+
+test('expiry follows UTC deadlines across rollback and removes used tickets', async () => {
+  const { queue, report, setTime } = indexedQueue(2);
+  const a = identity('a'),
+    b = identity('b');
+  queue.enqueue(a);
+  await report('n', 1);
+  setTime(50000);
+  queue.enqueue(b);
+  await report('n', 0, [b]);
+  assert.equal(queue.waiters().length, 1);
+  setTime(80000);
+  queue.advance();
+  assert.equal(queue.enqueue(b).delivery.position, 1);
+  assert.equal(queue.enqueue(a).delivery.kind, 'ticket');
+  setTime(130000);
+  queue.advance();
+  assert.deepEqual(
+    queue.waiters().map((x) => x.connection),
+    [b]
+  );
+});
+
+test('rejected tickets precede the first pending session on their node', async () => {
+  const { queue, report } = indexedQueue();
+  const a = identity('a'),
+    b = identity('b', { node: 'b' }),
+    c = identity('c');
+  queue.enqueue(a);
+  queue.enqueue(b);
+  queue.enqueue(c);
+  await report('n', 2);
+  for (const session of [a, c])
+    assert.equal(queue.admit({ ...session, epoch: '0' }).granted, false);
+  assert.deepEqual(
+    queue.waiters().map((x) => x.connection),
+    [c, a, b]
+  );
+  assert.equal(queue.enqueue(b).delivery.position, 3);
+});
+
+test('large FIFO retains ranks after interleaved session removal', async () => {
+  const { queue, report } = indexedQueue(100);
+  const sessions = Array.from({ length: 40000 }, (_, i) =>
+    identity(String(i), { node: String(i % 3) })
+  );
+  for (const [i, session] of sessions.entries())
+    assert.equal(queue.enqueue(session).delivery.position, i + 1);
+  await report(
+    '1',
+    0,
+    [],
+    sessions.filter((_, i) => i % 3 === 1)
+  );
+  const remaining = sessions.filter((_, i) => i % 3 !== 1);
+  assert.deepEqual(
+    queue.waiters().map((x) => x.connection),
+    remaining
+  );
+  for (const [i, session] of remaining.entries())
+    assert.equal(queue.enqueue(session).delivery.position, i + 1);
+});
