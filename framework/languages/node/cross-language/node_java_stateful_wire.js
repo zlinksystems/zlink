@@ -307,7 +307,7 @@ for (const [signal, code] of [
   ['SIGINT', 130],
   ['SIGTERM', 143]
 ]) {
-  process.once(signal, () => {
+  process.on(signal, () => {
     process.exitCode = code;
     reportFatal(new Error(`Terminated by ${signal}`));
     cleanup().finally(() => process.exit(code));
