@@ -1009,16 +1009,17 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private buildRuntimeStatus(): ZLinkFrameworkRuntimeStatus {
+    const deadline =
+      this.runtimeState === ZLinkFrameworkRuntimeState.Stopped
+        ? undefined
+        : (this.shutdownDeadline?.wallTime ?? this.relocationDeadline);
     return {
       state: this.runtimeState,
       isReady: runtimeStateIsReady(this.runtimeState),
       acceptingWork: runtimeAcceptsWork(this.runtimeState, this.admission.acceptsNewWork),
       capacity: this.capacityStatus.snapshot(this.context?.getCoreHwmBudgetSnapshot()),
       safeToShutdown: this.serviceRelocation.isSafeToShutdown(),
-      deadline:
-        this.runtimeState === ZLinkFrameworkRuntimeState.Stopped
-          ? undefined
-          : (this.shutdownDeadline?.wallTime ?? this.relocationDeadline),
+      deadline: deadline === undefined ? undefined : new Date(deadline.getTime()),
       relocationResult: this.runtimeRelocationResult,
       terminationResult: this.runtimeTerminationResult,
       sequence: this.runtimeStatus?.sequence ?? 0n,

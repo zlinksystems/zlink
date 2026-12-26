@@ -720,8 +720,8 @@ for (const scenario of [
     name: 'shorter shutdown deadline',
     relocateDeadlineMs: 10_000,
     shutdownOffsetMs: 100,
-    shutdownDeadlineMs: 300,
-    disposeOffsetMs: 150,
+    shutdownDeadlineMs: 5_000,
+    disposeOffsetMs: 4_850,
     expectedLingerMs: 250
   },
   {
@@ -795,29 +795,36 @@ for (const scenario of [
       deadlineMs: scenario.relocateDeadlineMs
     });
 
-    await meshACommitted.promise;
-    mockNow = baseNow + scenario.shutdownOffsetMs;
-    mockPerf = basePerf + scenario.shutdownOffsetMs;
-    const expectedShutdownDeadlineMs = mockNow + scenario.shutdownDeadlineMs;
-    const shuttingDown = host.shutdown({ deadlineMs: scenario.shutdownDeadlineMs });
-    assert.equal(host.status.deadline?.getTime(), expectedShutdownDeadlineMs);
+    try {
+      await meshACommitted.promise;
+      mockNow = baseNow + scenario.shutdownOffsetMs;
+      mockPerf = basePerf + scenario.shutdownOffsetMs;
+      const expectedShutdownDeadlineMs = mockNow + scenario.shutdownDeadlineMs;
+      const shuttingDown = host.shutdown({ deadlineMs: scenario.shutdownDeadlineMs });
+      const exposedDeadline = host.status.deadline;
+      assert.equal(exposedDeadline?.getTime(), expectedShutdownDeadlineMs);
+      exposedDeadline?.setTime(0);
+      assert.equal(host.status.deadline?.getTime(), expectedShutdownDeadlineMs);
 
-    await meshBStopObserved.promise;
-    releaseMeshB.resolve();
+      await meshBStopObserved.promise;
+      releaseMeshB.resolve();
 
-    const relocateResult = await relocating;
-    assert.equal(host.status.deadline?.getTime(), expectedShutdownDeadlineMs);
-    const shutdownResult = await shuttingDown;
+      const relocateResult = await relocating;
+      assert.equal(host.status.deadline?.getTime(), expectedShutdownDeadlineMs);
+      const shutdownResult = await shuttingDown;
 
-    assert.equal(relocateResult.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
-    assert.equal(relocateResult.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
-    assert.deepEqual(shutdownResult, {
-      outcome: ZLinkFrameworkTerminationOutcome.Stopped,
-      reason: ZLinkFrameworkTerminationReason.None
-    });
-    assert.equal(host.status.state, ZLinkFrameworkRuntimeState.Stopped);
-    assert.equal(host.status.deadline, undefined);
-    assert.deepEqual(observedDisposeWallTimes, [expectedShutdownDeadlineMs]);
-    assert.deepEqual(observedLingerMs, [scenario.expectedLingerMs, scenario.expectedLingerMs]);
+      assert.equal(relocateResult.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+      assert.equal(relocateResult.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
+      assert.deepEqual(shutdownResult, {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
+      assert.equal(host.status.state, ZLinkFrameworkRuntimeState.Stopped);
+      assert.equal(host.status.deadline, undefined);
+      assert.deepEqual(observedDisposeWallTimes, [expectedShutdownDeadlineMs]);
+      assert.deepEqual(observedLingerMs, [scenario.expectedLingerMs, scenario.expectedLingerMs]);
+    } finally {
+      releaseMeshB.resolve();
+    }
   });
 }
