@@ -101,7 +101,7 @@ Each fact has one state owner. When gameplay is added, replies inside an Actor h
 
 Run the README commands from this directory. For debugger attachment, use `--local` or `-Local` and inspect the PID files in the run log directory. The `connect` scenario owns the current smoke check; add gameplay scenarios without replacing it. Preserve received-result assertions and check failure exit codes as well as success.
 
-Use OS-assigned ports, unique Location server key prefixes, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
+Use OS-assigned ports, unique LocationNamespace values, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
 
 Each run owns a RunOutcome instance. Record process and connector cleanup failures there; Program reports the scenario exception first and cleanup errors afterward, and returns exit 1 for either kind of failure.
 

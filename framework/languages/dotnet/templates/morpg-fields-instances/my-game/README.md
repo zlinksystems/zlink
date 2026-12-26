@@ -182,7 +182,7 @@ PowerShell:
 
 Selecting reconnect or update includes party setup. `./run-e2e.sh --check-domain` (PowerShell `-CheckDomain`) runs 95 domain checks before starting play nodes.
 
-Each run owns a unique Compose project, Location server key prefix and `.logs/run-<id>/` directory. Location server, mesh and STREAM listeners use OS-assigned ports. The structure checker runs before Location server or node startup. Cleanup failures fail the run.
+Each run owns a unique Compose project, LocationNamespace run prefix and `.logs/run-<id>/` directory. Location server, mesh and STREAM listeners use OS-assigned ports. The structure checker runs before Location server or node startup. Cleanup failures fail the run.
 
 ## Framework behavior to know
 

@@ -168,7 +168,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains effective settings written by `MatchRun.cs` at node startup and logs for each node.
 
-Settings files are `session.json`, `match-a.json`, and `match-b.json`; a replaced node uses the `-replacement` suffix, such as `match-a-replacement`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Location server logs are `Location server-start.log`, `Location server-port.log`, `Location server.log`, and `Location server-stop.log`; local build output is in `.logs/build.log`. Docker build, Location server, and outer cleanup logs are in `.logs/docker-<project>/`.
+Settings files are `session.json`, `match-a.json`, and `match-b.json`; a replaced node uses the `-replacement` suffix, such as `match-a-replacement`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Location server logs are `location-start.log`, `location-port.log`, `location.log`, and `location-stop.log`; local build output is in `.logs/build.log`. Docker build, Location server, and outer cleanup logs are in `.logs/docker-<project>/`.
 
 ### Diagnostic levels
 

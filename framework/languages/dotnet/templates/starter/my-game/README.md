@@ -5,7 +5,7 @@ This setup runs one Session node that accepts STREAM connections over WebSocket,
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location Store| Location server
+    Session --> Location[(Location server)]
 ```
 
 This template is a reference. To build a new game, create a new project and design its nodes, Spots, Actors and messages for that game, using this template's structure and rules as reference; do not rename or edit this template in place into the game.

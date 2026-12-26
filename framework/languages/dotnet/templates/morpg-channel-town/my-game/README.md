@@ -178,7 +178,7 @@ PowerShell:
 | `reconnect` | Actor identity and Dungeon RunId, Phase, Stage and roster after reconnect. |
 | `update` | Drain completion, preserved Dungeon state and Session identity, and a replacement instance accepting a distinct party run from the other channel. |
 
-`--check-domain` (`-CheckDomain`) runs domain boundary checks before any scenario nodes start. Selecting reconnect or update runs the party setup first. Each run owns a unique Compose project, Location server key prefix, and `.logs/run-<id>/` directory. Location server, mesh and STREAM ports are assigned by the OS. Cleanup failures fail the run.
+`--check-domain` (`-CheckDomain`) runs domain boundary checks before any scenario nodes start. Selecting reconnect or update runs the party setup first. Each run owns a unique Compose project, LocationNamespace run prefix, and `.logs/run-<id>/` directory. Location server, mesh and STREAM ports are assigned by the OS. Cleanup failures fail the run.
 
 ## Framework behavior to know
 

@@ -189,7 +189,7 @@ PowerShell:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner validates `zlink.structure.json`, starts a uniquely named Location server Compose project on an OS-assigned loopback port, and launches the play nodes (match), Session and API node. It injects the Session's published endpoint into the API node's configuration. HTTP, STREAM and mesh listeners bind port 0. Every run has a unique Location server key prefix and preserves node output, message-flow diagnostics and effective configurations in `.logs/run-<id>/`. Cleanup failures produce a nonzero exit code.
+The runner validates `zlink.structure.json`, starts a uniquely named Location server Compose project on an OS-assigned loopback port, and launches the play nodes (match), Session and API node. It injects the Session's published endpoint into the API node's configuration. HTTP, STREAM and mesh listeners bind port 0. Every run has a unique LocationNamespace run prefix and preserves node output, message-flow diagnostics and effective configurations in `.logs/run-<id>/`. Cleanup failures produce a nonzero exit code.
 
 | Scenario | Assertions |
 | --- | --- |

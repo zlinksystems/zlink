@@ -34,9 +34,11 @@ public sealed record NodeSettings(
         ArgumentException.ThrowIfNullOrWhiteSpace(settings.EtcdEndpoint);
         ArgumentException.ThrowIfNullOrWhiteSpace(settings.LocationNamespace);
         ArgumentException.ThrowIfNullOrWhiteSpace(settings.RedisEndpoint);
-        ArgumentException.ThrowIfNullOrWhiteSpace(settings.KeyPrefix);
         if (settings.MeshEndpoint is null)
+        {
             ArgumentException.ThrowIfNullOrWhiteSpace(settings.ApiEndpoint);
+            ArgumentException.ThrowIfNullOrWhiteSpace(settings.KeyPrefix);
+        }
         else
             ArgumentException.ThrowIfNullOrWhiteSpace(settings.MeshEndpoint);
         ArgumentOutOfRangeException.ThrowIfNegative(settings.TableCapacity);
