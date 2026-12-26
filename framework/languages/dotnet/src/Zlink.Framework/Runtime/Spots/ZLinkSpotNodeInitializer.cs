@@ -193,9 +193,15 @@ internal sealed class ZLinkSpotNodeInitializer(
                         .ConfigureAwait(false);
                 }
                 if (nodeRuntime is not null)
+                {
+                    failures.Capture(nodeRuntime.DisableShutdownLinger);
                     await failures.CaptureAsync(nodeRuntime.DisposeAsync).ConfigureAwait(false);
+                }
                 else
+                {
+                    failures.Capture(node.DisableShutdownLinger);
                     await failures.CaptureAsync(node.DisposeAsync).ConfigureAwait(false);
+                }
                 failures.ThrowIfAny();
                 throw new InvalidOperationException(
                     "Unreachable after startup cleanup failure propagation."

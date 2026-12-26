@@ -182,6 +182,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             meshName => IsStarted ? GetMeshNodeRuntime(meshName).Node : null,
             registration,
             () => ShutdownToken,
+            getShutdownStartedToken: () => _drainAdmission.ShutdownStartedToken,
             loggerFactory: loggerFactory,
             telemetrySubmission: TelemetrySubmission,
             flow: Flow
@@ -1738,6 +1739,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             catch (Exception startFailure)
             {
                 ClearStreamLinger(_state);
+                ClearMeshLinger(_state);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
@@ -1770,7 +1772,17 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             stream.Socket.LimitLinger(TimeSpan.Zero);
     }
 
+    internal static void ClearMeshLinger(ZLinkFrameworkComponentState? state)
+    {
+        if (state is null)
+            return;
+        foreach (var spotNode in state.SpotNodes.Values)
+            spotNode.Node.DisableShutdownLinger();
+    }
+
     internal void ClearStreamLinger() => ClearStreamLinger(_state);
+
+    internal void ClearMeshLinger() => ClearMeshLinger(_state);
 
     public ValueTask StopAsync(
         CancellationToken cancellationToken,
@@ -1874,6 +1886,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             try
             {
                 SealApplicationAdmissionsForDrain(cancellationToken, MonotonicNow);
+                ClearMeshLinger(stateToDispose);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 stateToDispose?.FenceOperations();
                 stateToDispose?.CancelActiveSpotOperations();

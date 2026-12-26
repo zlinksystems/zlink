@@ -57,9 +57,8 @@ TEST (LocalCallbackCause, UserSpotOnCreatePreservesEmptyApplicationException)
     lifecycle.create_spot_context_instance = [] (fw::spot_context_t, fw::service_provider_t &) {
         return std::make_shared<int> (1);
     };
-    lifecycle.on_create =
-      [original] (void *, const zlink::message_t &,
-                  fw::serializer_registry_t &) -> fw::task_t<fw::spot_create_response_t> {
+    lifecycle.on_create = [original] (void *, const zlink::message_t &, fw::serializer_registry_t &,
+                                      std::string_view) -> fw::task_t<fw::spot_create_response_t> {
         std::rethrow_exception (original);
         co_return fw::spot_create_response_t::accept ();
     };
@@ -163,7 +162,8 @@ void verify_timer_waits_for_creation (zlink::framework::user_spot_execution_mode
             expire ();
         return instance;
     };
-    lifecycle.on_create = [&] (void *, const zlink::message_t &, serializer_registry_t &) {
+    lifecycle.on_create = [&] (void *, const zlink::message_t &, serializer_registry_t &,
+                               std::string_view) {
         prepared.set_value ();
         return release_preparation.task ();
     };
@@ -238,7 +238,8 @@ void verify_cancelled_creation_callback_lifetime (
         instance = created;
         return created;
     };
-    lifecycle.on_create = [&] (void *, const zlink::message_t &, serializer_registry_t &) {
+    lifecycle.on_create = [&] (void *, const zlink::message_t &, serializer_registry_t &,
+                               std::string_view) {
         entered.set_value ();
         if (late_completion)
             return detail::with_task_resume_scheduler (

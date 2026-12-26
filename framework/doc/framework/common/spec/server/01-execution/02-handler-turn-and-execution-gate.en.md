@@ -97,7 +97,7 @@ handler start through terminal completion.
   timers would make different timers wait on each other.
 - **Each Spot and each Actor process records in the order of their applicable gate.** An ordinary
   async terminal keeps that authority through its completion continuation, so the next application
-  record cannot overlap the current handler's state access.
+  record cannot overlap the current handler's state access. `LeaveActor` follows [§3](#leave-actor-gate).
 - **Node handlers and [ChannelName](../00-foundation/02-glossary.en.md#channelname) handlers have no
   execution gate.** Each record's handler turn is independent. These handlers hold no state; state
   that must persist is owned by Spots and Actors. Workers take records from the owner queue in FIFO
@@ -122,6 +122,34 @@ Create/get-or-create is an object-execution exception that does not widen termin
 `InvalidOperation` before submission or queue change, whether or not the first `Yield` has already released the
 gate. When the gate is released may differ by language (at the call or when the wait starts), but a turn must
 have exactly one resume record for the turn in which the continuation resumes to be determined.
+
+<a id="yield-await-at-call"></a>
+**Await the result where `Yield` is called.** In a language that releases the gate at the call, the next turn of
+the same gate can run and change the state of the Spot and of other Actors even before the caller starts to wait.
+The caller reads and writes that state again only after it resumes with the result. The runtime cannot know at the
+call whether the caller will wait at once, so it does not reject the call for not being awaited.
+
+For a call whose result is awaited later or not at all, use the ordinary async terminal where that call offers
+it. That terminal does not release the gate at the call. The turn ends when the handler finishes, even if work that
+was not awaited is still pending.
+
+<a id="leave-actor-gate"></a>
+**Await the result where `LeaveActor` is called as well, and read the state again afterwards.** `LeaveActor` returns
+the Actor to the Entry Spot. In `SpotWide`, that work needs the gate the current handler holds. So that a handler
+waiting for the result and that work do not wait for each other, the runtime does one of the following, even when the
+application does not choose `Yield`.
+
+- **It releases the gate while the caller waits.** As with `Yield`, other turns can run first. The call completes with
+  the result of returning the Actor.
+- **It postpones the work until the current processing ends.** The gate is not released. Success means that the request
+  was accepted, and the Actor stays a member of this Spot until then. A failure while returning it later is not visible
+  through this call.
+
+In `SpotWide`, .NET, Java, and Node release the gate. .NET, however, postpones the work when an Actor removes itself
+while it handles a request from its bound session. C++ postpones it when the current turn is a turn of this Spot, of
+the Actor being removed, or of the Entry Spot. When a handler of one Actor removes another Actor in `PerActor`, the
+gates of the two Actors are independent, so C++ does not postpone the work either and waits for the result of returning
+the Actor.
 
 **When a member Actor of a `SpotWide` User Spot calls `Yield`, only the
 shared Spot gate is returned — the Actor queue claim is held.**
@@ -674,6 +702,8 @@ confirmation condition" and are not listed here.
 - In Entry Spot, `PerActor`, Entry Actor, Node, and Channel handlers, these calls offer only an
   ordinary async terminal.
 - Actor join, send, publish, timer registration, close, and destroy do not offer `Yield`.
+- A handler that waits for the result of `LeaveActor` finishes. If the move succeeds, the Actor is a member of the Entry
+  Spot. For a call that postpones the move, this is checked after the handler ends ([§3](#leave-actor-gate)).
 - A `Yield` call outside an owner turn ends in `InvalidOperation` before submission or queue change.
 - Calling `Yield` on a second call in the same turn (for example, waiting on two `Yield` results together)
   ends in `InvalidOperation` before submission or queue change whether or not the first `Yield` released the

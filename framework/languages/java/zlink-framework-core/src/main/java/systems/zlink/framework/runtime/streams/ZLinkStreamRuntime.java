@@ -37,6 +37,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkShutdownDrainSignal;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -164,6 +165,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private ZLinkRuntimeMetrics.Registration authenticationAdmissionMetric;
     private volatile boolean draining;
     private volatile CompletableFuture<Void> sessionShutdown;
+    private final ZLinkShutdownDrainSignal drainSignal = new ZLinkShutdownDrainSignal();
     private CompletableFuture<Void> forcedStop = new CompletableFuture<>();
 
     int sessionContextCount() {
@@ -616,7 +618,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     public ZLinkStreamRuntime start(CompletableFuture<Throwable> hostForcedDrain) {
         forcedStop =
                 hostForcedDrain.thenCompose(
-                        cause -> CompletableFuture.failedFuture(shutdownFailure()));
+                        cause -> {
+                            drainSignal.beginDrain();
+                            return CompletableFuture.failedFuture(shutdownFailure());
+                        });
         var verifications = new ArrayList<ZLinkStreamConnectTokenVerification>();
         for (StreamNodeRegistration streamNode : registration.streamNodes()) {
             String actorMeshName =
@@ -2587,6 +2592,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         sessionBindingGenerations::incrementAndGet,
                                         bindingIndex,
                                         () -> !serials.admissionSealed())
+                                .drainSignal(drainSignal)
                                 .metadataPolicy(
                                         metadataPolicy.sessionToActorKeys(),
                                         metadataPolicy.actorToSessionKeys());
@@ -2948,6 +2954,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     public void beginDrain() {
         draining = true;
+        drainSignal.beginDrain();
     }
 
     public CompletionStage<Void> awaitDrainBarrier() {

@@ -1929,6 +1929,10 @@ export class RawServiceMeshRuntime {
     this.progressPeerAdmission(performance.now());
   }
 
+  setLingerMs(lingerMs: number): void {
+    this.router?.setLingerMs?.(lingerMs);
+  }
+
   close(): void {
     const host = this.host;
     if (this.closed && host === undefined) return;
