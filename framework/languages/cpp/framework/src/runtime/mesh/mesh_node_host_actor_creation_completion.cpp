@@ -34,8 +34,6 @@ using mesh_node_host_service_detail::target_actor_authority_payload;
 namespace
 {
 
-constexpr std::chrono::milliseconds default_stored_terminal_renew_timeout{3000};
-
 target_reserve_result_t adapt_reserve_result (object_reserve_result_t result)
 {
     return std::visit (

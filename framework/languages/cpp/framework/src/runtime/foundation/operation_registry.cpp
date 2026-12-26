@@ -268,6 +268,9 @@ struct operation_completion_item_t
     // Set under C1's mutex while the entry is pending. The first of the submission's
     // end and the taken terminal clears it; the other one then finishes this item.
     std::atomic_bool submitting{false};
+    // Only end(port->request(...)) crosses this boundary. A readiness check
+    // releases its submission without calling the binding.
+    bool submitted_to_binding = false;
     // Present once the terminal is decided.
     std::optional<completion_payload_t> payload;
     completion_item_ptr_t next;
@@ -340,6 +343,7 @@ void post_completion (completion_item_ptr_t completion) noexcept
           const auto drain_lifetime = item->drain_state;
           const completion_item_ptr_t completion (item);
           try {
+              completion->payload->submitted_to_binding = completion->submitted_to_binding;
               completion->callback (completion->terminal, std::move (*completion->payload));
           }
           catch (...) {
@@ -377,11 +381,18 @@ void operation_submission_t::begin (operation_completion_item_t &item) noexcept
 
 void operation_submission_t::end (std::unique_ptr<waiting_submission_t> waiting) noexcept
 {
+    if (!_item)
+        return;
+    _item->submitted_to_binding = true;
+    _item->waiting = std::move (waiting);
+    finish ();
+}
+
+void operation_submission_t::finish () noexcept
+{
     auto *item = std::exchange (_item, nullptr);
     if (!item)
         return;
-    if (waiting)
-        item->waiting = std::move (waiting);
     if (item->submitting.exchange (false, std::memory_order_acq_rel))
         return;
     completion_item_ptr_t completion (item);

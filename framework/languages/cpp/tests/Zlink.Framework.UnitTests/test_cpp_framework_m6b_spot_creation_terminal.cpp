@@ -28,6 +28,7 @@
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <nlohmann/json.hpp>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -83,7 +84,9 @@ class spot_creation_store_t final : public runtime::in_memory_location_repositor
   public:
     std::atomic_int reads{0};
     std::atomic_int stored_results{0};
-    std::function<void ()> lose_answer;
+    std::function<void (const node_rid_t &)> lose_answer;
+    std::atomic_bool delay_commit{false};
+    task_completion_source_t<void> release;
 
     task_t<std::optional<creation_terminal_record_t>>
     read_creation_terminal (creation_operation_identity_t op, std::stop_token stop = {}) override
@@ -100,10 +103,19 @@ class spot_creation_store_t final : public runtime::in_memory_location_repositor
     complete_creation_core (object_complete_creation_request_t request,
                             std::stop_token stop = {}) override
     {
+        const auto node = request.fence.target.node_rid;
+        const bool delayed = delay_commit;
+        if (delayed) {
+            lose_answer (node);
+            co_await release.task ();
+        }
         auto result = co_await in_memory_location_repository_t::complete_creation_core (
           std::move (request), stop);
         assert (std::holds_alternative<object_creation_completed_result_t> (result));
-        lose_answer ();
+        if (delayed)
+            delay_commit = false;
+        else if (lose_answer)
+            lose_answer (node);
         co_return result;
     }
 };
@@ -137,78 +149,98 @@ void verify_spot_source_creation (mesh_node_descriptor_t candidate)
     service.start (provider).result ().value ();
     auto source = service.nodes ().front ();
     auto spots = detail::spot_node_runtime_t (state->spot_state).manager ();
-    auto target =
-      std::make_shared<host::public_host_runtime_t> (host::host_options_t{runtime_failure_options (
-        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("spot-creation-target")})});
-    const auto lease = std::get<owner_lease_claimed_t> (
-                         store->claim_owner_lease (candidate.owner_id, 30s).result ().value ())
-                         .token;
-    target->configure_session_route_owner ([lease] { return lease; });
     std::atomic_bool accept{false};
+    std::atomic_int deliveries{0};
     std::optional<stateful::object_ref_t> created;
-    target->configure_user_spot_operations (
-      store,
-      [&] (const stateful::object_ref_t &object, const auto &, const auto &,
-           const auto &) -> task_t<host::user_spot_materialize_result_t> {
-          created = object;
-          const auto value = accept.load ();
-          co_return host::user_spot_materialize_result_t{
-            value, protocol::application_payload_t{
-                     "room", "application/json", {static_cast<std::uint8_t> (value ? '1' : '2')}}};
-      });
-    target->start ();
-    const auto status = target->status ();
-    candidate.rid = status.routing_id ();
-    candidate.endpoint = status.local_endpoint ();
-    candidate.lifecycle_generation = status.lifecycle_generation ();
-    candidate.placement_weight = 1;
-    candidate.activation_concurrency.limit = 1;
-    candidate.capacity.spot_types = {{.object_kind = placement_object_kind_t::user_spot,
-                                      .stable_type = "room",
-                                      .usage = {.limit = 8}}};
-    candidate.lease_generation = lease.lease_generation;
-    assert (store->update_mesh_node (candidate, location_write_intent_t::new_claim)
-              .result ()
-              .value ()
-              .status
-            == location_write_status_t::stored);
-    store->lose_answer = [&] {
-        auto registry = source->native_node ().transport ().operation_registry ();
-        assert (registry->fail_target (candidate.rid.to_bytes (),
-                                       foundation::operation_terminal_t::transport_failed)
-                == 1);
-    };
-    source->connect_peer (candidate.rid, candidate.endpoint, candidate.lifecycle_generation);
+    std::array<std::shared_ptr<host::public_host_runtime_t>, 2> targets;
+    for (auto &target : targets) {
+        const auto name = &target == &targets.front () ? "spot-creation-A" : "spot-creation-B";
+        target = std::make_shared<host::public_host_runtime_t> (
+          host::host_options_t{runtime_failure_options (
+            mesh::raw_mesh_node_options_t{.descriptor = descriptor (name)})});
+        candidate.owner_id = name;
+        const auto lease = std::get<owner_lease_claimed_t> (
+                             store->claim_owner_lease (candidate.owner_id, 30s).result ().value ())
+                             .token;
+        target->configure_session_route_owner ([lease] { return lease; });
+        target->configure_user_spot_operations (
+          store,
+          [&] (const stateful::object_ref_t &object, const auto &, const auto &,
+               const auto &) -> task_t<host::user_spot_materialize_result_t> {
+              ++deliveries;
+              created = object;
+              const auto value = accept.load ();
+              co_return host::user_spot_materialize_result_t{
+                value,
+                protocol::application_payload_t{
+                  "room", "application/json", {static_cast<std::uint8_t> (value ? '1' : '2')}}};
+          });
+        target->start ();
+        const auto status = target->status ();
+        candidate.rid = status.routing_id ();
+        candidate.endpoint = status.local_endpoint ();
+        candidate.lifecycle_generation = status.lifecycle_generation ();
+        candidate.placement_weight = 1;
+        candidate.activation_concurrency.limit = 1;
+        candidate.capacity.spot_types = {{.object_kind = placement_object_kind_t::user_spot,
+                                          .stable_type = "room",
+                                          .usage = {.limit = 8}}};
+        candidate.lease_generation = lease.lease_generation;
+        assert (store->update_mesh_node (candidate, location_write_intent_t::new_claim)
+                  .result ()
+                  .value ()
+                  .status
+                == location_write_status_t::stored);
+        source->connect_peer (candidate.rid, candidate.endpoint, candidate.lifecycle_generation);
+        const auto admit = [&] {
+            (void) target->dispatch_ready ([] (const auto &, const auto &, auto, auto) {});
+            std::this_thread::yield ();
+        };
+        const auto until = std::chrono::steady_clock::now () + 5s;
+        while (!source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation)
+               && std::chrono::steady_clock::now () < until)
+            admit ();
+        assert (source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation));
+    }
     const auto pump = [&] {
-        (void) target->dispatch_ready ([] (const auto &, const auto &, auto, auto) {});
+        for (auto &target : targets)
+            (void) target->dispatch_ready ([] (const auto &, const auto &, auto, auto) {});
         std::this_thread::yield ();
     };
-    const auto until = std::chrono::steady_clock::now () + 5s;
-    while (!source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation)
-           && std::chrono::steady_clock::now () < until)
-        pump ();
-    assert (source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation));
+    store->lose_answer = [&] (const node_rid_t &node) {
+        auto registry = source->native_node ().transport ().operation_registry ();
+        const auto rid = zlink::routing_id_t::from (std::string (node.value ()));
+        assert (registry->fail_target (rid.to_bytes (),
+                                       foundation::operation_terminal_t::route_unavailable)
+                == 1);
+    };
     provider.get_required<runtime::live_location_reader_t> ()
       .poll_mesh_sources ("m6b-mesh")
       .result ()
       .value ();
     auto &transport = source->native_node ().transport ();
+    const auto run = [&] {
+        auto pending = spots.create ("room").timeout (3s).async ();
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!pending.await_ready () && std::chrono::steady_clock::now () < deadline)
+            pump ();
+        assert (pending.await_ready ());
+        return pending.result ();
+    };
     for (const bool approved : {true, false}) {
         accept = approved;
         created.reset ();
         const auto route = mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport);
         const int reads = store->reads;
         const int found = store->stored_results;
-        auto pending = spots.create ("room").timeout (3s).async ();
-        const auto deadline = std::chrono::steady_clock::now () + 5s;
-        while (!pending.await_ready () && std::chrono::steady_clock::now () < deadline)
-            pump ();
-        assert (pending.await_ready ());
-        const auto answer = pending.result ().value ();
+        const int before = deliveries;
+        const auto response = run ();
+        assert (deliveries == before + 1);
         // One outbound request, one target miss before Reserve and one source hit after commit.
         assert (mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport)
                 == route + 1);
         assert (store->reads == reads + 2 && store->stored_results == found + 1);
+        const auto &answer = response.value ();
         assert (answer.state
                 == (approved ? spot_create_state_t::created : spot_create_state_t::rejected));
         assert (created && answer.spot.spot_id () == created->key);
@@ -217,7 +249,34 @@ void verify_spot_source_creation (mesh_node_descriptor_t candidate)
         assert (answer.spot.node_rid ().value () == created->node_id);
         assert (answer.reply && answer.reply->decode<int> () == (approved ? 1 : 2));
     }
-    target->close ();
+
+    accept = true;
+    store->delay_commit = true;
+    const auto route = mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport);
+    const int reads = store->reads;
+    const int before = deliveries;
+    const int found = store->stored_results;
+    const auto missing = run ();
+    assert (!missing && missing.error ()->kind () == framework_error_kind_t::unavailable);
+    assert (mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport) == route + 1);
+    assert (deliveries == before + 1 && store->reads == reads + 2
+            && store->stored_results == found);
+    store->release.complete (result_t<void>::success ());
+    const auto until = std::chrono::steady_clock::now () + 5s;
+    while (store->delay_commit && std::chrono::steady_clock::now () < until)
+        pump ();
+    assert (!store->delay_commit);
+
+    store->lose_answer = {};
+    const auto excluded = mesh::raw_mesh_node_owner_test_access_t::fail_first_registration (
+      transport, targets[0]->status ().routing_id (), targets[1]->status ().routing_id ());
+    const auto alternate = run ().value ();
+    assert (alternate.state == spot_create_state_t::created);
+    assert (*excluded && alternate.spot.node_rid ().value () != (*excluded)->to_string ());
+    assert (deliveries == before + 2 && store->reads == reads + 3);
+    assert (mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport) == route + 3);
+    for (auto &target : targets)
+        target->close ();
     service.stop ();
     location.stop ();
 }

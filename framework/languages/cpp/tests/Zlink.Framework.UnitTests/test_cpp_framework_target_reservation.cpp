@@ -657,7 +657,7 @@ class creation_store_t final : public location_store_t
     std::atomic_int creation_reads{0};
     std::atomic_int terminal_writes{0};
     std::atomic_bool pause_write{false};
-    std::atomic_bool writing{false};
+    task_completion_source_t<void> writing;
     task_completion_source_t<void> release;
     std::mutex mutex;
     store_key_t last_terminal;
@@ -699,7 +699,7 @@ class creation_store_t final : public location_store_t
             throw framework_exception_t (framework_error_kind_t::unavailable, "Write pending");
         }
         if (terminal && pause_write.exchange (false)) {
-            writing = true;
+            writing.complete (result_t<void>::success ());
             co_await release.task ();
         }
         auto result = co_await inner.write (std::move (request));
@@ -1069,9 +1069,14 @@ TEST (TargetReservationTest, LocalActorDeadlineBoundsOnlyTheCaller)
     auto &actors = services.get_required<actor_manager_t> ();
     const actor_id_t id ("delayed");
     store->pause_write = true;
-    auto creating = actors.create (id, "player").timeout (500ms).async ();
-    EXPECT_TRUE (wait_until ([&] { return store->writing.load (); }, 2s));
-    EXPECT_TRUE (wait_until ([&] { return creating.await_ready (); }, 2s));
+    auto writing = store->writing.task ();
+    constexpr auto caller_timeout = 3s;
+    auto creating = actors.create (id, "player").timeout (caller_timeout).async ();
+    EXPECT_TRUE (wait_until ([&] { return writing.await_ready () || creating.await_ready (); },
+                             caller_timeout + 2s));
+    EXPECT_TRUE (writing.await_ready ());
+    EXPECT_TRUE (wait_until ([&] { return creating.await_ready (); }, caller_timeout + 2s));
+    EXPECT_EQ (store->terminal_writes.load (), 0);
     store->release.complete (result_t<void>::success ());
     auto result = creating.result ();
     ASSERT_FALSE (result);

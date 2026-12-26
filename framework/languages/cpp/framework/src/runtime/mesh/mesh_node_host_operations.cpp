@@ -31,11 +31,6 @@ using mesh_node_host_service_detail::make_target_reservation_ops;
 using mesh_node_host_service_detail::placement_candidates;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
-namespace
-{
-constexpr std::chrono::milliseconds default_stored_terminal_renew_timeout{3000};
-} // namespace
-
 task_t<actor_create_result_t>
 mesh_node_host_service_t::create_actor (bool exclusive,
                                         actor_id_t actor_id,

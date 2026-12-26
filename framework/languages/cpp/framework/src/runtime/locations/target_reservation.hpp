@@ -305,6 +305,8 @@ struct stored_terminal_read_result_t
     std::string error_message;
 };
 
+inline constexpr std::chrono::milliseconds default_stored_terminal_renew_timeout{3000};
+
 struct stored_terminal_read_context_t
 {
     std::function<task_t<std::optional<creation_terminal_record_t>> (
@@ -312,7 +314,7 @@ struct stored_terminal_read_context_t
       read_creation_terminal;
     creation_operation_identity_t operation;
     std::chrono::steady_clock::time_point caller_deadline{};
-    std::chrono::milliseconds renew_timeout{3000};
+    std::chrono::milliseconds renew_timeout = default_stored_terminal_renew_timeout;
     std::stop_token caller_cancellation{};
     std::function<std::chrono::steady_clock::time_point ()> now;
     std::function<task_t<void> (std::chrono::milliseconds, std::stop_token)> delay;

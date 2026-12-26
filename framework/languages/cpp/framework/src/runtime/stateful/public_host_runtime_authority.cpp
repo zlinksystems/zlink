@@ -44,6 +44,15 @@ using ::zlink::framework::detail::mesh_trace_enabled;
 
 namespace
 {
+foundation::operation_terminal_t creation_terminal (foundation::operation_terminal_t terminal,
+                                                    const foundation::completion_payload_t &payload)
+{
+    // Location runtime §7 permits another candidate only before submission.
+    if (terminal == foundation::operation_terminal_t::route_unavailable
+        && payload.submitted_to_binding)
+        return foundation::operation_terminal_t::transport_failed;
+    return terminal;
+}
 } // namespace
 
 std::vector<std::byte> ready_user_spot_authority_payload (const stateful::object_ref_t &object,
@@ -590,6 +599,7 @@ public_host_runtime_t::create_user_spot_remote (const zlink::routing_id_t &targe
         [completion =
            std::move (completion)] (foundation::operation_terminal_t terminal,
                                     foundation::completion_payload_t reply_payload) mutable {
+            terminal = creation_terminal (terminal, reply_payload);
             if (!reply_payload.frame ()) {
                 completion (terminal,
                             detail::propagate_failure<protocol::user_spot_create_reply_t> (
@@ -662,7 +672,8 @@ public_host_runtime_t::create_actor_remote (zlink::routing_id_t target_node,
             std::optional<protocol::application_payload_t> application_reply;
             if (reply_payload.application ())
                 application_reply = std::move (*reply_payload.application ());
-            completion (terminal, reply_payload.take_typed_reply<protocol::actor_create_reply_t> (),
+            completion (creation_terminal (terminal, reply_payload),
+                        reply_payload.take_typed_reply<protocol::actor_create_reply_t> (),
                         std::move (application_reply));
         }));
 }

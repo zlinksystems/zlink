@@ -6,12 +6,14 @@
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +56,27 @@ struct raw_mesh_node_owner_test_access_t
     }
 
     static void close_registry (raw_mesh_node_owner_t &owner) { owner._operations->shutdown (); }
+
+    // Publish the first terminal synchronously, before admission can start.
+    static auto fail_first_registration (raw_mesh_node_owner_t &owner,
+                                         zlink::routing_id_t first,
+                                         zlink::routing_id_t second)
+    {
+        auto excluded = std::make_shared<std::optional<zlink::routing_id_t>> ();
+        owner._operations = std::make_shared<foundation::operation_registry_t> (
+          &foundation::operation_registry_t::clock_t::now, [&owner, first, second, excluded] {
+              if (*excluded)
+                  return;
+              for (const auto &rid : {first, second}) {
+                  *excluded = rid;
+                  if (owner._operations->fail_target (
+                        rid.to_bytes (), foundation::operation_terminal_t::route_unavailable))
+                      return;
+              }
+              assert (false);
+          });
+        return excluded;
+    }
 
     static void observe_registration (raw_mesh_node_owner_t &owner, std::atomic_bool &registered)
     {

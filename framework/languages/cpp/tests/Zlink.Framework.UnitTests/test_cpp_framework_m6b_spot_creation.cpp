@@ -3,6 +3,7 @@
 #include "../support/service_control_fixture.hpp"
 
 #include "../support/m6b_cases.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "runtime/locations/target_reservation.hpp"
 #include "../support/mesh_node_vertical_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -194,8 +195,7 @@ void verify_actor_source_creation ()
     std::array<std::shared_ptr<host::public_host_runtime_t>, 2> targets;
     std::size_t registered = 0;
     std::atomic<int> received{0};
-    std::atomic<int> submitted{0};
-    std::optional<zlink::routing_id_t> excluded;
+    std::atomic<int> missing_requests{0};
     const auto pump = [] (const host::ready_record_t &, const host::receive_record_t &,
                           std::vector<zlink::message_t>, auto) {};
     for (auto &target : targets) {
@@ -239,12 +239,15 @@ void verify_actor_source_creation ()
                   }
                   result.suppress_reply = true;
                   finish (std::move (result));
-                  assert (registry->fail_target (rid.to_bytes (),
-                                                 foundation::operation_terminal_t::transport_failed)
+                  assert (registry->fail_target (
+                            rid.to_bytes (), command.actor_id == "lost"
+                                               ? foundation::operation_terminal_t::route_unavailable
+                                               : foundation::operation_terminal_t::transport_failed)
                           == 1);
                   return;
-              } else if (submitted++ == 0) {
-                  excluded = rid;
+              } else if (command.actor_id == "missing") {
+                  ++missing_requests;
+                  assert (missing_requests == 1);
                   result.suppress_reply = true;
                   finish (std::move (result));
                   assert (registry->fail_target (
@@ -252,7 +255,7 @@ void verify_actor_source_creation ()
                           == 1);
                   return;
               } else {
-                  assert (excluded && *excluded != rid);
+                  assert (command.actor_id == "alternate");
                   result.reply = {{command.correlation, wire_pb::REQUEST_TERMINAL_RESULT_OK, 0},
                                   protocol::actor_create_result_t::created,
                                   rid.to_bytes (),
@@ -321,6 +324,15 @@ void verify_actor_source_creation ()
             && remote_failure.error ()->kind () == framework_error_kind_t::internal_failure);
     assert (store.reads == first_read + 1);
     store.hold = false;
+    auto &transport = source->native_node ().transport ();
+    const auto route = mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport);
+    const auto before_loss = store.reads.load ();
+    const auto deliveries = received.load ();
+    const auto missing = run ("missing");
+    assert (!missing && missing.error ()->kind () == framework_error_kind_t::unavailable);
+    assert (received == deliveries + 1 && store.reads == before_loss + 2);
+    assert (mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport) == route + 1);
+
     for (const std::string id : {"lost", "declined"}) {
         const auto before = store.reads.load ();
         const auto requests = received.load ();
@@ -337,12 +349,17 @@ void verify_actor_source_creation ()
             store.saved.reset ();
         }
     }
+    const auto excluded = mesh::raw_mesh_node_owner_test_access_t::fail_first_registration (
+      transport, targets[0]->status ().routing_id (), targets[1]->status ().routing_id ());
     const auto before_retry = store.reads.load ();
     const auto retried = run ("alternate");
     assert (retried
             && std::get<actor_create_created_t> (retried.value ()).actor.object_generation ()
                  == 19);
-    assert (store.reads == before_retry + 2 && submitted == 2);
+    const auto &actor = std::get<actor_create_created_t> (retried.value ()).actor;
+    assert (*excluded && actor.node_rid ().value () != (*excluded)->to_string ());
+    assert (store.reads == before_retry + 2 && received == deliveries + 4);
+    assert (mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport) == route + 5);
     for (auto &target : targets)
         target->close ();
 
