@@ -1507,14 +1507,10 @@ start_user_spot_host() {
 
 stage_outage_relocation() {
   local source="$1" target="$2" order="$3"
-  local redis_port source_port target_port run_id start_file source_prefix target_prefix etcd_ns
+  local source_port target_port run_id start_file source_prefix target_prefix etcd_ns
   local source_events target_events source_rid target_rid source_sequence=0 target_sequence=0
   local first second phase
-  if [[ "${source}" != cpp && "${target}" != cpp ]]; then
-    read -r source_port target_port <<<"$(free_port 2)"
-  else
-    read -r redis_port source_port target_port <<<"$(free_port 3)"
-  fi
+  read -r source_port target_port <<<"$(free_port 2)"
   run_id="outage-${source}-${target}-${order}-${source_port}"
   source_prefix="${RUN_DIR}/${run_id}.source"
   target_prefix="${RUN_DIR}/${run_id}.target"
@@ -1526,14 +1522,9 @@ stage_outage_relocation() {
   local -a common=(--mesh-name cross.user-spot-join --spot-id cross-lang-user-spot
     --actor-id cross-lang-user-spot-actor --outage-run-id "${run_id}" --outage-order "${order}")
 
-  if [[ "${source}" != cpp && "${target}" != cpp ]]; then
-    etcd_ns="zlink-cross-${run_id}"
-    start_etcd "${run_id}-etcd" "${etcd_ns}"
-    common+=(--etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}")
-  else
-    start_redis "${run_id}-redis" "${redis_port}"
-    common+=(--redis-endpoint "127.0.0.1:${redis_port}" --redis-key-prefix "zlink-cross-${run_id}")
-  fi
+  etcd_ns="zlink-cross-${run_id}"
+  start_etcd "${run_id}-etcd" "${etcd_ns}"
+  common+=(--etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}")
   start_user_spot_host "${target}" "${run_id}-target" target "${common[@]}" \
     --placement-weight 0 --node-rid "${target_rid}" --peer-rid "${source_rid}" \
     --bind-endpoint "tcp://127.0.0.1:${target_port}" --event-file "${target_events}" \
@@ -1592,7 +1583,7 @@ PYTHON
     return 1
   fi
 
-  local setup_port sender_port owner_port etcd_ns redis_port
+  local setup_port sender_port owner_port etcd_ns
   # Node setup does not finish Join into .NET (#5046), Java, or C++;
   # use Java setup to exercise the sealed completion contract.
   local setup_lang=node
@@ -1606,16 +1597,10 @@ PYTHON
   local actor_id=cross-lang-user-spot-actor
   local -a common=(--mesh-name cross.user-spot-join --spot-id cross-lang-user-spot --actor-id "${actor_id}")
 
-  if [[ "${sender}" != cpp && "${owner}" != cpp && "${setup_lang}" != cpp ]]; then
-    read -r setup_port sender_port owner_port <<<"$(free_port 3)"
-    etcd_ns="zlink-cross-sealed-join-${sender}-${owner}"
-    start_etcd sealed-join-etcd "${etcd_ns}"
-    common+=(--etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}")
-  else
-    read -r redis_port setup_port sender_port owner_port <<<"$(free_port 4)"
-    start_redis sealed-join-redis "${redis_port}"
-    common+=(--redis-endpoint "127.0.0.1:${redis_port}" --redis-key-prefix zlink-cross-sealed-join)
-  fi
+  read -r setup_port sender_port owner_port <<<"$(free_port 3)"
+  etcd_ns="zlink-cross-sealed-join-${sender}-${owner}"
+  start_etcd sealed-join-etcd "${etcd_ns}"
+  common+=(--etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}")
   ZLINK_CROSS_FAIL_JOIN_COMPLETION=1 ZLINK_CROSS_LATE_SENDER_RID="${sender_rid}" \
     start_user_spot_host "${owner}" owner target "${common[@]}" \
     --placement-weight 0 --node-rid "${owner_rid}" --peer-rid "${setup_rid}" \
@@ -1886,24 +1871,25 @@ stage_node_source_java_target_user_spot_join() {
 # factory and Entry Spot. Zero placement weight excludes initial Actor creation
 # on the target. The Node source emits the canonical-28 wire evidence.
 stage_node_source_cpp_target_user_spot_join() {
-  local redis_port source_port target_port source_endpoint target_endpoint
+  local source_port target_port source_endpoint target_endpoint etcd_ns
   local source_events target_events start_file
-  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  read -r source_port target_port <<<"$(free_port 2)"
   source_endpoint="tcp://127.0.0.1:${source_port}"
   target_endpoint="tcp://127.0.0.1:${target_port}"
   source_events="${RUN_DIR}/node-user-spot-join-source-cpp.events"
   target_events="${RUN_DIR}/cpp-user-spot-target.events"
   start_file="${RUN_DIR}/user-spot-join-node-cpp.start"
 
-  start_redis user-spot-join-redis-node-cpp "${redis_port}"
+  etcd_ns="zlink-cross-user-spot-join-node-cpp"
+  start_etcd user-spot-join-etcd-node-cpp "${etcd_ns}"
   start_cpp cpp-user-spot-target user-spot-target \
     --placement-weight 0 \
     --mesh-name cross.user-spot-join \
     --node-rid cpp-user-spot-join-target \
     --peer-rid node-user-spot-join-source \
     --bind-endpoint "${target_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join \
+    --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" \
     --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor \
     --event-file "${target_events}" \
@@ -1915,8 +1901,8 @@ stage_node_source_cpp_target_user_spot_join() {
     --mesh-name cross.user-spot-join \
     --node-rid node-user-spot-join-source \
     --bind-endpoint "${source_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join \
+    --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" \
     --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor \
     --event-file "${source_events}" \
@@ -1949,23 +1935,24 @@ stage_node_source_cpp_target_user_spot_join() {
 # lifecycle markers; C++-as-sender canonical-28 wire evidence is not available
 # in this matrix cell (same limitation as the Java -> .NET cell).
 stage_cpp_source_dotnet_target_user_spot_join() {
-  local redis_port source_port target_port source_endpoint target_endpoint
+  local source_port target_port source_endpoint target_endpoint etcd_ns
   local source_events target_events start_file
-  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  read -r source_port target_port <<<"$(free_port 2)"
   source_endpoint="tcp://127.0.0.1:${source_port}"
   target_endpoint="tcp://127.0.0.1:${target_port}"
   source_events="${RUN_DIR}/cpp-user-spot-join-source.events"
   target_events="${RUN_DIR}/dotnet-user-spot-target-cpp.events"
   start_file="${RUN_DIR}/user-spot-join-cpp-dotnet.start"
 
-  start_redis user-spot-join-redis-cpp-dotnet "${redis_port}"
+  etcd_ns="zlink-cross-user-spot-join-cpp-dotnet"
+  start_etcd user-spot-join-etcd-cpp-dotnet "${etcd_ns}"
   start_dotnet dotnet-user-spot-target-cpp user-spot-target \
     --placement-weight 0 \
     --mesh-name cross.user-spot-join \
     --peer-rid cpp-user-spot-join-source \
     --bind-endpoint "${target_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join \
+    --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" \
     --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor \
     --event-file "${target_events}"
@@ -1976,8 +1963,8 @@ stage_cpp_source_dotnet_target_user_spot_join() {
     --mesh-name cross.user-spot-join \
     --node-rid cpp-user-spot-join-source \
     --bind-endpoint "${source_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join \
+    --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" \
     --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor \
     --event-file "${source_events}" \
@@ -2079,26 +2066,27 @@ stage_java_source_node_target_user_spot_join() {
 
 # --- User-Spot JoinSpot: .NET source -> C++ target ---------------------------
 stage_dotnet_source_cpp_target_user_spot_join() {
-  local redis_port source_port target_port source_endpoint target_endpoint source_events target_events
-  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  local source_port target_port source_endpoint target_endpoint source_events target_events etcd_ns
+  read -r source_port target_port <<<"$(free_port 2)"
   source_endpoint="tcp://127.0.0.1:${source_port}"; target_endpoint="tcp://127.0.0.1:${target_port}"
   source_events="${RUN_DIR}/dotnet-user-spot-join-source-cpp.events"
   target_events="${RUN_DIR}/cpp-user-spot-target-dotnet.events"
 
-  start_redis user-spot-join-redis-dotnet-cpp "${redis_port}"
+  etcd_ns="zlink-cross-user-spot-join-dotnet-cpp"
+  start_etcd user-spot-join-etcd-dotnet-cpp "${etcd_ns}"
   start_cpp cpp-user-spot-target-dotnet user-spot-target \
     --placement-weight 0 \
     --mesh-name cross.user-spot-join --node-rid cpp-user-spot-join-target \
     --bind-endpoint "${target_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" --redis-key-prefix zlink-cross-user-spot-join \
+    --etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}" \
     --spot-id cross-lang-user-spot --actor-id cross-lang-user-spot-actor \
     --event-file "${target_events}" --ready-file "${RUN_DIR}/cpp-user-spot-target-dotnet.ready"
   wait_for_ready "${RUN_DIR}/cpp-user-spot-target-dotnet.ready" 180
   wait_for_line "${target_events}" "user-spot-created|spot=cross-lang-user-spot" 30
   start_dotnet dotnet-user-spot-join-source-cpp user-spot-source \
     --mesh-name cross.user-spot-join --bind-endpoint "${source_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join --spot-id cross-lang-user-spot \
+    --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor --event-file "${source_events}"
   wait_for_ready "${RUN_DIR}/dotnet-user-spot-join-source-cpp.ready" 180
   wait_for_line "${source_events}" "user-spot-source-peer-ready|ready=true" 60
@@ -2111,26 +2099,27 @@ stage_dotnet_source_cpp_target_user_spot_join() {
 
 # --- User-Spot JoinSpot: C++ source -> Node target ---------------------------
 stage_cpp_source_node_target_user_spot_join() {
-  local redis_port source_port target_port source_endpoint target_endpoint source_events target_events start_file
-  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  local source_port target_port source_endpoint target_endpoint source_events target_events start_file etcd_ns
+  read -r source_port target_port <<<"$(free_port 2)"
   source_endpoint="tcp://127.0.0.1:${source_port}"; target_endpoint="tcp://127.0.0.1:${target_port}"
   source_events="${RUN_DIR}/cpp-user-spot-join-source-node.events"
   target_events="${RUN_DIR}/node-user-spot-target-cpp.events"
   start_file="${RUN_DIR}/user-spot-join-cpp-node.start"
 
-  start_redis user-spot-join-redis-cpp-node "${redis_port}"
+  etcd_ns="zlink-cross-user-spot-join-cpp-node"
+  start_etcd user-spot-join-etcd-cpp-node "${etcd_ns}"
   start_node_user_spot_join node-user-spot-target-cpp user-spot-target \
     --placement-weight 0 \
     --mesh-name cross.user-spot-join --node-rid node-user-spot-join-target \
-    --bind-endpoint "${target_endpoint}" --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join --spot-id cross-lang-user-spot \
+    --bind-endpoint "${target_endpoint}" --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor --event-file "${target_events}"
   wait_for_ready "${RUN_DIR}/node-user-spot-target-cpp.ready" 180
   wait_for_line "${target_events}" "user-spot-created|spot=cross-lang-user-spot" 30
   start_cpp cpp-user-spot-join-source-node user-spot-source \
     --mesh-name cross.user-spot-join --node-rid cpp-user-spot-join-source \
-    --bind-endpoint "${source_endpoint}" --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join --spot-id cross-lang-user-spot \
+    --bind-endpoint "${source_endpoint}" --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor --event-file "${source_events}" \
     --start-file "${start_file}" --ready-file "${RUN_DIR}/cpp-user-spot-join-source-node.ready"
   wait_for_line "${source_events}" "user-spot-source-peer-ready|ready=true" 90
@@ -2144,27 +2133,28 @@ stage_cpp_source_node_target_user_spot_join() {
 
 # --- User-Spot JoinSpot: Java source -> C++ target ---------------------------
 stage_java_source_cpp_target_user_spot_join() {
-  local redis_port source_port target_port source_endpoint target_endpoint source_events target_events start_file
-  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  local source_port target_port source_endpoint target_endpoint source_events target_events start_file etcd_ns
+  read -r source_port target_port <<<"$(free_port 2)"
   source_endpoint="tcp://127.0.0.1:${source_port}"; target_endpoint="tcp://127.0.0.1:${target_port}"
   source_events="${RUN_DIR}/java-user-spot-join-source-cpp.events"
   target_events="${RUN_DIR}/cpp-user-spot-target-java.events"
   start_file="${RUN_DIR}/user-spot-join-java-cpp.start"
 
-  start_redis user-spot-join-redis-java-cpp "${redis_port}"
+  etcd_ns="zlink-cross-user-spot-join-java-cpp"
+  start_etcd user-spot-join-etcd-java-cpp "${etcd_ns}"
   start_cpp cpp-user-spot-target-java user-spot-target \
     --placement-weight 0 \
     --mesh-name cross.user-spot-join --node-rid cpp-user-spot-join-target \
     --peer-rid java-user-spot-join-source --bind-endpoint "${target_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" --redis-key-prefix zlink-cross-user-spot-join \
+    --etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}" \
     --spot-id cross-lang-user-spot --actor-id cross-lang-user-spot-actor \
     --event-file "${target_events}" --ready-file "${RUN_DIR}/cpp-user-spot-target-java.ready"
   wait_for_ready "${RUN_DIR}/cpp-user-spot-target-java.ready" 180
   wait_for_line "${target_events}" "user-spot-created|spot=cross-lang-user-spot" 30
   start_java java-user-spot-join-source-cpp user-spot-source \
     --mesh-name cross.user-spot-join --node-rid java-user-spot-join-source \
-    --bind-endpoint "${source_endpoint}" --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join --spot-id cross-lang-user-spot \
+    --bind-endpoint "${source_endpoint}" --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor --event-file "${source_events}" --start-file "${start_file}"
   wait_for_line "${source_events}" "user-spot-source-peer-ready|ready=true" 90
   wait_for_line "${target_events}" "user-spot-source-peer-ready|ready=true" 90
@@ -2178,26 +2168,27 @@ stage_java_source_cpp_target_user_spot_join() {
 
 # --- User-Spot JoinSpot: C++ source -> Java target ---------------------------
 stage_cpp_source_java_target_user_spot_join() {
-  local redis_port source_port target_port source_endpoint target_endpoint source_events target_events start_file
-  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  local source_port target_port source_endpoint target_endpoint source_events target_events start_file etcd_ns
+  read -r source_port target_port <<<"$(free_port 2)"
   source_endpoint="tcp://127.0.0.1:${source_port}"; target_endpoint="tcp://127.0.0.1:${target_port}"
   source_events="${RUN_DIR}/cpp-user-spot-join-source-java.events"
   target_events="${RUN_DIR}/java-user-spot-target-cpp.events"
   start_file="${RUN_DIR}/user-spot-join-cpp-java.start"
 
-  start_redis user-spot-join-redis-cpp-java "${redis_port}"
+  etcd_ns="zlink-cross-user-spot-join-cpp-java"
+  start_etcd user-spot-join-etcd-cpp-java "${etcd_ns}"
   start_java java-user-spot-target-cpp user-spot-target \
     --placement-weight 0 \
     --mesh-name cross.user-spot-join --node-rid java-user-spot-join-target \
     --peer-rid cpp-user-spot-join-source --bind-endpoint "${target_endpoint}" \
-    --redis-endpoint "127.0.0.1:${redis_port}" --redis-key-prefix zlink-cross-user-spot-join \
+    --etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}" \
     --spot-id cross-lang-user-spot --actor-id cross-lang-user-spot-actor --event-file "${target_events}"
   wait_for_ready "${RUN_DIR}/java-user-spot-target-cpp.ready" 180
   wait_for_line "${target_events}" "user-spot-created|spot=cross-lang-user-spot" 30
   start_cpp cpp-user-spot-join-source-java user-spot-source \
     --mesh-name cross.user-spot-join --node-rid cpp-user-spot-join-source \
-    --bind-endpoint "${source_endpoint}" --redis-endpoint "127.0.0.1:${redis_port}" \
-    --redis-key-prefix zlink-cross-user-spot-join --spot-id cross-lang-user-spot \
+    --bind-endpoint "${source_endpoint}" --etcd-endpoints "${ETCD_ENDPOINT}" \
+    --etcd-namespace "${etcd_ns}" --spot-id cross-lang-user-spot \
     --actor-id cross-lang-user-spot-actor --event-file "${source_events}" \
     --start-file "${start_file}" --ready-file "${RUN_DIR}/cpp-user-spot-join-source-java.ready"
   wait_for_line "${source_events}" "user-spot-source-peer-ready|ready=true" 90
@@ -2731,11 +2722,11 @@ wait_for_entry_join_line() {
 
 stage_entry_join_cell() {
   local source="$1" target="$2"
-  local redis_port source_port target_port run_id start_file restart_file
+  local source_port target_port run_id start_file restart_file
   local source_events home_events restart_events source_rid home_rid home_pid actor second
-  local redis_prefix etcd_ns old_fence old_generation restarted_fence actor_fence
+  local etcd_ns old_fence old_generation restarted_fence actor_fence
   local -a store_fence_args=()
-  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  read -r source_port target_port <<<"$(free_port 2)"
   run_id="entry-join-${source}-${target}"
   start_file="${RUN_DIR}/${run_id}.start"
   restart_file="${RUN_DIR}/${run_id}.restart"
@@ -2746,7 +2737,6 @@ stage_entry_join_cell() {
   home_rid="${target}-entry-join-target"
   actor="cross-lang-entry-join-actor"
   second="${actor}-restart"
-  redis_prefix="zlink-cross-${run_id}-${redis_port}"
   local -a common=()
   local source_node=() target_node=() source_peer=() target_peer=()
   # .NET Object-role MeshNodes get their routing ID from the framework.
@@ -2759,21 +2749,11 @@ stage_entry_join_cell() {
     source_peer=(--peer-rid "${home_rid}")
   fi
 
-  if [[ "${source}" != cpp && "${target}" != cpp ]]; then
-    etcd_ns="zlink-cross-${run_id}"
-    start_etcd "${run_id}-etcd" "${etcd_ns}"
-    common=(--mesh-name cross.entry-join --etcd-endpoints "${ETCD_ENDPOINT}"
-      --etcd-namespace "${etcd_ns}")
-    store_fence_args=("${ETCD_ENDPOINT}" "${etcd_ns}")
-  else
-    # C++ entry-spot-join still registers preserve_state_with<relocation_actor_adapter_t>
-    # and therefore requires Redis until #624 lands. Java rejects --redis-endpoint,
-    # so cpp:java and java:cpp entry-spot-join remain blocked until #624.
-    start_redis "${run_id}-redis" "${redis_port}"
-    common=(--mesh-name cross.entry-join --redis-endpoint "127.0.0.1:${redis_port}"
-      --redis-key-prefix "${redis_prefix}")
-    store_fence_args=("${redis_port}" "${redis_prefix}")
-  fi
+  etcd_ns="zlink-cross-${run_id}"
+  start_etcd "${run_id}-etcd" "${etcd_ns}"
+  common=(--mesh-name cross.entry-join --etcd-endpoints "${ETCD_ENDPOINT}"
+    --etcd-namespace "${etcd_ns}")
+  store_fence_args=("${ETCD_ENDPOINT}" "${etcd_ns}")
   # The source node: fixed User Spot, no placement candidate.
   start_user_spot_host "${source}" "${run_id}-source" target "${common[@]}" \
     --spot-id cross-lang-entry-join-spot --actor-id "${actor}" \
@@ -2827,7 +2807,7 @@ stage_entry_join_cell() {
   # The second Actor must be in the User Spot before the target node restarts.
   wait_for_line "${source_events}" "user-spot-joined|actor=${second}|" 90
 
-  old_fence="$(entry_join_store_fence "${store_fence_args[@]}" actor "${actor}")"
+  old_fence="$(entry_join_store_fence_etcd "${store_fence_args[@]}" actor "${actor}")"
   if [[ ! "${old_fence}" =~ ^[[:xdigit:]]+\ ([1-9][0-9]*)$ ]]; then
     echo "remote Entry Spot join ${source}->${target}: old allocation fence is missing" >&2
     exit 1
@@ -2843,7 +2823,7 @@ stage_entry_join_cell() {
     --bind-endpoint "tcp://127.0.0.1:${target_port}" --event-file "${restart_events}"
   wait_for_ready "${RUN_DIR}/${run_id}-target-restarted.ready" 180 "${PIDS[-1]}"
   wait_for_line "${restart_events}" "user-spot-created|spot=cross-lang-entry-join-spot-restarted" 60
-  restarted_fence="$(entry_join_store_fence "${store_fence_args[@]}" descriptor \
+  restarted_fence="$(entry_join_store_fence_etcd "${store_fence_args[@]}" descriptor \
     "tcp://127.0.0.1:${target_port}" "${old_generation}")"
   if [[ ! "${restarted_fence}" =~ ^[[:xdigit:]]+\ [1-9][0-9]*$ ]]; then
     echo "remote Entry Spot join ${source}->${target}: new descriptor fence is missing" >&2
@@ -2856,7 +2836,7 @@ stage_entry_join_cell() {
   wait_for_entry_join_line "${restart_events}" "entry-spot-joined|actor=${second}|nodeRid=" \
     "${source_events}" "${second}" "restart join" "${source}->${target}"
   wait_for_line "${restart_events}" "user-spot-probe|nodeRid=" 90
-  actor_fence="$(entry_join_store_fence "${store_fence_args[@]}" actor "${second}")"
+  actor_fence="$(entry_join_store_fence_etcd "${store_fence_args[@]}" actor "${second}")"
   if [[ "${actor_fence}" != "${restarted_fence}" ]] \
     || grep -qF "entry-spot-joined|actor=${second}|nodeRid=" "${home_events}"; then
     echo "remote Entry Spot join ${source}->${target}: expected restarted fence '${restarted_fence}', got '${actor_fence}'" >&2
