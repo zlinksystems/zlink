@@ -51,7 +51,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
         );
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var roots = new SynchronizedRelocationStore();
         // Keep the configured peer connected when shutdown stops auto-connect.
         var autoConnectGate = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -64,7 +63,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             timeProvider: sourceTimers,
             canonicalTransportProbe: transport,
@@ -86,7 +84,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "target",
             trace,
             targetStore,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport,
             autoConnectGate: autoConnectGate.Task,
@@ -220,7 +217,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var targetStore = new ActorAuthorityCallCounter(store, key);
-        var roots = new SynchronizedRelocationStore();
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -230,7 +226,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -250,7 +245,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "target",
             trace,
             targetStore,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -351,13 +345,11 @@ public sealed class RemoteActorJoinStopDeadlineTests
         };
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var sourceStore = new ActorAuthorityCallCounter(store, key);
-        var roots = new SynchronizedRelocationStore();
 
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             sourceStore,
-            roots,
             registerTargetSpot: false,
             timeProvider: sourceTimers,
             canonicalTransportProbe: transport
@@ -377,7 +369,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -537,7 +528,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
         var transport = new CanonicalRelocationTransportProbe(trace);
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         var sourceStore = new SourceSettlementReadGate(store, actorId);
-        var roots = new SynchronizedRelocationStore();
         var sourceCompleted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -556,7 +546,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "source",
             trace,
             sourceStore,
-            roots,
             registerTargetSpot: false,
             timeProvider: sourceTimers,
             canonicalTransportProbe: transport
@@ -577,7 +566,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -752,7 +740,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
             "source",
             new RelocationBehaviorTrace(),
             store,
-            new SynchronizedRelocationStore(),
             registerTargetSpot: false,
             timeProvider: timers
         );

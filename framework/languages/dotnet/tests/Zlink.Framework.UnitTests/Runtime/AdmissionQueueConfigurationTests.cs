@@ -17,7 +17,6 @@ public sealed class AdmissionQueueConfigurationTests
         var registration = new ZLinkFrameworkRegistration();
         var builder = new ZLinkFrameworkOptionsBuilder(registration);
         builder.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
-        builder.AddRelocationStore(new InMemoryRelocationStore());
         var streamName = given.TryGetProperty("streamNameUtf8Bytes", out var size)
             ? new string('가', size.GetInt32() / 3) + new string('a', size.GetInt32() % 3)
             : "login";

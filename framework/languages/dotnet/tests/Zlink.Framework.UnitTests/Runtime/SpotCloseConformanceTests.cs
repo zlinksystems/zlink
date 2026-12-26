@@ -3178,7 +3178,6 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         Action<IServiceCollection, IZLinkMeshObjectServerBuilder>? configureServer = null,
         int actorLimit = 100,
         bool actorRelocationEnabled = false,
-        IZLinkRelocationStore? relocationStore = null,
         bool relocateInstances = false,
         Action<IZLinkCodecRegistryBuilder>? configureCodecs = null,
         Action<ZLinkLocationOptions>? configureLocations = null,
@@ -3204,7 +3203,6 @@ internal sealed class SpotCloseHost : IAsyncDisposable
                 options.UseTestTimeProvider(timeProvider);
             options.AddLocationStore(store);
             configureCodecs?.Invoke(options.Codecs);
-            options.AddRelocationStore(relocationStore ?? new InMemoryRelocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             configureLocations?.Invoke(options.ConfigureLocations());
             if (clientOnly)

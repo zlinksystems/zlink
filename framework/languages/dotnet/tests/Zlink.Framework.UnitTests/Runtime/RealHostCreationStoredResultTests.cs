@@ -2499,7 +2499,6 @@ public sealed class RealHostCreationStoredResultTests
         )
         {
             var suffix = Guid.NewGuid().ToString("N");
-            var relocationStore = new SynchronizedRelocationStore();
             ServiceProvider Build(string ridPrefix, bool server, IZLinkLocationStore store)
             {
                 var services = new ServiceCollection();
@@ -2507,7 +2506,6 @@ public sealed class RealHostCreationStoredResultTests
                 {
                     options.DisableImplicitHandlerAutoRegistration();
                     options.AddLocationStore(store);
-                    options.AddRelocationStore(relocationStore);
                     options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
                     var node = options
                         .AddRouteMesh(Mesh)

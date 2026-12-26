@@ -23,14 +23,12 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             spotIds.Select(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey)
         );
-        var roots = new SynchronizedRelocationStore();
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -47,7 +45,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );

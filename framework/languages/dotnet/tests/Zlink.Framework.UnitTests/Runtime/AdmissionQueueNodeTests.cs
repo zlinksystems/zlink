@@ -18,7 +18,6 @@ public sealed class AdmissionQueueNodeTests
     {
         using var host = CreateHost(
             new ZLinkInMemoryProviderLocationStore(),
-            new InMemoryRelocationStore(),
             new HandlerProbe(),
             isServer: false,
             spotClient: new ScriptedSpotClient(42, null)
@@ -92,7 +91,6 @@ public sealed class AdmissionQueueNodeTests
         var time = new ControllableTimeProvider();
         using var host = CreateHost(
             new ZLinkInMemoryProviderLocationStore(),
-            new InMemoryRelocationStore(),
             probe,
             isServer: false,
             globalLimit,

@@ -64,8 +64,6 @@ internal sealed class ZLinkLocationRegistration
         {
             if (StoreInstance is { } store)
                 GetLifetime(store);
-            if (RelocationStoreInstance is { } relocationStore)
-                GetLifetime(relocationStore);
             lifetimes = [.. _lifetimes.Values];
         }
         return Task.WhenAll(lifetimes.Select(static lifetime => lifetime.CloseAsync()));
@@ -82,7 +80,6 @@ internal sealed class ZLinkLocationRegistration
     }
 
     internal IZLinkLocationRepository? _repository;
-    private IZLinkRelocationRepository? _relocationRepository;
     private TimeSpan? _sessionRelocationSealTimeoutAtStartup;
 
     public bool UseInMemoryStores { get; set; }
@@ -91,14 +88,12 @@ internal sealed class ZLinkLocationRegistration
     /// adapter.</summary>
     public IZLinkLocationStore? StoreInstance { get; set; }
 
-    public IZLinkRelocationStore? RelocationStoreInstance { get; set; }
-
     public ZLinkLocationOptions Options { get; private init; } = new();
 
     internal ZLinkLocationRegistration CreateHostRegistration(Func<TimeProvider> timeProvider)
     {
         if (
-            (StoreInstance is not null || RelocationStoreInstance is not null)
+            StoreInstance is not null
             && Interlocked.Exchange(ref _explicitStoresTransferred, 1) != 0
         )
             throw new ZLinkConfigurationException(
@@ -110,7 +105,6 @@ internal sealed class ZLinkLocationRegistration
             Options = Options,
             UseInMemoryStores = UseInMemoryStores,
             StoreInstance = StoreInstance,
-            RelocationStoreInstance = RelocationStoreInstance,
             _sessionRelocationSealTimeoutAtStartup = _sessionRelocationSealTimeoutAtStartup,
         };
     }
@@ -161,25 +155,6 @@ internal sealed class ZLinkLocationRegistration
                 );
             }
             return _repository;
-        }
-    }
-
-    internal IZLinkRelocationRepository? ResolveRelocationStore()
-    {
-        if (Volatile.Read(ref _relocationRepository) is { } repository)
-            return repository;
-        if (RelocationStoreInstance is null)
-            return null;
-        lock (_storeGate)
-        {
-            if (_relocationRepository is null && RelocationStoreInstance is { } store)
-            {
-                Volatile.Write(
-                    ref _relocationRepository,
-                    new ZLinkProviderRelocationRepository(store, GetLifetime(store))
-                );
-            }
-            return _relocationRepository;
         }
     }
 }

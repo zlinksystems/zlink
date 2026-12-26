@@ -87,18 +87,6 @@ public sealed class RedisTestFixture : IAsyncLifetime
             }
         );
     }
-
-    public ZLinkRedisRelocationStore CreateRelocationStore()
-    {
-        var keyPrefix = $"{RunKeyPrefix}:{Interlocked.Increment(ref _storeIndex)}";
-        return new ZLinkRedisRelocationStore(
-            new ZLinkRedisRelocationOptions
-            {
-                ConnectionString = ConnectionString,
-                KeyPrefix = keyPrefix,
-            }
-        );
-    }
 }
 
 [CollectionDefinition(Name)]

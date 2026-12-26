@@ -46,7 +46,6 @@ public sealed class PreReadyLogicalMulticastTests
         services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(store);
-            options.AddRelocationStore(new InMemoryRelocationStore());
             var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
             mesh.Channel(MeshName).Server();
             mesh.Objects()
@@ -232,7 +231,6 @@ public sealed class PreReadyLogicalMulticastTests
             services.AddZLinkFramework(options =>
             {
                 options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
-                options.AddRelocationStore(new InMemoryRelocationStore());
                 var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
                 mesh.Channel(MeshName).Server();
                 mesh.Objects()

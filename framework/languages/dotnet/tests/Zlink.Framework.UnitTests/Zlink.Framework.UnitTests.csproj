@@ -172,7 +172,6 @@
         <Compile Include="Support/AutoConnect/RecordingAutoConnectExecutor.cs"/>
         <Compile Include="Support/Locations/OwnerLeaseTestSupport.cs"/>
         <Compile Include="Support/Locations/ZLinkLocationStoreTestDouble.cs"/>
-        <Compile Include="Support/Relocation/InMemoryRelocationStore.cs"/>
         <Compile Include="Support/Sessions/TestSession.cs"/>
         <Compile Include="Runtime/AutoConnectLoopTests.cs"/>
         <Compile Include="Runtime/RawPortCloseFailureTests.cs"/>
@@ -383,7 +382,6 @@
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-dotnet.hex" LogicalName="actor-saved-work-dotnet.hex"/>
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-cpp.hex" LogicalName="actor-saved-work-cpp.hex"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerTokenReleaseWait.cs"/>
-        <Compile Include="Runtime/ProviderRelocationRepositoryTests.cs"/>
         <Compile Include="Runtime/MessageFlowTracerTests.cs"/>
         <Compile Include="Runtime/MessageFlowDeliveryTests.cs"/>
         <Compile Include="Runtime/FrameworkDiagnosticLogTests.cs"/>

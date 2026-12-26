@@ -214,15 +214,9 @@ public sealed class RedisOpaqueProviderTests(RedisTestFixture fixture)
     public void Location_provider_implements_only_the_opaque_store_contract()
     {
         var locationInterfaces = typeof(ZLinkRedisLocationStore).GetInterfaces();
-        var relocationInterfaces = typeof(ZLinkRedisRelocationStore).GetInterfaces();
 
         Assert.Contains(typeof(IZLinkLocationStore), locationInterfaces);
         Assert.DoesNotContain(locationInterfaces, type => type.Name == "IZLinkLocationRepository");
-        Assert.Contains(typeof(IZLinkRelocationStore), relocationInterfaces);
-        Assert.DoesNotContain(
-            relocationInterfaces,
-            type => type.Name == "IZLinkRelocationRepository"
-        );
 
         var dependencies = typeof(ZLinkRedisLocationStore)
             .Assembly.GetReferencedAssemblies()
@@ -245,17 +239,6 @@ public sealed class RedisOpaqueProviderTests(RedisTestFixture fixture)
         Assert.Equal(
             exactOptionMembers,
             typeof(ZLinkRedisLocationOptions)
-                .GetMethods(
-                    System.Reflection.BindingFlags.Public
-                        | System.Reflection.BindingFlags.Instance
-                        | System.Reflection.BindingFlags.DeclaredOnly
-                )
-                .Select(static method => method.Name)
-                .Order(StringComparer.Ordinal)
-        );
-        Assert.Equal(
-            exactOptionMembers,
-            typeof(ZLinkRedisRelocationOptions)
                 .GetMethods(
                     System.Reflection.BindingFlags.Public
                         | System.Reflection.BindingFlags.Instance
@@ -302,33 +285,6 @@ public sealed class RedisOpaqueProviderTests(RedisTestFixture fixture)
         );
         var found = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
         Assert.Equal(new byte[] { 4 }, found.Value.Bytes.ToArray());
-    }
-
-    [SkippableFact]
-    public async Task Relocation_store_preserves_caller_reference_idempotency()
-    {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        await using var store = fixture.CreateRelocationStore();
-        var reference = new ZLinkBlobReference(Guid.NewGuid().ToString("N"));
-        var retention = TimeSpan.FromMinutes(1);
-
-        Assert.IsType<ZLinkBlobPutResult.Stored>(
-            await store.PutAsync(reference, new byte[] { 1, 2 }, retention)
-        );
-        Assert.IsType<ZLinkBlobPutResult.AlreadyStored>(
-            await store.PutAsync(reference, new byte[] { 1, 2 }, retention)
-        );
-        Assert.IsType<ZLinkBlobPutResult.Conflict>(
-            await store.PutAsync(reference, new byte[] { 9 }, retention)
-        );
-
-        var found = Assert.IsType<ZLinkBlobReadResult.Found>(await store.ReadAsync(reference));
-        Assert.Equal(new byte[] { 1, 2 }, found.Bytes.ToArray());
-        Assert.IsType<ZLinkBlobRenewResult.Renewed>(await store.RenewAsync(reference, retention));
-
-        await store.DeleteAsync(reference);
-        Assert.IsType<ZLinkBlobReadResult.Missing>(await store.ReadAsync(reference));
-        Assert.IsType<ZLinkBlobRenewResult.Missing>(await store.RenewAsync(reference, retention));
     }
 
     [SkippableFact]

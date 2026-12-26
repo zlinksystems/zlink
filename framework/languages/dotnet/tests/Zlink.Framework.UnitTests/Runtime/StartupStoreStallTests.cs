@@ -372,7 +372,6 @@ public sealed class StartupStoreStallTests
         services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(store);
-            options.AddRelocationStore(new InMemoryRelocationStore());
             var locations = options.ConfigureLocations();
             locations.OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(20);
             // Long enough that a loaded machine cannot turn a prompt Store

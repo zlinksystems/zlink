@@ -146,15 +146,6 @@ internal sealed class ZLinkFrameworkOptionsBuilder : IZLinkFrameworkOptions
         _registration.Locations.StoreInstance = store;
     }
 
-    public void AddRelocationStore(IZLinkRelocationStore store)
-    {
-        ArgumentNullException.ThrowIfNull(store);
-
-        if (_registration.Locations.RelocationStoreInstance is not null)
-            throw new ZLinkConfigurationException("A Relocation Store is already registered.");
-        _registration.Locations.RelocationStoreInstance = store;
-    }
-
     public ZLinkLocationOptions ConfigureLocations()
     {
         return _registration.Locations.Options;

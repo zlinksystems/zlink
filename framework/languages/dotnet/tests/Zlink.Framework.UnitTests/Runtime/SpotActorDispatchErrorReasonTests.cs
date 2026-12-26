@@ -29,7 +29,6 @@ public sealed class SpotActorDispatchErrorReasonTests
             "source",
             trace,
             new ZLinkInMemoryProviderLocationStore(),
-            new SynchronizedRelocationStore(),
             true,
             configureServices: services => services.AddTransient<ThrowingHandler>()
         );

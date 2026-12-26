@@ -4,21 +4,6 @@ using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
-internal sealed record ZLinkRelocationPublicationRequest(
-    ZLinkAuthorityKey AuthorityKey,
-    string ExpectedStoreVersion,
-    ReadOnlyMemory<byte> ApplicationAuthorityPayload,
-    ZLinkRelocationEnvelope Envelope,
-    ZLinkAuthorityRelocation.CoordinatorFence Source,
-    ZLinkAuthorityRelocation.TargetFence Target
-);
-
-internal sealed record ZLinkPublishedRelocation(
-    ZLinkAuthoritySnapshot Authority,
-    ZLinkRelocationStored Relocation,
-    ZLinkRelocationEnvelope Envelope
-);
-
 internal sealed record ZLinkRelocationManifestReference(
     string Reference,
     uint ChecksumCrc32c,
@@ -33,12 +18,6 @@ internal sealed class ZLinkRelocationDataLostException(
 ) : IOException(message, innerException)
 {
     internal bool IsMissingInventoryRecord { get; init; }
-}
-
-internal sealed class ZLinkRelocationPublicationConflictException(ZLinkAuthorityReadResult current)
-    : InvalidOperationException("The relocation authority publication conflicted.")
-{
-    internal ZLinkAuthorityReadResult Current { get; } = current;
 }
 
 internal sealed record ZLinkRelocationAuthorityPayload(

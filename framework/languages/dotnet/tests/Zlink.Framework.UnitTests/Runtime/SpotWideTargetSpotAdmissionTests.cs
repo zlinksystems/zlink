@@ -23,7 +23,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var spotId = $"relocating-spot-{Guid.NewGuid():N}";
         var timeout = TimeSpan.FromSeconds(10);
 
@@ -31,7 +30,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true,
             configureServices: services => services.AddTransient<SpotAdmissionWorkHandler>()
@@ -56,7 +54,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true,
             configureServices: services => services.AddTransient<SpotAdmissionWorkHandler>()

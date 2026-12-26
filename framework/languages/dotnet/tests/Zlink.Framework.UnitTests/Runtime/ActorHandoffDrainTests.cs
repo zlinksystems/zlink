@@ -331,8 +331,7 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
         try
         {
             var store = new ZLinkInMemoryProviderLocationStore();
-            var roots = new SynchronizedRelocationStore();
-            await using var source = await Host.Start(store, roots, !remote);
+            await using var source = await Host.Start(store, !remote);
             var actorId = $"handoff-drain-{run}-{Guid.NewGuid():N}";
             _ = await source
                 .Provider.GetRequiredService<IZLinkActorManager>()
@@ -340,7 +339,7 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
                 .InMesh(MeshName)
                 .Request(ZLinkMessage.Empty)
                 .Async();
-            await using var other = remote ? await Host.Start(store, roots, true) : null;
+            await using var other = remote ? await Host.Start(store, true) : null;
             var target = other ?? source;
             var room = await target
                 .Provider.GetRequiredService<IZLinkSpotManager>()
@@ -484,11 +483,7 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
         public ServiceProvider Provider => provider;
         public Probe Probe => probe;
 
-        public static async Task<Host> Start(
-            IZLinkLocationStore store,
-            IZLinkRelocationStore roots,
-            bool room
-        )
+        public static async Task<Host> Start(IZLinkLocationStore store, bool room)
         {
             var services = new ServiceCollection();
             var probe = new Probe();
@@ -497,7 +492,6 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
             services.AddZLinkFramework(options =>
             {
                 options.AddLocationStore(store);
-                options.AddRelocationStore(roots);
                 options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
                 options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Detailed);
                 var objects = options

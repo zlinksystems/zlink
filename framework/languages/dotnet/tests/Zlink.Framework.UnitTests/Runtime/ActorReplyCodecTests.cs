@@ -365,7 +365,6 @@ public sealed class ActorReplyCodecTests
     private static async Task<CodecTestHost> StartHostAsync(
         string node,
         IZLinkLocationStore locationStore,
-        IZLinkRelocationStore relocationStore,
         PacketProbe probe
     )
     {
@@ -383,7 +382,6 @@ public sealed class ActorReplyCodecTests
             options.Codecs.Use(ProtobufExtension.Default);
             options.Codecs.Use(ZLinkMessagePackCodec.Default);
             options.AddLocationStore(locationStore);
-            options.AddRelocationStore(relocationStore);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .AddRouteMesh(MeshName)
@@ -444,19 +442,13 @@ public sealed class ActorReplyCodecTests
         internal static async Task<ActorHosts> StartAsync(bool remote)
         {
             var locationStore = new ZLinkInMemoryProviderLocationStore();
-            var relocationStore = new SynchronizedRelocationStore();
             var probe = new PacketProbe();
-            var actorHost = await StartHostAsync("actor", locationStore, relocationStore, probe);
+            var actorHost = await StartHostAsync("actor", locationStore, probe);
             CodecTestHost? callerHost = null;
             try
             {
                 if (remote)
-                    callerHost = await StartHostAsync(
-                        "caller",
-                        locationStore,
-                        relocationStore,
-                        probe
-                    );
+                    callerHost = await StartHostAsync("caller", locationStore, probe);
 
                 var actorId = $"reply-codec-actor-{Guid.NewGuid():N}";
                 var creation = await actorHost

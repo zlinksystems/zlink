@@ -28,22 +28,4 @@ public sealed class ProviderStoreContracts
                 || type.Name.Contains("Capacity", StringComparison.Ordinal)
         );
     }
-
-    [Fact]
-    [ContractExample(typeof(IZLinkRelocationStore))]
-    public void Relocation_provider_exposes_only_immutable_blob_operations()
-    {
-        Assert.Equal(
-            new[] { "DeleteAsync", "PutAsync", "ReadAsync", "RenewAsync" },
-            typeof(IZLinkRelocationStore)
-                .GetMethods()
-                .Select(static method => method.Name)
-                .Order(StringComparer.Ordinal)
-                .ToArray()
-        );
-        Assert.Equal(
-            typeof(ZLinkBlobReference),
-            typeof(IZLinkRelocationStore).GetMethod("PutAsync")!.GetParameters()[0].ParameterType
-        );
-    }
 }

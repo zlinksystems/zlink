@@ -67,7 +67,6 @@ public sealed partial class EntrySpotActorDispatchTests
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             instanceSpotType: typeof(RecoveryColdSpot),
-            relocationStore: new InMemoryRelocationStore(),
             locationStoreWrapper: creating
                 ? inner => held = new HeldCreatingCommitStore(inner, "spot-ready")
                 : null

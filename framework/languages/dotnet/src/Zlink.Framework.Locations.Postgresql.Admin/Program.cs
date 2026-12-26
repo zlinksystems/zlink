@@ -146,8 +146,6 @@ try
                 CREATE TABLE IF NOT EXISTS {tables.Clock}(namespace text PRIMARY KEY,now_ms bigint NOT NULL,clock_revision bigint NOT NULL);
                 CREATE TABLE IF NOT EXISTS {tables.Records}(namespace text NOT NULL,key bytea NOT NULL,value bytea NOT NULL,version bigint NOT NULL,expires_ms bigint NULL,PRIMARY KEY(namespace,key));
                 CREATE INDEX IF NOT EXISTS zlink_location_record_expiry ON {tables.Records}(namespace,expires_ms) WHERE expires_ms IS NOT NULL;
-                CREATE TABLE IF NOT EXISTS {tables.Blobs}(namespace text NOT NULL,reference bytea NOT NULL,payload bytea NOT NULL,expires_ms bigint NOT NULL,PRIMARY KEY(namespace,reference));
-                CREATE INDEX IF NOT EXISTS zlink_relocation_blob_expiry ON {tables.Blobs}(namespace,expires_ms);
                 CREATE SEQUENCE IF NOT EXISTS {tables.Versions} AS bigint MINVALUE 1 NO CYCLE;
                 """
             )
@@ -157,7 +155,7 @@ try
             var check = Command(
                 connection,
                 transaction,
-                $"SELECT EXISTS(SELECT 1 FROM {tables.Clock} WHERE namespace=@p0) OR EXISTS(SELECT 1 FROM {tables.Records} WHERE namespace=@p0) OR EXISTS(SELECT 1 FROM {tables.Blobs} WHERE namespace=@p0)",
+                $"SELECT EXISTS(SELECT 1 FROM {tables.Clock} WHERE namespace=@p0) OR EXISTS(SELECT 1 FROM {tables.Records} WHERE namespace=@p0)",
                 config.Namespace
             )
         )
@@ -180,9 +178,9 @@ try
     {
         // Cleanup must not consume the clock updater's last pooled connection.
         await using var cleanupSource = NpgsqlDataSource.Create(config.ConnectionString);
-        Task<CleanupPhase?>? pending = null;
+        Task<bool>? pending = null;
         var lastCleanup = Stopwatch.GetTimestamp();
-        CleanupPhase? phase = null;
+        var cleanupDue = false;
         try
         {
             while (!shutdown.IsCancellationRequested)
@@ -229,18 +227,18 @@ try
                     {
                         var completed = pending;
                         pending = null;
-                        phase = await completed;
+                        cleanupDue = await completed;
                     }
                     if (
-                        phase is null
+                        !cleanupDue
                         && Stopwatch.GetElapsedTime(lastCleanup) >= TimeSpan.FromSeconds(60)
                     )
                     {
                         lastCleanup = Stopwatch.GetTimestamp();
-                        phase = CleanupPhase.Records;
+                        cleanupDue = true;
                     }
-                    if (pending is null && phase is { } next && !shutdown.IsCancellationRequested)
-                        pending = RunCleanupPage(cleanupSource, next);
+                    if (pending is null && cleanupDue && !shutdown.IsCancellationRequested)
+                        pending = RunCleanupPage(cleanupSource);
                 }
                 catch (MissingClock)
                 {
@@ -275,46 +273,32 @@ try
         }
     }
 
-    async Task<CleanupPhase?> RunCleanupPage(NpgsqlDataSource source, CleanupPhase phase)
+    async Task<bool> RunCleanupPage(NpgsqlDataSource source)
     {
         try
         {
-            return await CleanupPage(source, phase);
+            return await CleanupPage(source);
         }
         catch (Exception e) when (IsOperationFailure(e))
         {
             Console.Error.WriteLine("PostgreSQL Store operation failed.");
-            return phase;
+            return true;
         }
     }
 
     async Task<int> Cleanup()
     {
-        CleanupPhase? phase = CleanupPhase.Records;
-        while (phase is { } next)
-            phase = await CleanupPage(dataSource, next);
+        while (await CleanupPage(dataSource)) { }
         return 0;
     }
 
-    async Task<CleanupPhase?> CleanupPage(NpgsqlDataSource source, CleanupPhase phase)
+    async Task<bool> CleanupPage(NpgsqlDataSource source)
     {
         using var timeout = Timeout();
         var token = timeout.Token;
         await using var connection = await Open(source, token);
         var (now, _) = await ReadClock(connection, null, token);
-        if (phase == CleanupPhase.Records)
-            return await CleanupRecordPage(connection, now, token)
-                ? CleanupPhase.Records
-                : CleanupPhase.Blobs;
-
-        await using var delete = Command(
-            connection,
-            null,
-            $"DELETE FROM {tables.Blobs} WHERE namespace=@p0 AND reference IN (SELECT reference FROM {tables.Blobs} WHERE namespace=@p0 AND expires_ms<=@p1 LIMIT 1000) AND expires_ms<=@p1",
-            config.Namespace,
-            now
-        );
-        return await delete.ExecuteNonQueryAsync(token) == 1000 ? CleanupPhase.Blobs : null;
+        return await CleanupRecordPage(connection, now, token);
     }
 
     async Task<bool> CleanupRecordPage(
@@ -387,12 +371,6 @@ static bool IsOperationFailure(Exception e) =>
             or OperationCanceledException
             or InvalidOperationException
             or System.Net.Sockets.SocketException;
-
-internal enum CleanupPhase
-{
-    Records,
-    Blobs,
-}
 
 internal sealed record Config
 {

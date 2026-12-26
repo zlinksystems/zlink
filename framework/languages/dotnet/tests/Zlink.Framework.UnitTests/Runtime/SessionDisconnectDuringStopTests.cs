@@ -154,7 +154,6 @@ public sealed class SessionDisconnectDuringStopTests
             o.DisableImplicitHandlerAutoRegistration();
             o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             o.AddLocationStore(locations);
-            o.AddRelocationStore(new SynchronizedRelocationStore());
             var objects = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0").Objects().Server();
             objects.AddEntrySpot<TEntry>();
             objects.AddActorFactory<TActor, TFactory>("actor", f => f.RecreateOnRelocation());

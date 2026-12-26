@@ -23,12 +23,12 @@ reflection과 native symbol 우회 option은 public API에 노출하지 않는�
 | Application messaging | Channel, Spot, Actor와 STREAM의 typed builder·handler |
 | Object location | global `SpotId`, `ActorId`와 immutable `SpotRef`·`ActorRef` |
 | Host lifecycle | `IZLinkFrameworkRuntime.RelocateAsync(...)`, `ShutdownAsync(...)`와 status/result |
-| Provider SPI | `IZLinkLocationStore`, `IZLinkRelocationStore` |
-| Redis extension | `ZLinkRedisLocationStore`, `ZLinkRedisRelocationStore` |
+| Provider SPI | `IZLinkLocationStore` |
+| Redis extension | `ZLinkRedisLocationStore` |
 | Internal only | authority record, reservation, recovery state machine, wire command와 raw socket |
 
 Actor·Spot application은 provider record나 wire command를 알 필요가 없다. Provider도 Framework의 private
-record type을 구현하지 않고 두 Store SPI가 받는 key와 opaque bytes만 저장한다.
+record type을 구현하지 않고 Store SPI가 받는 key와 opaque bytes만 저장한다.
 
 ## 3. Relocation과 shutdown
 

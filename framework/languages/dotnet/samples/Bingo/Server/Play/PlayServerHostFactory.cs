@@ -50,13 +50,6 @@ public static class PlayServerHostFactory
                     redis.KeyPrefix = configuration.RedisKeyPrefix;
                 })
             );
-            options.AddRelocationStore(
-                new ZLinkRedisRelocationStore(redis =>
-                {
-                    redis.ConnectionString = configuration.RedisEndpoint;
-                    redis.KeyPrefix = $"{configuration.RedisKeyPrefix}relocation:";
-                })
-            );
             options.ConfigureDispatch().Diagnostics.SetLevel(configuration.DiagnosticsLevel);
             options.AddHandlersFromAssemblyOf(typeof(PlayServerHostFactory));
             var mesh = options

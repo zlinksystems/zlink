@@ -483,8 +483,6 @@ public sealed class BoundSessionCloseOrderTests
             o.DisableImplicitHandlerAutoRegistration();
             o.ConfigureInboundDispatch().MaxQueuedApplicationJobs = limit;
             o.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
-            if (room == ZLinkUserSpotExecutionMode.PerActor)
-                o.AddRelocationStore(new InMemoryRelocationStore());
             var objects = o.AddRouteMesh("disconnect")
                 .Listen("tcp://127.0.0.1:0")
                 .Objects()

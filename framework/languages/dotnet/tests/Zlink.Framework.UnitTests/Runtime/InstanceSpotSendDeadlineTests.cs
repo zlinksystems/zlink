@@ -47,7 +47,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 messageFlowMode: level,
                 includeActorFactory: false,
                 includeInstanceSpotRoute: true,
-                relocationStore: new InMemoryRelocationStore(),
                 meshResolverWrapper: inner => new AllocationMeshResolver(
                     new ColdTypeResolver(inner, 1, 100)
                 ),
@@ -235,7 +234,6 @@ public sealed partial class EntrySpotActorDispatchTests
             messageFlowMode: level,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
-            relocationStore: new InMemoryRelocationStore(),
             meshResolverWrapper: inner => new ColdTypeResolver(inner, 1, 100)
         );
         try
@@ -417,8 +415,7 @@ public sealed partial class EntrySpotActorDispatchTests
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             instanceSpotType: typeof(AdmissionInstanceSpot),
-            instanceDispatchProbe: probe,
-            relocationStore: new InMemoryRelocationStore()
+            instanceDispatchProbe: probe
         );
         try
         {
@@ -449,7 +446,6 @@ public sealed partial class EntrySpotActorDispatchTests
             node,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
-            relocationStore: new InMemoryRelocationStore(),
             meshResolverWrapper: inner => new RemoteInstanceResolver(inner)
         );
         try
@@ -546,13 +542,11 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task ColdActivationReturnsTheResultOfItsFirstRequest(bool failHandler)
     {
         var node = new CapturingSpotNode();
-        var blobs = new InMemoryRelocationStore();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
-            instanceSpotType: typeof(RecoveryColdSpot),
-            relocationStore: blobs
+            instanceSpotType: typeof(RecoveryColdSpot)
         );
         try
         {
@@ -647,13 +641,11 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task ReserveLoserReturnsUnavailableWithoutDispatchingItsPayload()
     {
         var node = new CapturingSpotNode();
-        var blobs = new InMemoryRelocationStore();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
-            instanceSpotType: typeof(RecoveryColdSpot),
-            relocationStore: blobs
+            instanceSpotType: typeof(RecoveryColdSpot)
         );
         try
         {
@@ -815,7 +807,6 @@ public sealed partial class EntrySpotActorDispatchTests
             new CapturingSpotNode(),
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
-            relocationStore: new InMemoryRelocationStore(),
             meshResolverWrapper: inner => new ColdTypeResolver(inner, typeCount, weight, full)
         );
         try
@@ -848,7 +839,6 @@ public sealed partial class EntrySpotActorDispatchTests
             node,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
-            relocationStore: new InMemoryRelocationStore(),
             meshResolverWrapper: inner => new ColdTypeResolver(inner, 1, 100)
         );
         try
@@ -932,7 +922,6 @@ public sealed partial class EntrySpotActorDispatchTests
         const string spotId = "local-cold-send-deadline";
         HeldInstanceResolveStore? heldStore = null;
         var probe = new ColdSendProbe();
-        var relocationStore = new InMemoryRelocationStore();
         using var observer = new CapturingMessageFlowObserver();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
@@ -942,8 +931,7 @@ public sealed partial class EntrySpotActorDispatchTests
             includeInstanceSpotRoute: true,
             instanceSpotType: typeof(ColdSendInstanceSpot),
             instanceDispatchProbe: probe,
-            locationStoreWrapper: inner => heldStore = new(inner, spotId),
-            relocationStore: relocationStore
+            locationStoreWrapper: inner => heldStore = new(inner, spotId)
         );
         runtime.Registration.SpotNodes["entry"].DefaultRequestTimeout = activationDeadlineExpires
             ? TimeSpan.FromMilliseconds(100)
@@ -1045,8 +1033,7 @@ public sealed partial class EntrySpotActorDispatchTests
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             instanceSpotType: typeof(FailingInitializationInstanceSpot),
-            instanceDispatchProbe: probe,
-            relocationStore: new InMemoryRelocationStore()
+            instanceDispatchProbe: probe
         );
         var failed = new TaskCompletionSource<Exception>(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -1131,8 +1118,7 @@ public sealed partial class EntrySpotActorDispatchTests
             messageFlowObserver: observer,
             messageFlowMode: level,
             includeActorFactory: false,
-            includeInstanceSpotRoute: true,
-            relocationStore: new InMemoryRelocationStore()
+            includeInstanceSpotRoute: true
         );
         using var shutdown = new CancellationTokenSource();
         var shutdownToken = shutdown.Token;
@@ -1275,7 +1261,6 @@ public sealed partial class EntrySpotActorDispatchTests
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             locationStoreWrapper: inner => heldStore = new(inner, spotId),
-            relocationStore: new InMemoryRelocationStore(),
             meshResolverWrapper: inner => new RemoteInstanceResolver(inner)
         );
         var timeout = TimeSpan.FromMilliseconds(100);
@@ -1622,13 +1607,11 @@ public sealed partial class EntrySpotActorDispatchTests
     )> CreateDeadlineTargetAsync(ManualTimeProvider time)
     {
         var node = new CapturingSpotNode();
-        var blobs = new InMemoryRelocationStore();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             instanceSpotType: typeof(ActivationDeadlineSpot),
-            relocationStore: blobs,
             joinTimeProvider: time
         );
         var store = RequireLocationStore(runtime);

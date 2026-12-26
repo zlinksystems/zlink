@@ -178,8 +178,6 @@ public interface IZLinkFrameworkOptions
     /// </summary>
     void AddLocationStore(LocationProvider.IZLinkLocationStore store);
 
-    void AddRelocationStore(LocationProvider.IZLinkRelocationStore store);
-
     Locations.ZLinkLocationOptions ConfigureLocations();
 
     IZLinkInboundDispatchOptions ConfigureInboundDispatch();

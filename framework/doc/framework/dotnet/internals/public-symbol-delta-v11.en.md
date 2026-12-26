@@ -23,13 +23,13 @@ reflection, and native symbol bypass options are not exposed in the public API.
 | Application messaging | Channel, Spot, Actor, and STREAM's typed builder/handler |
 | Object location | global `SpotId`, `ActorId`, and immutable `SpotRef`/`ActorRef` |
 | Host lifecycle | `IZLinkFrameworkRuntime.RelocateAsync(...)`, `ShutdownAsync(...)`, and status/result |
-| Provider SPI | `IZLinkLocationStore`, `IZLinkRelocationStore` |
-| Redis extension | `ZLinkRedisLocationStore`, `ZLinkRedisRelocationStore` |
+| Provider SPI | `IZLinkLocationStore` |
+| Redis extension | `ZLinkRedisLocationStore` |
 | Internal only | authority record, reservation, recovery state machine, wire command, and raw socket |
 
 An Actor/Spot application doesn't need to know about provider records or wire commands. A provider
 also doesn't implement the Framework's private record types — it stores only the keys and opaque
-bytes the two Store SPIs receive.
+bytes the Store SPI receives.
 
 ## 3. Relocation And Shutdown
 

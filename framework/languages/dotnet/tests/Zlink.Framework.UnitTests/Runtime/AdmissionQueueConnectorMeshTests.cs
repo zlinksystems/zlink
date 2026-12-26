@@ -17,10 +17,9 @@ public sealed class AdmissionQueueConnectorMeshTests
             ? new TestHostMessageFlowListener(Path.Combine(path, "admission-connector-mesh.flow"))
             : null;
         var location = new ZLinkInMemoryProviderLocationStore();
-        var relocation = new InMemoryRelocationStore();
         var probe = new AdmissionQueueMeshTests.HandlerProbe();
-        using var server = AdmissionQueueMeshTests.CreateHost(location, relocation, probe, true);
-        using var client = AdmissionQueueMeshTests.CreateHost(location, relocation, probe, false);
+        using var server = AdmissionQueueMeshTests.CreateHost(location, probe, true);
+        using var client = AdmissionQueueMeshTests.CreateHost(location, probe, false);
         await server.StartAsync(token);
         await client.StartAsync(token);
         try

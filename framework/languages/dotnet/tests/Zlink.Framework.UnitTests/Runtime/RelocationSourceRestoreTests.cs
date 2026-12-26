@@ -198,7 +198,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         var sourceTime =
             fault == PrepareRollbackFault.LeaseExpiredBeforeFifo ? new ManualTimeProvider() : null;
         sourceTime?.AdvanceWallClockOnly(DateTimeOffset.UtcNow - sourceTime.GetUtcNow());
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"restore-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"restore-target-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -206,7 +205,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: userSpot,
             canonicalTransportProbe: transport,
             timeProvider: sourceTime,
@@ -248,7 +246,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );

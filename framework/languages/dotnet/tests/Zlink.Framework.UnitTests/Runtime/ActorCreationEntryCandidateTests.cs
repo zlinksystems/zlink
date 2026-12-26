@@ -819,7 +819,6 @@ public sealed partial class EntrySpotActorDispatchTests
         };
         registration.Locations.StoreInstance = sourceRuntime.Registration.Locations.StoreInstance;
         registration.Locations._repository = targetStore;
-        registration.Locations.RelocationStoreInstance = new InMemoryRelocationStore();
         registration.SpotNodes["entry"] = new ZLinkSpotNodeRegistration
         {
             SpotNodeName = "entry",

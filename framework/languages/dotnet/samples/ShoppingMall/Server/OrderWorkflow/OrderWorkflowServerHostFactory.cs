@@ -62,13 +62,6 @@ public static class OrderWorkflowServerHostFactory
                     redis.KeyPrefix = topology.RedisKeyPrefix;
                 })
             );
-            options.AddRelocationStore(
-                new ZLinkRedisRelocationStore(redis =>
-                {
-                    redis.ConnectionString = topology.RedisEndpoint;
-                    redis.KeyPrefix = $"{topology.RedisKeyPrefix}relocation:";
-                })
-            );
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options.AddHandlersFromAssemblyOf(typeof(OrderWorkflowServerHostFactory));
             // --8<-- [start:doc-sm-workflow-register]

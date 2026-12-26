@@ -38,12 +38,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             steadyActorIds.Append(actorId).Select(ZLinkActorAuthorityPayloadCodec.AuthorityKey),
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
         );
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false
         );
         var sourceActorIds = hasFinishingTarget ? [actorId] : steadyActorIds;
@@ -54,7 +52,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false
         );
 

@@ -27,12 +27,10 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         var probe = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             canonicalTransportProbe: probe,
             relocateSpots: true
@@ -44,7 +42,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             true,
             canonicalTransportProbe: probe,
             relocateSpots: true

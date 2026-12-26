@@ -3339,16 +3339,8 @@ public sealed partial class RelocationRuntimeTests
     public void PublicRelocationContractsMatchTargetShape()
     {
         Assert.Contains(
-            typeof(IZLinkRelocationRepository).GetMethods(),
-            static method => method.Name == "PutRelocationAsync"
-        );
-        Assert.Contains(
             typeof(IZLinkLocationRepository).GetMethods(),
             static method => method.Name == "PrepareAggregateAsync"
-        );
-        Assert.Contains(
-            typeof(IZLinkFrameworkOptions).GetMethods(),
-            static method => method.Name == "AddRelocationStore"
         );
         Assert.Equal(
             typeof(ValueTask<byte[]>),
@@ -3366,25 +3358,6 @@ public sealed partial class RelocationRuntimeTests
             typeof(IZLinkActorFactory).IsAssignableFrom(
                 typeof(IZLinkActorFactory<TestRelocatableActor>)
             )
-        );
-    }
-
-    [Fact]
-    public void RelocationStoreRegistrationIsSeparateAndSingle()
-    {
-        var registration = new ZLinkFrameworkRegistration();
-        var options = new ZLinkFrameworkOptionsBuilder(registration);
-        var relocation = new RecordingRelocationStore();
-
-        options.AddRelocationStore(relocation);
-
-        Assert.Same(relocation, registration.Locations.RelocationStoreInstance);
-        Assert.IsType<ZLinkProviderRelocationRepository>(
-            registration.Locations.ResolveRelocationStore()
-        );
-        Assert.Null(registration.Locations.StoreInstance);
-        Assert.Throws<ZLinkConfigurationException>(() =>
-            options.AddRelocationStore(new RecordingRelocationStore())
         );
     }
 
@@ -3432,21 +3405,6 @@ public sealed partial class RelocationRuntimeTests
 
             ZLinkFrameworkRegistrationValidator.Validate(registration);
         }
-    }
-
-    [Fact]
-    public void RegisteredRelocationStoreSatisfiesDurableObjectServerRequirement()
-    {
-        var registration = NewObjectServerRegistration(out var server);
-        var options = new ZLinkFrameworkOptionsBuilder(registration);
-        options.UseTestLocationStore();
-        options.AddRelocationStore(new RecordingRelocationStore());
-        server.AddInstanceSpotFactory<TestInstanceSpot>(
-            "Game.Session",
-            factory => factory.DisableRelocation()
-        );
-
-        ZLinkFrameworkRegistrationValidator.Validate(registration);
     }
 
     private static ZLinkFrameworkRegistration NewObjectServerRegistration(
@@ -4152,18 +4110,6 @@ public sealed partial class RelocationRuntimeTests
         );
     }
 
-    private static ZLinkRelocationPublicationRequest CreateRequest(
-        ZLinkRelocationEnvelope envelope
-    ) =>
-        new(
-            ZLinkActorAuthorityPayloadCodec.AuthorityKey("room"),
-            "v0",
-            new byte[] { 8, 8 },
-            envelope,
-            new(TestAllocation().Descriptor.Rid.ToHex(), 1, "target-owner", 9, "v0"),
-            new(TestAllocation().Descriptor.Rid.ToHex(), 1, "target-owner", 9, 1)
-        );
-
     private static ZLinkPlacementAllocation TestAllocation() =>
         new(
             ZLinkPlacementAllocationState.Active,
@@ -4277,279 +4223,6 @@ public sealed partial class RelocationRuntimeTests
             if (Stopwatch.GetTimestamp() >= deadline)
                 throw new TimeoutException();
             await Task.Delay(10);
-        }
-    }
-
-    private sealed class RecordingRelocationStore
-        : IZLinkRelocationRepository,
-            IZLinkRelocationStore
-    {
-        internal Exception? DeleteFailure { get; init; }
-        internal Dictionary<string, byte[]> Payloads { get; } = new(StringComparer.Ordinal);
-
-        internal List<(long Sequence, string Name)> Events { get; } = [];
-
-        internal void Seed(string reference, byte[] payload) => Payloads.Add(reference, payload);
-
-        public ValueTask<ZLinkBlobPutResult> PutAsync(
-            ZLinkBlobReference reference,
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var now = DateTimeOffset.UtcNow;
-            var expiresAt = now + retention;
-            Events.Add((EventClock.Next(), "put"));
-            if (Payloads.TryGetValue(reference.Value, out var current))
-            {
-                return ValueTask.FromResult<ZLinkBlobPutResult>(
-                    current.AsSpan().SequenceEqual(payload.Span)
-                        ? new ZLinkBlobPutResult.AlreadyStored(expiresAt, now)
-                        : new ZLinkBlobPutResult.Conflict(now)
-                );
-            }
-            Payloads.Add(reference.Value, payload.ToArray());
-            return ValueTask.FromResult<ZLinkBlobPutResult>(
-                new ZLinkBlobPutResult.Stored(expiresAt, now)
-            );
-        }
-
-        public ValueTask<ZLinkBlobReadResult> ReadAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Events.Add((EventClock.Next(), "get"));
-            var now = DateTimeOffset.UtcNow;
-            return ValueTask.FromResult<ZLinkBlobReadResult>(
-                Payloads.TryGetValue(reference.Value, out var payload)
-                    ? new ZLinkBlobReadResult.Found(payload, now + TimeSpan.FromHours(24), now)
-                    : new ZLinkBlobReadResult.Missing(now)
-            );
-        }
-
-        public ValueTask<ZLinkBlobRenewResult> RenewAsync(
-            ZLinkBlobReference reference,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var now = DateTimeOffset.UtcNow;
-            return ValueTask.FromResult<ZLinkBlobRenewResult>(
-                Payloads.ContainsKey(reference.Value)
-                    ? new ZLinkBlobRenewResult.Renewed(now + retention, now)
-                    : new ZLinkBlobRenewResult.Missing(now)
-            );
-        }
-
-        public async ValueTask DeleteAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _ = await DeleteRelocationAsync(reference.Value, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        public ValueTask<ZLinkRelocationStored> PutRelocationAsync(
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var bytes = payload.ToArray();
-            var reference = Convert
-                .ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
-                .ToLowerInvariant();
-            Payloads[reference] = bytes;
-            Events.Add((EventClock.Next(), "put"));
-            var now = DateTimeOffset.UtcNow;
-            return ValueTask.FromResult(
-                new ZLinkRelocationStored(
-                    reference,
-                    ZLinkCrc32C.Compute(bytes),
-                    now + retention,
-                    now
-                )
-            );
-        }
-
-        public ValueTask<ZLinkRelocationStored> PutRelocationAtAsync(
-            string reference,
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var bytes = payload.ToArray();
-            if (
-                Payloads.TryGetValue(reference, out var current)
-                && !current.AsSpan().SequenceEqual(bytes)
-            )
-                throw new InvalidDataException("Relocation reference collision.");
-            Payloads[reference] = bytes;
-            Events.Add((EventClock.Next(), "put"));
-            var now = DateTimeOffset.UtcNow;
-            return ValueTask.FromResult(
-                new ZLinkRelocationStored(
-                    reference,
-                    ZLinkCrc32C.Compute(bytes),
-                    now + retention,
-                    now
-                )
-            );
-        }
-
-        public ValueTask<ZLinkRelocationReadResult> GetRelocationAsync(
-            string reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Events.Add((EventClock.Next(), "get"));
-            return ValueTask.FromResult<ZLinkRelocationReadResult>(
-                Payloads.TryGetValue(reference, out var payload)
-                    ? new ZLinkRelocationReadResult.Found(payload)
-                    : new ZLinkRelocationReadResult.Missing()
-            );
-        }
-
-        public ValueTask<ZLinkRelocationRenewResult> RenewRelocationAsync(
-            string reference,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var now = DateTimeOffset.UtcNow;
-            return ValueTask.FromResult<ZLinkRelocationRenewResult>(
-                Payloads.ContainsKey(reference)
-                    ? new ZLinkRelocationRenewResult.Renewed(now + retention, now)
-                    : new ZLinkRelocationRenewResult.Missing()
-            );
-        }
-
-        public ValueTask<ZLinkRelocationDeleteResult> DeleteRelocationAsync(
-            string reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Events.Add((EventClock.Next(), "delete"));
-            if (DeleteFailure is { } failure)
-                return ValueTask.FromException<ZLinkRelocationDeleteResult>(failure);
-            return ValueTask.FromResult(
-                Payloads.Remove(reference)
-                    ? ZLinkRelocationDeleteResult.Deleted
-                    : ZLinkRelocationDeleteResult.Missing
-            );
-        }
-    }
-
-    private sealed class AsyncOnlyRelocationStore : IZLinkRelocationRepository
-    {
-        private readonly ConcurrentDictionary<string, byte[]> _payloads = new(
-            StringComparer.Ordinal
-        );
-        private int _yieldCount;
-
-        internal int YieldCount => Volatile.Read(ref _yieldCount);
-        internal ConcurrentQueue<int> PayloadSizes { get; } = [];
-        internal int FailRenewAt { get; set; }
-        private int _renewCount;
-
-        public async ValueTask<ZLinkRelocationStored> PutRelocationAsync(
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            await YieldAsync(cancellationToken);
-            var bytes = payload.ToArray();
-            var reference = Convert.ToHexString(SHA256.HashData(bytes));
-            _payloads[reference] = bytes;
-            PayloadSizes.Enqueue(bytes.Length);
-            var now = DateTimeOffset.UtcNow;
-            return new ZLinkRelocationStored(
-                reference,
-                ZLinkCrc32C.Compute(bytes),
-                now + retention,
-                now
-            );
-        }
-
-        public async ValueTask<ZLinkRelocationStored> PutRelocationAtAsync(
-            string reference,
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            await YieldAsync(cancellationToken);
-            var bytes = payload.ToArray();
-            if (
-                _payloads.TryGetValue(reference, out var current)
-                && !current.AsSpan().SequenceEqual(bytes)
-            )
-                throw new InvalidDataException("Relocation reference collision.");
-            _payloads[reference] = bytes;
-            PayloadSizes.Enqueue(bytes.Length);
-            var now = DateTimeOffset.UtcNow;
-            return new ZLinkRelocationStored(
-                reference,
-                ZLinkCrc32C.Compute(bytes),
-                now + retention,
-                now
-            );
-        }
-
-        public async ValueTask<ZLinkRelocationReadResult> GetRelocationAsync(
-            string reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            await YieldAsync(cancellationToken);
-            return _payloads.TryGetValue(reference, out var payload)
-                ? new ZLinkRelocationReadResult.Found(payload)
-                : new ZLinkRelocationReadResult.Missing();
-        }
-
-        public async ValueTask<ZLinkRelocationRenewResult> RenewRelocationAsync(
-            string reference,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            await YieldAsync(cancellationToken);
-            if (FailRenewAt > 0 && Interlocked.Increment(ref _renewCount) == FailRenewAt)
-                return new ZLinkRelocationRenewResult.Missing();
-            var now = DateTimeOffset.UtcNow;
-            return _payloads.ContainsKey(reference)
-                ? new ZLinkRelocationRenewResult.Renewed(now + retention, now)
-                : new ZLinkRelocationRenewResult.Missing();
-        }
-
-        public async ValueTask<ZLinkRelocationDeleteResult> DeleteRelocationAsync(
-            string reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            await YieldAsync(cancellationToken);
-            return _payloads.TryRemove(reference, out _)
-                ? ZLinkRelocationDeleteResult.Deleted
-                : ZLinkRelocationDeleteResult.Missing;
-        }
-
-        private async ValueTask YieldAsync(CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await Task.Yield();
-            Interlocked.Increment(ref _yieldCount);
         }
     }
 

@@ -173,7 +173,6 @@ public sealed class RelocationCompletionStoreTests
             "reply-row-ack",
             new RelocationBehaviorTrace(),
             new ZLinkInMemoryProviderLocationStore(),
-            new SynchronizedRelocationStore(),
             false
         );
         var node = host.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName);

@@ -320,7 +320,6 @@ public sealed class SpotRelocationSettlementTests
         private readonly string _spotId = $"settlement-{Guid.NewGuid():N}";
         private readonly RelocationBehaviorTrace _trace = new();
         private readonly ZLinkInMemoryProviderLocationStore _store = new();
-        private readonly SynchronizedRelocationStore _roots = new();
         private readonly TaskCompletionSource _targetWriteEntered = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -525,7 +524,6 @@ public sealed class SpotRelocationSettlementTests
                 node,
                 _trace,
                 _store,
-                _roots,
                 registerTargetSpot: false,
                 timeProvider: node == "source" ? Clock : null,
                 locationTimeProvider: node == "source" ? LeaseClock ?? TimeProvider.System : null,

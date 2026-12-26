@@ -229,7 +229,6 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.UseTestLocationStore();
-            options.AddRelocationStore(new InMemoryRelocationStore());
             options.DefaultRequestTimeout = Timeout;
             options
                 .AddRouteMesh(MeshName)

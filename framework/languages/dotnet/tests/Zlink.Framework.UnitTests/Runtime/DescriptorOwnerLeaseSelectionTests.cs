@@ -33,7 +33,6 @@ public sealed partial class EntrySpotActorDispatchTests
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             instanceSpotType: typeof(RecoveryColdSpot),
-            relocationStore: new InMemoryRelocationStore(),
             locationTimeProvider: time,
             joinTimeProvider: requestTime
         );
@@ -88,7 +87,6 @@ public sealed partial class EntrySpotActorDispatchTests
             locationStoreWrapper: asynchronousStore
                 ? inner => new AsynchronousLocationStore(inner)
                 : null,
-            relocationStore: new InMemoryRelocationStore(),
             locationTimeProvider: time,
             joinTimeProvider: requestTime
         );
@@ -146,8 +144,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     ZLinkProviderLocationRepository.AuthorityMetaKey(
                         ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
                     )
-                ),
-            relocationStore: new InMemoryRelocationStore()
+                )
         );
         Task? stop = null;
         try
@@ -179,7 +176,6 @@ public sealed partial class EntrySpotActorDispatchTests
             includeInstanceSpotRoute: true,
             locationStoreWrapper: inner =>
                 corruptStore = new(inner, ZLinkProviderLocationRepository.OwnerKey(corruptOwnerId)),
-            relocationStore: new InMemoryRelocationStore(),
             locationTimeProvider: time
         );
         try

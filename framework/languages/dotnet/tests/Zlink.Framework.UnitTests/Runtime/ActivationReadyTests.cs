@@ -69,7 +69,6 @@ public sealed class ActivationReadyTests
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
-            options.AddRelocationStore(new InMemoryRelocationStore());
             var server = options
                 .AddRouteMesh("cancel-ready")
                 .Listen("tcp://127.0.0.1:0")
@@ -393,7 +392,6 @@ public sealed class ActivationReadyTests
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(store);
-            options.AddRelocationStore(new InMemoryRelocationStore());
             options
                 .AddRouteMesh("ready-probe")
                 .Listen("tcp://127.0.0.1:0")
@@ -692,7 +690,6 @@ public sealed class ActivationReadyTests
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(store);
-            options.AddRelocationStore(new InMemoryRelocationStore());
             options
                 .AddRouteMesh("ready-probe")
                 .Listen("tcp://127.0.0.1:0")

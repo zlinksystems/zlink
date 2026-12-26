@@ -41,7 +41,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var spotId = $"find-ready-{Guid.NewGuid():N}";
         var timeout = TimeSpan.FromSeconds(10);
         var sourceClosing = new TaskCompletionSource(
@@ -59,7 +58,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             sourceTrace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -100,7 +98,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             true,
             canonicalTransportProbe: verifyClose ? closeProbe : null,
             relocateSpots: true
@@ -142,7 +139,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 "observer",
                 sourceTrace,
                 store,
-                roots,
                 registerTargetSpot: false,
                 canonicalTransportProbe: new CanonicalRelocationTransportProbe(sourceTrace)
                 {

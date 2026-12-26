@@ -452,7 +452,6 @@ public sealed class ObjectCreationConfigurationErrorTests
         services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
-            options.AddRelocationStore(new InMemoryRelocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .AddRouteMesh(SpotCloseHost.MeshName)
@@ -579,7 +578,6 @@ public sealed class ObjectCreationConfigurationErrorTests
         services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
-            options.AddRelocationStore(new InMemoryRelocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .AddRouteMesh(SpotCloseHost.MeshName)

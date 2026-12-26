@@ -437,8 +437,6 @@ internal static class ZLinkFrameworkServiceRegistrar
                 provider.GetRequiredService<ZLinkLocationStoreInstanceOwner>()
             );
             services.AddSingleton<IZLinkLocationStore>(store);
-            if (locations.RelocationStoreInstance is { } relocationStore)
-                services.AddSingleton<IZLinkRelocationStore>(relocationStore);
         }
 
         services.AddSingleton(static provider =>

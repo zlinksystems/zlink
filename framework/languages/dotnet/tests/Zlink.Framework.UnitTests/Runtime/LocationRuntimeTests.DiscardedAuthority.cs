@@ -1214,7 +1214,6 @@ public sealed partial class LocationRuntimeTests
         var trace = new RelocationBehaviorTrace { ExpectedJoinAccepted = false };
         var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
         var provider = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
         var actorId = $"discarded-joining-{Guid.NewGuid():N}";
         var spotId = $"discarded-target-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -1222,7 +1221,6 @@ public sealed partial class LocationRuntimeTests
             "source",
             trace,
             provider,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -1241,7 +1239,6 @@ public sealed partial class LocationRuntimeTests
             "target",
             trace,
             provider,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -1413,7 +1410,6 @@ public sealed partial class LocationRuntimeTests
             {
                 builder.DisableImplicitHandlerAutoRegistration();
                 builder.UseTestLocationStore();
-                builder.AddRelocationStore(new InMemoryRelocationStore());
                 builder.UseTestTimeProvider(time);
                 if (trace)
                     builder.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);

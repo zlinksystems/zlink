@@ -64,13 +64,6 @@ builder.Services.AddZLinkFramework(options =>
             redis.KeyPrefix = shared.RedisKeyPrefix;
         })
     );
-    options.AddRelocationStore(
-        new ZLinkRedisRelocationStore(redis =>
-        {
-            redis.ConnectionString = shared.RedisEndpoint;
-            redis.KeyPrefix = $"{shared.RedisKeyPrefix}relocation:";
-        })
-    );
     options
         .ConfigureDispatch()
         // Normal records the required key transitions. The runner redirects this process's

@@ -14,12 +14,10 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false
         );
         var actorId = $"source-leave-{Guid.NewGuid():N}";
@@ -38,7 +36,6 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: probe
         );
@@ -135,12 +132,10 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             timeProvider: sourceClock
         );
@@ -167,7 +162,6 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: probe
         );

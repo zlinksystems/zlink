@@ -30,13 +30,11 @@ public sealed partial class RelocationBehaviorConformanceTests
         );
         probe.ReleasePrepareCall.SetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var actorId = $"force-stop-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: probe
         );
@@ -51,7 +49,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: probe
         );

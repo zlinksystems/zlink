@@ -1464,7 +1464,6 @@ public sealed class HeldWorkResumeTests
             {
                 builder.DisableImplicitHandlerAutoRegistration();
                 builder.UseTestLocationStore();
-                builder.AddRelocationStore(new InMemoryRelocationStore());
                 builder.UseTestTimeProvider(_time);
                 options = builder.ConfigureLocations();
                 var server = builder

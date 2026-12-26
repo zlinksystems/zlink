@@ -32,7 +32,7 @@ public sealed class RelocatedActorLocalPushTests
     public async Task Actor_pushes_to_its_client_after_moving_to_the_node_of_the_session()
     {
         var probe = new PushProbe();
-        var stores = (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        var stores = new ZLinkInMemoryProviderLocationStore();
         var actorHost = BuildHost(ActorNode, probe, stores, peer: null);
         IHost? sessionHost = null;
         var failures = new ZLinkFailureCollector();
@@ -111,7 +111,7 @@ public sealed class RelocatedActorLocalPushTests
     private static IHost BuildHost(
         string name,
         PushProbe probe,
-        (ZLinkInMemoryProviderLocationStore, SynchronizedRelocationStore) stores,
+        ZLinkInMemoryProviderLocationStore stores,
         IHost? peer
     )
     {
@@ -121,8 +121,7 @@ public sealed class RelocatedActorLocalPushTests
         builder.Services.AddZLinkFramework(o =>
         {
             o.DisableImplicitHandlerAutoRegistration();
-            o.AddLocationStore(stores.Item1);
-            o.AddRelocationStore(stores.Item2);
+            o.AddLocationStore(stores);
             var mesh = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
             var objects = mesh.Objects().Server();
             objects.AddEntrySpot<PushEntry>();

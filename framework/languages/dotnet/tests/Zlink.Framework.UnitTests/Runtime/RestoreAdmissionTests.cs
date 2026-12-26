@@ -25,7 +25,6 @@ public sealed class RestoreAdmissionTests
         var time = new ManualTimeProvider();
         var trace = new RelocationBehaviorTrace();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var blobs = new SynchronizedRelocationStore();
         var actorId = $"restore-admission-actor-{Guid.NewGuid():N}";
         var spotId = $"restore-admission-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -35,7 +34,6 @@ public sealed class RestoreAdmissionTests
             "source",
             trace,
             store,
-            blobs,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -55,7 +53,6 @@ public sealed class RestoreAdmissionTests
             "target",
             trace,
             store,
-            blobs,
             registerTargetSpot: true,
             canonicalTransportProbe: transport,
             locationTimeProvider: time

@@ -118,12 +118,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                     Interlocked.Increment(ref targetCommits);
                 return ValueTask.CompletedTask;
             };
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false
         );
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -140,7 +138,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             holdOwnerLeaseRead ? leaseReadGate : store,
-            roots,
             registerTargetSpot: true,
             timeProvider: clock,
             locationTimeProvider: TimeProvider.System

@@ -22,7 +22,6 @@ public sealed partial class LocationRuntimeTests
         {
             builder.DisableImplicitHandlerAutoRegistration();
             builder.UseTestLocationStore();
-            builder.AddRelocationStore(new InMemoryRelocationStore());
             builder.UseTestTimeProvider(time);
             var server = builder
                 .AddRouteMesh("discard-finalized")

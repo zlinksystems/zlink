@@ -46,13 +46,6 @@ internal static class Program
                     redis.KeyPrefix = topology.RedisKeyPrefix;
                 })
             );
-            options.AddRelocationStore(
-                new ZLinkRedisRelocationStore(redis =>
-                {
-                    redis.ConnectionString = topology.RedisEndpoint;
-                    redis.KeyPrefix = $"{topology.RedisKeyPrefix}relocation:";
-                })
-            );
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options.AddHandlersFromAssemblyOf(typeof(Program));
             // --8<-- [start:doc-gq-mission-register]

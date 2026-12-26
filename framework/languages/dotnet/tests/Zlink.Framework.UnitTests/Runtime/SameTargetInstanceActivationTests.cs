@@ -111,7 +111,6 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         ReclaimedColdSpot.Initializations = 0;
         var node = new JoinedActivationNode();
-        var blobs = new InMemoryRelocationStore();
         var time = new ManualTimeProvider();
         CountingIntentStore? counter = null;
         var (runtime, _) = await CreateStartedRuntimeAsync(
@@ -119,7 +118,6 @@ public sealed partial class EntrySpotActorDispatchTests
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             instanceSpotType: typeof(ReclaimedColdSpot),
-            relocationStore: blobs,
             locationTimeProvider: time,
             joinTimeProvider: time,
             inMemoryLocationStore: inMemory,
@@ -442,8 +440,6 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         try
         {
-            Assert.Null(runtime.Registration.Locations.ResolveRelocationStore());
-
             await new ZLinkSpotClient(runtime)
                 .SendToSpot("without-relocation-store", new ProbeRouteMessage("activate"))
                 .InstanceSpot()
@@ -464,13 +460,11 @@ public sealed partial class EntrySpotActorDispatchTests
         JoinedColdSpot.Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         JoinedColdSpot.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var node = new JoinedActivationNode();
-        var blobs = new InMemoryRelocationStore();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
-            instanceSpotType: typeof(JoinedColdSpot),
-            relocationStore: blobs
+            instanceSpotType: typeof(JoinedColdSpot)
         );
         try
         {

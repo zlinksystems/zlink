@@ -515,8 +515,6 @@ this section. The contract's meaning is owned by the common spec.
 | `LocationResolverTests.Rows_Of_Expired_Owner_Are_Not_Returned` | the resolver doesn't return a location row whose owner lease has expired. |
 | `AuthorityStoreTests.Missing_Version_Can_Be_Compared_And_Conflict_Returns_Current` | handles missing and found with the same opaque expected-version CAS. |
 | `AuthorityStoreTests.Owner_And_Relocation_Phase_Change_In_One_Cas` | the Actor/Instance owner and relocation phase change together in one payload. |
-| `RelocationStoreTests.Retention_Is_Exactly_24Hours` | the Framework passes exactly 24-hour retention based on the provider clock. |
-| `RelocationStoreTests.Delete_Missing_Is_Idempotent` | reading a missing relocation payload is a closed result, and a repeated delete is a successful cleanup. |
 | `FrameworkRuntimeTests.ApplicationVersion_Uses_Long_Numeric_Order` | verifies `0..long.MaxValue` ordering and rejection of a negative value at startup. |
 | `FrameworkRuntimeTests.Factory_Policy_Hides_Relocation_Protocol` | the adapter receives only opaque application state, not authority/relocation-root/journal details. |
 | `AutoConnectReconcilerTests.Reconcile_Connects_New_Targets_And_Disconnects_Vanished_Ones` | automatic connection connects new peers and removes vanished peers from the connection set. |

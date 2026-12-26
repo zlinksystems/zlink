@@ -23,10 +23,9 @@ public sealed class AdmissionQueueMeshTests
             ? new TestHostMessageFlowListener(Path.Combine(path, "admission-mesh.flow"))
             : null;
         var location = new ZLinkInMemoryProviderLocationStore();
-        var relocation = new InMemoryRelocationStore();
         var probe = new HandlerProbe();
-        using var server = CreateHost(location, relocation, probe, isServer: true);
-        using var client = CreateHost(location, relocation, probe, isServer: false);
+        using var server = CreateHost(location, probe, isServer: true);
+        using var client = CreateHost(location, probe, isServer: false);
         await server.StartAsync(token);
         await client.StartAsync(token);
         try
@@ -77,7 +76,6 @@ public sealed class AdmissionQueueMeshTests
 
     internal static IHost CreateHost(
         ZLinkInMemoryProviderLocationStore location,
-        InMemoryRelocationStore relocation,
         HandlerProbe probe,
         bool isServer,
         int? globalLimit = 1,
@@ -100,7 +98,6 @@ public sealed class AdmissionQueueMeshTests
                             .ConfigureDispatch()
                             .Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
                     options.AddLocationStore(location);
-                    options.AddRelocationStore(relocation);
                     var roles = options
                         .AddRouteMesh("admission")
                         .Listen("tcp://127.0.0.1:0")

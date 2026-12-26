@@ -251,12 +251,11 @@ Register the two Store capabilities separately.
 | Interface | Responsibility |
 |---|---|
 | `IZLinkLocationStore` | Read/write/atomic-batch of the opaque location record the Framework passes in |
-| `IZLinkRelocationStore` | Put/get/delete of the immutable relocation blob the Framework passes in |
 | `IZLinkLocationReadiness` | Confirms whether a needed Mesh peer is Ready |
 | `IZLinkLocationRuntimeQuery` | Queries Location health and paged topology/service summary |
 
 The Provider SPI is public, but an application developer never calls it directly. A
-provider implementer only implements the two deep interfaces — the authority record,
+provider implementer only implements this interface — the authority record,
 reservation, aggregate, and recovery state machine are all managed by the Framework.
 
 ## 7. Host And Topology Observation

@@ -343,7 +343,6 @@ assembly Zlink.Framework
       generic TMarker variance=invariant nullable=unspecified
     method abstract System.Void AddHandlersFromAssembly(System.Reflection.Assembly assembly [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract System.Void AddLocationStore(Zlink.Framework.LocationProvider.IZLinkLocationStore store [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
-    method abstract System.Void AddRelocationStore(Zlink.Framework.LocationProvider.IZLinkRelocationStore store [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkMeshNodeBuilder AddRouteMesh(System.String meshName [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder AddStreamNode(System.String streamNodeName [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Dispatch.IZLinkDispatchOptions ConfigureDispatch() [return=read:not-null,write:not-null]

@@ -598,39 +598,3 @@ internal enum ZLinkAggregateAbortResult
     AlreadyAborted = 2,
     Stale = 3,
 }
-
-internal sealed record ZLinkRelocationStored(
-    string Reference,
-    uint ChecksumCrc32c,
-    DateTimeOffset ExpiresAt,
-    DateTimeOffset StoreNow
-);
-
-internal abstract record ZLinkRelocationReadResult
-{
-    private protected ZLinkRelocationReadResult() { }
-
-    public sealed record Found(
-        ReadOnlyMemory<byte> Payload,
-        DateTimeOffset ExpiresAt = default,
-        DateTimeOffset StoreNow = default
-    ) : ZLinkRelocationReadResult;
-
-    public sealed record Missing : ZLinkRelocationReadResult;
-}
-
-internal enum ZLinkRelocationDeleteResult
-{
-    Deleted = 0,
-    Missing = 1,
-}
-
-internal abstract record ZLinkRelocationRenewResult
-{
-    private protected ZLinkRelocationRenewResult() { }
-
-    public sealed record Renewed(DateTimeOffset ExpiresAt, DateTimeOffset StoreNow)
-        : ZLinkRelocationRenewResult;
-
-    public sealed record Missing : ZLinkRelocationRenewResult;
-}

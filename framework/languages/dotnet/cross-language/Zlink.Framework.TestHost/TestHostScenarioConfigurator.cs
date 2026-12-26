@@ -311,17 +311,6 @@ internal static class TestHostScenarioConfigurator
                     "entry-spot-source/target mode requires --redis-endpoint."
                 )
             );
-            if (options.EtcdEndpoints is null)
-            {
-                framework.AddRelocationStore(
-                    new ZLinkRedisRelocationStore(o =>
-                    {
-                        o.ConnectionString = options.RedisEndpoint!;
-                        o.KeyPrefix = $"{keyPrefix}:relocation";
-                    })
-                );
-            }
-
             var meshName =
                 options.MeshName
                 ?? throw new InvalidOperationException(
@@ -433,17 +422,6 @@ internal static class TestHostScenarioConfigurator
                     false
                 )
             );
-            if (options.EtcdEndpoints is null)
-            {
-                framework.AddRelocationStore(
-                    new ZLinkRedisRelocationStore(o =>
-                    {
-                        o.ConnectionString = options.RedisEndpoint!;
-                        o.KeyPrefix = $"{keyPrefix}:relocation";
-                    })
-                );
-            }
-
             var meshName =
                 options.MeshName
                 ?? throw new InvalidOperationException(
@@ -522,17 +500,6 @@ internal static class TestHostScenarioConfigurator
                     true
                 )
             );
-            if (options.EtcdEndpoints is null)
-            {
-                framework.AddRelocationStore(
-                    new ZLinkRedisRelocationStore(o =>
-                    {
-                        o.ConnectionString = options.RedisEndpoint!;
-                        o.KeyPrefix = $"{keyPrefix}:relocation";
-                    })
-                );
-            }
-
             var meshName =
                 options.MeshName
                 ?? throw new InvalidOperationException(
