@@ -4,6 +4,7 @@
 #include <zlink/json.hpp>
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -1089,18 +1090,23 @@ TEST_F (SpotSubscribe, SubscriptionTurnIsMutuallyExclusiveWithSpotHandlerAndTime
       .get ();
     guard.registered_spot_id = spot_key;
 
+    fw::service_collection_t turn_services;
+    turn_services.add_singleton<detail::actor_gateway_runtime_t> ();
+    auto turn_provider = turn_services.build_provider ();
+
     // Direction A: active subscription blocks regular Spot handler and Spot timer.
     probe->hold_sub.store (true, std::memory_order_release);
     const auto parts = make_sub_event_parts (channel, topic);
     auto sub_a = detail::spot_node_runtime_t (node).dispatch_subscription (
-      case_context, topic, parts, provider, serializers);
+      case_context, topic, parts, turn_provider, serializers);
     ASSERT_TRUE (sub_a && sub_a.value ());
     ASSERT_TRUE (probe->sub_entered.wait_for ());
     EXPECT_TRUE (probe->sub_owns_turn.load (std::memory_order_acquire));
 
     const auto pending_before_packet =
       case_state->serial_queue->pending_count (fw::runtime::serial_work_lane_t::application);
-    auto packet_a = dispatch_spot_packet (node, case_state, "{\"value\":2}", provider, serializers);
+    auto packet_a =
+      dispatch_spot_packet (node, case_state, "{\"value\":2}", turn_provider, serializers);
     ASSERT_TRUE (packet_a.dispatched);
     ASSERT_TRUE (packet_a.terminal_deferred);
     ASSERT_TRUE (wait_for_pending_application_work (
@@ -1152,7 +1158,8 @@ TEST_F (SpotSubscribe, SubscriptionTurnIsMutuallyExclusiveWithSpotHandlerAndTime
     probe->packet_done.reset ();
     probe->packet_release.reset ();
 
-    auto packet_b = dispatch_spot_packet (node, case_state, "{\"value\":3}", provider, serializers);
+    auto packet_b =
+      dispatch_spot_packet (node, case_state, "{\"value\":3}", turn_provider, serializers);
     ASSERT_TRUE (packet_b.dispatched);
     ASSERT_TRUE (packet_b.terminal_deferred);
     ASSERT_TRUE (probe->packet_entered.wait_for ());

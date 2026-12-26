@@ -1491,7 +1491,10 @@ class TwoMemberActorLeave : public testing::Test
             },
             [mode] (auto &factory) {
                 factory.set_execution_mode (mode);
-                factory.disable_relocation ();
+                if (mode == fw::user_spot_execution_mode_t::per_actor)
+                    factory.recreate_on_relocation ();
+                else
+                    factory.disable_relocation ();
             })
           .add_actor_factory<two_member_t, two_member_factory_t> (
             member_type, std::make_shared<two_member_factory_t> (shared),
