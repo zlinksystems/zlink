@@ -29,10 +29,12 @@ const otherSpotId = 'other-spot';
 
 function deferred() {
   let resolve;
-  const promise = new Promise((done) => {
+  let reject;
+  const promise = new Promise((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 async function until(predicate) {
@@ -293,36 +295,42 @@ for (const kind of ['actor', 'user_spot']) {
       function spotRequest(sender, id, to, marker, offset = 0n) {
         const parts = encodeChannelEnvelopeParts(1, mesh, 'Work', new Work(marker), timeout);
         const admitted = deferred();
-        const request = new Promise((resolve) => {
-          sender.node.requestFromSpot(
-            { ref: { spotId: String(sender.descriptor.rid) } },
-            {
-              spot: {
-                spotId: id,
-                generation: to.objectGeneration
+        admitted.promise.catch(() => {});
+        const request = new Promise((resolve, reject) => {
+          try {
+            sender.node.requestFromSpot(
+              { ref: { spotId: String(sender.descriptor.rid) } },
+              {
+                spot: {
+                  spotId: id,
+                  generation: to.objectGeneration
+                },
+                targetNodeRid: String(to.allocation.descriptor.rid),
+                targetNodeGeneration: to.allocation.descriptorLifecycleGeneration,
+                ownerLeaseGeneration: to.ownerLeaseGeneration,
+                authorityOwnerGeneration: to.authorityOwnerGeneration + offset,
+                storeVersion: to.storeVersion.value
               },
-              targetNodeRid: String(to.allocation.descriptor.rid),
-              targetNodeGeneration: to.allocation.descriptorLifecycleGeneration,
-              ownerLeaseGeneration: to.ownerLeaseGeneration,
-              authorityOwnerGeneration: to.authorityOwnerGeneration + offset,
-              storeVersion: to.storeVersion.value
-            },
-            parts,
-            timeout,
-            () => admitted.resolve(),
-            undefined,
-            (result, materialize) => {
-              admitted.resolve();
-              resolve(
-                offset === 0n
-                  ? result.terminalResult
-                  : {
-                      terminal: result.terminalResult,
-                      code: materialize().failureCode
-                    }
-              );
-            }
-          );
+              parts,
+              timeout,
+              () => admitted.resolve(),
+              undefined,
+              (result, materialize) => {
+                admitted.resolve();
+                resolve(
+                  offset === 0n
+                    ? result.terminalResult
+                    : {
+                        terminal: result.terminalResult,
+                        code: materialize().failureCode
+                      }
+                );
+              }
+            );
+          } catch (error) {
+            admitted.reject(error);
+            reject(error);
+          }
         });
         return Object.assign(request, { admitted: admitted.promise });
       }

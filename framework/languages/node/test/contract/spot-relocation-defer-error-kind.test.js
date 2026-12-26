@@ -343,32 +343,47 @@ for (const timing of ['sync', 'after-await']) {
     );
 
     const pending = dispatchPublish({ step: timing });
-    if (timing === 'after-await') {
+    pending.catch(() => {});
+    const pendingFailure = pending.then(
+      () => new Promise(() => {}),
+      (error) => {
+        throw error;
+      }
+    );
+    pendingFailure.catch(() => {});
+    try {
+      if (timing === 'after-await') {
+        assert.equal(activation.executionBarrier.isSealed, false);
+        beforeDefer.resolve();
+      }
+      await Promise.race([handlerDeferred.promise, pendingFailure]);
+
+      assert.equal(activation.executionBarrier.isSealed, true);
+      await assert.rejects(() => activation.captureRelocation(), /already sealed/);
+      assert.deepEqual(completions, []);
+
+      afterDefer.resolve();
+      await pending;
+      await completionStarted.promise;
+
+      assert.equal(activation.executionBarrier.isSealed, true);
+      await assert.rejects(() => activation.captureRelocation(), /already sealed/);
+      assert.deepEqual(completions, [ZLinkSpotRelocationReadyOutcome.Continued]);
+
+      releaseCompletion.resolve();
+      await serial.whenIdle();
       assert.equal(activation.executionBarrier.isSealed, false);
+
+      const capture = await activation.captureRelocation();
+      assert.equal(activation.abortRelocation(capture), true);
+      assert.equal(activation.executionBarrier.isSealed, false);
+      assert.ok(spot.context);
+    } finally {
       beforeDefer.resolve();
+      afterDefer.resolve();
+      releaseCompletion.resolve();
+      await Promise.allSettled([pending, serial.whenIdle()]);
     }
-    await handlerDeferred.promise;
-
-    assert.equal(activation.executionBarrier.isSealed, true);
-    await assert.rejects(() => activation.captureRelocation(), /already sealed/);
-    assert.deepEqual(completions, []);
-
-    afterDefer.resolve();
-    await pending;
-    await completionStarted.promise;
-
-    assert.equal(activation.executionBarrier.isSealed, true);
-    await assert.rejects(() => activation.captureRelocation(), /already sealed/);
-    assert.deepEqual(completions, [ZLinkSpotRelocationReadyOutcome.Continued]);
-
-    releaseCompletion.resolve();
-    await serial.whenIdle();
-    assert.equal(activation.executionBarrier.isSealed, false);
-
-    const capture = await activation.captureRelocation();
-    assert.equal(activation.abortRelocation(capture), true);
-    assert.equal(activation.executionBarrier.isSealed, false);
-    assert.ok(spot.context);
   });
 }
 
@@ -388,27 +403,44 @@ test('subscription handler await continuation satisfies active waitForRelocation
     }
   );
 
-  const waiting = activation.waitForRelocationBoundary();
+  const boundaryAbort = new AbortController();
+  const waiting = activation.waitForRelocationBoundary(boundaryAbort.signal);
+  waiting.catch(() => {});
   const pending = dispatchPublish({ step: 'waiter' });
-  await handlerEntered.promise;
-  beforeDefer.resolve();
-  assert.equal(await waiting, true);
+  pending.catch(() => {});
+  const pendingFailure = pending.then(
+    () => new Promise(() => {}),
+    (error) => {
+      throw error;
+    }
+  );
+  pendingFailure.catch(() => {});
+  try {
+    await Promise.race([handlerEntered.promise, pendingFailure]);
+    beforeDefer.resolve();
+    assert.equal(await Promise.race([waiting, pendingFailure]), true);
 
-  const capturing = activation.captureRelocation().then((capture) => {
-    captured = true;
-    return capture;
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(captured, false);
+    const capturing = activation.captureRelocation().then((capture) => {
+      captured = true;
+      return capture;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(captured, false);
 
-  afterDefer.resolve();
-  await pending;
-  const capture = await capturing;
-  assert.equal(captured, true);
-  assert.equal(activation.abortRelocation(capture), true);
-  await activation.completeConsumedRelocationBoundary(ZLinkSpotRelocationReadyOutcome.Continued);
-  await serial.whenIdle();
-  assert.deepEqual(completions, [ZLinkSpotRelocationReadyOutcome.Continued]);
+    afterDefer.resolve();
+    await pending;
+    const capture = await capturing;
+    assert.equal(captured, true);
+    assert.equal(activation.abortRelocation(capture), true);
+    await activation.completeConsumedRelocationBoundary(ZLinkSpotRelocationReadyOutcome.Continued);
+    await serial.whenIdle();
+    assert.deepEqual(completions, [ZLinkSpotRelocationReadyOutcome.Continued]);
+  } finally {
+    boundaryAbort.abort();
+    beforeDefer.resolve();
+    afterDefer.resolve();
+    await Promise.allSettled([waiting, pending, serial.whenIdle()]);
+  }
 });
 
 test('relocationReady().defer() outside subscription handler turn rejects with InvalidOperation', async () => {
