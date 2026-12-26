@@ -106,10 +106,10 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                         .requestToActor(ACTOR_ID, new Join())
                                         .submit(String.class)));
 
+                evidence.holdCallback = new CompletableFuture<>();
                 await(store.targetCommitHeld);
                 clock.advance(JOIN_TIMEOUT);
                 await(store.sourcePreserved);
-                evidence.holdCallback = new CompletableFuture<>();
                 store.releaseTargetCommit();
 
                 await(evidence.sourceCallbackEntered);
