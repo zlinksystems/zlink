@@ -1216,6 +1216,16 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var attempts = 0;
         var operations = probe.Operations with
         {
+            RestoreServing = _ =>
+            {
+                probe.Events.Add("restore-serving");
+                return ValueTask.FromResult(true);
+            },
+            ReopenRelocationAdmissions = (_, _) =>
+            {
+                probe.Events.Add("reopen-admission");
+                return true;
+            },
             DrainRelocationWorkloads = _ =>
             {
                 Interlocked.Increment(ref attempts);
@@ -1230,16 +1240,16 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
         );
 
-        var blocked = await Assert.ThrowsAsync<ZLinkDrainBlockedException>(async () =>
-            await executor.ExecuteAsync(
-                ZLinkFrameworkLifecycleIntent.Relocate,
-                TimeSpan.FromSeconds(1),
-                CancellationToken.None
-            )
+        var forceReason = await executor.ExecuteAsync(
+            ZLinkFrameworkLifecycleIntent.Relocate,
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None
         );
 
-        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, blocked.Reason);
+        Assert.Equal(ZLinkDrainForceReason.RelocationFailed, forceReason);
         Assert.Equal(1, attempts);
+        Assert.DoesNotContain("restore-serving", probe.Events);
+        Assert.DoesNotContain("reopen-admission", probe.Events);
     }
 
     [Fact]
@@ -1447,10 +1457,11 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
-    public async Task Partial_commit_restores_serving_without_force_stop()
+    public async Task Partial_commit_failure_ends_without_restoring_serving()
     {
         var probe = new DrainExecutionProbe();
         var admission = new ZLinkDrainAdmissionGate();
+        admission.BeginDrain();
         var operations = probe.Operations with
         {
             RestoreServing = _ =>
@@ -1488,12 +1499,13 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             TimeSpan.FromSeconds(1)
         );
 
-        var blocked = Assert.IsType<DrainBlocked>(result);
-        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, blocked.Reason);
-        Assert.Contains("restore-serving", probe.Events);
-        Assert.Contains("reopen-admission", probe.Events);
-        Assert.DoesNotContain("stop-runtime", probe.Events);
-        Assert.False(admission.IsDraining);
+        var forced = Assert.IsType<ForceStopped>(result);
+        Assert.Equal(ZLinkDrainForceReason.RelocationFailed, forced.Reason);
+        Assert.True(forced.HasCommitted);
+        Assert.Equal<ulong>(1, forced.CommittedUnitCount);
+        Assert.DoesNotContain("restore-serving", probe.Events);
+        Assert.DoesNotContain("reopen-admission", probe.Events);
+        Assert.True(admission.IsDraining);
     }
 
     [Fact]
@@ -1600,30 +1612,30 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     {
         var probe = new DrainExecutionProbe();
         ZLinkFrameworkDrainExecutor? executor = null;
-        ZLinkRelocationRollbackLease? lease = null;
         var operations = probe.Operations with
         {
-            AcquireRelocationRollback = _ =>
-            {
-                lease = new ZLinkRelocationRollbackLease();
-                return lease;
-            },
             RestoreServing = _ =>
             {
                 probe.Events.Add("restore-serving");
-                lease!.Invalidate();
-                executor!.RequestShutdown(TimeSpan.FromSeconds(1));
                 return ValueTask.FromResult(true);
             },
+            ReopenRelocationAdmissions = (_, _) =>
+            {
+                probe.Events.Add("reopen-admission");
+                return true;
+            },
             DrainRelocationWorkloads = _ =>
-                ValueTask.FromResult(
+            {
+                executor!.RequestShutdown(TimeSpan.FromSeconds(1));
+                return ValueTask.FromResult(
                     new ZLinkRelocationWorkloadDrainResult(
                         false,
                         ZLinkFrameworkRelocationReason.RelocationFailed,
                         1,
                         true
                     )
-                ),
+                );
+            },
         };
         executor = new ZLinkFrameworkDrainExecutor(
             new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
@@ -1640,6 +1652,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 
         Assert.Equal(ZLinkDrainExecutionDisposition.Blocked, result.Disposition);
         Assert.Equal(ZLinkFrameworkRelocationReason.ShutdownRequested, result.BlockedReason);
+        Assert.Equal<ulong>(1, result.CommittedUnitCount);
+        Assert.DoesNotContain("restore-serving", probe.Events);
         Assert.DoesNotContain("reopen-admission", probe.Events);
     }
 

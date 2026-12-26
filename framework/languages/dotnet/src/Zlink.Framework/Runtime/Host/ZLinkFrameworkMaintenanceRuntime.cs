@@ -490,11 +490,19 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             return CompleteBlocked(mode, targetApplicationVersion, blocked.Reason, metricStarted);
         if (result is not Drained)
         {
-            RunState(() => TransitionUnderLock(ZLinkFrameworkRuntimeState.Error));
+            var shutdownRequested = RunState(() =>
+            {
+                if (_shutdownOperation is not null || shutdownCancellation.IsCancellationRequested)
+                    return true;
+                TransitionUnderLock(ZLinkFrameworkRuntimeState.Error);
+                return false;
+            });
             return CompleteBlocked(
                 mode,
                 targetApplicationVersion,
-                ZLinkFrameworkRelocationReason.RelocationFailed,
+                shutdownRequested
+                    ? ZLinkFrameworkRelocationReason.ShutdownRequested
+                    : ZLinkFrameworkRelocationReason.RelocationFailed,
                 metricStarted,
                 restoreServing: false
             );
@@ -677,7 +685,11 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             _activeTargetVersion = null;
             _relocationOperation = null;
             _relocationOriginState = null;
-            if (restoreServing && _hostLifecycle.State == ZLinkFrameworkRuntimeState.Relocating)
+            if (
+                restoreServing
+                && reason != ZLinkFrameworkRelocationReason.ShutdownRequested
+                && _hostLifecycle.State == ZLinkFrameworkRuntimeState.Relocating
+            )
                 TransitionUnderLock(originState);
             else
                 PublishUnderLock();

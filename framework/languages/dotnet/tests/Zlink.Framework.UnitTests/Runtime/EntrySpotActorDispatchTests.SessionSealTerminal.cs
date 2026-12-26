@@ -295,8 +295,10 @@ public sealed partial class EntrySpotActorDispatchTests
             )
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.Equal(ZLinkDrainExecutionDisposition.Blocked, execution.Disposition);
-        Assert.True(reopened);
+        Assert.Equal(ZLinkDrainExecutionDisposition.ForceStop, execution.Disposition);
+        Assert.Equal(ZLinkDrainForceReason.RelocationFailed, execution.ForceReason);
+        Assert.Equal<ulong>(1, execution.CommittedUnitCount);
+        Assert.False(reopened);
         Assert.False(forced);
 
         void BindRemoteSession(ZLinkBackendActorRef reference) =>
@@ -474,5 +476,137 @@ public sealed partial class EntrySpotActorDispatchTests
                 ? ValueTask.FromException(new IOException("session route abort failed"))
                 : ValueTask.CompletedTask;
         }
+    }
+
+    [Fact]
+    public async Task Multi_unit_relocation_settles_sibling_commit_with_authority_exhaustion()
+    {
+        var node = new CapturingSpotNode();
+        IZLinkLocationRepository? authorityStore = null;
+        var blobs = new SchedulerProbeRelocationStore();
+        var siblingFailed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var commitTarget = new SchedulerProbeTarget(
+            () => authorityStore!,
+            new ZLinkProviderRelocationRepository(blobs),
+            SchedulerProbePublishMode.Commit
+        );
+        var target = new SiblingAuthorityExhaustionTarget(
+            commitTarget,
+            failingSpotId: "multi-unit-exhaust",
+            siblingFailed
+        );
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            includeActorFactory: false,
+            userSpotType: typeof(EmptyUserSpot),
+            defaultRequestTimeout: TimeSpan.FromMilliseconds(250),
+            joinTimeProvider: new ControllableTimeProvider(),
+            retireTarget: target,
+            relocationStore: blobs
+        );
+        authorityStore = RequireLocationStore(runtime);
+        try
+        {
+            await runtime.GetOrCreateAsync<EmptyUserSpot>("multi-unit-commit");
+            await runtime.GetOrCreateAsync<EmptyUserSpot>("multi-unit-exhaust");
+            runtime.Registration.SpotNodes["entry"].SpotRelocations[
+                typeof(EmptyUserSpot).FullName!
+            ] = new ZLinkObjectRelocationRegistration(
+                typeof(EmptyUserSpot),
+                new ZLinkObjectPlacementOptions(),
+                PolicyKind: 1,
+                AdapterType: null,
+                AdapterInvoker: null
+            );
+            var descriptor = (
+                await authorityStore!.ListMeshNodesAsync("entry", default, default)
+            ).Items.Single(item => item.Rid == RoutingId.From("entry-node"));
+            var result = await runtime
+                .GetSpotNodeRuntime("entry")
+                .Catalog.TryRelocateForRetireAsync(
+                    new(
+                        ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                        descriptor.ApplicationVersion
+                    ),
+                    ZLinkSpotRelocationPhase.Aggregates,
+                    CancellationToken.None
+                );
+
+            Assert.False(result.Completed);
+            Assert.Equal<ulong>(1, result.CommittedUnitCount);
+            Assert.Equal(ZLinkRelocationCommitKnowledge.Unknown, result.CommitKnowledge);
+            Assert.False(result.SourceTerminalized);
+            Assert.True(result.AuthorityError);
+            Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.TerminalReason);
+            Assert.Equal(1, commitTarget.PublishCalls);
+        }
+        finally
+        {
+            await runtime.StopAsync(default);
+        }
+    }
+
+    private sealed class SiblingAuthorityExhaustionTarget(
+        IZLinkSpotRetireTarget commitTarget,
+        string failingSpotId,
+        TaskCompletionSource siblingFailed
+    ) : IZLinkSpotRetireTarget
+    {
+        public async ValueTask<ZLinkSpotRetireReservation?> TryReserveAsync(
+            ZLinkSpotRetireInventory inventory,
+            ZLinkRelocationTargetSelection selection,
+            CancellationToken cancellationToken
+        )
+        {
+            if (string.Equals(inventory.SpotId, failingSpotId, StringComparison.Ordinal))
+            {
+                siblingFailed.TrySetResult();
+                throw new ZLinkAuthorityGenerationExhaustedException(
+                    "authority generation exhausted"
+                );
+            }
+            await siblingFailed.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            return await commitTarget
+                .TryReserveAsync(inventory, selection, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public ValueTask StageAsync(
+            ZLinkSpotRetireReservation reservation,
+            ZLinkPreparedSpotRetireStaging relocation,
+            Func<ValueTask<IReadOnlyList<ZLinkRelocationQueuedJob>>> freezeBoundary,
+            Action cutoverTerminal,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken
+        ) =>
+            commitTarget.StageAsync(
+                reservation,
+                relocation,
+                freezeBoundary,
+                cutoverTerminal,
+                deadline,
+                cancellationToken
+            );
+
+        public ValueTask<ulong> PublishAsync(
+            ZLinkSpotRetireReservation reservation,
+            ZLinkAggregateRelocationPublished relocation,
+            DateTimeOffset restoreDeadline,
+            CancellationToken cancellationToken
+        ) => commitTarget.PublishAsync(reservation, relocation, restoreDeadline, cancellationToken);
+
+        public ValueTask AbortAsync(
+            ZLinkSpotRetireReservation reservation,
+            ZLinkAggregateFence? fence
+        ) => commitTarget.AbortAsync(reservation, fence);
+
+        public ValueTask RelayCommittedAsync(
+            ZLinkSpotRetireReservation reservation,
+            ZLinkAggregateRelocationPublished relocation,
+            IReadOnlyList<ZLinkAcceptedWorkRecord> held,
+            CancellationToken cancellationToken
+        ) => commitTarget.RelayCommittedAsync(reservation, relocation, held, cancellationToken);
     }
 }

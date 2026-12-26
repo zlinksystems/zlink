@@ -124,12 +124,14 @@ internal sealed class ZLinkActorDrainCoordinator(
         );
         var commitKnowledge = CombineCommitKnowledge(results);
         var sourceTerminalized = results.All(static result => result.SourceTerminalized);
+        var authorityError = results.Any(static result => result.AuthorityError);
         return new ZLinkActorDrainResult(
             results.All(static result => result.Completed),
             terminal.TerminalReason,
             committedUnitCount,
             commitKnowledge,
-            sourceTerminalized
+            sourceTerminalized,
+            authorityError
         );
 
         async ValueTask<ZLinkActorDrainResult> MoveActorAsync(ZLinkActorRuntimeState actorState)
@@ -315,7 +317,8 @@ internal sealed class ZLinkActorDrainCoordinator(
                         ZLinkActorRelocationFailureException.MapReason(error),
                         0,
                         ZLinkActorRelocationFailureException.MapCommitKnowledge(error),
-                        ZLinkActorRelocationFailureException.GetSourceTerminalized(error)
+                        ZLinkActorRelocationFailureException.GetSourceTerminalized(error),
+                        error is ZLinkAuthorityGenerationExhaustedException
                     );
                 }
             }
@@ -475,7 +478,8 @@ internal readonly record struct ZLinkActorDrainResult(
     ZLinkFrameworkRelocationReason? TerminalReason,
     ulong CommittedUnitCount,
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
-    bool SourceTerminalized = false
+    bool SourceTerminalized = false,
+    bool AuthorityError = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;
@@ -564,7 +568,8 @@ internal readonly record struct ZLinkRelocationWorkloadDrainResult(
     ZLinkFrameworkRelocationReason? TerminalReason,
     ulong CommittedUnitCount,
     bool SourceTerminalized = false,
-    ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted
+    ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
+    bool AuthorityError = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;

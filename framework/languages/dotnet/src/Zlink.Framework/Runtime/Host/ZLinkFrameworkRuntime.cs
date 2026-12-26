@@ -381,19 +381,35 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         ZLinkFrameworkRelocationReason? terminalReason = null;
         var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
         var sourceTerminalized = true;
+        var authorityError = false;
+        OperationCanceledException? cancellation = null;
         var spotNodes = AwaitStateLane(state.RunStateAsync(() => state.SpotNodes.Values.ToArray()));
         foreach (var spotNode in spotNodes)
         {
-            var result = await spotNode
-                .TryDrainSpotsAsync(
-                    relocate,
-                    hostShutdown,
-                    _relocationTargetSelection,
-                    phase,
-                    absoluteDeadline,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            ZLinkSpotDrainResult result;
+            try
+            {
+                result = await spotNode
+                    .TryDrainSpotsAsync(
+                        relocate,
+                        hostShutdown,
+                        _relocationTargetSelection,
+                        phase,
+                        absoluteDeadline,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                cancellation ??= error;
+                drained = false;
+                terminalReason ??= ZLinkFrameworkRelocationReason.RelocationFailed;
+                commitKnowledge = ZLinkRelocationCommitKnowledge.Unknown;
+                sourceTerminalized = false;
+                continue;
+            }
             drained &= result.Completed;
             terminalReason ??= result.TerminalReason;
             committedUnitCount = checked(committedUnitCount + result.CommittedUnitCount);
@@ -403,13 +419,17 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 committedUnitCount
             );
             sourceTerminalized &= result.SourceTerminalized;
+            authorityError |= result.AuthorityError;
         }
+        if (cancellation is not null && !authorityError && committedUnitCount == 0)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cancellation).Throw();
         return new ZLinkSpotDrainResult(
             drained,
             committedUnitCount,
             terminalReason,
             commitKnowledge,
-            sourceTerminalized
+            sourceTerminalized,
+            authorityError
         );
     }
 
