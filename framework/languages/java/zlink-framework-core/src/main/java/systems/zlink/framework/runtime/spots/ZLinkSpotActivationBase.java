@@ -611,7 +611,29 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                             error);
                                 }
                             })
-                    .thenRun(() -> received.reply(response.get()))
+                    .thenRun(
+                            () -> {
+                                try {
+                                    received.reply(response.get());
+                                } catch (RuntimeException | Error failure) {
+                                    host.reportDispatchError(
+                                            DispatchFailureReport.of(
+                                                            ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                                                            ZLinkDispatchMessageKind.REQUEST,
+                                                            ZLinkDispatchErrorReason
+                                                                    .HANDLER_EXCEPTION,
+                                                            ZLinkDispatchErrorAction.REPLY_ERROR)
+                                                    .packetName(packet.packetName())
+                                                    .spotId(context.spotId())
+                                                    .sourceRid(received.routingId().orElse(null))
+                                                    .correlationId(
+                                                            received.requestSeq()
+                                                                    .map(Object::toString)
+                                                                    .orElse(null))
+                                                    .error(failure));
+                                    throw failure;
+                                }
+                            })
                     .whenComplete(
                             (ignored, error) -> {
                                 payloadCopy.close();

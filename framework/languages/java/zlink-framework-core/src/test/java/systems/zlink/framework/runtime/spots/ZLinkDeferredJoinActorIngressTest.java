@@ -76,6 +76,7 @@ final class ZLinkDeferredJoinActorIngressTest {
             var entry = (Entry) spots.localActorSpotSurface(player);
             entry.player = player;
             var activation = spots.entrySpotActivationFor(entry.context().spotId());
+            var dispatchErrors = ZLinkSpotRuntimeTestAccess.dispatchErrors(spots);
             var replies = new AtomicInteger();
             var encoding =
                     routeRequest(
@@ -103,14 +104,19 @@ final class ZLinkDeferredJoinActorIngressTest {
             entry.reply = new RouteReplyFuture(entry.routeStarted);
             var value = new RouteReply("scheduled");
             if (immediate) entry.reply.complete(value);
-            var transport = new IllegalStateException("route submission");
+            Throwable transport =
+                    immediate
+                            ? new IllegalStateException("route submission")
+                            : new AssertionError("route submission");
+            var dispatchErrorsBeforeDelivery = dispatchErrors.reportedCount();
             var delivery =
                     routeRequest(
                             activation,
                             parts -> {
                                 parts.forEach(Message::close);
                                 replies.incrementAndGet();
-                                throw transport;
+                                if (transport instanceof Error err) throw err;
+                                throw (RuntimeException) transport;
                             });
             entry.routeStarted.get(COMPLETION_SECONDS, TimeUnit.SECONDS);
             if (!immediate) entry.reply.complete(value);
@@ -120,6 +126,7 @@ final class ZLinkDeferredJoinActorIngressTest {
                             () -> delivery.get(COMPLETION_SECONDS, TimeUnit.SECONDS));
             assertSame(transport, submitted.getCause());
             assertEquals(2, replies.get());
+            assertEquals(dispatchErrorsBeforeDelivery + 1, dispatchErrors.reportedCount());
             assertInstanceOf(
                     ZLinkActorJoinCompletion.Accepted.class,
                     player.joined.get(COMPLETION_SECONDS, TimeUnit.SECONDS));
