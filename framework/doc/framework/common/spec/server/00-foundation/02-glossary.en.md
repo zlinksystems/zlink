@@ -2366,7 +2366,8 @@ connections are kept, are owned by
 ### Session Actor Location Update
 
 Command 44 route update that the target runtime sends to the Session owner as `[send]`
-after the Location Store CAS and target queue opening. The Session owner uses this
+after the Location Store CAS and the regular-route switch, without waiting for the
+dispatch opening. The Session owner uses this
 update to change the binding route and submit messages held during the seal. There is
 no reply, and reserved command 45 `sessionRelocationRouted` is neither sent nor
 accepted.

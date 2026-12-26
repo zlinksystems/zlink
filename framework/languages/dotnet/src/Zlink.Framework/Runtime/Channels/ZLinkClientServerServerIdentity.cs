@@ -163,7 +163,8 @@ internal sealed class ZLinkClientServerServerIdentity(
                 _router = null;
         });
 
-    private Snapshot ReadOnLane() => new(_revision, _weight, _state, AdvertisedEndpoint);
+    private Snapshot ReadOnLane() =>
+        new(_revision, _weight, _state, AdvertisedEndpoint, DescriptorWeightOnLane());
 
     private (Snapshot Snapshot, bool Changed) MarkDrainingOnLane()
     {
@@ -233,6 +234,11 @@ internal sealed class ZLinkClientServerServerIdentity(
         ApplyRouterWeightOnLane();
     }
 
+    // Spec ClientServer §4.2, §6, §8: execution-right closure zeroes only the ROUTER socket
+    // weight; the published descriptor keeps the configured weight while Serving and 0 otherwise.
+    private int DescriptorWeightOnLane() =>
+        _state != ZLinkFrameworkRuntimeState.Serving ? 0 : _servingWeight;
+
     private int EffectiveWeightOnLane() =>
         _fenced || _state != ZLinkFrameworkRuntimeState.Serving ? 0 : _servingWeight;
 
@@ -246,6 +252,7 @@ internal sealed class ZLinkClientServerServerIdentity(
         ulong Revision,
         int Weight,
         ZLinkFrameworkRuntimeState State,
-        string AdvertisedEndpoint
+        string AdvertisedEndpoint,
+        int DescriptorWeight
     );
 }

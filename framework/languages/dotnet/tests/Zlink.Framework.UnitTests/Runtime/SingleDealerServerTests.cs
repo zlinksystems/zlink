@@ -381,6 +381,119 @@ public sealed class SingleDealerServerTests
         Assert.False(server.Identity.IsFenced);
     }
 
+    [Fact]
+    public async Task InitialPublishWhileAdmissionClosed_PublishesConfiguredWeightAndKeepsRouterWeightZeroUntilOpen()
+    {
+        await using var server = await FencingServer.StartAsync(
+            weight: 220,
+            deferInitialPublication: true
+        );
+        Assert.True(server.Locations.HasOwnerLease);
+        Assert.False(server.Locations.IsOwnerAdmissionOpen);
+
+        // Ensure the identity lane has applied the closed admission state before StartAsync reads.
+        server.Identity.SyncOwnerAdmission(() => false);
+        var fenceDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 0 && DateTime.UtcNow < fenceDeadline)
+            await Task.Delay(10);
+        Assert.Equal(0, server.PeerWeight);
+        Assert.True(server.Identity.IsFenced);
+
+        await server.Discovery.StartAsync(server.State, CancellationToken.None);
+
+        var initial = await server.Store.ListClientServersAsync("work", new ZLinkPageRequest(10));
+        var initialDescriptor = Assert.Single(initial.Items);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, initialDescriptor.State);
+        Assert.Equal(220, initialDescriptor.Weight);
+        Assert.Equal(0, server.PeerWeight);
+        Assert.True(server.Identity.IsFenced);
+
+        server.Locations.NotifyDescriptorPublished(await server.Locations.GetOwnerTokenAsync());
+        var restoreDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 220 && DateTime.UtcNow < restoreDeadline)
+            await Task.Delay(10);
+        Assert.Equal(220, server.PeerWeight);
+        Assert.False(server.Identity.IsFenced);
+
+        // Close admission again and update the configured weight while the router stays at 0.
+        server.Identity.SyncOwnerAdmission(() => false);
+        var refenceDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 0 && DateTime.UtcNow < refenceDeadline)
+            await Task.Delay(10);
+        Assert.Equal(0, server.PeerWeight);
+        Assert.True(server.Identity.IsFenced);
+
+        await server.Identity.SetWeightAsync(330);
+        server.Discovery.SetLocalWeight("work", 330);
+        ZLinkClientServerServerDescriptor? updatedDescriptor = null;
+        var publishDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < publishDeadline)
+        {
+            var page = await server.Store.ListClientServersAsync("work", new ZLinkPageRequest(10));
+            if (page.Items.Count == 1 && page.Items[0].DescriptorRevision == 2UL)
+            {
+                updatedDescriptor = page.Items[0];
+                break;
+            }
+            await Task.Delay(10);
+        }
+        Assert.NotNull(updatedDescriptor);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, updatedDescriptor!.State);
+        Assert.Equal(330, updatedDescriptor.Weight);
+        Assert.Equal(0, server.PeerWeight);
+
+        server.Identity.SyncOwnerAdmission(() => true);
+        var finalRestoreDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 330 && DateTime.UtcNow < finalRestoreDeadline)
+            await Task.Delay(10);
+        Assert.Equal(330, server.PeerWeight);
+        Assert.False(server.Identity.IsFenced);
+
+        Assert.True(await server.Discovery.MarkDrainingAsync(CancellationToken.None));
+        var draining = await server.Store.ListClientServersAsync("work", new ZLinkPageRequest(10));
+        var drainingDescriptor = Assert.Single(draining.Items);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, drainingDescriptor.State);
+        Assert.Equal(0, drainingDescriptor.Weight);
+        Assert.Equal(0, server.PeerWeight);
+    }
+
+    [Fact]
+    public async Task DrainingAndServingTransitionsWhileAdmissionClosed_KeepDescriptorWeightIndependentOfRouterWeight()
+    {
+        await using var server = await FencingServer.StartAsync(weight: 220);
+        await server.Discovery.StartAsync(server.State, CancellationToken.None);
+        Assert.Equal(220, server.PeerWeight);
+
+        server.Identity.SyncOwnerAdmission(() => false);
+        var fenceDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 0 && DateTime.UtcNow < fenceDeadline)
+            await Task.Delay(10);
+        Assert.Equal(0, server.PeerWeight);
+        Assert.True(server.Identity.IsFenced);
+
+        Assert.True(await server.Discovery.MarkDrainingAsync(CancellationToken.None));
+        var draining = await server.Store.ListClientServersAsync("work", new ZLinkPageRequest(10));
+        var drainingDescriptor = Assert.Single(draining.Items);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, drainingDescriptor.State);
+        Assert.Equal(0, drainingDescriptor.Weight);
+        Assert.Equal(0, server.PeerWeight);
+
+        Assert.True(await server.Discovery.MarkServingAsync(CancellationToken.None));
+        var serving = await server.Store.ListClientServersAsync("work", new ZLinkPageRequest(10));
+        var servingDescriptor = Assert.Single(serving.Items);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, servingDescriptor.State);
+        Assert.Equal(220, servingDescriptor.Weight);
+        Assert.Equal(0, server.PeerWeight);
+        Assert.True(server.Identity.IsFenced);
+
+        server.Identity.SyncOwnerAdmission(() => true);
+        var restoreDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 220 && DateTime.UtcNow < restoreDeadline)
+            await Task.Delay(10);
+        Assert.Equal(220, server.PeerWeight);
+        Assert.False(server.Identity.IsFenced);
+    }
+
     // A started ClientServer server and a location runtime whose owner admission ends 8 s after
     // each renewal on the manual clock. Tests register the server through Discovery.
     private sealed class FencingServer(
@@ -403,7 +516,10 @@ public sealed class SingleDealerServerTests
         internal ZLinkClientServerDiscovery Discovery => discovery;
         internal int PeerWeight => router.Options.PeerWeight;
 
-        internal static async Task<FencingServer> StartAsync(int weight)
+        internal static async Task<FencingServer> StartAsync(
+            int weight,
+            bool deferInitialPublication = false
+        )
         {
             var time = new ManualTimeProvider();
             var store = new HangingRenewClientServerStore(new ZLinkInMemoryLocationStore(time));
@@ -414,7 +530,10 @@ public sealed class SingleDealerServerTests
                 OwnerLeaseRenewInterval = TimeSpan.FromSeconds(2),
                 OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
             };
-            var locations = new ZLinkLocationRuntime(locationOptions, store, time);
+            var locations = new ZLinkLocationRuntime(locationOptions, store, time)
+            {
+                DeferInitialPublication = deferInitialPublication,
+            };
             var discovery = new ZLinkClientServerDiscovery(
                 store,
                 locations,
@@ -745,6 +864,14 @@ public sealed class SingleDealerServerTests
             ZLinkLocationOwnerToken owner,
             CancellationToken cancellationToken = default
         ) => inner.RemoveClientServerAsync(key, owner, cancellationToken);
+
+        public override ValueTask<
+            ZLinkLocationPage<ZLinkClientServerServerDescriptor>
+        > ListClientServersAsync(
+            string channelName,
+            ZLinkPageRequest pageRequest,
+            CancellationToken cancellationToken = default
+        ) => inner.ListClientServersAsync(channelName, pageRequest, cancellationToken);
 
         public override ValueTask<long> RemoveAllByOwnerAsync(
             ZLinkLocationOwnerToken owner,

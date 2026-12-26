@@ -135,6 +135,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
 
+      - name: Published Java binding script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_java_published_binding.py
+
       - name: Gradle test watchdog script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_gradle_test_watchdog.py

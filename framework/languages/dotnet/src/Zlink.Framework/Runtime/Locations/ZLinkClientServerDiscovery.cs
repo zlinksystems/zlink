@@ -245,7 +245,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                     server.Identity.LifecycleGeneration,
                     snapshot.Revision,
                     server.Identity.AdvertisedEndpoint,
-                    snapshot.Weight,
+                    snapshot.DescriptorWeight,
                     snapshot.State,
                     server.Identity.SecurityIdentity,
                     owner.OwnerId,

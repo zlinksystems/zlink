@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -17,11 +18,15 @@ import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime;
+import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
+import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight.StoreNews;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreId;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
@@ -33,8 +38,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Cross-language source request owner contract (fixture
@@ -46,6 +53,7 @@ final class ZLinkSourceRequestOwnerContractTest {
     private static final Duration POLLING_INTERVAL = Duration.ofSeconds(10);
     private static final Duration LEASE_TTL = Duration.ofSeconds(1);
     private static final Instant STORE_NOW = Instant.parse("2026-10-19T00:00:00Z");
+    private static final ZLinkStoreId STORE_ID = new ZLinkStoreId(1L, 1L);
 
     @TestFactory
     List<DynamicTest> sourceRequestOwnerCases() throws Exception {
@@ -74,7 +82,8 @@ final class ZLinkSourceRequestOwnerContractTest {
         boolean polled = scenario.get("polled").asBoolean();
         boolean leaseLive = scenario.get("leaseLive").asBoolean();
 
-        var clock = new AtomicLong(1);
+        var confirmedStoreTime = new AtomicReference<>(STORE_NOW);
+        var storeNow = new AtomicReference<>(STORE_NOW);
         var descriptorReads = new AtomicInteger();
         ZLinkMeshNodeDescriptor descriptor =
                 descriptor(meshName, rid, nodeGeneration, ownerId, leaseGeneration);
@@ -82,14 +91,19 @@ final class ZLinkSourceRequestOwnerContractTest {
                 repository(
                         stored ? List.of(descriptor) : List.of(),
                         new ZLinkLocationOwnerToken(ownerId, leaseGeneration),
+                        storeNow,
                         descriptorReads);
-        var resolver = new ZLinkMeshPeerAuthorityResolver(store, POLLING_INTERVAL, clock::get);
+        var resolver =
+                new ZLinkMeshPeerAuthorityResolver(
+                        store, expiresAt -> !confirmedStoreTime.get().isBefore(expiresAt));
         if (polled) {
             assertTrue(resolve(resolver, meshName, rid, nodeGeneration).isPresent());
             descriptorReads.set(0);
         }
         if (!leaseLive) {
-            clock.addAndGet(LEASE_TTL.multipliedBy(2).toNanos());
+            Instant expired = STORE_NOW.plus(LEASE_TTL.multipliedBy(2));
+            confirmedStoreTime.set(expired);
+            storeNow.set(expired);
         }
 
         Optional<ZLinkInternalMeshNode.PeerAuthorityFence> recorded =
@@ -107,6 +121,138 @@ final class ZLinkSourceRequestOwnerContractTest {
         }
     }
 
+    @TestFactory
+    List<DynamicTest> rememberedOwnerValues() throws Exception {
+        JsonNode root =
+                new ObjectMapper()
+                        .readTree(
+                                ZLinkWireFiles.protocolFixture("source-request-owner.json")
+                                        .toFile());
+        List<DynamicTest> tests = new ArrayList<>();
+        for (JsonNode scenario : root.get("rememberedOwnerCases")) {
+            tests.add(
+                    DynamicTest.dynamicTest(
+                            scenario.get("name").asText(),
+                            () -> runRememberedOwnerCase(root, scenario)));
+        }
+        return tests;
+    }
+
+    private static void runRememberedOwnerCase(JsonNode root, JsonNode scenario) throws Exception {
+        String meshName = root.get("meshName").asText();
+        RoutingId rid = RoutingId.from(root.get("peer").get("nodeRid").asText());
+        long nodeGeneration = root.get("peer").get("nodeGeneration").asLong();
+        String ownerId = root.get("descriptor").get("ownerId").asText();
+        long leaseGeneration = root.get("descriptor").get("leaseGeneration").asLong();
+
+        var localNanos = new AtomicLong();
+        var right =
+                new ZLinkExecutionRight(
+                        ZLinkElapsedTime.of(localNanos::get),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(3),
+                        Duration.ofSeconds(60),
+                        true,
+                        () -> {});
+        right.storeIdentified(STORE_ID);
+        right.storeAnswered(new StoreNews(STORE_ID, STORE_NOW));
+        var storeNow = new AtomicReference<>(STORE_NOW);
+        var descriptorReads = new AtomicInteger();
+        var failStore = new AtomicBoolean();
+        var leaseLive = new AtomicBoolean(true);
+        ZLinkMeshNodeDescriptor descriptor =
+                descriptor(meshName, rid, nodeGeneration, ownerId, leaseGeneration);
+        ZLinkLocationRepository store =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) ->
+                                        switch (method.getName()) {
+                                            case "listMeshNodes" -> {
+                                                descriptorReads.incrementAndGet();
+                                                yield failStore.get()
+                                                        ? CompletableFuture.failedFuture(
+                                                                new RuntimeException("store down"))
+                                                        : CompletableFuture.completedFuture(
+                                                                new ZLinkLocationPage<>(
+                                                                        List.of(descriptor), null));
+                                            }
+                                            case "readOwnerLease" -> {
+                                                if (failStore.get()) {
+                                                    yield CompletableFuture.failedFuture(
+                                                            new RuntimeException("store down"));
+                                                }
+                                                yield CompletableFuture.completedFuture(
+                                                        leaseLive.get()
+                                                                ? new ZLinkOwnerLeaseFound(
+                                                                        new ZLinkLocationOwnerToken(
+                                                                                ownerId,
+                                                                                leaseGeneration),
+                                                                        STORE_NOW.plus(LEASE_TTL),
+                                                                        storeNow.get())
+                                                                : new ZLinkOwnerLeaseMissing());
+                                            }
+                                            case "toString" -> "remembered-owner-store";
+                                            default ->
+                                                    throw new UnsupportedOperationException(
+                                                            method.getName());
+                                        });
+        var resolver = new ZLinkMeshPeerAuthorityResolver(store, right::hasStoreTimeReached);
+        var expected =
+                new ZLinkInternalMeshNode.PeerAuthorityFence(
+                        rid, nodeGeneration, ownerId, leaseGeneration);
+        assertEquals(Optional.of(expected), resolve(resolver, meshName, rid, nodeGeneration));
+        descriptorReads.set(0);
+
+        if (scenario.get("localClockAdvanced").asBoolean()) {
+            // Local time alone never confirms a Store time (§5.1).
+            localNanos.addAndGet(LEASE_TTL.multipliedBy(2).toNanos());
+        }
+        if (scenario.get("storeTimeReachedExpiry").asBoolean()) {
+            Instant expired = STORE_NOW.plus(LEASE_TTL);
+            right.storeAnswered(new StoreNews(STORE_ID, expired));
+            storeNow.set(expired);
+        }
+        if (scenario.get("descriptorTokenChanged").asBoolean()) {
+            var next = descriptor(meshName, rid, nodeGeneration, ownerId, leaseGeneration + 1);
+            failStore.set(true);
+            resolver.observeDescriptors(
+                    meshName,
+                    ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch()),
+                    List.of(next),
+                    (id, gen) -> false);
+        }
+        if (scenario.get("storeCommunicationFailure").asBoolean()) {
+            failStore.set(true);
+        }
+        if (scenario.get("leaseMissing").asBoolean()) {
+            leaseLive.set(false);
+            long epoch = resolver.storeEpoch();
+            resolver.observeDescriptors(
+                    meshName,
+                    ZLinkOwnerLeaseReadOrder.begin(epoch),
+                    List.of(descriptor),
+                    (id, gen) -> false);
+            resolver.onOwnerLeaseRead(
+                    ownerId, ZLinkOwnerLeaseReadOrder.begin(epoch), new ZLinkOwnerLeaseMissing());
+        }
+
+        if (scenario.get("retained").asBoolean()) {
+            assertEquals(Optional.of(expected), resolve(resolver, meshName, rid, nodeGeneration));
+            assertEquals(0, descriptorReads.get());
+        } else if (scenario.get("descriptorTokenChanged").asBoolean()) {
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () ->
+                            resolver.resolve(meshName, rid, nodeGeneration)
+                                    .toCompletableFuture()
+                                    .get(5, TimeUnit.SECONDS));
+        } else {
+            assertEquals(Optional.empty(), resolve(resolver, meshName, rid, nodeGeneration));
+        }
+    }
+
     private static Optional<ZLinkInternalMeshNode.PeerAuthorityFence> resolve(
             ZLinkMeshPeerAuthorityResolver resolver,
             String meshName,
@@ -121,6 +267,7 @@ final class ZLinkSourceRequestOwnerContractTest {
     private static ZLinkLocationRepository repository(
             List<ZLinkMeshNodeDescriptor> descriptors,
             ZLinkLocationOwnerToken lease,
+            AtomicReference<Instant> storeNow,
             AtomicInteger descriptorReads) {
         return (ZLinkLocationRepository)
                 Proxy.newProxyInstance(
@@ -139,7 +286,7 @@ final class ZLinkSourceRequestOwnerContractTest {
                                                             ? new ZLinkOwnerLeaseFound(
                                                                     lease,
                                                                     STORE_NOW.plus(LEASE_TTL),
-                                                                    STORE_NOW)
+                                                                    storeNow.get())
                                                             : new ZLinkOwnerLeaseMissing());
                                     case "toString" -> "source-request-owner-store";
                                     default ->
