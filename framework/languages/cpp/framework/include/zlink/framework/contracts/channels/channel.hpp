@@ -86,8 +86,7 @@ struct channel_capability_snapshot_t
     bool enabled = false;
     bool discovery = false;
     std::optional<zlink::routing_id_t> routing_id;
-    std::optional<zlink::byte_size_t> max_message_size =
-      zlink::byte_size_t::bytes (16 * 1024 * 1024);
+    std::optional<zlink::byte_size_t> max_message_size;
     std::optional<zlink::peer_weight_t> peer_weight;
     std::optional<std::chrono::milliseconds> send_timeout;
     int service_weight = 100;
