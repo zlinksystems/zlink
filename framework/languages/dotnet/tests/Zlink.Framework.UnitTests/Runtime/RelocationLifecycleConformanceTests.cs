@@ -46,13 +46,11 @@ public sealed class RelocationLifecycleConformanceTests
 
         var inner = new ZLinkInMemoryProviderLocationStore();
         var faultStore = new FaultInjectingLocationStore(inner);
-        var roots = new SynchronizedRelocationStore();
 
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: false
         );
         await CreateActorAsync(source, actorId);
@@ -60,7 +58,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: true
         );
         trace.TargetNodeRid = target.LocalNodeRid;
@@ -146,13 +143,11 @@ public sealed class RelocationLifecycleConformanceTests
 
         var inner = new ZLinkInMemoryProviderLocationStore();
         var faultStore = new FaultInjectingLocationStore(inner);
-        var roots = new SynchronizedRelocationStore();
 
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: false
         );
         await CreateActorAsync(source, actorId);
@@ -160,7 +155,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: true
         );
         trace.TargetNodeRid = target.LocalNodeRid;
@@ -229,13 +223,11 @@ public sealed class RelocationLifecycleConformanceTests
 
         var inner = new ZLinkInMemoryProviderLocationStore();
         var faultStore = new FaultInjectingLocationStore(inner);
-        var roots = new SynchronizedRelocationStore();
 
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true
         );
@@ -258,7 +250,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true
         );
@@ -324,7 +315,6 @@ public sealed class RelocationLifecycleConformanceTests
 
         var inner = new ZLinkInMemoryProviderLocationStore();
         var faultStore = new FaultInjectingLocationStore(inner);
-        var roots = new SynchronizedRelocationStore();
         var targetCommitEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -336,7 +326,6 @@ public sealed class RelocationLifecycleConformanceTests
             "source",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: false
         );
         await CreateActorAsync(source, actorId);
@@ -345,7 +334,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: true
         );
         trace.TargetNodeRid = target.LocalNodeRid;
@@ -468,12 +456,10 @@ public sealed class RelocationLifecycleConformanceTests
         trace.ReleaseSourceLeave.TrySetResult();
 
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             configureServices: s =>
             {
@@ -496,7 +482,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             configureServices: s =>
             {
@@ -592,12 +577,10 @@ public sealed class RelocationLifecycleConformanceTests
         );
 
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             configureServices: s =>
             {
@@ -645,7 +628,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             configureServices: s =>
             {
@@ -747,12 +729,10 @@ public sealed class RelocationLifecycleConformanceTests
         );
 
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             configureServices: s =>
             {
@@ -812,7 +792,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             configureServices: s =>
             {
@@ -916,7 +895,6 @@ public sealed class RelocationLifecycleConformanceTests
         trace.ReleaseSourceLeave.TrySetResult();
 
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var sourceDelivered = new ConcurrentQueue<(string Marker, string Node)>();
         var targetDelivered = new ConcurrentQueue<(string Marker, string Node)>();
         var dummy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -929,7 +907,6 @@ public sealed class RelocationLifecycleConformanceTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true,
             configureServices: s =>
@@ -987,7 +964,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true,
             configureServices: s =>
@@ -1178,12 +1154,10 @@ public sealed class RelocationLifecycleConformanceTests
         };
 
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true
         );
@@ -1209,7 +1183,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true
         );
@@ -1277,7 +1250,6 @@ public sealed class RelocationLifecycleConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Task<RelocationBehaviorHost> Start(string name) =>
@@ -1285,7 +1257,6 @@ public sealed class RelocationLifecycleConformanceTests
                 name,
                 trace,
                 store,
-                roots,
                 registerTargetSpot: false,
                 configureServices: s =>
                 {
@@ -1384,7 +1355,6 @@ public sealed class RelocationLifecycleConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var streamHandler = new SealStageHandler();
         var targetWaitEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -1395,7 +1365,6 @@ public sealed class RelocationLifecycleConformanceTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             streamHandler: streamHandler,
             meshResolverWrapper: inner => new SignalingMeshNodeResolver(
@@ -1494,7 +1463,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             configureServices: s =>
             {
@@ -1524,7 +1492,6 @@ public sealed class RelocationLifecycleConformanceTests
         trace.ReleaseSourceLeave.TrySetResult();
         var inner = new ZLinkInMemoryProviderLocationStore();
         var faultStore = new FaultInjectingLocationStore(inner);
-        var roots = new SynchronizedRelocationStore();
         var actorMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
         );
@@ -1542,7 +1509,6 @@ public sealed class RelocationLifecycleConformanceTests
             "source",
             trace,
             faultStore,
-            roots,
             registerTargetSpot: false,
             meshResolverWrapper: innerResolver => new SignalingMeshNodeResolver(
                 innerResolver,
@@ -1594,7 +1560,6 @@ public sealed class RelocationLifecycleConformanceTests
                 "target",
                 trace,
                 faultStore,
-                roots,
                 registerTargetSpot: false
             );
             await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
@@ -1647,12 +1612,10 @@ public sealed class RelocationLifecycleConformanceTests
         };
 
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true
         );
@@ -1669,7 +1632,6 @@ public sealed class RelocationLifecycleConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true
         );

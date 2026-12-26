@@ -139,8 +139,7 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task Standalone_actor_relocation_commits_binding_before_opening_local_authority()
     {
         var node = new CapturingSpotNode();
-        var blobs = new SynchronizedRelocationStore();
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node, relocationStore: blobs);
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
         var assertionFailed = false;
         try
         {
@@ -163,7 +162,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 PolicyKind = ZLinkObjectRelocationRegistration.RecreatePolicy,
             };
             var store = runtime.Registration.Locations.ResolveStore()!;
-            var relocationStore = runtime.Registration.Locations.ResolveRelocationStore()!;
             var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorRef.ActorId);
             var source = Assert
                 .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))

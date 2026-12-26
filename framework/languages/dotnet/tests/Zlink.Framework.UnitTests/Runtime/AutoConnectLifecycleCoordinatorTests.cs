@@ -41,7 +41,6 @@ public sealed class AutoConnectLifecycleCoordinatorTests
             "expired-discovery-stop",
             new RelocationBehaviorTrace(),
             new ZLinkInMemoryProviderLocationStore(),
-            new SynchronizedRelocationStore(),
             registerTargetSpot: false,
             meshResolverWrapper: inner => resolver = new CancellationObservingResolver(inner)
         );

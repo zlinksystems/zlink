@@ -23,18 +23,6 @@ internal static class LoginAdmissionQueue
                     missingError: "Missing required option --redis-endpoint."
                 )
             );
-            if (options.EtcdEndpoints is null)
-            {
-                var endpoint = Require(options.RedisEndpoint, "--redis-endpoint");
-                var prefix = Require(options.RedisKeyPrefix, "--redis-key-prefix");
-                framework.AddRelocationStore(
-                    new ZLinkRedisRelocationStore(store =>
-                    {
-                        store.ConnectionString = endpoint;
-                        store.KeyPrefix = $"{prefix}:relocation";
-                    })
-                );
-            }
 
             var role = Role;
             var objects = framework

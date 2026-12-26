@@ -134,7 +134,6 @@ public sealed class SpotMemberRelayRelocationTests
         private readonly string _spotId = $"member-relay-{Guid.NewGuid():N}";
         private readonly string _actorId = $"member-{Guid.NewGuid():N}";
         private readonly ZLinkInMemoryProviderLocationStore _store = new();
-        private readonly SynchronizedRelocationStore _roots = new();
         private RelocationBehaviorHost? _source;
         private RelocationBehaviorHost? _target;
         private RelocationBehaviorHost? _caller;
@@ -324,7 +323,6 @@ public sealed class SpotMemberRelayRelocationTests
                 node,
                 Trace,
                 _store,
-                _roots,
                 registerTargetSpot: spot,
                 timeProvider: node == "source" ? SourceClock : null,
                 locationTimeProvider: node == "source" ? TimeProvider.System : null,

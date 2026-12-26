@@ -47,13 +47,6 @@ internal sealed class PlayServer(SampleSettings settings)
                     redis.KeyPrefix = settings.RedisKeyPrefix;
                 })
             );
-            options.AddRelocationStore(
-                new ZLinkRedisRelocationStore(redis =>
-                {
-                    redis.ConnectionString = settings.RedisEndpoint;
-                    redis.KeyPrefix = $"{settings.RedisKeyPrefix}relocation:";
-                })
-            );
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             // --8<-- [start:doc-ttt-play-register]
             options

@@ -30,13 +30,6 @@ public static class GameHosting
                     redis.KeyPrefix = settings.KeyPrefix;
                 })
             );
-            options.AddRelocationStore(
-                new ZLinkRedisRelocationStore(redis =>
-                {
-                    redis.ConnectionString = settings.RedisEndpoint;
-                    redis.KeyPrefix = settings.KeyPrefix + "relocation:";
-                })
-            );
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options.AddHandlersFromAssemblyOf<TownEntry>();
             configure(options);

@@ -1453,8 +1453,6 @@ public sealed class RuntimeConformanceFixtureTests
                 options.AddLocationStore(ownerClaimTimeout);
                 options.UseTestTimeProvider(ownerClaimTimeout.Time);
             }
-            if (nodes.Any(static node => node.GetProperty("instanceSpotFactory").GetBoolean()))
-                options.AddRelocationStore(new InMemoryRelocationStore());
             var locations = options.ConfigureLocations();
             locations.PollingInterval = TimeSpan.FromMilliseconds(10);
             locations.OwnerLeaseRenewInterval = Millis(lease, "renewIntervalMs");

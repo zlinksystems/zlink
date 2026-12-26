@@ -697,7 +697,6 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(new TestRelocationStore());
             var node = options.AddRouteMesh("actor-node").Listen("tcp://127.0.0.1:6201");
             node.Channel("actor-node").Server();
             node.Objects()
@@ -720,7 +719,6 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(new TestRelocationStore());
             var node = options.AddRouteMesh("actor-node").Listen("tcp://127.0.0.1:6202");
             node.Channel("actor-node").Server();
             node.Objects()
@@ -744,7 +742,6 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(new TestRelocationStore());
             var first = options.AddRouteMesh("actor-node-a").Listen("tcp://127.0.0.1:6201");
             first.Channel("actor-node-a").Server();
             first
@@ -777,7 +774,6 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(new TestRelocationStore());
             var node = options.AddRouteMesh("actor-node-a").Listen("tcp://127.0.0.1:6203");
             node.Channel("actor-node-a").Server();
             node.Objects()

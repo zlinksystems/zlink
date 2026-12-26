@@ -40,7 +40,6 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
             "source",
             trace,
             store,
-            new SynchronizedRelocationStore(),
             registerTargetSpot: true
         );
         var actorId = $"generation-actor-{Guid.NewGuid():N}";
@@ -178,12 +177,10 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: !crossNode
         );
         var actorId = $"deferred-generation-{Guid.NewGuid():N}";
@@ -214,7 +211,6 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
                 "target",
                 trace,
                 store,
-                roots,
                 registerTargetSpot: true
             )
             : null;

@@ -45,7 +45,6 @@ namespace Zlink.Framework.UnitTests.Runtime
             var probe = new CanonicalRelocationTransportProbe(trace);
             probe.ReleasePrepareCall.TrySetResult();
             var store = new ZLinkInMemoryProviderLocationStore();
-            var roots = new SynchronizedRelocationStore();
             var spotId = $"force-stop-spot-{Guid.NewGuid():N}";
             // The target runs on a controllable clock so the Shutdown deadline expires at an
             // instant the test picks, not when a wall-clock timer happens to fire.
@@ -225,7 +224,6 @@ namespace Zlink.Framework.UnitTests.Runtime
                     node,
                     trace,
                     store,
-                    roots,
                     timeProvider: timeProvider,
                     registerTargetSpot: true,
                     canonicalTransportProbe: probe,

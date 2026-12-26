@@ -30,12 +30,10 @@ public sealed class SpotWideMemberSealCaptureTests
         trace.ReleaseSealStageWork.TrySetResult();
         var backlog = new HandoffBacklogLoggerProvider();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true,
             configureServices: services =>
@@ -60,7 +58,6 @@ public sealed class SpotWideMemberSealCaptureTests
         builder.Services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(store);
-            options.AddRelocationStore(roots);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .AddRouteMesh(RelocationBehaviorHost.MeshName)

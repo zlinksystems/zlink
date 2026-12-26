@@ -189,8 +189,6 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
         Assert.DoesNotContain("PreserveStateWith", host, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddRelocationStore", host, StringComparison.Ordinal);
-        Assert.DoesNotContain("ZLinkRedisRelocationStore", host, StringComparison.Ordinal);
         Assert.False(
             File.Exists(
                 Path.Combine(

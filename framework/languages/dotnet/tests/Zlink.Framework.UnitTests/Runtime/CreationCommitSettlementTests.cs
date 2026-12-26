@@ -543,7 +543,6 @@ internal sealed class SettlementHost : IAsyncDisposable
     private const string Id = "settled-object";
     private readonly SpotCloseHost _host;
     private readonly string _kind;
-    private readonly InMemoryRelocationStore _relocations;
     private int _messages;
     private readonly ControllableTimeProvider? _time;
     private readonly ZLinkLocationRuntime _locations;
@@ -553,14 +552,12 @@ internal sealed class SettlementHost : IAsyncDisposable
     private SettlementHost(
         SpotCloseHost host,
         ReadyCommitStore store,
-        InMemoryRelocationStore relocations,
         string kind,
         ControllableTimeProvider? time
     )
     {
         _host = host;
         _kind = kind;
-        _relocations = relocations;
         _time = time;
         Store = store;
         _admission = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).ActivationAdmission;
@@ -655,19 +652,16 @@ internal sealed class SettlementHost : IAsyncDisposable
                     ? new ZLinkInMemoryProviderLocationStore()
                     : new ZLinkInMemoryProviderLocationStore(time)
             ),
-            new InMemoryRelocationStore(),
             time,
             messages: 0
         );
 
     /// <summary>Starts another run on the same Stores.</summary>
-    internal Task<SettlementHost> StartNextAsync() =>
-        StartAsync(_kind, Store, _relocations, _time, _messages);
+    internal Task<SettlementHost> StartNextAsync() => StartAsync(_kind, Store, _time, _messages);
 
     private static async Task<SettlementHost> StartAsync(
         string kind,
         ReadyCommitStore store,
-        InMemoryRelocationStore relocations,
         ControllableTimeProvider? time,
         int messages
     )
@@ -675,7 +669,6 @@ internal sealed class SettlementHost : IAsyncDisposable
         var host = await SpotCloseHost.StartAsync(
             new SpotCloseFaultStore(store),
             timeProvider: time,
-            relocationStore: relocations,
             configureLocations: locations =>
             {
                 if (time is null)
@@ -685,7 +678,7 @@ internal sealed class SettlementHost : IAsyncDisposable
                 locations.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
             }
         );
-        return new SettlementHost(host, store, relocations, kind, time) { _messages = messages };
+        return new SettlementHost(host, store, kind, time) { _messages = messages };
     }
 
     internal void AssertFirstMessageNotHandled() => Assert.Equal(0, FirstMessageHandled);
@@ -695,7 +688,6 @@ internal sealed class SettlementHost : IAsyncDisposable
     {
         if (_kind != "instance")
             return;
-        Assert.Empty(_relocations.Payloads);
         Assert.Equal(1, FirstMessageHandled);
     }
 

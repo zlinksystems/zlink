@@ -35,17 +35,14 @@ public sealed partial class EntrySpotActorDispatchTests
             bindingAbsent
         );
         IZLinkLocationRepository? authorityStore = null;
-        var blobs = new SchedulerProbeRelocationStore();
         var target = new SchedulerProbeTarget(
             () => authorityStore!,
-            new ZLinkProviderRelocationRepository(blobs),
             SchedulerProbePublishMode.Commit
         );
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
             userSpotType: typeof(SourceLeaveProbeSpot),
-            retireTarget: target,
-            relocationStore: blobs
+            retireTarget: target
         );
         authorityStore = RequireLocationStore(runtime);
         try
@@ -157,17 +154,14 @@ public sealed partial class EntrySpotActorDispatchTests
         await using var records = new ZLinkManagedMeshNode(context, "seal-partial-records");
         var node = new EarlySealFailureNode(records, null, failAbort: false, bindingAbsent: false);
         IZLinkLocationRepository? authorityStore = null;
-        var blobs = new SchedulerProbeRelocationStore();
         var target = new SchedulerProbeTarget(
             () => authorityStore!,
-            new ZLinkProviderRelocationRepository(blobs),
             SchedulerProbePublishMode.Commit
         );
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
             userSpotType: typeof(SourceLeaveProbeSpot),
-            retireTarget: target,
-            relocationStore: blobs
+            retireTarget: target
         );
         authorityStore = RequireLocationStore(runtime);
         ZLinkSpotDrainResult spotResult;

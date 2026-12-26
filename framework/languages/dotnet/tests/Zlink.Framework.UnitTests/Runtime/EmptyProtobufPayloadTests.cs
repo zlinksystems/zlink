@@ -318,7 +318,6 @@ public sealed class EmptyProtobufPayloadTests
                 options.DisableImplicitHandlerAutoRegistration();
                 options.Codecs.Use(ProtobufExtension.Default);
                 options.AddLocationStore(store);
-                options.AddRelocationStore(new InMemoryRelocationStore());
                 options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
                 var mesh = options
                     .AddRouteMesh(Mesh)

@@ -23,7 +23,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
 
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var actorId = $"relocating-member-{Guid.NewGuid():N}";
         var spotId = $"relocating-spot-{Guid.NewGuid():N}";
         var timeout = TimeSpan.FromSeconds(10);
@@ -31,7 +30,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -42,7 +40,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -67,7 +64,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 "observer",
                 trace,
                 store,
-                roots,
                 registerTargetSpot: false
             )
             : null;

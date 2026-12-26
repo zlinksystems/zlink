@@ -32,7 +32,6 @@ public sealed class ActorJoinFailureErrorKindTests
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var transport = new CanonicalRelocationTransportProbe(trace);
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
         var admissionReplied = false;
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
@@ -49,7 +48,6 @@ public sealed class ActorJoinFailureErrorKindTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -69,7 +67,6 @@ public sealed class ActorJoinFailureErrorKindTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -111,7 +108,6 @@ public sealed class ActorJoinFailureErrorKindTests
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var transport = new CanonicalRelocationTransportProbe(trace);
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
         var admissionEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -131,7 +127,6 @@ public sealed class ActorJoinFailureErrorKindTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -151,7 +146,6 @@ public sealed class ActorJoinFailureErrorKindTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -250,13 +244,11 @@ public sealed class ActorJoinFailureErrorKindTests
         var spotId = $"join-disp-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
 
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true
         );
         var spot = await target
@@ -315,13 +307,11 @@ public sealed class ActorJoinFailureErrorKindTests
         var spotId = $"join-disp-indep-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
 
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true
         );
         var spot = await target

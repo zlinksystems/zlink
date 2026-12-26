@@ -20,14 +20,6 @@ public sealed class PostgresqlProviderSpiContractTests : PostgresqlTestBase
         await ProviderSpiContract.LocationAsync(store);
     }
 
-    [PostgresqlFact]
-    public async Task RelocationSpi()
-    {
-        await using var adminRun = Database.StartClockProcess();
-        await using var store = new ZLinkPostgresqlRelocationStore(Options());
-        await ProviderSpiContract.RelocationAsync(store);
-    }
-
     // .NET interfaces/08-authority-relocation.ko.md:251 and 08-location-store-postgresql.ko.md:328,333-338.
     [PostgresqlTheory]
     [InlineData("zlink-provider-unreachable.invalid", false)]

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
-    <Description>Official PostgreSQL Location and Relocation Store provider.</Description>
+    <Description>Official PostgreSQL Location Store provider.</Description>
     <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>

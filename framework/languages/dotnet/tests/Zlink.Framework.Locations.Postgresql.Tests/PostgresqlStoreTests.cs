@@ -24,9 +24,6 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.Throws<ArgumentException>(() =>
             new ZLinkPostgresqlLocationStore(new ZLinkPostgresqlLocationOptions())
         );
-        Assert.Throws<ArgumentException>(() =>
-            new ZLinkPostgresqlRelocationStore(new ZLinkPostgresqlLocationOptions())
-        );
     }
 
     [PostgresqlFact]
@@ -218,37 +215,6 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
             Assert.Equal(first.StoreNow, page.StoreNow);
             cursor = page.NextCursor;
         }
-    }
-
-    [PostgresqlFact]
-    public async Task RelocationPutReadRenewAndDelete()
-    {
-        await using var store = new ZLinkPostgresqlRelocationStore(Options());
-        var reference = new ZLinkBlobReference("blob/" + Guid.NewGuid().ToString("N"));
-        Assert.IsType<ZLinkBlobReadResult.Missing>(await store.ReadAsync(reference));
-        Assert.IsType<ZLinkBlobPutResult.Stored>(
-            await store.PutAsync(reference, "alpha"u8.ToArray(), TimeSpan.FromMinutes(1))
-        );
-        Assert.IsType<ZLinkBlobPutResult.AlreadyStored>(
-            await store.PutAsync(reference, "alpha"u8.ToArray(), TimeSpan.FromMinutes(2))
-        );
-        Assert.IsType<ZLinkBlobPutResult.Conflict>(
-            await store.PutAsync(reference, "beta"u8.ToArray(), TimeSpan.FromMinutes(2))
-        );
-        Assert.Equal(
-            "alpha"u8.ToArray(),
-            Assert
-                .IsType<ZLinkBlobReadResult.Found>(await store.ReadAsync(reference))
-                .Bytes.ToArray()
-        );
-        Assert.IsType<ZLinkBlobRenewResult.Renewed>(
-            await store.RenewAsync(reference, TimeSpan.FromMinutes(2))
-        );
-        await store.DeleteAsync(reference);
-        Assert.IsType<ZLinkBlobReadResult.Missing>(await store.ReadAsync(reference));
-        Assert.IsType<ZLinkBlobRenewResult.Missing>(
-            await store.RenewAsync(reference, TimeSpan.FromMinutes(1))
-        );
     }
 
     [PostgresqlFact]
@@ -563,21 +529,11 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
     internal static async Task VerifyReadOnlyOperations(ZLinkPostgresqlLocationOptions options)
     {
         await using var store = new ZLinkPostgresqlLocationStore(options);
-        await using var relocation = new ZLinkPostgresqlRelocationStore(options);
         await Assert.ThrowsAsync<IOException>(() => store.ReadAsync(Key("readonly")).AsTask());
         await Assert.ThrowsAsync<IOException>(() => store.WriteAsync(new([], [])).AsTask());
         await Assert.ThrowsAsync<IOException>(() =>
             store.ScanAsync(new("readonly/", null, 1)).AsTask()
         );
-        var reference = new ZLinkBlobReference("readonly/" + Guid.NewGuid().ToString("N"));
-        await Assert.ThrowsAsync<IOException>(() => relocation.ReadAsync(reference).AsTask());
-        await Assert.ThrowsAsync<IOException>(() =>
-            relocation.PutAsync(reference, "value"u8.ToArray(), TimeSpan.FromMinutes(1)).AsTask()
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            relocation.RenewAsync(reference, TimeSpan.FromMinutes(1)).AsTask()
-        );
-        await Assert.ThrowsAsync<IOException>(() => relocation.DeleteAsync(reference).AsTask());
     }
 
     [PostgresqlFact]

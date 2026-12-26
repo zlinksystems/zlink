@@ -54,7 +54,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         );
         var transport = new CanonicalRelocationTransportProbe(trace);
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var roots = new SynchronizedRelocationStore();
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -65,7 +64,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: transport,
             autoConnectGate: discovery.Task
@@ -86,7 +84,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport,
             autoConnectGate: discovery.Task
@@ -175,13 +172,11 @@ public sealed partial class RelocationBehaviorConformanceTests
         var shortDeadline = scenario == "deadline";
         var nextJoinTimeout = TimeSpan.FromSeconds(shortDeadline ? 2 : 15);
         var targetTime = shortDeadline ? new ControllableTimeProvider() : null;
-        var roots = new SynchronizedRelocationStore();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false
         );
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -198,7 +193,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             relocateSpots: true,
             timeProvider: targetTime,
@@ -210,7 +204,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "final",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             spotType: finalSpotType
         );
@@ -380,12 +373,10 @@ public sealed partial class RelocationBehaviorConformanceTests
         var spotId = $"orphaned-relocation-destination-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false
         );
         var actor = Assert
@@ -405,7 +396,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: true
         );
         trace.TargetNodeRid = destination.LocalNodeRid;
@@ -530,7 +520,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            new SynchronizedRelocationStore(),
             registerTargetSpot: true
         );
         host.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(
@@ -638,12 +627,10 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false
         );
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -662,14 +649,12 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: true
         );
         await using var sender = await RelocationBehaviorHost.StartAsync(
             "sender",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false
         );
         foreach (var host in new[] { source, target, sender })
@@ -759,12 +744,10 @@ public sealed partial class RelocationBehaviorConformanceTests
     {
         var trace = new RelocationBehaviorTrace();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false
         );
         var actorId = $"bind-before-admit-{Guid.NewGuid():N}";
@@ -784,7 +767,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "session-owner",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false,
             autoConnectGate: connectGate.Task
         );
@@ -957,7 +939,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             new ZLinkInMemoryProviderLocationStore(),
-            new SynchronizedRelocationStore(),
             registerTargetSpot: true
         );
         var actorId = $"closing-actor-{Guid.NewGuid():N}";
@@ -1011,12 +992,10 @@ public sealed partial class RelocationBehaviorConformanceTests
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseSourceLeave.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             false
         );
         var actorId = $"seal-reconcile-{Guid.NewGuid():N}";
@@ -1040,7 +1019,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "t-session",
             trace,
             store,
-            roots,
             false,
             pollingInterval: TimeSpan.FromDays(1),
             autoConnectGate: visible.Task,
@@ -1068,7 +1046,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             true,
             pollingInterval: TimeSpan.FromDays(1)
         );
@@ -1152,12 +1129,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 checked((ulong)DateTimeOffset.UtcNow.AddSeconds(2).ToUnixTimeMilliseconds());
         transport.ReleaseCutoverSend.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             false,
             canonicalTransportProbe: transport
         );
@@ -1178,7 +1153,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "zsession",
             trace,
             store,
-            roots,
             false,
             pollingInterval: TimeSpan.FromDays(1)
         );
@@ -1204,7 +1178,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             true,
             pollingInterval: TimeSpan.FromDays(1),
             canonicalTransportProbe: transport,
@@ -1299,7 +1272,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorIds = new[]
         {
             $"behavior-maintenance-a-{Guid.NewGuid():N}",
@@ -1310,7 +1282,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
@@ -1330,7 +1301,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         await WaitUntilAsync(() =>
@@ -1436,7 +1406,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-overlap-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-overlap-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -1445,7 +1414,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -1466,7 +1434,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -1545,7 +1512,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-drain-race-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-drain-race-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -1554,7 +1520,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -1575,7 +1540,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -1769,7 +1733,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-cutover-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-cutover-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -1807,7 +1770,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: cutover,
             autoConnectGate: replaceRouteAt == 0 ? null : automaticConnections.Task,
@@ -1832,7 +1794,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: cutover,
             autoConnectGate: replaceRouteAt == 0 ? null : automaticConnections.Task,
@@ -2111,7 +2072,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-resend-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-resend-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -2120,7 +2080,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: cutover
         );
@@ -2141,7 +2100,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: cutover
         );
@@ -2220,7 +2178,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-fallback-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-fallback-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -2229,7 +2186,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: cutover
         );
@@ -2250,7 +2206,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             timeProvider: targetTime,
             canonicalTransportProbe: cutover
@@ -2391,7 +2346,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-ready-failure-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-ready-failure-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -2400,7 +2354,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -2421,7 +2374,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -2553,7 +2505,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-force-abort-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-force-abort-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -2562,7 +2513,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -2583,7 +2533,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport,
             meshResolverWrapper: inner =>
@@ -2686,7 +2635,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            new SynchronizedRelocationStore(),
             registerTargetSpot: false
         );
         var actorId = $"local-closed-seal-{Guid.NewGuid():N}";
@@ -2766,7 +2714,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"binding-absent-{Guid.NewGuid():N}";
         var targetSpotId = $"binding-absent-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -2774,7 +2721,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var failed = new TaskCompletionSource<Exception>(
@@ -2795,7 +2741,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -2805,7 +2750,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "session-owner",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var stream = new RelocationBehaviorStream(
@@ -2907,7 +2851,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-push-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-push-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -2916,7 +2859,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var sourceFailure = new TaskCompletionSource<Exception>(
@@ -2949,7 +2891,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             pollingInterval: TimeSpan.FromSeconds(3),
             canonicalTransportProbe: transport
@@ -3068,7 +3009,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -3077,7 +3017,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -3098,7 +3037,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -3311,7 +3249,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             secondNormalization.TrySetResult();
             return ValueTask.CompletedTask;
         };
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -3320,7 +3257,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -3342,7 +3278,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -3483,7 +3418,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"behavior-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"behavior-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -3492,7 +3426,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -3544,7 +3477,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -3743,7 +3675,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         var locations = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var relocations = new SynchronizedRelocationStore();
         var actorId = $"round-trip-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"round-trip-target-{Guid.NewGuid():N}";
         var returnSpotId = $"round-trip-return-{Guid.NewGuid():N}";
@@ -3753,7 +3684,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             locations,
-            relocations,
             registerTargetSpot: false,
             configureServices: services =>
                 services.AddLogging(logging => logging.AddProvider(backlog))
@@ -3772,7 +3702,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locations,
-            relocations,
             registerTargetSpot: true
         );
         var targetSpot = await spots
@@ -3787,7 +3716,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "destination",
             trace,
             locations,
-            relocations,
             registerTargetSpot: true,
             spotType: returnSpotType
         );
@@ -3879,12 +3807,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
@@ -3909,7 +3835,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true
         );
         trace.SourceNodeRid = source.LocalNodeRid;
@@ -4614,102 +4539,6 @@ internal sealed class OwnerLeaseReadGateStore(IZLinkLocationStore inner) : IZLin
     ) => inner.ScanAsync(request, cancellationToken);
 }
 
-internal sealed class SynchronizedRelocationStore
-    : IZLinkRelocationRepository,
-        IZLinkRelocationStore
-{
-    private readonly object _gate = new();
-    private readonly InMemoryRelocationStore _inner = new();
-
-    public ValueTask<ZLinkBlobPutResult> PutAsync(
-        ZLinkBlobReference reference,
-        ReadOnlyMemory<byte> payload,
-        TimeSpan retention,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.PutAsync(reference, payload, retention, cancellationToken);
-    }
-
-    public ValueTask<ZLinkBlobReadResult> ReadAsync(
-        ZLinkBlobReference reference,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.ReadAsync(reference, cancellationToken);
-    }
-
-    public ValueTask<ZLinkBlobRenewResult> RenewAsync(
-        ZLinkBlobReference reference,
-        TimeSpan retention,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.RenewAsync(reference, retention, cancellationToken);
-    }
-
-    public ValueTask DeleteAsync(
-        ZLinkBlobReference reference,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.DeleteAsync(reference, cancellationToken);
-    }
-
-    public ValueTask<ZLinkRelocationStored> PutRelocationAsync(
-        ReadOnlyMemory<byte> payload,
-        TimeSpan retention,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.PutRelocationAsync(payload, retention, cancellationToken);
-    }
-
-    public ValueTask<ZLinkRelocationStored> PutRelocationAtAsync(
-        string reference,
-        ReadOnlyMemory<byte> payload,
-        TimeSpan retention,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.PutRelocationAtAsync(reference, payload, retention, cancellationToken);
-    }
-
-    public ValueTask<ZLinkRelocationReadResult> GetRelocationAsync(
-        string reference,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.GetRelocationAsync(reference, cancellationToken);
-    }
-
-    public ValueTask<ZLinkRelocationRenewResult> RenewRelocationAsync(
-        string reference,
-        TimeSpan retention,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.RenewRelocationAsync(reference, retention, cancellationToken);
-    }
-
-    public ValueTask<ZLinkRelocationDeleteResult> DeleteRelocationAsync(
-        string reference,
-        CancellationToken cancellationToken = default
-    )
-    {
-        lock (_gate)
-            return _inner.DeleteRelocationAsync(reference, cancellationToken);
-    }
-}
-
 internal sealed class RelocationBehaviorHost : IAsyncDisposable
 {
     internal const string FlowPathEnvironmentVariable = "ZLINK_RELOCATION_TEST_FLOW_PATH";
@@ -4735,7 +4564,6 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
         string node,
         RelocationBehaviorTrace trace,
         IZLinkLocationStore locationStore,
-        IZLinkRelocationStore relocationStore,
         bool registerTargetSpot,
         TimeSpan? pollingInterval = null,
         TimeProvider? timeProvider = null,
@@ -4791,7 +4619,6 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             else if (fixedRidTime is not null)
                 options.UseTestTimeProvider(fixedRidTime);
             options.AddLocationStore(locationStore);
-            options.AddRelocationStore(relocationStore);
             if (streamHandler is not null)
                 options
                     .AddStreamNode("bound-member-stream")

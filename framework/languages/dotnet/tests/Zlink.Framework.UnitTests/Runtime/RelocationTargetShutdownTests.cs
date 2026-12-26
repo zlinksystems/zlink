@@ -22,19 +22,16 @@ public sealed partial class RelocationBehaviorConformanceTests
             : null;
         var trace = new RelocationBehaviorTrace();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true
         );
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
             store,
-            roots,
             true
         );
         await WaitUntilAsync(() =>
@@ -90,13 +87,11 @@ public sealed partial class RelocationBehaviorConformanceTests
         probe.ReleasePrepareCall.TrySetResult();
         probe.ReleaseCutoverSend.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var objectId = $"sealed-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             spot,
             canonicalTransportProbe: probe,
             relocateSpots: spot
@@ -121,7 +116,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             spot,
             canonicalTransportProbe: probe,
             relocateSpots: spot
@@ -216,13 +210,11 @@ public sealed partial class RelocationBehaviorConformanceTests
         probe.ReleasePrepareCall.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
         ShutdownSettlementRepository? settlement = null;
-        var roots = new SynchronizedRelocationStore();
         var objectId = $"shutdown-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             spot,
             canonicalTransportProbe: probe,
             relocateSpots: spot
@@ -247,7 +239,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             spot,
             canonicalTransportProbe: probe,
             relocateSpots: spot

@@ -34,7 +34,6 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             "bind",
             trace,
             new ZLinkInMemoryProviderLocationStore(),
-            new SynchronizedRelocationStore(),
             false,
             pollingInterval: TimeSpan.FromDays(1),
             meshResolverWrapper: inner => filter = new PeerDescriptorFilter(inner)

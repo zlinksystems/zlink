@@ -3111,12 +3111,10 @@ public sealed partial class StatefulServiceRuntimeTests
     [Fact]
     public async Task InstanceSpotMonitoringIncludesPreparedActivation()
     {
-        var relocationStore = new InMemoryRelocationStore();
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(relocationStore);
             var node = options.AddRouteMesh("objects").Listen("tcp://127.0.0.1:0");
             node.Objects()
                 .Server()
@@ -3168,12 +3166,10 @@ public sealed partial class StatefulServiceRuntimeTests
     public async Task InstanceSpotIdleInspectionRotatesWithABoundedBatch()
     {
         const string stableType = "Tests.IdleBatchInstanceSpot";
-        var relocationStore = new InMemoryRelocationStore();
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(relocationStore);
             var node = options
                 .AddRouteMesh("objects")
                 .Listen("tcp://127.0.0.1:0")
@@ -3305,13 +3301,11 @@ public sealed partial class StatefulServiceRuntimeTests
         var sourceRid = RoutingId.From($"production-source-{suffix}");
         const string bindEndpoint = "tcp://127.0.0.1:0";
         const string stableType = "Tests.ProductionUserSpot";
-        var relocationStore = new InMemoryRelocationStore();
 
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(relocationStore);
             var node = options
                 .AddRouteMesh("objects")
                 .Listen(bindEndpoint)

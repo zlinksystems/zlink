@@ -116,7 +116,6 @@ public sealed class ActorLeaveStoreFailureTests
             {
                 o.DisableImplicitHandlerAutoRegistration();
                 o.AddLocationStore(store);
-                o.AddRelocationStore(new SynchronizedRelocationStore());
                 var objects = o.AddRouteMesh("leave")
                     .Listen("tcp://127.0.0.1:0")
                     .Objects()

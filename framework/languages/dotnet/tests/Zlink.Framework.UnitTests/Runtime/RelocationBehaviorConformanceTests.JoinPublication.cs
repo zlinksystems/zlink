@@ -31,7 +31,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         {
             HoldFirstTargetCleaning = captureRequest,
         };
-        var roots = new SynchronizedRelocationStore();
         var authority = new ZLinkProviderLocationRepository(store);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var timeout = TimeSpan.FromSeconds(10);
@@ -51,7 +50,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false
         );
         await CreatePreflightActorAsync(source, actorId);
@@ -60,7 +58,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true
         );
         trace.TargetNodeRid = target.LocalNodeRid;

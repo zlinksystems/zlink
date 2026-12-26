@@ -65,7 +65,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
         var shared = new ZLinkInMemoryProviderLocationStore();
-        var relocations = new SynchronizedRelocationStore();
         var injected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
@@ -110,7 +109,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var source = await RecoveryHost.StartAsync(
             "source",
             shared,
-            relocations,
             state,
             hostsRoom: false
         );
@@ -126,7 +124,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var target = await RecoveryHost.StartAsync(
             "target",
             targetStore,
-            relocations,
             state,
             hostsRoom: true
         );
@@ -186,7 +183,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
         var shared = new ZLinkInMemoryProviderLocationStore();
-        var relocations = new SynchronizedRelocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);
@@ -271,7 +267,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var source = await RecoveryHost.StartAsync(
             "source",
             shared,
-            relocations,
             state,
             hostsRoom: false
         );
@@ -287,7 +282,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var target = await RecoveryHost.StartAsync(
             "target",
             targetStore,
-            relocations,
             state,
             hostsRoom: true,
             timeProvider: targetTime,
@@ -493,7 +487,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
         var shared = new ZLinkInMemoryProviderLocationStore();
-        var relocations = new SynchronizedRelocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);
@@ -542,7 +535,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var source = await RecoveryHost.StartAsync(
             "source",
             shared,
-            relocations,
             state,
             hostsRoom: false
         );
@@ -558,7 +550,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var target = await RecoveryHost.StartAsync(
             "target",
             targetStore,
-            relocations,
             state,
             hostsRoom: true,
             timeProvider: targetTime,
@@ -674,7 +665,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
         var shared = new ZLinkInMemoryProviderLocationStore();
-        var relocations = new SynchronizedRelocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var pausedAfterCommit = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -718,7 +708,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var source = await RecoveryHost.StartAsync(
             "source",
             shared,
-            relocations,
             state,
             hostsRoom: false
         );
@@ -734,7 +723,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var target = await RecoveryHost.StartAsync(
             "target",
             targetStore,
-            relocations,
             state,
             hostsRoom: true,
             timeProvider: targetTime
@@ -850,7 +838,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
         var shared = new ZLinkInMemoryProviderLocationStore();
-        var relocations = new SynchronizedRelocationStore();
         var normalizationEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -893,7 +880,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var source = await RecoveryHost.StartAsync(
             "source",
             shared,
-            relocations,
             state,
             hostsRoom: false
         );
@@ -909,7 +895,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var target = await RecoveryHost.StartAsync(
             "target",
             targetStore,
-            relocations,
             state,
             hostsRoom: true
         );
@@ -998,7 +983,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
         var shared = new ZLinkInMemoryProviderLocationStore();
-        var relocations = new SynchronizedRelocationStore();
         var normalizationEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1053,7 +1037,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var source = await RecoveryHost.StartAsync(
             "source",
             shared,
-            relocations,
             state,
             hostsRoom: false
         );
@@ -1069,7 +1052,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         await using var target = await RecoveryHost.StartAsync(
             "target",
             targetStore,
-            relocations,
             state,
             hostsRoom: true
         );
@@ -1563,7 +1545,6 @@ public sealed class ActorCommittedJoinAdoptionTests
         public static async Task<RecoveryHost> StartAsync(
             string name,
             IZLinkLocationStore locationStore,
-            IZLinkRelocationStore relocationStore,
             RecoveryState state,
             bool hostsRoom,
             TimeProvider? timeProvider = null,
@@ -1581,7 +1562,6 @@ public sealed class ActorCommittedJoinAdoptionTests
                 if (timeProvider is not null)
                     options.UseTestTimeProvider(timeProvider);
                 options.AddLocationStore(locationStore);
-                options.AddRelocationStore(relocationStore);
                 var locations = options.ConfigureLocations();
                 locations.PollingInterval = TimeSpan.FromMilliseconds(20);
                 if (ownerLeaseRenewInterval is { } interval)

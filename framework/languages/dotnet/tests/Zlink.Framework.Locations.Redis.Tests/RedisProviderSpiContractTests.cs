@@ -12,12 +12,4 @@ public sealed class RedisProviderSpiContractTests(RedisTestFixture fixture)
         await using var store = fixture.CreateStore();
         await ProviderSpiContract.LocationAsync(store);
     }
-
-    [SkippableFact]
-    public async Task RelocationSpi()
-    {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        await using var store = fixture.CreateRelocationStore();
-        await ProviderSpiContract.RelocationAsync(store);
-    }
 }

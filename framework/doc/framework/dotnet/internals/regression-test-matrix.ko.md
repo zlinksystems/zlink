@@ -513,8 +513,6 @@ backend gate 와 별도로 유지한다.
 | `LocationResolverTests.Rows_Of_Expired_Owner_Are_Not_Returned` | owner lease가 만료된 위치 row를 resolver가 반환하지 않는다. |
 | `AuthorityStoreTests.Missing_Version_Can_Be_Compared_And_Conflict_Returns_Current` | missing과 found를 같은 opaque expected version CAS로 처리한다. |
 | `AuthorityStoreTests.Owner_And_Relocation_Phase_Change_In_One_Cas` | Actor·Instance owner와 relocation phase가 한 payload로 바뀐다. |
-| `RelocationStoreTests.Retention_Is_Exactly_24Hours` | Framework가 provider clock 기준 24시간 retention만 전달한다. |
-| `RelocationStoreTests.Delete_Missing_Is_Idempotent` | missing relocation payload read는 닫힌 결과이고 반복 delete는 성공 cleanup이다. |
 | `FrameworkRuntimeTests.ApplicationVersion_Uses_Long_Numeric_Order` | `0..long.MaxValue` ordering과 음수 startup rejection을 검증한다. |
 | `FrameworkRuntimeTests.Factory_Policy_Hides_Relocation_Protocol` | adapter가 opaque application state만 받고 authority·relocation root·journal detail을 받지 않는다. |
 | `AutoConnectReconcilerTests.Reconcile_Connects_New_Targets_And_Disconnects_Vanished_Ones` | 자동 연결이 새 peer를 연결하고 사라진 peer를 연결 집합에서 제거한다. |

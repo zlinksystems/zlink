@@ -20,12 +20,10 @@ public sealed partial class HostRelocationSealStageTests
     {
         var trace = new RelocationBehaviorTrace();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             false
         );
         var rid = source.LocalNodeRid;
@@ -43,7 +41,6 @@ public sealed partial class HostRelocationSealStageTests
             "target",
             trace,
             store,
-            roots,
             false
         );
         var mesh = target.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
@@ -159,12 +156,10 @@ public sealed partial class HostRelocationSealStageTests
         else
             trace.InitializeTarget = RegisterAsync;
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -177,7 +172,6 @@ public sealed partial class HostRelocationSealStageTests
             "target",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -362,12 +356,10 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -396,7 +388,6 @@ public sealed partial class HostRelocationSealStageTests
             "target",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -422,7 +413,6 @@ public sealed partial class HostRelocationSealStageTests
             // contention must not advance the Session owner's seal deadline.
             options.UseTestTimeProvider(sessionTime);
             options.AddLocationStore(store);
-            options.AddRelocationStore(roots);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .ConfigureDispatch()
@@ -813,12 +803,10 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSourceLeave.TrySetResult();
         var backlog = new SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true,
             configureServices: services =>
@@ -840,7 +828,6 @@ public sealed partial class HostRelocationSealStageTests
             "target",
             trace,
             targetStore?.Invoke(store, actorId, source.LocalNodeRid) ?? store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -859,7 +846,6 @@ public sealed partial class HostRelocationSealStageTests
             else
                 options.UseTestTimeProvider(sessionTime);
             options.AddLocationStore(store);
-            options.AddRelocationStore(roots);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .AddRouteMesh(RelocationBehaviorHost.MeshName)

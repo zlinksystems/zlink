@@ -35,11 +35,7 @@ public sealed class InstanceSpotReadyFollowTests
             $"ready-follow-{scenario}-{Guid.NewGuid():N}.flow"
         );
         using var listener = new TestHostMessageFlowListener(flowPath);
-        var roots = new SynchronizedRelocationStore();
-        await using var previous = await SpotCloseHost.StartAsync(
-            relocationStore: roots,
-            relocateInstances: true
-        );
+        await using var previous = await SpotCloseHost.StartAsync(relocateInstances: true);
         var duration = scenario switch
         {
             "no-route" => TimeSpan.Zero,
@@ -80,7 +76,6 @@ public sealed class InstanceSpotReadyFollowTests
         );
         await using var target = await SpotCloseHost.StartAsync(
             previous.Store,
-            relocationStore: roots,
             relocateInstances: true
         );
         await using var caller = await SpotCloseHost.StartAsync(previous.Store, clientOnly: true);

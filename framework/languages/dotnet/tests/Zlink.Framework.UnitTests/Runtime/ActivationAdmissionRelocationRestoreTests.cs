@@ -314,7 +314,6 @@ public sealed class ActivationAdmissionRelocationRestoreTests
         services.AddZLinkFramework(options =>
         {
             options.UseTestLocationStore();
-            options.AddRelocationStore(new InMemoryRelocationStore());
             options
                 .AddRouteMesh("objects")
                 .Listen("tcp://127.0.0.1:0")

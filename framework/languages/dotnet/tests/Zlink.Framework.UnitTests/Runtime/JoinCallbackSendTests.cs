@@ -50,12 +50,10 @@ public sealed class JoinCallbackSendTests
         trace.OnTargetJoined = _ =>
             throw new InvalidOperationException("target lifecycle sentinel");
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false
         );
         source.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(
@@ -71,7 +69,6 @@ public sealed class JoinCallbackSendTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: true
         );
         target.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(diagnosticsLevel);
@@ -130,12 +127,10 @@ public sealed class JoinCallbackSendTests
         var clock = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var joinTimeout = TimeSpan.FromSeconds(15);
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport,
             timeProvider: clock,
@@ -164,7 +159,6 @@ public sealed class JoinCallbackSendTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport,
             timeProvider: clock,
@@ -213,12 +207,10 @@ public sealed class JoinCallbackSendTests
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: false,
             pollingInterval: TimeSpan.FromSeconds(1)
         );
@@ -236,7 +228,6 @@ public sealed class JoinCallbackSendTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: true
         );
         var spot = await source
@@ -338,12 +329,10 @@ public sealed class JoinCallbackSendTests
                     ? new ValueTask(readAllowed.Task.WaitAsync(token))
                     : ValueTask.CompletedTask,
         };
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             sourceStore,
-            relocationStore,
             registerTargetSpot: false,
             canonicalTransportProbe: transport,
             timeProvider: clock,
@@ -374,7 +363,6 @@ public sealed class JoinCallbackSendTests
             "target",
             trace,
             store,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport,
             timeProvider: clock,
@@ -570,12 +558,10 @@ public sealed class JoinCallbackSendTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var actorId = $"join-owner-actor-{Guid.NewGuid():N}";
@@ -591,7 +577,6 @@ public sealed class JoinCallbackSendTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true
         );
         var ownershipUpdate = new TaskCompletionSource<Exception?>(
@@ -673,7 +658,6 @@ public sealed class JoinCallbackSendTests
             "source",
             trace,
             new ZLinkInMemoryProviderLocationStore(),
-            new SynchronizedRelocationStore(),
             registerTargetSpot: false
         );
         host.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Off);
@@ -768,12 +752,10 @@ public sealed class JoinCallbackSendTests
                 new ZLinkInMemoryProviderLocationStore(),
                 trace
             );
-            var relocationStore = new SynchronizedRelocationStore();
             await using var source = await RelocationBehaviorHost.StartAsync(
                 "source",
                 trace,
                 locationStore,
-                relocationStore,
                 registerTargetSpot: !crossNode
             );
             var actorId = $"join-callback-actor-{Guid.NewGuid():N}";
@@ -791,7 +773,6 @@ public sealed class JoinCallbackSendTests
                     "target",
                     trace,
                     locationStore,
-                    relocationStore,
                     registerTargetSpot: true
                 )
                 : null;

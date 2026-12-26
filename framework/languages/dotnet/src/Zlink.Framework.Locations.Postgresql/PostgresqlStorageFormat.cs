@@ -78,6 +78,5 @@ internal readonly struct PostgresqlTables(string schema)
     internal string Schema { get; } = "\"" + schema.Replace("\"", "\"\"") + "\"";
     internal string Clock => Schema + ".zlink_store_clock";
     internal string Records => Schema + ".zlink_location_record";
-    internal string Blobs => Schema + ".zlink_relocation_blob";
     internal string Versions => Schema + ".zlink_location_version";
 }

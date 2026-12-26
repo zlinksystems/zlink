@@ -30,14 +30,13 @@ public sealed class PostgresqlAdminProcessTests
         await using var connection = new NpgsqlConnection(ConnectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
-            "SELECT to_regclass(@clock) IS NOT NULL AND to_regclass(@record) IS NOT NULL AND to_regclass(@blob) IS NOT NULL AND to_regclass(@version) IS NOT NULL AND EXISTS(SELECT 1 FROM \""
+            "SELECT to_regclass(@clock) IS NOT NULL AND to_regclass(@record) IS NOT NULL AND to_regclass(@version) IS NOT NULL AND EXISTS(SELECT 1 FROM \""
                 + scope.Schema
                 + "\".zlink_store_clock WHERE namespace=@namespace)",
             connection
         );
         command.Parameters.AddWithValue("clock", scope.Schema + ".zlink_store_clock");
         command.Parameters.AddWithValue("record", scope.Schema + ".zlink_location_record");
-        command.Parameters.AddWithValue("blob", scope.Schema + ".zlink_relocation_blob");
         command.Parameters.AddWithValue("version", scope.Schema + ".zlink_location_version");
         command.Parameters.AddWithValue("namespace", scope.Namespace);
         Assert.True((bool)(await command.ExecuteScalarAsync() ?? false));
@@ -58,11 +57,8 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:181-183,195.
-    [PostgresqlTheory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task InitRejectsRecordOrBlobWithoutClockAndWritesNothing(bool record, bool blob)
+    [PostgresqlFact]
+    public async Task InitRejectsRecordWithoutClockAndWritesNothing()
     {
         await using var scope = await NewScope();
         await scope.WriteConfigAsync();
@@ -73,19 +69,15 @@ public sealed class PostgresqlAdminProcessTests
             $"""
             DELETE FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns;
             INSERT INTO "{scope.Schema}".zlink_location_record(namespace,key,value,version)
-                SELECT @ns,decode('01','hex'),decode('02','hex'),1 WHERE @record;
-            INSERT INTO "{scope.Schema}".zlink_relocation_blob(namespace,reference,payload,expires_ms)
-                SELECT @ns,decode('01','hex'),decode('02','hex'),0 WHERE @blob;
+                VALUES(@ns,decode('01','hex'),decode('02','hex'),1);
             """,
             connection
         );
         seed.Parameters.AddWithValue("ns", scope.Namespace);
-        seed.Parameters.AddWithValue("record", record);
-        seed.Parameters.AddWithValue("blob", blob);
         await seed.ExecuteNonQueryAsync();
 
         var before = await ReadNamespaceAsync(scope);
-        Assert.Equal((0L, record ? 1L : 0L, blob ? 1L : 0L, (long?)null, (long?)null), before);
+        Assert.Equal((0L, 1L, (long?)null, (long?)null), before);
         Assert.Equal(2, (await scope.RunAsync("init")).ExitCode);
         Assert.Equal(before, await ReadNamespaceAsync(scope));
     }
@@ -276,15 +268,11 @@ public sealed class PostgresqlAdminProcessTests
         await connection.OpenAsync();
         var key = new byte[] { 0x70, 0x67, 0x61, 0x31 };
         var expiredKey = new byte[] { 0x65, 0x78, 0x70 };
-        var reference = new byte[] { 0x62, 0x6c, 0x6f, 0x62 };
-        var expiredReference = new byte[] { 0x65, 0x78, 0x70 };
         await using (
             var seed = new NpgsqlCommand(
                 $"""
                 INSERT INTO "{scope.Schema}".zlink_location_record(namespace,key,value,version,expires_ms)
-                VALUES(@ns,@key,@value,1,0),(@ns,@expiredKey,@value,1,0);
-                INSERT INTO "{scope.Schema}".zlink_relocation_blob(namespace,reference,payload,expires_ms)
-                VALUES(@ns,@reference,@payload,0),(@ns,@expiredReference,@payload,0)
+                VALUES(@ns,@key,@value,1,0),(@ns,@expiredKey,@value,1,0)
                 """,
                 connection
             )
@@ -294,9 +282,6 @@ public sealed class PostgresqlAdminProcessTests
             seed.Parameters.AddWithValue("key", key);
             seed.Parameters.AddWithValue("expiredKey", expiredKey);
             seed.Parameters.AddWithValue("value", new byte[] { 1 });
-            seed.Parameters.AddWithValue("reference", reference);
-            seed.Parameters.AddWithValue("expiredReference", expiredReference);
-            seed.Parameters.AddWithValue("payload", new byte[] { 2 });
             await seed.ExecuteNonQueryAsync();
         }
         await using var recordWriter = new NpgsqlConnection(ConnectionString);
@@ -312,18 +297,6 @@ public sealed class PostgresqlAdminProcessTests
             PostgresqlStorageFormat.LockNumber(scope.Namespace, key)
         );
         await holdRecord.ExecuteNonQueryAsync();
-
-        await using var blobWriter = new NpgsqlConnection(ConnectionString);
-        await blobWriter.OpenAsync();
-        await using var blobTransaction = await blobWriter.BeginTransactionAsync();
-        await using var holdBlob = new NpgsqlCommand(
-            $"SELECT 1 FROM \"{scope.Schema}\".zlink_relocation_blob WHERE namespace=@ns AND reference=@reference FOR UPDATE",
-            blobWriter,
-            blobTransaction
-        );
-        holdBlob.Parameters.AddWithValue("ns", scope.Namespace);
-        holdBlob.Parameters.AddWithValue("reference", reference);
-        Assert.Equal(1, await holdBlob.ExecuteScalarAsync());
 
         await using var cleanup = scope.StartProcess("cleanup");
         // The key lock is acquired after the page is read, so cleanup holds the old version.
@@ -345,51 +318,26 @@ public sealed class PostgresqlAdminProcessTests
         // Leave expires_ms unchanged and expired so only the version predicate protects it.
         await recordTransaction.CommitAsync();
 
-        // DELETE found the expired blob and is waiting to lock it. It must recheck expiry after renewal.
-        await WaitUntilAsync(
-            async () =>
-                await CountBlockedSessionsAsync(ConnectionString, blobWriter.ProcessID) == 1,
-            ProcessWait
-        );
-        await using var renew = new NpgsqlCommand(
-            $"UPDATE \"{scope.Schema}\".zlink_relocation_blob SET expires_ms=@expiry WHERE namespace=@ns AND reference=@reference",
-            blobWriter,
-            blobTransaction
-        );
-        renew.Parameters.AddWithValue("ns", scope.Namespace);
-        renew.Parameters.AddWithValue("reference", reference);
-        renew.Parameters.AddWithValue("expiry", PostgresqlStorageFormat.MaxTime);
-        Assert.Equal(1, await renew.ExecuteNonQueryAsync());
-        await blobTransaction.CommitAsync();
-
         await cleanup.Child.WaitForExitAsync().WaitAsync(ProcessWait);
         Assert.Equal(0, cleanup.Child.ExitCode);
         await using var verify = new NpgsqlCommand(
             $"""
             SELECT (SELECT count(*) FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@key),
-                   (SELECT count(*) FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns AND reference=@reference),
                    (SELECT count(*) FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@expiredKey),
-                   (SELECT count(*) FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns AND reference=@expiredReference),
                    (SELECT version FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@key),
-                   (SELECT value FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@key),
-                   (SELECT expires_ms FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns AND reference=@reference)
+                   (SELECT value FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@key)
             """,
             connection
         );
         verify.Parameters.AddWithValue("ns", scope.Namespace);
         verify.Parameters.AddWithValue("key", key);
-        verify.Parameters.AddWithValue("reference", reference);
         verify.Parameters.AddWithValue("expiredKey", expiredKey);
-        verify.Parameters.AddWithValue("expiredReference", expiredReference);
         await using var reader = await verify.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         Assert.Equal(1L, reader.GetInt64(0));
-        Assert.Equal(1L, reader.GetInt64(1));
-        Assert.Equal(0L, reader.GetInt64(2));
-        Assert.Equal(0L, reader.GetInt64(3));
-        Assert.Equal(2L, reader.GetInt64(4));
-        Assert.Equal(rewrittenValue, reader.GetFieldValue<byte[]>(5));
-        Assert.Equal(PostgresqlStorageFormat.MaxTime, reader.GetInt64(6));
+        Assert.Equal(0L, reader.GetInt64(1));
+        Assert.Equal(2L, reader.GetInt64(2));
+        Assert.Equal(rewrittenValue, reader.GetFieldValue<byte[]>(3));
     }
 
     // 08-location-store-postgresql.ko.md:194.
@@ -465,7 +413,6 @@ public sealed class PostgresqlAdminProcessTests
     private static async Task<(
         long ClockRows,
         long RecordRows,
-        long BlobRows,
         long? Now,
         long? Revision
     )> ReadNamespaceAsync(PostgresqlTestDatabase scope)
@@ -476,7 +423,6 @@ public sealed class PostgresqlAdminProcessTests
             $"""
             SELECT (SELECT count(*) FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns),
                    (SELECT count(*) FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns),
-                   (SELECT count(*) FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns),
                    (SELECT now_ms FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns),
                    (SELECT clock_revision FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns)
             """,
@@ -488,9 +434,8 @@ public sealed class PostgresqlAdminProcessTests
         return (
             reader.GetInt64(0),
             reader.GetInt64(1),
-            reader.GetInt64(2),
-            reader.IsDBNull(3) ? null : reader.GetInt64(3),
-            reader.IsDBNull(4) ? null : reader.GetInt64(4)
+            reader.IsDBNull(2) ? null : reader.GetInt64(2),
+            reader.IsDBNull(3) ? null : reader.GetInt64(3)
         );
     }
 

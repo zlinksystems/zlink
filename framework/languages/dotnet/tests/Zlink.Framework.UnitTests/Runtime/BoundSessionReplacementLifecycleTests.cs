@@ -245,12 +245,10 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
         var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
@@ -269,7 +267,6 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );

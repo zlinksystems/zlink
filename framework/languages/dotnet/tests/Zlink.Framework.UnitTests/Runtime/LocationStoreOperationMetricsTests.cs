@@ -58,41 +58,6 @@ public sealed class LocationStoreOperationMetricsTests
         AssertClosed(samples);
     }
 
-    [Theory]
-    [InlineData("put", "relocation_put")]
-    [InlineData("confirmation", "relocation_put")]
-    [InlineData("read", "relocation_get")]
-    [InlineData("renew", "relocation_put")]
-    [InlineData("delete", "relocation_delete")]
-    public async Task Relocation_Backend_Failures_Use_Their_Operation(
-        string request,
-        string operation
-    )
-    {
-        var samples = new List<string>();
-        using var listener = Listen(samples);
-        var repository = new ZLinkProviderRelocationRepository(new FailingBlobStore());
-        await Assert.ThrowsAsync<IOException>(() => BlobRequest(repository, request));
-        Assert.Equal([operation], samples);
-        AssertClosed(samples);
-    }
-
-    [Theory]
-    [InlineData("put")]
-    [InlineData("read")]
-    [InlineData("renew")]
-    [InlineData("delete")]
-    public async Task Relocation_Validation_Does_Not_Count_As_Backend_Failure(string request)
-    {
-        var samples = new List<string>();
-        using var listener = Listen(samples);
-        var repository = new ZLinkProviderRelocationRepository(
-            new FailingBlobStore { Failure = new ArgumentException("invalid input") }
-        );
-        await Assert.ThrowsAsync<ArgumentException>(() => BlobRequest(repository, request));
-        Assert.Empty(samples);
-    }
-
     [Fact]
     public async Task Owner_Input_And_Codec_Failures_Do_Not_Count()
     {
@@ -159,35 +124,6 @@ public sealed class LocationStoreOperationMetricsTests
                 );
     }
 
-    private static async Task BlobRequest(
-        ZLinkProviderRelocationRepository repository,
-        string request
-    )
-    {
-        switch (request)
-        {
-            case "put":
-                await repository.PutRelocationAtAsync(
-                    "reference",
-                    new byte[] { 1 },
-                    TimeSpan.FromMinutes(1)
-                );
-                break;
-            case "confirmation":
-                await repository.PutRelocationAsync(new byte[] { 1 }, TimeSpan.FromMinutes(1));
-                break;
-            case "read":
-                await repository.GetRelocationAsync("reference");
-                break;
-            case "renew":
-                await repository.RenewRelocationAsync("reference", TimeSpan.FromMinutes(1));
-                break;
-            case "delete":
-                await repository.DeleteRelocationAsync("reference");
-                break;
-        }
-    }
-
     private sealed class CallerFailureStore(Exception failure) : ZLinkLocationStoreTestDouble
     {
         public override ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
@@ -203,34 +139,6 @@ public sealed class LocationStoreOperationMetricsTests
             ValueTask.FromResult<ZLinkOwnerLeaseReadResult>(
                 new ZLinkOwnerLeaseReadResult.Missing()
             );
-    }
-
-    private sealed class FailingBlobStore : IZLinkRelocationStore
-    {
-        public Exception Failure { get; init; } = new IOException("backend unavailable");
-
-        public ValueTask<ZLinkBlobPutResult> PutAsync(
-            ZLinkBlobReference reference,
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        ) => throw Failure;
-
-        public ValueTask<ZLinkBlobReadResult> ReadAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        ) => throw Failure;
-
-        public ValueTask<ZLinkBlobRenewResult> RenewAsync(
-            ZLinkBlobReference reference,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        ) => throw Failure;
-
-        public ValueTask DeleteAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        ) => throw Failure;
     }
 
     private static IDisposable Listen(List<string> samples)

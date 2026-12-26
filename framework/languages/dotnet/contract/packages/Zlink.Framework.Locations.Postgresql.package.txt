@@ -8,7 +8,7 @@ entry lib/net8.0/Zlink.Framework.Locations.Postgresql.xml
 entry package/services/metadata/core-properties/{CORE_PROPERTIES}.psmdcp
 xml-doc lib/net8.0/Zlink.Framework.Locations.Postgresql.xml
 metadata authors=Zlink.Framework.Locations.Postgresql
-metadata description=Official PostgreSQL Location and Relocation Store provider.
+metadata description=Official PostgreSQL Location Store provider.
 metadata id=Zlink.Framework.Locations.Postgresql
 metadata license=LICENSE type=file
 metadata licenseUrl=https://aka.ms/deprecateLicenseUrl

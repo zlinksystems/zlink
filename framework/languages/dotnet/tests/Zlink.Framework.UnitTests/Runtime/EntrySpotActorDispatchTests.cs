@@ -6836,15 +6836,12 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var publishMode = (SchedulerProbePublishMode)publishModeValue;
         var expectedKnowledge = (ZLinkRelocationCommitKnowledge)expectedKnowledgeValue;
         IZLinkLocationRepository? authorityStore = null;
-        var relocationStore = new SchedulerProbeRelocationStore();
-        var relocationRepository = new ZLinkProviderRelocationRepository(relocationStore);
         var target = new SchedulerProbeTarget(
             () =>
                 authorityStore
                 ?? throw new InvalidOperationException(
                     "The scheduler probe authority store is not initialized."
                 ),
-            relocationRepository,
             publishMode,
             stageReturnsWithoutCutover
         );
@@ -6868,8 +6865,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             userSpotType: typeof(EmptyUserSpot),
             defaultRequestTimeout: TimeSpan.FromMilliseconds(250),
             joinTimeProvider: new ControllableTimeProvider(),
-            retireTarget: target,
-            relocationStore: relocationStore
+            retireTarget: target
         );
         authorityStore = RequireLocationStore(runtime);
         try
@@ -13995,7 +13991,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         ColdSendProbe? instanceDispatchProbe = null,
         Func<IZLinkLocationStore, IZLinkLocationStore>? locationStoreWrapper = null,
         IZLinkSpotRetireTarget? retireTarget = null,
-        IZLinkRelocationStore? relocationStore = null,
         DispatchProbe? dispatchProbe = null,
         bool includeEntryChannelMembership = false,
         bool includeImmediateIngressHandlers = false,
@@ -14131,9 +14126,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         };
         registration.Locations.StoreInstance = runtimeLocationProvider;
         registration.Locations._repository = runtimeLocationStore;
-        if (relocationStore is not null || actorRelocationEnabled)
-            registration.Locations.RelocationStoreInstance =
-                relocationStore ?? new InMemoryRelocationStore();
         if (messageFlowMode is { } mode)
             registration.DispatchOptions.Diagnostics.SetLevel(mode);
         else if (messageFlowObserver is not null)
@@ -15094,7 +15086,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
     private sealed class SchedulerProbeTarget(
         Func<IZLinkLocationRepository> authorityStore,
-        IZLinkRelocationRepository relocationStore,
         SchedulerProbePublishMode publishMode,
         bool stageReturnsWithoutCutover = false
     ) : IZLinkSpotRetireTarget
@@ -15254,77 +15245,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             _ = relocation;
             _ = held;
             cancellationToken.ThrowIfCancellationRequested();
-            return ValueTask.CompletedTask;
-        }
-    }
-
-    private sealed class SchedulerProbeRelocationStore : IZLinkRelocationStore
-    {
-        private readonly Dictionary<string, byte[]> _payloads = new(StringComparer.Ordinal);
-
-        public ValueTask<ZLinkBlobPutResult> PutAsync(
-            ZLinkBlobReference reference,
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var bytes = payload.ToArray();
-            var now = DateTimeOffset.UtcNow;
-            var expiresAt = now + retention;
-            if (
-                _payloads.TryGetValue(reference.Value, out var current)
-                && !current.AsSpan().SequenceEqual(bytes)
-            )
-                return ValueTask.FromResult<ZLinkBlobPutResult>(
-                    new ZLinkBlobPutResult.Conflict(now)
-                );
-            var existed = _payloads.ContainsKey(reference.Value);
-            _payloads[reference.Value] = bytes;
-            return ValueTask.FromResult<ZLinkBlobPutResult>(
-                existed
-                    ? new ZLinkBlobPutResult.AlreadyStored(expiresAt, now)
-                    : new ZLinkBlobPutResult.Stored(expiresAt, now)
-            );
-        }
-
-        public ValueTask<ZLinkBlobReadResult> ReadAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var now = DateTimeOffset.UtcNow;
-            return ValueTask.FromResult<ZLinkBlobReadResult>(
-                _payloads.TryGetValue(reference.Value, out var payload)
-                    ? new ZLinkBlobReadResult.Found(payload, now + TimeSpan.FromHours(24), now)
-                    : new ZLinkBlobReadResult.Missing(now)
-            );
-        }
-
-        public ValueTask<ZLinkBlobRenewResult> RenewAsync(
-            ZLinkBlobReference reference,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var now = DateTimeOffset.UtcNow;
-            return ValueTask.FromResult<ZLinkBlobRenewResult>(
-                _payloads.ContainsKey(reference.Value)
-                    ? new ZLinkBlobRenewResult.Renewed(now + retention, now)
-                    : new ZLinkBlobRenewResult.Missing(now)
-            );
-        }
-
-        public ValueTask DeleteAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        )
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            _payloads.Remove(reference.Value);
             return ValueTask.CompletedTask;
         }
     }

@@ -373,7 +373,6 @@ public sealed partial class LocationRuntimeTests
         {
             builder.DisableImplicitHandlerAutoRegistration();
             builder.UseTestLocationStore();
-            builder.AddRelocationStore(new InMemoryRelocationStore());
             builder.UseTestTimeProvider(time);
             options = builder.ConfigureLocations();
             builder

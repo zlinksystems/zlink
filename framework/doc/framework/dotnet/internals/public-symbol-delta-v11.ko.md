@@ -23,12 +23,12 @@ reflection과 native symbol 우회 option은 public API에 노출하지 않는�
 | Application messaging | Channel, Spot, Actor와 STREAM의 typed builder·handler |
 | Object location | global `SpotId`, `ActorId`와 immutable `SpotRef`·`ActorRef` |
 | Host lifecycle | `IZLinkFrameworkRuntime.RelocateAsync(...)`, `ShutdownAsync(...)`와 status/result |
-| Provider SPI | `IZLinkLocationStore`, `IZLinkRelocationStore` |
-| Redis extension | `ZLinkRedisLocationStore`, `ZLinkRedisRelocationStore` |
+| Provider SPI | `IZLinkLocationStore` |
+| Redis extension | `ZLinkRedisLocationStore` |
 | Internal only | authority record, reservation, recovery state machine, wire command와 raw socket |
 
 Actor·Spot application은 provider record나 wire command를 알 필요가 없다. Provider도 Framework의 private
-record type을 구현하지 않고 두 Store SPI가 받는 key와 opaque bytes만 저장한다.
+record type을 구현하지 않고 Store SPI가 받는 key와 opaque bytes만 저장한다.
 
 ## 3. Relocation과 shutdown
 
@@ -50,12 +50,10 @@ queue와 timer 복원은 Framework 내부 책임이다.
 
 ## 4. Store 경계
 
-Location Store는 owner, generation, relocation phase와 payload reference를 원자적으로 공개한다.
-Relocation Store는 application state, accepted journal, queue와 timer payload를 immutable root로 저장한다.
-두 Store 사이의 distributed transaction은 요구하지 않는다.
-
-Framework는 payload를 Relocation Store에 먼저 기록하고 검증한다. 그다음 Location Store의 한 CAS로
-reference를 공개한다. 공개되지 않은 payload는 retention 정책으로 정리한다.
+Source runtime은 application state, accepted journal, queue와 timer를 하나의 payload로 capture해
+memory에 유지한 채 target에 직접 전송한다. Target은 payload를 조립·검증하고 Restore를 완료한 뒤,
+boundary 전 relay batch와 cutover까지 검증되면 Location Store CAS를 실행한다. CAS 성공 뒤에만
+target queue를 열고 dispatch를 시작한다.
 
 ## 5. 회귀 테스트
 
@@ -65,7 +63,6 @@ reference를 공개한다. 공개되지 않은 payload는 retention 정책으로
 | `FrameworkRuntimeContracts.Relocation_and_shutdown_are_separate_host_operations` | relocation과 shutdown이 별도 public operation이다. |
 | `FrameworkRuntimeContracts.Retire_surface_is_not_public` | 이전 host maintenance method가 public interface에 다시 노출되지 않는다. |
 | `ProviderStoreContracts.Location_provider_exposes_only_opaque_store_operations` | Location provider가 opaque Store operation만 구현한다. |
-| `ProviderStoreContracts.Relocation_provider_exposes_only_immutable_blob_operations` | Relocation provider가 immutable payload Store operation만 구현한다. |
 | `ScaffoldSmokeTests.PublicSurface_DoesNotExpose_BackendConcreteTypes` | raw backend service object가 application public API에 노출되지 않는다. |
 
 ---

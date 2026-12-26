@@ -9,7 +9,6 @@ public sealed class RedisLocationStoreLifecycleTests
     public void Operation_timeout_defaults_and_bounds_are_exact()
     {
         Assert.Equal(TimeSpan.FromSeconds(5), new ZLinkRedisLocationOptions().OperationTimeout);
-        Assert.Equal(TimeSpan.FromSeconds(5), new ZLinkRedisRelocationOptions().OperationTimeout);
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new ZLinkRedisLocationStore(
@@ -18,16 +17,6 @@ public sealed class RedisLocationStoreLifecycleTests
                     ConnectionString = "unused:6379",
                     KeyPrefix = "zlink:invalid-timeout",
                     OperationTimeout = TimeSpan.Zero,
-                }
-            )
-        );
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ZLinkRedisRelocationStore(
-                new ZLinkRedisRelocationOptions
-                {
-                    ConnectionString = "unused:6379",
-                    KeyPrefix = "zlink:invalid-relocation-timeout",
-                    OperationTimeout = TimeSpan.FromMilliseconds(-1),
                 }
             )
         );
@@ -97,41 +86,6 @@ public sealed class RedisLocationStoreLifecycleTests
             locationCommand.LastKeys![0].ToString(),
             StringComparison.Ordinal
         );
-
-        var relocationDatabase = DispatchProxy.Create<IDatabase, CapturingRedisDatabaseProxy>();
-        var relocationCommand = (CapturingRedisDatabaseProxy)(object)relocationDatabase;
-        ConfigurationOptions? relocationConfiguration = null;
-        var relocationOptions = new ZLinkRedisRelocationOptions
-        {
-            ConnectionString = "relocation-original:6379",
-            KeyPrefix = "zlink:relocation-original",
-        };
-        await using var relocationStore = new ZLinkRedisRelocationStore(
-            relocationOptions,
-            configuration =>
-            {
-                relocationConfiguration = configuration;
-                return ValueTask.FromResult<IZLinkRedisConnection>(
-                    new TestRedisConnection(database: relocationDatabase)
-                );
-            }
-        );
-
-        relocationOptions.ConnectionString = "relocation-mutated:6379";
-        relocationOptions.KeyPrefix = "zlink:relocation-mutated";
-        Assert.IsType<ZLinkBlobReadResult.Missing>(
-            await relocationStore.ReadAsync(new ZLinkBlobReference("snapshot-reference"))
-        );
-
-        Assert.Contains(
-            "relocation-original",
-            relocationConfiguration!.ToString(),
-            StringComparison.Ordinal
-        );
-        Assert.Equal(
-            "zlink:relocation-original:{zlink-relocation-v1}:blob:" + "snapshot-reference",
-            relocationCommand.LastKeys![0].ToString()
-        );
     }
 
     [Fact]
@@ -162,35 +116,6 @@ public sealed class RedisLocationStoreLifecycleTests
         );
 
         Assert.Equal(1L, (long)command.LastValues![7]);
-    }
-
-    [Fact]
-    public async Task Positive_fractional_millisecond_relocation_retention_rounds_up()
-    {
-        var database = DispatchProxy.Create<IDatabase, CapturingRelocationPutRedisDatabaseProxy>();
-        var command = (CapturingRelocationPutRedisDatabaseProxy)(object)database;
-        await using var store = new ZLinkRedisRelocationStore(
-            new ZLinkRedisRelocationOptions
-            {
-                ConnectionString = "unused:6379",
-                KeyPrefix = "zlink:relocation-sub-millisecond",
-            },
-            _ =>
-                ValueTask.FromResult<IZLinkRedisConnection>(
-                    new TestRedisConnection(database: database)
-                )
-        );
-
-        var stored = Assert.IsType<ZLinkBlobPutResult.Stored>(
-            await store.PutAsync(
-                new ZLinkBlobReference("fractional-retention"),
-                new byte[] { 1 },
-                TimeSpan.FromTicks(10_001)
-            )
-        );
-
-        Assert.Equal(2L, (long)command.LastValues![1]);
-        Assert.Equal(TimeSpan.FromMilliseconds(2), stored.ExpiresAt - stored.StoreNow);
     }
 
     [Fact]
@@ -274,36 +199,6 @@ public sealed class RedisLocationStoreLifecycleTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
         command.ReleaseCommand.TrySetResult(MissingReadResult());
         await store.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-    }
-
-    [Fact]
-    public async Task Timed_out_relocation_put_is_reconciled_by_exact_retry()
-    {
-        var database = DispatchProxy.Create<IDatabase, AmbiguousRelocationPutRedisDatabaseProxy>();
-        var command = (AmbiguousRelocationPutRedisDatabaseProxy)(object)database;
-        var connection = new TestRedisConnection(database: database);
-        var store = new ZLinkRedisRelocationStore(
-            new ZLinkRedisRelocationOptions
-            {
-                ConnectionString = "unused:6379",
-                KeyPrefix = "zlink:ambiguous-put",
-                OperationTimeout = TimeSpan.FromMilliseconds(25),
-            },
-            _ => ValueTask.FromResult<IZLinkRedisConnection>(connection)
-        );
-        var reference = new ZLinkBlobReference("ambiguous-reference");
-        var payload = new byte[] { 1, 2, 3 };
-
-        await Assert.ThrowsAsync<TimeoutException>(() =>
-            store.PutAsync(reference, payload, TimeSpan.FromMinutes(1)).AsTask()
-        );
-
-        command.CompleteFirstPutAsStored();
-        await command.FirstPutCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.IsType<ZLinkBlobPutResult.AlreadyStored>(
-            await store.PutAsync(reference, payload, TimeSpan.FromMinutes(1))
-        );
-        await store.DisposeAsync();
     }
 
     [Fact]
@@ -525,66 +420,9 @@ public sealed class RedisLocationStoreLifecycleTests
         }
     }
 
-    private class CapturingRelocationPutRedisDatabaseProxy : DispatchProxy
-    {
-        internal RedisValue[]? LastValues { get; private set; }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (
-                targetMethod?.Name == nameof(IDatabase.ScriptEvaluateAsync)
-                && targetMethod.ReturnType == typeof(Task<RedisResult>)
-            )
-            {
-                LastValues = Assert.IsType<RedisValue[]>(args![2]);
-                return Task.FromResult(RelocationPutResult("stored"));
-            }
-
-            throw new NotSupportedException(targetMethod?.ToString());
-        }
-    }
-
-    private class AmbiguousRelocationPutRedisDatabaseProxy : DispatchProxy
-    {
-        private readonly TaskCompletionSource<RedisResult> _firstPut = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        private int _putCount;
-
-        internal TaskCompletionSource FirstPutCompleted { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal void CompleteFirstPutAsStored()
-        {
-            _firstPut.TrySetResult(RelocationPutResult("stored"));
-            FirstPutCompleted.TrySetResult();
-        }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (
-                targetMethod?.Name == nameof(IDatabase.ScriptEvaluateAsync)
-                && targetMethod.ReturnType == typeof(Task<RedisResult>)
-            )
-            {
-                return Interlocked.Increment(ref _putCount) == 1
-                    ? _firstPut.Task
-                    : Task.FromResult(RelocationPutResult("already"));
-            }
-
-            throw new NotSupportedException(targetMethod?.ToString());
-        }
-    }
-
     private static RedisResult MissingReadResult() =>
         RedisResult.Create([
             RedisResult.Create((RedisValue)"missing"),
-            RedisResult.Create((RedisValue)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
-        ]);
-
-    private static RedisResult RelocationPutResult(string outcome) =>
-        RedisResult.Create([
-            RedisResult.Create((RedisValue)outcome),
             RedisResult.Create((RedisValue)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
         ]);
 }

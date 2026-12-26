@@ -39,13 +39,6 @@ public static class MatchmakingServerHostFactory
                     redis.KeyPrefix = configuration.RedisKeyPrefix;
                 })
             );
-            options.AddRelocationStore(
-                new ZLinkRedisRelocationStore(redis =>
-                {
-                    redis.ConnectionString = configuration.RedisEndpoint;
-                    redis.KeyPrefix = $"{configuration.RedisKeyPrefix}relocation:";
-                })
-            );
             options.ConfigureDispatch().Diagnostics.SetLevel(configuration.DiagnosticsLevel);
             options.AddHandlersFromAssemblyOf(typeof(MatchmakingServerHostFactory));
             options

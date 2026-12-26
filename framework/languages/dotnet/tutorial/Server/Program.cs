@@ -36,13 +36,6 @@ builder.Services.AddZLinkFramework(options =>
     // --8<-- [start:relocation-store]
     // Registering any instance-spot factory requires this store, even with
     // relocation turned off: the registration itself is the condition.
-    options.AddRelocationStore(
-        new ZLinkRedisRelocationStore(redis =>
-        {
-            redis.ConnectionString = "127.0.0.1:6379";
-            redis.KeyPrefix = "zlink-tutorial";
-        })
-    );
     // --8<-- [end:relocation-store]
 
     // --8<-- [start:filter-register]

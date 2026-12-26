@@ -30,7 +30,6 @@ public sealed class JoinPostCommitCallbackFailureTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"joined-failure-{Guid.NewGuid():N}";
         var targetSpotId = $"joined-failure-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -39,7 +38,6 @@ public sealed class JoinPostCommitCallbackFailureTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -55,7 +53,6 @@ public sealed class JoinPostCommitCallbackFailureTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );
@@ -87,7 +84,6 @@ public sealed class JoinPostCommitCallbackFailureTests
             new ZLinkInMemoryProviderLocationStore(),
             trace
         );
-        var relocationStore = new SynchronizedRelocationStore();
         var actorId = $"completion-failure-{Guid.NewGuid():N}";
         var targetSpotId = $"completion-failure-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -96,7 +92,6 @@ public sealed class JoinPostCommitCallbackFailureTests
             "source",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: false
         );
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -112,7 +107,6 @@ public sealed class JoinPostCommitCallbackFailureTests
             "target",
             trace,
             locationStore,
-            relocationStore,
             registerTargetSpot: true,
             canonicalTransportProbe: transport
         );

@@ -40,7 +40,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseJoinHandler.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
-        var roots = new SynchronizedRelocationStore();
         var interruptionSamples = new ConcurrentQueue<double>();
         using var metrics = new MeterListener
         {
@@ -79,7 +78,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: !instanceSpot,
             canonicalTransportProbe: transport,
             relocateSpots: true,
@@ -122,7 +120,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: !instanceSpot,
             relocateSpots: true,
             registerCaptureInstanceSpot: instanceSpot
@@ -364,12 +361,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                     await held;
             },
         };
-        var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             registerTargetSpot: false
         );
         await WaitUntilAsync(() => source.Runtime.IsOwnerAdmissionOpen, RecordTimeout);
@@ -384,7 +379,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             store,
-            roots,
             registerTargetSpot: true
         );
         targetStarted?.Invoke(target);

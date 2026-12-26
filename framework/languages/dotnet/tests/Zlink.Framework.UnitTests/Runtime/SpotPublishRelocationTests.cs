@@ -385,7 +385,6 @@ public sealed class SpotPublishRelocationTests
         private readonly string _spotId = $"publish-{Guid.NewGuid():N}";
         private readonly RelocationBehaviorTrace _trace = new();
         private readonly ZLinkInMemoryProviderLocationStore _store = new();
-        private readonly SynchronizedRelocationStore _roots = new();
         private RelocationBehaviorHost? _source;
         private RelocationBehaviorHost? _target;
         private ZLinkAuthoritySnapshot? _initial;
@@ -606,7 +605,6 @@ public sealed class SpotPublishRelocationTests
                 node,
                 _trace,
                 _store,
-                _roots,
                 registerTargetSpot: false,
                 timeProvider: node == "source" ? SourceClock : null,
                 locationTimeProvider: node == "source" ? TimeProvider.System : null,

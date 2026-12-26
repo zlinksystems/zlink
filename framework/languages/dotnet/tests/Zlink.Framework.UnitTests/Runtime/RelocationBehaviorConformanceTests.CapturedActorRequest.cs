@@ -51,14 +51,12 @@ public sealed partial class RelocationBehaviorConformanceTests
         var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var locations = new ZLinkInMemoryProviderLocationStore();
         var terminalGate = new CapturedReplyTerminalGate(locations, actorKey.Value);
-        var relocations = new SynchronizedRelocationStore();
         var repository = new ZLinkProviderLocationRepository(locations);
 
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             locations,
-            relocations,
             registerTargetSpot: true,
             relocateSpots: true,
             configureServices: services =>
@@ -97,7 +95,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "target",
             trace,
             terminalGate,
-            relocations,
             registerTargetSpot: true,
             relocateSpots: true
         );
@@ -105,7 +102,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             "destination",
             trace,
             locations,
-            relocations,
             registerTargetSpot: true,
             spotType: joinOnlyType
         );

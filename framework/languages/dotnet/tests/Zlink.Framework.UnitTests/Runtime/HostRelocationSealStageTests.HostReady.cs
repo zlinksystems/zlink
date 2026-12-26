@@ -34,12 +34,10 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSourceLeave.TrySetResult();
         trace.ReleaseSealStageWork.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var middle = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -60,7 +58,6 @@ public sealed partial class HostRelocationSealStageTests
             "first",
             trace,
             store,
-            roots,
             false,
             streamHandler: handler
         );
@@ -95,7 +92,6 @@ public sealed partial class HostRelocationSealStageTests
             targetName,
             trace,
             store,
-            roots,
             true,
             relocateSpots: true
         );
@@ -142,12 +138,10 @@ public sealed partial class HostRelocationSealStageTests
     {
         var trace = new RelocationBehaviorTrace();
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         await using var host = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
             store,
-            roots,
             true,
             streamHandler: new SealStageHandler()
         );

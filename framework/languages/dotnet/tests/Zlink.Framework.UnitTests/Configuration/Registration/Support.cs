@@ -410,30 +410,4 @@ public abstract class RegistrationValidationSupport
     {
         public IZLinkActorContext Context { get; } = context;
     }
-
-    private protected sealed class TestRelocationStore : IZLinkRelocationStore
-    {
-        public ValueTask<ZLinkBlobPutResult> PutAsync(
-            ZLinkBlobReference reference,
-            ReadOnlyMemory<byte> payload,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public ValueTask<ZLinkBlobReadResult> ReadAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public ValueTask<ZLinkBlobRenewResult> RenewAsync(
-            ZLinkBlobReference reference,
-            TimeSpan retention,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public ValueTask DeleteAsync(
-            ZLinkBlobReference reference,
-            CancellationToken cancellationToken = default
-        ) => ValueTask.FromException(new NotSupportedException());
-    }
 }

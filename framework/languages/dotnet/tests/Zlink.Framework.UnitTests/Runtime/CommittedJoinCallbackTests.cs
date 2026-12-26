@@ -122,7 +122,7 @@ public sealed class CommittedJoinCallbackTests
     public async Task Entry_spot_callback_does_not_change_the_committed_join_to_another_node()
     {
         var probe = new JoinProbe { EntryJoined = Joined.Throws };
-        var stores = (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        var stores = new ZLinkInMemoryProviderLocationStore();
         using var source = BuildHost(probe, "source", stores);
         await source.StartAsync();
         probe.Observe(source);
@@ -288,13 +288,12 @@ public sealed class CommittedJoinCallbackTests
     private static IHost BuildHost(
         JoinProbe probe,
         string name,
-        (ZLinkInMemoryProviderLocationStore, SynchronizedRelocationStore)? stores = null,
+        ZLinkInMemoryProviderLocationStore? stores = null,
         IHost? peer = null,
         ZLinkUserSpotExecutionMode mode = ZLinkUserSpotExecutionMode.SpotWide
     )
     {
-        var (locations, relocations) =
-            stores ?? (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        var locations = stores ?? new ZLinkInMemoryProviderLocationStore();
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(probe);
@@ -305,7 +304,6 @@ public sealed class CommittedJoinCallbackTests
             o.DisableImplicitHandlerAutoRegistration();
             o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             o.AddLocationStore(locations);
-            o.AddRelocationStore(relocations);
             var mesh = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
             if (peer is not null)
                 mesh.PeerConnections.Connect(

@@ -249,11 +249,10 @@ public sealed class GatewaySession(IZLinkSessionContext context) : IZLinkSession
 | Interface | 책임 |
 |---|---|
 | `IZLinkLocationStore` | Framework가 넘긴 opaque location record의 read·write·atomic batch |
-| `IZLinkRelocationStore` | Framework가 넘긴 immutable relocation blob의 put·get·delete |
 | `IZLinkLocationReadiness` | 필요한 Mesh peer가 Ready인지 확인 |
 | `IZLinkLocationRuntimeQuery` | Location health와 paged topology·service summary 조회 |
 
-Provider SPI는 public이지만 application 개발자가 직접 호출하지 않는다. Provider 구현자는 두 deep
+Provider SPI는 public이지만 application 개발자가 직접 호출하지 않는다. Provider 구현자는 이
 interface만 구현하며 authority record, reservation, aggregate와 recovery state machine은 Framework가
 관리한다.
 
