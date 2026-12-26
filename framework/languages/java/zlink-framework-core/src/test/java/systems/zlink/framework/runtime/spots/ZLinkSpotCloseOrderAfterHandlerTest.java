@@ -281,7 +281,7 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void perActorCloseWaitsForRunningAndYieldedTimerCallbacks(boolean yielded) throws Exception {
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
         ZLinkSerialExecutionQueue spotQueue =
                 new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
         ZLinkSpotSerialExecutor serials =
@@ -321,11 +321,10 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
                                     },
                                     committed::get)
                             .toCompletableFuture();
-            // Drain both worker threads to ensure close had a chance to run if unguarded.
-            CompletableFuture.allOf(
-                            CompletableFuture.runAsync(() -> {}, executor),
-                            CompletableFuture.runAsync(() -> {}, executor))
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            // Drain the single worker twice so both spotQueue Close entry and timerQueue barrier
+            // scheduling complete deterministically before asserting.
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(
                     closeStarted.isDone(),
                     "PerActor close must wait for active/yielded timer callback (yielded="
@@ -342,10 +341,11 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
         }
     }
 
-    @Test
-    void perActorQueuedTimerTickWaitsWhileCloseIsInProgressAndResumesIfUncommitted()
-            throws Exception {
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void perActorQueuedTimerTickWaitsWhileCloseIsInProgressAndResumesIfUncommitted(
+            boolean closeFails) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
         ZLinkSerialExecutionQueue spotQueue =
                 new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
         ZLinkSpotSerialExecutor serials =
@@ -386,34 +386,49 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
                                         events.add("close-start");
                                         closeStarted.complete(null);
                                         return ZLinkSerialExecutionQueue.yieldCurrent(closeIo)
-                                                .thenRun(() -> events.add("close-end"));
+                                                .whenComplete(
+                                                        (ignored, failure) ->
+                                                                events.add(
+                                                                        failure == null
+                                                                                ? "close-end"
+                                                                                : "close-failed"));
                                     },
                                     () -> false)
                             .toCompletableFuture();
-            CompletableFuture.allOf(
-                            CompletableFuture.runAsync(() -> {}, executor),
-                            CompletableFuture.runAsync(() -> {}, executor))
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            // Drain the single worker twice so Close enters spotQueue and posts its timer barrier
+            // before timer1 completes.
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(closeStarted.isDone(), "Close must wait for running timer1");
             assertFalse(timer2Started.isDone(), "timer2 must wait behind running timer1");
 
             timer1Io.complete(null);
             timer1.get(WAIT_SECONDS, TimeUnit.SECONDS);
             closeStarted.get(WAIT_SECONDS, TimeUnit.SECONDS);
-            CompletableFuture.allOf(
-                            CompletableFuture.runAsync(() -> {}, executor),
-                            CompletableFuture.runAsync(() -> {}, executor))
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(
                     timer2Started.isDone(),
                     "Queued PerActor timer tick must not start while Close is in progress");
 
-            closeIo.complete(null);
-            close.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            if (closeFails) {
+                closeIo.completeExceptionally(new IllegalStateException("uncommitted close error"));
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> close.get(WAIT_SECONDS, TimeUnit.SECONDS));
+            } else {
+                closeIo.complete(null);
+                close.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            }
             timer2Started.get(WAIT_SECONDS, TimeUnit.SECONDS);
             timer2.get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertEquals(
-                    List.of("timer1-start", "timer1-end", "close-start", "close-end", "timer2"),
+                    List.of(
+                            "timer1-start",
+                            "timer1-end",
+                            "close-start",
+                            closeFails ? "close-failed" : "close-end",
+                            "timer2"),
                     events);
         } finally {
             serials.closeAsync().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);

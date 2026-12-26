@@ -561,12 +561,35 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     CompletionStage<Void> resumeTimerQueues() {
+        return timerQueuesForLifecycle()
+                .thenAccept(queues -> queues.forEach(ZLinkSerialExecutionQueue::resumePending));
+    }
+
+    private CompletionStage<List<ZLinkSerialExecutionQueue>> timerQueuesForLifecycle() {
         return stateLane
                 .submitTurn(
                         () -> CompletableFuture.completedFuture(List.copyOf(timerQueues.values())),
                         true)
-                .exceptionally(ignored -> List.of())
-                .thenAccept(queues -> queues.forEach(ZLinkSerialExecutionQueue::resumePending));
+                .handle(
+                        (queues, failure) -> {
+                            if (failure == null) return queues;
+                            if (isClosedStateLane(failure)) {
+                                return List.<ZLinkSerialExecutionQueue>of();
+                            }
+                            throw failure instanceof CompletionException wrapped
+                                    ? wrapped
+                                    : new CompletionException(failure);
+                        });
+    }
+
+    private boolean isClosedStateLane(Throwable failure) {
+        Throwable cause =
+                failure instanceof CompletionException && failure.getCause() != null
+                        ? failure.getCause()
+                        : failure;
+        return closeStage.get() != null
+                && cause instanceof IllegalStateException
+                && "state lane is closed".equals(cause.getMessage());
     }
 
     /** For a caller that waits: inside a turn of this Spot the operation joins that turn. */
@@ -701,34 +724,26 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     private CompletionStage<Void> awaitTimerTurnsForClose() {
-        CompletionStage<List<ZLinkSerialExecutionQueue>> timers =
-                stateLane
-                        .submitTurn(
-                                () ->
-                                        CompletableFuture.completedFuture(
-                                                List.copyOf(timerQueues.values())),
-                                true)
-                        .exceptionally(ignored -> List.of());
-        return timers.thenCompose(
-                snapshot ->
-                        CompletableFuture.allOf(
-                                snapshot.stream()
-                                        .map(
-                                                queue ->
-                                                        queue.enqueueLifecycleTransition(
-                                                                        () ->
-                                                                                CompletableFuture
-                                                                                        .completedFuture(
-                                                                                                null),
-                                                                        ignored ->
-                                                                                CompletableFuture
-                                                                                        .completedFuture(
-                                                                                                null),
-                                                                        () -> false,
-                                                                        ignored -> false)
-                                                                .exceptionally(ignored -> null)
-                                                                .toCompletableFuture())
-                                        .toArray(CompletableFuture[]::new)));
+        return timerQueuesForLifecycle()
+                .thenCompose(
+                        snapshot ->
+                                CompletableFuture.allOf(
+                                        snapshot.stream()
+                                                .map(
+                                                        queue ->
+                                                                queue.enqueueLifecycleTransition(
+                                                                                () ->
+                                                                                        CompletableFuture
+                                                                                                .completedFuture(
+                                                                                                        null),
+                                                                                ignored ->
+                                                                                        CompletableFuture
+                                                                                                .completedFuture(
+                                                                                                        null),
+                                                                                () -> false,
+                                                                                ignored -> false)
+                                                                        .toCompletableFuture())
+                                                .toArray(CompletableFuture[]::new)));
     }
 
     CompletionStage<Void> discardApplications() {
