@@ -1445,10 +1445,10 @@ TEST (ClientServerSingleDealer, Transfers17MiBSendRequestAndReplyWithoutConfigur
 
     struct large_send_handler_t
     {
-        using message_type = google::protobuf::BytesValue;
+        using message_type = google::protobuf::StringValue;
         explicit large_send_handler_t (large_payload_state_t &state) : state (state) {}
 
-        void handle (const google::protobuf::BytesValue &msg)
+        void handle (const google::protobuf::StringValue &msg)
         {
             const auto &actual = msg.value ();
             const auto mismatch =
@@ -1490,7 +1490,17 @@ TEST (ClientServerSingleDealer, Transfers17MiBSendRequestAndReplyWithoutConfigur
         large_payload_state_t &state;
     };
 
-    const auto expected_send = make_pattern (131u, 10u, 0x00u);
+    auto make_ascii_pattern = [&] (std::uint32_t mul, unsigned shift, std::uint32_t offset) {
+        auto out = std::make_shared<std::string> (payload_size, '\0');
+        for (std::size_t i = 0; i < payload_size; ++i) {
+            const auto mixed =
+              static_cast<std::uint32_t> (((i * mul) ^ (i >> shift) ^ offset) & 0xFFu);
+            (*out)[i] = static_cast<char> (0x21u + (mixed % 94u));
+        }
+        return out;
+    };
+
+    const auto expected_send = make_ascii_pattern (131u, 10u, 0x00u);
     const auto expected_request = make_pattern (137u, 9u, 0x33u);
     const auto expected_reply = make_pattern (197u, 8u, 0x5Au);
 
@@ -1515,7 +1525,7 @@ TEST (ClientServerSingleDealer, Transfers17MiBSendRequestAndReplyWithoutConfigur
               options.add_client_server_channel (channel_name)
                 .server ()
                 .listen ()
-                .add_send_handler<large_send_handler_t, google::protobuf::BytesValue> ()
+                .add_send_handler<large_send_handler_t, google::protobuf::StringValue> ()
                 .add_request_handler<large_request_handler_t, google::protobuf::BytesValue,
                                      google::protobuf::BytesValue> ();
           });
@@ -1548,7 +1558,7 @@ TEST (ClientServerSingleDealer, Transfers17MiBSendRequestAndReplyWithoutConfigur
 
         auto &channels = prov_cli.get_required<fw::channel_client_t> ();
 
-        google::protobuf::BytesValue send_msg;
+        google::protobuf::StringValue send_msg;
         send_msg.set_value (*expected_send);
         const auto sent = channels.send (channel_name, send_msg).async ().result ();
         ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "17 MiB send failed");
