@@ -31,6 +31,72 @@ inspect.defaultOptions.depth = null;
 
 const markers = Object.values(Control);
 
+interface RunInterrupt {
+  readonly signal: AbortSignal;
+  exitCode?: number;
+}
+
+function createInterrupt(): { interrupt: RunInterrupt; dispose: () => void } {
+  const controller = new AbortController();
+  const interrupt: RunInterrupt = { signal: controller.signal };
+  const onSignal = (signal: NodeJS.Signals): void => {
+    if (interrupt.exitCode === undefined) {
+      interrupt.exitCode = signal === 'SIGINT' ? 130 : 143;
+      controller.abort(new Error(`Interrupted by ${signal}`));
+    }
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  return {
+    interrupt,
+    dispose: () => {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+    }
+  };
+}
+
+function isContainerMissing(stderr: string): boolean {
+  return /no such container/i.test(stderr);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    void work.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 class NodeProcess {
   readonly child: ChildProcess;
   private readonly out: ReturnType<typeof createWriteStream>;
@@ -106,7 +172,8 @@ class NodeProcess {
       `ZLINK_E2E_DIAG ${JSON.stringify({ at, event, node: this.config.id, ...details })}\n`
     );
   }
-  async wait(prefix: string, timeoutMs: number): Promise<string> {
+  async wait(prefix: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
     if (prefix.startsWith(Control.ready)) this.logDiagnostic('ready-wait-start');
     const found = this.lines.find((line) => line.startsWith(prefix));
     if (found) return found;
@@ -114,6 +181,11 @@ class NodeProcess {
       const cleanup = (): void => {
         clearTimeout(timer);
         this.changed.off('change', check);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        cleanup();
+        reject(signal!.reason);
       };
       const check = (): void => {
         const line = this.lines.find((l) => l.startsWith(prefix));
@@ -135,21 +207,23 @@ class NodeProcess {
         reject(new Error(`${this.config.id} timeout waiting for ${prefix}`));
       }, timeoutMs);
       this.changed.on('change', check);
+      signal?.addEventListener('abort', onAbort, { once: true });
       check();
     });
   }
-  async ready(): Promise<{ id: string; endpoint: string }> {
-    const line = await this.wait(Control.ready, Limits.startupBudgetMs + Limits.shutdownMs);
+  async ready(signal?: AbortSignal): Promise<{ id: string; endpoint: string }> {
+    const line = await this.wait(Control.ready, Limits.startupBudgetMs + Limits.shutdownMs, signal);
     const ready = JSON.parse(line.slice(Control.ready.length)) as { id: string; endpoint: string };
     assert.equal(ready.id, this.config.id);
     assert(!ready.endpoint.endsWith(':0'), 'Unbound endpoint');
     return ready;
   }
-  async drain(): Promise<void> {
+  async drain(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     this.child.stdin!.write(Control.drain + '\n');
-    await this.wait(Control.requested, Limits.messageMs);
-    await this.wait(Control.relocated, Limits.relocationMs);
-    await this.wait(Control.safe, Limits.safeMs);
+    await this.wait(Control.requested, Limits.messageMs, signal);
+    await this.wait(Control.relocated, Limits.relocationMs, signal);
+    await this.wait(Control.safe, Limits.safeMs, signal);
   }
   async stop(): Promise<void> {
     if (!this.exited) this.child.stdin!.end(Control.shutdown + '\n');
@@ -186,59 +260,198 @@ async function main(): Promise<void> {
   const domainChecks = runDomainChecks();
   console.log(`Domain checks: ${domainChecks}/${domainChecks} passed`);
   let passed = 0;
-  for (const name of selected) {
-    scenarioStart(name, selected);
-    const runId = randomUUID();
-    const logDir = `.logs/run-${runId}`;
-    mkdirSync(logDir, { recursive: true });
-    if (await runCluster(name, runId, logDir)) {
-      console.log(`✓ ${name}`);
-      passed++;
-    } else {
-      for (const skipped of selected.slice(passed + 1))
-        console.log(`Skipping ${skipped}: a prior scenario failed.`);
-      break;
+  const { interrupt, dispose } = createInterrupt();
+  try {
+    for (const name of selected) {
+      if (interrupt.signal.aborted) break;
+      scenarioStart(name, selected);
+      const runId = randomUUID();
+      const logDir = `.logs/run-${runId}`;
+      mkdirSync(logDir, { recursive: true });
+      if (await runCluster(name, runId, logDir, undefined, interrupt)) {
+        console.log(`✓ ${name}`);
+        passed++;
+      } else {
+        if (interrupt.signal.aborted) break;
+        for (const skipped of selected.slice(passed + 1))
+          console.log(`Skipping ${skipped}: a prior scenario failed.`);
+        break;
+      }
     }
+  } finally {
+    dispose();
   }
   console.log(`Scenarios: ${passed}/${selected.length} passed`);
-  process.exitCode = passed === selected.length ? 0 : 1;
+  process.exitCode = interrupt.exitCode ?? (passed === selected.length ? 0 : 1);
 }
 
 async function runCluster(
   name: string | undefined,
   runId: string,
   logDir: string,
-  foreground?: Foreground
+  foreground?: Foreground,
+  interrupt?: RunInterrupt
 ): Promise<boolean> {
   const project = `my-game-${runId}`;
   const dockerProject = foreground ? undefined : process.env.MY_GAME_DOCKER_PROJECT;
   const containers: string[] = [];
+  const locationContainers: { service: string; name: string }[] = [];
+  let composeStarted = false;
+  const stopSignal = foreground?.signal ?? interrupt?.signal;
   const nodes = new Map<string, NodeProcess>();
   const all: NodeProcess[] = [];
   let failed = false;
-  async function docker(args: string[], label: string): Promise<string> {
+  async function execDocker(
+    args: string[],
+    label: string,
+    abortSignal?: AbortSignal
+  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    abortSignal?.throwIfAborted();
     const log = createWriteStream(`${logDir}/docker-${label}.log`);
     const child = spawn('docker', args, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });
-    let output = '';
+    let stdout = '';
+    let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
     });
     child.stdout.pipe(log, { end: false });
     child.stderr.pipe(log, { end: false });
-    const code = await new Promise<number | null>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', resolve);
-    });
-    log.end();
-    await finished(log);
-    assert.equal(code, 0, `Docker ${label}; log=${logDir}`);
-    return output.trim();
+    const onAbort = (): void => {
+      child.kill();
+    };
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+    if (abortSignal?.aborted) onAbort();
+    try {
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', resolve);
+      });
+      abortSignal?.throwIfAborted();
+      return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+    } finally {
+      abortSignal?.removeEventListener('abort', onAbort);
+      log.end();
+      await finished(log);
+    }
   }
-  function compose(args: string[], label: string): Promise<string> {
-    return docker(['compose', '-p', project, '-f', 'docker-compose.yml', ...args], label);
+  async function docker(args: string[], label: string, abortSignal?: AbortSignal): Promise<string> {
+    const result = await execDocker(args, label, abortSignal);
+    assert.equal(result.code, 0, `Docker ${label}; log=${logDir}`);
+    return result.stdout;
+  }
+  function compose(args: string[], label: string, abortSignal?: AbortSignal): Promise<string> {
+    return docker(
+      ['compose', '-p', project, '-f', 'docker-compose.yml', ...args],
+      label,
+      abortSignal
+    );
+  }
+  async function removeTrackedContainer(
+    name: string,
+    label: string,
+    collectLogs: boolean
+  ): Promise<boolean> {
+    if (collectLogs) {
+      try {
+        const logs = await execDocker(['logs', name], `${label}-logs`);
+        if (logs.code !== 0 && !isContainerMissing(logs.stderr))
+          throw new Error(`Docker ${label}-logs exit=${logs.code}; log=${logDir}`);
+      } catch (error) {
+        failed = true;
+        reportFailure(
+          `Container log collection failed (${name})`,
+          error,
+          logDir,
+          `${label}-logs-cleanup`
+        );
+      }
+    }
+    try {
+      const rm = await execDocker(['rm', '-fv', name], `${label}-remove`);
+      if (rm.code === 0 || isContainerMissing(rm.stderr)) return true;
+      throw new Error(`Docker ${label}-remove exit=${rm.code}; log=${logDir}`);
+    } catch (error) {
+      failed = true;
+      reportFailure(`Container cleanup failed (${name})`, error, logDir, `${label}-remove-cleanup`);
+      return false;
+    }
+  }
+  // One server holds one namespace, so every run starts its own server.
+  async function startLocation(service = 'location'): Promise<string> {
+    stopSignal?.throwIfAborted();
+    const waitSeconds = Math.ceil(Limits.startupMs / 1000);
+    if (!dockerProject) {
+      composeStarted = true;
+      await compose(
+        ['up', '-d', '--wait', '--wait-timeout', String(waitSeconds), service],
+        `${service}-up`,
+        stopSignal
+      );
+      return 'http://' + (await compose(['port', service, '2379'], `${service}-port`, stopSignal));
+    }
+    const image = process.env.MY_GAME_LOCATION_IMAGE;
+    assert(image, 'Missing Docker Location server image');
+    const host = `${service}-${runId}`;
+    const container = `${dockerProject}-${host}`;
+    const ownerLabel = `my-game.e2e=${dockerProject}`;
+    stopSignal?.throwIfAborted();
+    locationContainers.push({ service, name: container });
+    await docker(
+      [
+        'run',
+        '-d',
+        '--name',
+        container,
+        '--label',
+        ownerLabel,
+        '--network',
+        `${dockerProject}_default`,
+        '--network-alias',
+        host,
+        image
+      ],
+      `${service}-start`,
+      stopSignal
+    );
+    const expires = Date.now() + Limits.startupMs;
+    while (true) {
+      stopSignal?.throwIfAborted();
+      const state = await docker(
+        ['inspect', '-f', '{{.State.Status}} {{.State.Health.Status}}', container],
+        `${service}-health`,
+        stopSignal
+      );
+      if (state === 'running healthy') break;
+      if (!state.startsWith('running ') || Date.now() >= expires) {
+        const serverLog = await docker(['logs', container], `${service}-logs`).catch(() => '');
+        throw new Error(`Location server is not ready (${state}): ${serverLog}`);
+      }
+      await sleep(100, stopSignal);
+    }
+    return `http://${host}:2379`;
+  }
+  async function stopLocation(): Promise<void> {
+    for (let i = locationContainers.length - 1; i >= 0; i--) {
+      const { service, name } = locationContainers[i];
+      if (await removeTrackedContainer(name, service, true)) {
+        locationContainers.splice(i, 1);
+      }
+    }
+    if (locationContainers.length) {
+      failed = true;
+      reportFailure(
+        'Location server containers still tracked after cleanup',
+        new Error(locationContainers.map((entry) => entry.name).join(', ')),
+        logDir,
+        'location-cleanup-remaining'
+      );
+    }
   }
   async function start(config: NodeConfig, role: NodeRole): Promise<NodeProcess> {
     const path = `${logDir}/${config.id}.json`;
@@ -246,11 +459,15 @@ async function runCluster(
     const entrypoint = `dist/${NodeEntrypoints[role].replace(/\.ts$/, '.js')}`;
     let command = process.execPath;
     let args = ['--require', './dist/server/shared/diagnostics.js', entrypoint, path];
+    stopSignal?.throwIfAborted();
     if (dockerProject) {
       const container = `${dockerProject}-${config.id.toLowerCase()}-${runId}-${all.length}`;
+      const ownerLabel = `my-game.e2e=${dockerProject}`;
       const image = process.env.MY_GAME_NODE_IMAGE;
       const runner = process.env.MY_GAME_RUNNER_CONTAINER;
       assert(image && runner, 'Missing Docker node image or runner container');
+      stopSignal?.throwIfAborted();
+      containers.push(container);
       await docker(
         [
           'create',
@@ -258,19 +475,20 @@ async function runCluster(
           '--name',
           container,
           '--label',
-          `my-game.e2e=${dockerProject}`,
+          ownerLabel,
           '--network',
           `container:${runner}`,
           image,
           ...args.slice(0, -1),
           '/template/node.json'
         ],
-        `${config.id}-create-${all.length}`
+        `${config.id}-create-${all.length}`,
+        stopSignal
       );
-      containers.push(container);
       await docker(
         ['cp', path, `${container}:/template/node.json`],
-        `${config.id}-config-${all.length}`
+        `${config.id}-config-${all.length}`,
+        stopSignal
       );
       command = 'docker';
       args = ['start', '-a', '-i', container];
@@ -282,19 +500,27 @@ async function runCluster(
   }
   try {
     if (!dockerProject) {
+      stopSignal?.throwIfAborted();
+      composeStarted = true;
       console.log('[redis] Starting');
-      await compose(['up', '-d', '--wait'], 'up');
+      await compose(['up', '-d', '--wait', 'dbA', 'dbB'], 'up', stopSignal);
       console.log('[redis] Ready');
     }
-    foreground?.signal.throwIfAborted();
+    stopSignal?.throwIfAborted();
     const redis = new Map<string, string>();
-    for (const world of ['A', 'B'])
+    const locations = new Map<string, string>();
+    for (const world of ['A', 'B']) {
+      stopSignal?.throwIfAborted();
       redis.set(
         world,
         dockerProject
           ? `db${world}:6379`
-          : await compose(['port', 'db' + world, '6379'], 'port-' + world)
+          : await compose(['port', 'db' + world, '6379'], 'port-' + world, stopSignal)
       );
+      console.log(`[location${world}] Starting`);
+      locations.set(world, await startLocation(`location${world}`));
+      console.log(`[location${world}] Ready`);
+    }
     const endpoints: Record<string, string> = {};
     const structure = JSON.parse(readFileSync('zlink.structure.json', 'utf8')) as {
       nodes: { role: string; config: string | null }[];
@@ -311,8 +537,10 @@ async function runCluster(
     const order = { channel: 0, session: 1, accounts: 2 };
     applicationNodes.sort((a, b) => order[a.role] - order[b.role]);
     for (const node of applicationNodes) {
-      foreground?.signal.throwIfAborted();
+      stopSignal?.throwIfAborted();
       const cfg = node.config;
+      cfg.locationEndpoint = locations.get(cfg.worldId)!;
+      cfg.locationNamespace = 'zlink';
       cfg.redisEndpoint = redis.get(cfg.worldId)!;
       cfg.keyPrefix = `my-game:${runId}:world:${cfg.worldId}:`;
       cfg.meshEndpoint = 'tcp://127.0.0.1:0';
@@ -322,12 +550,12 @@ async function runCluster(
         cfg.worlds = cfg.worlds!.map((w) => ({ ...w, sessionEndpoint: endpoints[w.worldId] }));
       }
       const started = await start(cfg, node.role);
-      const ready = await started.ready();
+      const ready = await started.ready(stopSignal);
       if (node.role === 'session') endpoints[cfg.worldId] = ready.endpoint;
     }
     const accounts = [...nodes.values()].find((n) => n.role === 'accounts');
     assert(accounts);
-    const accountsEndpoint = (await accounts.ready()).endpoint;
+    const accountsEndpoint = (await accounts.ready(stopSignal)).endpoint;
     if (foreground) {
       await keepRunning(
         foreground,
@@ -340,28 +568,39 @@ async function runCluster(
       const { scenario } = await import('./client.mjs');
       const control = {
         async drain(id: string): Promise<void> {
+          stopSignal?.throwIfAborted();
           const node = nodes.get(id);
           assert(node, `Unknown host ${id}`);
-          await node.drain();
+          await node.drain(stopSignal);
         },
         async createUpdateZone(id: string): Promise<void> {
+          stopSignal?.throwIfAborted();
           const node = nodes.get(id);
           assert(node);
           node.child.stdin!.write(Control.createUpdateZone + '\n');
-          await node.wait(Control.updateZoneCreated, Limits.messageMs);
+          await node.wait(Control.updateZoneCreated, Limits.messageMs, stopSignal);
         },
         async replace(id: string): Promise<void> {
+          stopSignal?.throwIfAborted();
           const node = nodes.get(id);
           assert(node);
           await node.stop();
+          stopSignal?.throwIfAborted();
           const replacement = await start({ ...node.config }, node.role);
-          await replacement.ready();
+          await replacement.ready(stopSignal);
         }
       };
-      await scenario(name, endpoints, accountsEndpoint, runId, logDir, control);
+      stopSignal?.throwIfAborted();
+      await raceAbort(
+        scenario(name, endpoints, accountsEndpoint, runId, logDir, control),
+        stopSignal
+      );
     }
   } catch (error) {
-    if (!foreground || error !== foreground.signal.reason) {
+    if (!foreground && interrupt?.signal.aborted && error === interrupt.signal.reason) {
+      failed = true;
+      console.error(error instanceof Error ? error.message : String(error));
+    } else if (!foreground || error !== foreground.signal.reason) {
       failed = true;
       reportFailure(foreground ? 'Server failed' : `✗ ${name}`, error, logDir, name ?? 'startup');
     }
@@ -374,31 +613,45 @@ async function runCluster(
         reportFailure('Node cleanup failed', error, logDir, node.config.id + '-cleanup');
       }
     try {
-      if (!dockerProject) await compose(['logs', '--no-color'], 'logs');
+      if (composeStarted) await compose(['logs', '--no-color'], 'logs');
     } catch (error) {
       failed = true;
-      reportFailure('Redis log collection failed', error, logDir, 'redis-logs');
+      reportFailure('Infrastructure log collection failed', error, logDir, 'infra-logs');
     }
-    for (const container of containers) {
-      try {
-        await docker(['rm', '-f', container], `${container}-remove`);
-      } catch (error) {
-        failed = true;
-        reportFailure('Container cleanup failed', error, logDir, container + '-cleanup');
+    for (let i = containers.length - 1; i >= 0; i--) {
+      const container = containers[i];
+      if (await removeTrackedContainer(container, container, false)) {
+        containers.splice(i, 1);
       }
+    }
+    if (containers.length) {
+      failed = true;
+      reportFailure(
+        'Node containers still tracked after cleanup',
+        new Error(containers.join(', ')),
+        logDir,
+        'container-cleanup-remaining'
+      );
     }
     try {
-      if (!dockerProject) {
+      await stopLocation();
+    } catch (error) {
+      failed = true;
+      reportFailure('Location server cleanup failed', error, logDir, 'location-cleanup');
+    }
+    try {
+      if (composeStarted) {
         await compose(['down', '--volumes', '--remove-orphans'], 'down');
-        console.log('[redis] Stopped');
+        console.log('[location] Stopped');
       }
     } catch (error) {
       failed = true;
-      reportFailure('Redis cleanup failed', error, logDir, 'redis-cleanup');
+      reportFailure('Infrastructure cleanup failed', error, logDir, 'infra-cleanup');
     }
   }
   if (!foreground || failed) console.log(`Logs: ${logDir}`);
-  return !failed;
+  if (interrupt?.exitCode !== undefined) process.exitCode = interrupt.exitCode;
+  return !failed && interrupt?.exitCode === undefined;
 }
 function selectScenarios(args: string[]): readonly string[] {
   let selected: readonly string[] = Scenarios;

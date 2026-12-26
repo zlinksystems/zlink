@@ -21,38 +21,24 @@ async function waitFor(name) {
 function createLocationStore(settings, locations) {
   const nodeRoot = process.env.ZLINK_NODE_FRAMEWORK_ROOT ?? path.resolve(__dirname, "../../node");
   const etcdEndpoints = settings["etcd-endpoints"];
-  if (etcdEndpoints !== undefined) {
-    const endpoints = etcdEndpoints
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    if (endpoints.length === 0) {
-      throw new Error("--etcd-endpoints must contain at least one endpoint");
-    }
-    const namespace = settings["etcd-namespace"];
-    if (!namespace || !namespace.trim()) {
-      throw new Error("--etcd-namespace is required when --etcd-endpoints is set");
-    }
-    const etcd = locations?.ZLinkEtcdLocationStore
-      ? locations
-      : require(path.join(nodeRoot, "packages/framework-locations-etcd/dist"));
-    return new etcd.ZLinkEtcdLocationStore({ endpoints, namespace });
+  if (!etcdEndpoints) {
+    throw new Error("--etcd-endpoints is required");
   }
-  const redisEndpoint = settings["redis-endpoint"];
-  if (!redisEndpoint) {
-    throw new Error("--etcd-endpoints or --redis-endpoint is required");
+  const endpoints = etcdEndpoints
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (endpoints.length === 0) {
+    throw new Error("--etcd-endpoints must contain at least one endpoint");
   }
-  const prefix = settings["redis-key-prefix"];
-  if (!prefix) {
-    throw new Error("--redis-key-prefix is required when --redis-endpoint is set");
+  const namespace = settings["etcd-namespace"];
+  if (!namespace || !namespace.trim()) {
+    throw new Error("--etcd-namespace is required when --etcd-endpoints is set");
   }
-  const redis = locations?.ZLinkRedisLocationStore
+  const etcd = locations?.ZLinkEtcdLocationStore
     ? locations
-    : require(path.join(nodeRoot, "packages/framework-locations-redis/dist"));
-  return new redis.ZLinkRedisLocationStore({
-    url: `redis://${redisEndpoint}`,
-    keyPrefix: `${prefix}:location`,
-  });
+    : require(path.join(nodeRoot, "packages/framework-locations-etcd/dist"));
+  return new etcd.ZLinkEtcdLocationStore({ endpoints, namespace });
 }
 
 async function serve({

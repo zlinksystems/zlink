@@ -13,7 +13,7 @@ flowchart LR
   session -->|relay| lobby
   lobby -->|GetOrCreate| instanceA
   instanceA <-->|host relocation| instanceB
-  lobby -->|Location / lease| location[Redis]
+  lobby -->|Location / lease| location[(Location server)]
 ```
 
 The Lobby and Instance roles (`lobby`, `instanceA`, and `instanceB`) explicitly register the shared stateless application Entry and initial party-admission handlers. The structure declares Entry only for those application registrations; Framework infrastructure Entry instances are not declared. Party state remains in the Lobby Party User Spot. Message Follow is explicitly 30 seconds; the safe-shutdown observation budget adds that duration to the existing host-operation budget. Each instance admits one Dungeon, so the relocated Dungeon fills the surviving instance and fresh work must use the replacement.
@@ -54,9 +54,9 @@ Install Node.js 22 or later, npm and Docker Compose v2 for local hosting. From t
 
 The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped execution policy. The equivalent PowerShell scripts are `run-server.ps1` and `run-e2e.ps1`.
 
-`run-server` runs `npm ci`, builds the project, starts Redis and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and Redis. A second server start is rejected while the first server is starting or running.
+`run-server` runs `npm ci`, builds the project, starts the Location server and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and the Location server. A second server start is rejected while the first server is starting or running.
 
-`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Attached runs execute lobby, party, and reconnect. The update scenario replaces nodes and runs in isolation. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with Redis in Docker.
+`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Attached runs execute lobby, party, and reconnect. The update scenario replaces nodes and runs in isolation. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with the Location server in Docker.
 
 Send `LeaveDungeonRequest` and wait for `DungeonLeft`. The Dungeon counts the players still inside after the leave and returns that count as `remainingPlayers`. At zero, the Session closes that Spot generation before replying and releases its capacity. A disconnect preserves Dungeon membership for reconnect.
 
@@ -66,7 +66,7 @@ Send `LeaveDungeonRequest` and wait for `DungeonLeft`. The Dungeon counts the pl
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` sets `streamEndpoint` to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use the actual `endpoint` in Session `READY` JSON, as `e2e/runner.ts` does. This Lobby is a mesh node, not an HTTP entry point. Lobby/Instance mesh listeners and Redis are internal endpoints.
+Connect to the Session `players` STREAM listener. `server/config/session.json` sets `streamEndpoint` to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use the actual `endpoint` in Session `READY` JSON, as `e2e/runner.ts` does. This Lobby is a mesh node, not an HTTP entry point. Lobby/Instance mesh listeners and Location server endpoints are internal endpoints.
 
 Send `JoinLobbyRequest(playerId)` first. The Session creates/binds the Actor and a fresh player receives `LobbyView`, an empty push acknowledging lobby entry. Create or join a party afterward; only its leader starts the party Dungeon with `EnterDungeonRequest`. `ActionRejected` reports rejected actions. Entry is send/push; `SessionInfoRequest` is request/reply after binding. Reconnect can restore Dungeon membership. There is no product authentication; validate identity before binding when adding it.
 
@@ -92,7 +92,7 @@ Use the same connector release as `package.json` dependencies `@zlink-systems/fr
 
 ### First lobby example
 
-Save as `e2e/connect-once.mts` in a copy, run `npm run build`, then `node dist/e2e/connect-once.mjs <actual-session-endpoint>`. Keep Session, Lobby/play nodes (dungeon), and Redis running separately; e2e removes its temporary deployment. Use a fresh player ID for the `LobbyView` path. See `e2e/client.mts` for the complete party and Dungeon flow.
+Save as `e2e/connect-once.mts` in a copy, run `npm run build`, then `node dist/e2e/connect-once.mjs <actual-session-endpoint>`. Keep Session, Lobby/play nodes (dungeon), and the Location server running separately; e2e removes its temporary deployment. Use a fresh player ID for the `LobbyView` path. See `e2e/client.mts` for the complete party and Dungeon flow.
 
 ```typescript
 import '../.zlink-framework-json-schemas.cjs';
@@ -132,7 +132,7 @@ These commands use Docker isolation when no local server is ready.
 
 Docker runs the e2e runner and each node in containers. All roles use one image; the runner image adds Docker CLI 28.5.1. `NODE_IMAGE` pins `node:22.20.0-trixie` with a slim runtime and the native binding's OpenSSL dependency. Nodes share the runner network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied with `docker cp`; stdin/stdout controls use `docker start -a -i`. Each invocation owns a unique Compose project, network and image tags. Cleanup failures return exit code 1, and shared Docker build cache remains available.
 
-Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuration, stdout, stderr and message-flow records remain in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. Redis remains in Docker.
+Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuration, stdout, stderr and message-flow records remain in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. The Location server remains in Docker.
 
 ```sh
 ./run-e2e.sh
@@ -146,7 +146,7 @@ Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuratio
 .\run-e2e.cmd -CheckStructure
 ```
 
-`lobby` verifies lobby entry and Session binding. `party` verifies lobby login, two-member party broadcasts, `not-ready` rejection, readiness, dungeon entry, and shared stage advancement. `reconnect` verifies the same Actor generation and dungeon stage after a new Session. `update` drains the current dungeon host, checks relocation and Session continuity, shuts it down, and verifies new work on its replacement. Every selection creates its own Redis project, key prefix, and OS-assigned ports. The runner validates `zlink.structure.json` before creating resources and preserves node message-flow records and client events under `.logs/run-<id>/`.
+`lobby` verifies lobby entry and Session binding. `party` verifies lobby login, two-member party broadcasts, `not-ready` rejection, readiness, dungeon entry, and shared stage advancement. `reconnect` verifies the same Actor generation and dungeon stage after a new Session. `update` drains the current dungeon host, checks relocation and Session continuity, shuts it down, and verifies new work on its replacement. Every selection creates its own Location server project, key prefix, and OS-assigned ports. The runner validates `zlink.structure.json` before creating resources and preserves node message-flow records and client events under `.logs/run-<id>/`.
 
 ## Framework behavior to know
 
@@ -168,8 +168,8 @@ Node typed handler payloads require the packet-name-to-class restoration table b
 
 ## Deployment sequence
 
-Start Redis, then Lobby and Instance processes, and finally the session node. Each role has a separate entry point: `dist/server/lobby/main.js`, `dist/server/instance/main.js`, and `dist/server/session/main.js`. Pass the corresponding `server/config/<node>.json` as its sole argument. Listener endpoints use port zero; `READY` reports the bound endpoint. Instance capacity is one Dungeon per node in the example so the update test can prove replacement admission.
+Start the Location server, then Lobby and Instance processes, and finally the session node. Each role has a separate entry point: `dist/server/lobby/main.js`, `dist/server/instance/main.js`, and `dist/server/session/main.js`. Pass the corresponding `server/config/<node>.json` as its sole argument. Listener endpoints use port zero; `READY` reports the bound endpoint. Instance capacity is one Dungeon per node in the example so the update test can prove replacement admission.
 
-For maintenance, send `drain` on the selected play node (dungeon)'s stdin. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Send `shutdown` and verify `STOPPED` with outcome `Stopped` and reason `None` before starting its replacement with the same settings. Production hosting must provide a reachable mesh address and Redis credentials appropriate to its environment.
+For maintenance, send `drain` on the selected play node (dungeon)'s stdin. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Send `shutdown` and verify `STOPPED` with outcome `Stopped` and reason `None` before starting its replacement with the same settings. Production hosting must provide a reachable mesh address and the Location server credentials appropriate to its environment.
 
 The `dungeon-leave` scenario verifies the remaining player and releases the slot.

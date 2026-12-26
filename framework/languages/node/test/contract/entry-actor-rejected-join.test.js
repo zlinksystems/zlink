@@ -6,7 +6,7 @@ const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const n = require('@zlink-systems/nestjs');
 const f = require('@zlink-systems/framework');
-const locations = require('@zlink-systems/framework-locations-redis');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 const { logs } = require('@opentelemetry/api-logs');
 const { LoggerProvider, SimpleLogRecordProcessor } = require('@opentelemetry/sdk-logs');
 const fs = require('node:fs');
@@ -36,7 +36,6 @@ if (process.env.ZLINK_TEST_FLOW_FILE) {
   });
 }
 
-const { testRedisUrl: redisUrl, connectTestRedis } = require('./helpers/test-redis');
 const timeoutMs = 10_000;
 
 for (const remoteIngress of [false, true]) {
@@ -45,15 +44,11 @@ for (const remoteIngress of [false, true]) {
     { timeout: 60_000 },
     async (t) => {
       const hostClock = fixedRidHostClock(t);
-      const redis = await connectTestRedis(t);
-      if (redis === undefined) return;
-      const prefix = `entry-rejected-join:${randomUUID()}:`;
+      const fixture = await etcdFixture(t, { namespacePrefix: 'entry-rejected-join', tickClock: true });
+      if (fixture === undefined) return;
       const apps = [];
       t.after(async () => {
         for (const app of apps.reverse()) await app.close();
-        const keys = await redis.keys(`${prefix}*`);
-        if (keys.length > 0) await redis.del(keys);
-        await redis.quit();
       });
       let clients;
       let complete;
@@ -142,9 +137,7 @@ for (const remoteIngress of [false, true]) {
         const builder = n.zlinkFramework();
         builder.configureDispatch().messageFlow('normal');
         builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
-        builder.addLocationStore(
-          new locations.ZLinkRedisLocationStore({ url: redisUrl, keyPrefix: `${prefix}loc` })
-        );
+        builder.addLocationStore(fixture.createLocation());
         const mesh = builder
           .addRouteMesh('world')
           .routingId(`entry-replay-${role}`)

@@ -3,7 +3,7 @@
 // test/contract/fixtures/user-spot-native-process.js harness.
 const { inspect } = require('node:util');
 const flow = require('../helpers/telemetry-log-capture');
-const { testRedisUrl } = require('../helpers/test-redis');
+const { testEtcdEndpoint } = require('../helpers/etcd-fixture');
 const { destroyTerminal } = require('../../helpers/actor-destroy-terminal');
 const { inspectRuntime } = require('../../../packages/framework/dist/runtime/internal-observation');
 const {
@@ -17,8 +17,8 @@ const {
 } = require('../../../packages/framework/dist/internal');
 const n = require('@zlink-systems/nestjs');
 const {
-  ZLinkRedisLocationStore
-} = require('@zlink-systems/framework-locations-redis');
+  ZLinkEtcdLocationStore
+} = require('@zlink-systems/framework-locations-etcd');
 const role = process.env.ZLINK_TEST_ROLE;
 const meshName = process.env.ZLINK_TEST_MESH;
 const routingId = process.env.ZLINK_TEST_ROUTING_ID;
@@ -146,9 +146,9 @@ async function start() {
     .ownerLeaseFencingMarginMs(1_100)
     .ownerLeaseRenewTimeoutMs(500);
   b.addLocationStore(
-    new ZLinkRedisLocationStore({
-      url: testRedisUrl,
-      keyPrefix: process.env.ZLINK_TEST_REDIS_PREFIX
+    new ZLinkEtcdLocationStore({
+      endpoints: [testEtcdEndpoint()],
+      namespace: process.env.ZLINK_TEST_ETCD_NAMESPACE
     })
   );
   const mesh = b

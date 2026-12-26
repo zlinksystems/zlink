@@ -21,7 +21,6 @@ packages=(
   stream-connector
   framework-codec-protobuf
   framework-codec-msgpack
-  framework-locations-redis
   framework-locations-etcd
   stream-wire
 )
@@ -32,7 +31,6 @@ expected=(
   '@zlink-systems/stream-connector'
   '@zlink-systems/framework-codec-protobuf'
   '@zlink-systems/framework-codec-msgpack'
-  '@zlink-systems/framework-locations-redis'
   '@zlink-systems/framework-locations-etcd'
   '@zlink-systems/stream-wire'
 )

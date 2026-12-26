@@ -451,8 +451,12 @@ class HarnessTests(unittest.TestCase):
                 return "a" * 64
             if command[0] == "port":
                 return "127.0.0.1:54321"
+            if command[0] == "inspect":
+                return "true"
             if command[0] == "image":
                 return json.dumps({"Id": "image-id", "RepoDigests": ["image-digest"]})
+            if command[0] == "logs":
+                return "redis ready"
             return "PONG" if command[-1] == "ping" else "Redis version"
 
         with tempfile.TemporaryDirectory() as output, \
@@ -461,7 +465,8 @@ class HarnessTests(unittest.TestCase):
                 patch("socket.socket") as socket_factory:
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.side_effect = [errno.ECONNREFUSED, 0]
-            info = RunStore("store-readiness-contract", Path(output)).acquire()
+            info = RunStore("store-readiness-contract", Path(output), "dotnet").acquire()
+            self.assertEqual(info["provider"], "redis")
             self.assertEqual(info["endpoint"], "127.0.0.1:54321")
             self.assertEqual(connection.connect_ex.call_count, 2)
             connection.settimeout.assert_called_with(5)
@@ -473,7 +478,8 @@ class HarnessTests(unittest.TestCase):
                 patch("socket.socket") as socket_factory:
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.return_value = 0
-            info = RunStore("store-ready-contract", Path(output)).acquire()
+            info = RunStore("store-ready-contract", Path(output), "cpp").acquire()
+            self.assertEqual(info["provider"], "redis")
             self.assertEqual(info["endpoint"], "127.0.0.1:54321")
             wait.assert_not_called()
 
@@ -485,7 +491,7 @@ class HarnessTests(unittest.TestCase):
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.return_value = errno.ECONNREFUSED
             with self.assertRaisesRegex(RuntimeError, "did not become ready within 60s"):
-                RunStore("store-unreachable-contract", Path(output)).acquire()
+                RunStore("store-unreachable-contract", Path(output), "dotnet").acquire()
             wait.assert_not_called()
 
     def test_cli_rejects_missing_consumer_and_nonfinite_values(self):

@@ -13,7 +13,7 @@ flowchart LR
     session -->|relay| townA
     townA -->|relocation| townB
     townB -->|GetOrCreate| instance
-    townB -->|Location / lease| location[Redis]
+    townB -->|Location / lease| location[(Location server)]
 ```
 
 ## Prerequisites
@@ -48,9 +48,9 @@ Install Node.js 22 or later, npm and Docker Compose v2 for local hosting. From t
 
 The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped execution policy. The equivalent PowerShell scripts are `run-server.ps1` and `run-e2e.ps1`.
 
-`run-server` runs `npm ci`, builds the project, starts Redis and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and Redis. A second server start is rejected while the first server is starting or running.
+`run-server` runs `npm ci`, builds the project, starts the Location server and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and the Location server. A second server start is rejected while the first server is starting or running.
 
-`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Node replacement requires isolation, so attached runs skip `update`. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with Redis in Docker.
+`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Node replacement requires isolation, so attached runs skip `update`. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with the Location server in Docker.
 
 `.logs/run-<id>/` contains generated node settings, separate `*.out.log`, `*.err.log` and `*.flow.log` files, and failure details. Attached runs keep their client results in a new run directory and print the path. The running server continues writing node logs to its own run directory. Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
@@ -58,7 +58,7 @@ The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped e
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` sets `streamEndpoint` to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use the actual `endpoint` in Session `READY` JSON, as `e2e/runner.ts` does. Town/Instance mesh listeners and Redis are internal endpoints.
+Connect to the Session `players` STREAM listener. `server/config/session.json` sets `streamEndpoint` to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use the actual `endpoint` in Session `READY` JSON, as `e2e/runner.ts` does. Town/Instance mesh listeners and Location server endpoints are internal endpoints.
 
 Send `JoinTownRequest(playerId, channel)` first; channel `1` selects `town-1`. The Session creates/binds the Actor and a fresh player receives a `TownView` push. A returning player may receive `DungeonView` when restoring Dungeon membership. Create or join a party after town entry, then let its leader send `EnterDungeonRequest`; internal `JoinDungeon` is not a client admission packet. `ActionRejected` reports rejected actions. Entry is send/push; `SessionInfoRequest` is request/reply after binding. There is no product authentication; validate identity before binding when adding it.
 
@@ -84,7 +84,7 @@ Use the same connector release as `package.json` dependencies `@zlink-systems/fr
 
 ### First town example
 
-Save as `e2e/connect-once.mts` in a copy, run `npm run build`, then `node dist/e2e/connect-once.mjs <actual-session-endpoint>`. Keep Session, Town/play nodes (dungeon), and Redis running separately; e2e removes its temporary deployment. Use a fresh player ID for the `TownView` path. The outgoing int64 channel uses `1n`; received int64 values remain decimal strings with the JSON codec. See `e2e/client.mts` for the complete flow.
+Save as `e2e/connect-once.mts` in a copy, run `npm run build`, then `node dist/e2e/connect-once.mjs <actual-session-endpoint>`. Keep Session, Town/play nodes (dungeon), and the Location server running separately; e2e removes its temporary deployment. Use a fresh player ID for the `TownView` path. The outgoing int64 channel uses `1n`; received int64 values remain decimal strings with the JSON codec. See `e2e/client.mts` for the complete flow.
 
 ```typescript
 import '../.zlink-framework-json-schemas.cjs';
@@ -124,7 +124,7 @@ These commands use Docker isolation when no local server is ready.
 
 Docker runs the e2e runner and each node in containers. All roles use one image; the runner image adds Docker CLI 28.5.1. `NODE_IMAGE` pins `node:22.20.0-trixie` with a slim runtime and the native binding's OpenSSL dependency. Nodes share the runner network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied with `docker cp`; stdin/stdout controls use `docker start -a -i`. Each invocation owns a unique Compose project, network and image tags. Cleanup failures return exit code 1, and shared Docker build cache remains available.
 
-Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuration, stdout, stderr and message-flow records remain in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. Redis remains in Docker.
+Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuration, stdout, stderr and message-flow records remain in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. The Location server remains in Docker.
 
 ```sh
 ./run-e2e.sh
@@ -147,7 +147,7 @@ Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuratio
 | reconnect | Reconnect inside the Dungeon with the same Actor generation, RunId, Phase, members and stage.                                               |
 | update    | Drain and relocate completed Dungeon state and Session identity, then verify the replacement accepts a distinct run from the other channel. |
 
-`--check-domain` runs domain boundary checks without starting nodes. The runner checks `zlink.structure.json`, starts Redis with a unique Compose project and an ephemeral loopback port, then starts townA, townB, instanceA, instanceB and session. Mesh and STREAM listeners bind port 0; READY reports Framework-published endpoints. Every run uses a unique Redis prefix and `.logs/run-<id>/`. The runner captures Framework message flow in a dedicated file for each node. Cleanup failures return exit code 1.
+`--check-domain` runs domain boundary checks without starting nodes. The runner checks `zlink.structure.json`, starts Location server with a unique Compose project and an ephemeral loopback port, then starts townA, townB, instanceA, instanceB and session. Mesh and STREAM listeners bind port 0; READY reports Framework-published endpoints. Every run uses a unique Location server prefix and `.logs/run-<id>/`. The runner captures Framework message flow in a dedicated file for each node. Cleanup failures return exit code 1.
 
 ## Framework behavior to know
 
@@ -171,7 +171,7 @@ Node typed pushes are restored through one packet-name-to-class table for #1731;
 
 Bootstrap Town providers sequentially and wait for each READY before starting the next. Each provider's public Town stable-type capacity must equal its configured fixed Town count; the structure checker enforces this. Earlier providers are full and later providers are absent, making each fixed Town's declared initial owner deterministic. Entry declarations describe the application Entry registered by Town and Instance, excluding Framework default Entries.
 
-Start Redis, then townA and townB in order so each creates its configured fixed Town before the next provider starts. Start both instance processes, then session. Use the separate `dist/server/town/main.js`, `dist/server/instance/main.js` and `dist/server/session/main.js` entrypoints with a configuration file argument. Party order defines the leader. Forming members leave their party when changing channel; run rosters remain recorded after departure.
+Start the Location server, then townA and townB in order so each creates its configured fixed Town before the next provider starts. Start both instance processes, then session. Use the separate `dist/server/town/main.js`, `dist/server/instance/main.js` and `dist/server/session/main.js` entrypoints with a configuration file argument. Party order defines the leader. Forming members leave their party when changing channel; run rosters remain recorded after departure.
 
 Write `drain` to a node's stdin to request PlannedMaintenance. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Write `shutdown`, verify `STOPPED` with a successful outcome and process exit, then start the replacement using the same configuration. Fixed Town replacements must set `bootstrap` to false because Location Store already owns their logical identity.
 

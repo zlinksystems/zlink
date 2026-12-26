@@ -21,7 +21,7 @@ import type {
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
 import { isIndeterminateLocationStoreFailure } from './location-store-failure';
-import { jsonObject } from './legacy-aggregate-record';
+import { jsonObject } from './aggregate-record';
 import { capacityMutations } from './capacity-counters';
 import {
   conditionFor,

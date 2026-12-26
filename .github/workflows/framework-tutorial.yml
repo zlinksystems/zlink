@@ -393,17 +393,6 @@ jobs:
     name: node
     runs-on: ubuntu-24.04
 
-    services:
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -461,25 +450,108 @@ jobs:
         run: |
           set -Eeuo pipefail
 
-          npm run server > server.log 2>&1 &
-          server_pid=$!
-          npm run client > client.log 2>&1 &
-          client_pid=$!
+          location_name="tutorial-location-node-${GITHUB_RUN_ID:-local}-$$"
+          location_id=""
+          location_image="$(cat ../location-server-image.txt)"
+          server_pid=""
+          client_pid=""
           cleanup() {
-            kill "$1" "$2" 2>/dev/null || true
-            wait "$1" "$2" 2>/dev/null || true
+            local status=$?
+            trap - EXIT ERR
+            if [ -n "${client_pid}" ] || [ -n "${server_pid}" ]; then
+              kill ${client_pid:+"${client_pid}"} ${server_pid:+"${server_pid}"} 2>/dev/null || true
+              wait ${client_pid:+"${client_pid}"} ${server_pid:+"${server_pid}"} 2>/dev/null || true
+            fi
+            local target=""
+            if [[ "${location_id}" =~ ^[0-9a-f]{12,64}$ ]]; then
+              target="${location_id}"
+            else
+              local inspect_out=""
+              local inspect_rc=0
+              inspect_out="$(docker inspect --type container \
+                -f '{{.Id}}{{"\t"}}{{if .Config.Labels}}{{index .Config.Labels "zlink.tutorial"}}{{end}}' \
+                "${location_name}" 2>&1)" || inspect_rc=$?
+              if [ "${inspect_rc}" -ne 0 ]; then
+                if ! echo "${inspect_out}" | grep -Eqi 'no such (container|object)'; then
+                  echo "::error::failed to inspect Location server container ${location_name}: ${inspect_out}" >&2
+                  if [ "${status}" -eq 0 ]; then
+                    status=1
+                  fi
+                fi
+              else
+                local inspected_id=""
+                local inspected_label=""
+                IFS=$'\t' read -r inspected_id inspected_label <<< "${inspect_out}"
+                if [[ "${inspect_out}" == *$'\n'* ]] || [[ ! "${inspected_id}" =~ ^[0-9a-f]{12,64}$ ]]; then
+                  echo "::error::docker inspect returned invalid container id for ${location_name}: ${inspect_out}" >&2
+                  if [ "${status}" -eq 0 ]; then
+                    status=1
+                  fi
+                elif [ "${inspected_label}" != "${location_name}" ]; then
+                  echo "::error::refusing to remove ${location_name}: ownership label mismatch (expected zlink.tutorial=${location_name}, found ${inspected_label})" >&2
+                  if [ "${status}" -eq 0 ]; then
+                    status=1
+                  fi
+                else
+                  target="${inspected_id}"
+                fi
+              fi
+            fi
+            if [ -n "${target}" ]; then
+              local rm_out
+              if ! rm_out="$(docker rm -fv "${target}" 2>&1)"; then
+                if ! echo "${rm_out}" | grep -Eqi 'no such (container|object)'; then
+                  echo "::error::failed to remove Location server container ${target}: ${rm_out}" >&2
+                  if [ "${status}" -eq 0 ]; then
+                    status=1
+                  fi
+                fi
+              fi
+            fi
+            exit "${status}"
           }
-          trap "cleanup '${client_pid}' '${server_pid}'" EXIT
+          trap cleanup EXIT
           fail() {
+            local code="${2:-$?}"
+            if ! [[ "${code}" =~ ^[0-9]+$ ]] || [ "${code}" -eq 0 ]; then
+              code=1
+            fi
             trap - ERR
             echo "::error::$1"
+            if [[ "${location_id}" =~ ^[0-9a-f]{12,64}$ ]]; then
+              echo '--- location.log ---'
+              docker logs --tail 40 "${location_id}" 2>&1 || true
+            fi
             echo '--- server.log ---'
             tail -n 120 server.log 2>/dev/null || true
             echo '--- client.log ---'
             tail -n 120 client.log 2>/dev/null || true
-            exit 1
+            exit "${code}"
           }
-          trap 'fail "line ${LINENO}: ${BASH_COMMAND} (exit $?)"' ERR
+          trap 'rc=$?; fail "line ${LINENO}: ${BASH_COMMAND} (exit ${rc})" "${rc}"' ERR
+
+          location_id="$(docker run -d --name "${location_name}" --label "zlink.tutorial=${location_name}" \
+            -p 127.0.0.1:2379:2379 "${location_image}")" || { rc=$?; fail "Location server (exit ${rc})" "${rc}"; }
+          [[ "${location_id}" =~ ^[0-9a-f]{12,64}$ ]] || fail "Location server returned invalid container id: ${location_id}"
+          location_ready=0
+          for _ in $(seq 1 300); do
+            if docker logs "${location_id}" 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}\r?$'; then
+              if [ "$(docker inspect -f '{{.State.Running}}' "${location_id}" 2>/dev/null || true)" = "true" ]; then
+                location_ready=1
+                break
+              fi
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "${location_id}" 2>/dev/null || true)" = "false" ]; then
+              fail "Location server exited before becoming ready"
+            fi
+            sleep 0.2
+          done
+          [ "${location_ready}" -eq 1 ] || fail "the Location server did not become ready"
+
+          npm run server > server.log 2>&1 &
+          server_pid=$!
+          npm run client > client.log 2>&1 &
+          client_pid=$!
 
           # Confirm both public host readiness states before testing routes.
           host_ready=0

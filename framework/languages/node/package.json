@@ -46,8 +46,6 @@
     "packages/framework",
     "packages/framework-codec-msgpack",
     "packages/framework-codec-protobuf",
-    "packages/framework-locations-redis",
-    "packages/framework-locations-postgresql",
     "packages/framework-locations-etcd",
     "packages/nestjs",
     "packages/stream-connector",
@@ -56,13 +54,13 @@
   "devDependencies": {
     "@opentelemetry/sdk-logs": "^0.221.0",
     "@types/node": "^22.15.30",
-    "@types/pg": "^8.20.0",
     "esbuild": "^0.25.6",
     "eslint": "^10.5.0",
     "playwright": "^1.61.1",
     "prettier": "3.9.8",
     "protobufjs": "8.8.1",
     "protobufjs-cli": "2.7.1",
+    "redis": "^6.1.0",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.61.1",
     "protobufjs-alt": "npm:protobufjs@8.8.1"

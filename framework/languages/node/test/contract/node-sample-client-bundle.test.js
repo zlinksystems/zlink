@@ -8,10 +8,12 @@ const test = require('node:test');
 const workspaceRoot = path.resolve(__dirname, '../..');
 
 test('Node-executed sample clients do not require the browser-only connector package root', () => {
-  const connectorManifest = JSON.parse(fs.readFileSync(
-    path.join(workspaceRoot, 'packages', 'stream-connector', 'package.json'),
-    'utf8'
-  ));
+  const connectorManifest = JSON.parse(
+    fs.readFileSync(
+      path.join(workspaceRoot, 'packages', 'stream-connector', 'package.json'),
+      'utf8'
+    )
+  );
   assert.equal(connectorManifest.exports['.'].require, undefined);
 
   const sampleRoot = path.join(workspaceRoot, 'samples', 'ZoneWorld');
@@ -32,9 +34,10 @@ test('Node-executed sample clients do not require the browser-only connector pac
       process.platform === 'win32' ? 'junction' : 'dir'
     );
 
-    const build = spawnSync('npm', ['run', 'build'], {
+    const build = spawnSync(process.platform === 'win32' ? 'npm.cmd run build' : 'npm run build', {
       cwd: buildRoot,
-      encoding: 'utf8'
+      encoding: 'utf8',
+      shell: true
     });
     assert.equal(build.status, 0, build.stderr || build.stdout);
 

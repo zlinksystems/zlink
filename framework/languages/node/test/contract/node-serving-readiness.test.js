@@ -16,19 +16,15 @@ const {
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const { laterStore } = require('./helpers/later-store');
 const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
-const {
-  ZLinkRedisLocationStore
-} = require('@zlink-systems/framework-locations-redis');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 
 test('fixed RID publishes service readiness after host preparation', { timeout: 45000 }, async (t) => {
-  const endpoint = process.env.ZLINK_REDIS_TEST_ENDPOINT;
-  if (!endpoint) {
-    t.skip('ZLINK_REDIS_TEST_ENDPOINT is required.');
-    return;
-  }
+  const fixture = await etcdFixture(t, {
+    namespacePrefix: 'node-serving-readiness',
+    clockMs: BigInt(Date.now())
+  });
+  if (fixture === undefined) return;
   const hostClock = fixedRidHostClock(t);
-  const url = endpoint.startsWith('redis://') ? endpoint : `redis://${endpoint}`;
-  const prefix = `node-serving-readiness:${process.pid}:${Date.now()}`;
   let elapsedMs = 0;
   const clock = {
     advance(milliseconds) {
@@ -36,10 +32,7 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
       elapsedMs += milliseconds;
     }
   };
-  const locationStore = laterStore(
-    new ZLinkRedisLocationStore({ url, keyPrefix: `${prefix}:location` }),
-    () => elapsedMs
-  );
+  const locationStore = laterStore(fixture.location, () => elapsedMs);
   // The host waits for the lease of an earlier process that used its RID.
   const earlier = new ZLinkLocationStoreRepository(locationStore);
   const lease = await earlier.claimOwnerLease('earlier-owner', 100);

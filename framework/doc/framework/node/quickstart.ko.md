@@ -45,7 +45,7 @@ npm install @zlink-systems/nestjs      # DI·모듈 등록
 
 | package | 언제 추가하나 |
 | --- | --- |
-| `@zlink-systems/framework-locations-redis` | Redis location store로 자동 연결을 사용할 때([Location](guide/server/25-location.ko.md)) |
+| `@zlink-systems/framework-locations-etcd` | etcd(Location 서버) location store로 자동 연결을 사용할 때([Location](guide/server/25-location.ko.md)) |
 | `@zlink-systems/framework-codec-msgpack` | MessagePack을 사용할 때([Handler와 메시지 처리](guide/server/31-handler-dispatch.ko.md#3-codec--payload를-바이트로-바꾼다)) |
 | `@zlink-systems/framework-codec-protobuf` | stream connector에서 Protobuf를 사용할 때(서버 Framework는 내장 codec 사용, [Protobuf](guide/stream-connector/40-protobuf.ko.md)) |
 | `@zlink-systems/stream-connector` | 외부 client(게임 client·모바일)를 만들 때([STREAM](guide/server/23-stream.ko.md)) |

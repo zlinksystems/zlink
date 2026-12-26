@@ -20,7 +20,7 @@ flowchart LR
     matchmaker -->|PrepareRoom과 CommitRoom| table
     table -->|RoomPrepared| matchmaker
     table -->|ClientServer Channel| api[API node / Actor DB]
-    api -->|플레이어 기록| location[(Redis)]
+    api -->|플레이어 기록| redis[(Redis)]
     table -->|Location / lease| location
     matchmaker -->|Location / lease| location
 ```
@@ -66,7 +66,7 @@ TypeScript를 컴파일하고 메시지 DTO에서 Framework의 기본 typed JSON
 
 ### Endpoint와 첫 패킷
 
-게임 client는 Session node의 `players` STREAM listener에 접속한다. `server/config/session.json`의 기본값은 `ws://127.0.0.1:0`이다. loopback의 WebSocket 경로는 `/`이며, 포트 `0`은 OS가 빈 포트를 지정한다는 뜻이다. Session 프로세스는 실제 주소를 `READY {"id":"session","endpoint":"..."}`에 출력한다. `run-server`가 출력한 주소나 이 READY 레코드의 주소를 사용한다. Table의 mesh 주소와 Redis 주소는 서버 내부 통신에 사용한다.
+게임 client는 Session node의 `players` STREAM listener에 접속한다. `server/config/session.json`의 기본값은 `ws://127.0.0.1:0`이다. loopback의 WebSocket 경로는 `/`이며, 포트 `0`은 OS가 빈 포트를 지정한다는 뜻이다. Session 프로세스는 실제 주소를 `READY {"id":"session","endpoint":"..."}`에 출력한다. `run-server`가 출력한 주소나 이 READY 레코드의 주소를 사용한다. Table의 mesh, Location server, Redis 주소는 서버 내부 통신에 사용한다.
 
 기본 listener는 같은 호스트와 네트워크 namespace에서 접속할 수 있다. Docker E2E의 node는 runner와 네트워크 namespace를 공유하며 실행이 끝나면 제거된다. 외부 게임 client가 접속하려면 배포를 유지하고 `streamEndpoint`를 접근 가능한 인터페이스와 포트에 설정한다. 컨테이너를 사용하면 이 포트도 공개한다. 브라우저는 기본 WebSocket listener를 사용할 수 있다. HTTPS 페이지에는 별도의 `wss://` 배포가 필요하다.
 
@@ -165,7 +165,7 @@ Docker는 E2E runner와 각 node를 컨테이너로 실행한다. 모든 node는
 
 빌드와 Docker 정리 로그는 `.logs/docker-<project>/`, node 설정과 로그는 `.logs/run-<id>/`에 있다. Node.js 22 이상과 npm을 설치한 호스트에서는 `./run-e2e.sh --local` 또는 `pwsh -NoProfile -File ./run-e2e.ps1 -Local`로 로컬 프로세스를 디버깅할 수 있다. 기존 빌드를 사용하려면 `--no-build` 또는 `-NoBuild`를 추가한다. Redis는 Docker에서 실행한다.
 
-구조 검사가 통과하면 runner가 Redis를 시작하고 node 주소와 Redis 키 접두사를 포함한 설정을 `.logs/run-<id>/`에 쓴다. node가 `READY`를 출력하면 시나리오를 실행하고, 종료할 때 실행 중 생성한 프로세스와 Compose 프로젝트를 정리한다.
+구조 검사가 통과하면 runner가 Redis와 실행별 Location server를 시작하고 node 주소, Location server 주소, Redis 키 접두사를 포함한 설정을 `.logs/run-<id>/`에 쓴다. node가 `READY`를 출력하면 시나리오를 실행하고, 종료할 때 실행 중 생성한 프로세스와 Compose 프로젝트를 정리한다.
 
 두 실행 방식 모두 시나리오별 제목과 통과 또는 실패 한 줄을 출력한 뒤 `Scenarios: N/M passed`를 표시한다. 격리 실행에서는 `Domain checks: 9/9`도 출력한다. runner는 실패 세부 정보, node stderr, client JSONL을 실행 로그 디렉터리에 남긴다. 시나리오 또는 정리가 실패하면 종료 코드는 1이다. node의 OpenTelemetry exporter는 message-flow 진단을 stderr에 기록한다.
 
@@ -203,7 +203,7 @@ Node 계약의 `handNumber`, bet `amount`, `chips`, `pot`은 `bigint`다. Framew
 
 ## 배포 순서
 
-1. Redis를 준비하고 각 node 설정에서 `redisEndpoint`와 배포마다 고유한 `keyPrefix`를 지정한다.
+1. API node용 Redis(`redisEndpoint`와 배포마다 고유한 `keyPrefix`)와 모든 node용 Location server(`locationEndpoint`, `locationNamespace`, 기본값 `zlink`)를 준비한다.
 2. `node dist/server/api/main.js server/config/api.json`으로 API를 시작한다. `apiBindHost`를 설정하고, 필요한 경우 Table node에서 접근할 주소를 `apiAdvertiseHost`로 지정한다.
 3. `node dist/server/table/main.js server/config/table-a.json`과 같은 명령에 `table-b.json`도 각각 전달해 Table node를 시작한다. 각 node의 `meshEndpoint`는 다른 node가 접속할 수 있는 주소를 사용한다.
 4. `node dist/server/matchmaker/main.js server/config/matchmaker.json`으로 Matchmaker를 시작한다.
@@ -212,7 +212,7 @@ Node 계약의 `handNumber`, bet `amount`, `chips`, `pot`은 `bigint`다. Framew
 
 Docker E2E runner는 구조 파일에 선언된 역할을 모두 시작한다. Compose로 배포할 때는 `docker` profile의 `node-image`를 빌드한다. `MY_GAME_MATCHMAKER_CONFIG`와 `MY_GAME_API_CONFIG`에 접근 가능한 주소가 담긴 설정을 지정하고, 같은 Compose 프로젝트에서 `deployment` profile의 `matchmaker`와 `api`를 시작한다.
 
-기본 설정의 포트는 loopback에서 자동 할당한다. 프로덕션에서는 접근 가능한 주소와 Redis를 명시한다. Table stable type의 배치와 경로 갱신은 Framework가 결정한다.
+기본 설정의 포트는 loopback에서 자동 할당한다. 프로덕션에서는 접근 가능한 node, Location server, Redis 주소를 명시한다. Table stable type의 배치와 경로 갱신은 Framework가 결정한다.
 
 ## 확장 위치와 검증
 

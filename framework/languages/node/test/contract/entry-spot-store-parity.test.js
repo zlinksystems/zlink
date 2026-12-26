@@ -8,37 +8,24 @@ const {
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
 } = require('../../packages/framework/dist/internal');
-const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
 const { aggregateDescriptor, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
-const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 
 for (const kind of ['user_spot', 'instance_spot']) {
   test(`Entry Spot descriptor publication and ${kind} reserve agree across stores`, async (t) => {
-    const client = await connectTestRedis(t);
-    if (client === undefined) return;
+    const fixture = await etcdFixture(t, { namespacePrefix: 'entry-spot-parity', tickClock: true });
+    if (fixture === undefined) return;
 
-    const keyPrefix = `zlink:entry-spot-parity:${randomUUID()}`;
-    const provider = new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix });
-    t.after(async () => {
-      try {
-        await provider.dispose();
-        const keys = await client.keys(`${keyPrefix}:*`);
-        if (keys.length > 0) await client.del(keys);
-      } finally {
-        await client.quit();
-      }
-    });
-
-    const redis = await writeSequence(new ZLinkLocationStoreRepository(provider), kind);
+    const etcd = await writeSequence(new ZLinkLocationStoreRepository(fixture.location), kind);
     const memory = await writeSequence(new ZLinkInMemoryLocationStore(), kind);
-    assert.deepEqual(redis, {
+    assert.deepEqual(etcd, {
       first: ZLinkLocationWriteStatus.Stored,
       second: ZLinkLocationWriteStatus.Stored,
       reserve: 'reserved',
       third: ZLinkLocationWriteStatus.Stored,
       competingReserve: 'typeMismatch'
     });
-    assert.deepEqual(memory, redis);
+    assert.deepEqual(memory, etcd);
   });
 }
 

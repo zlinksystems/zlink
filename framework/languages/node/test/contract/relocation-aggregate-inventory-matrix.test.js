@@ -1,3 +1,5 @@
+'use strict';
+
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
@@ -6,8 +8,8 @@ const {
 const {
   storeKey
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
-const { testRedisUrl } = require('./helpers/test-redis');
+const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
+const { prepareEtcdNamespace, testEtcdEndpoint } = require('./helpers/etcd-fixture');
 const { fixtureInventory, providerKey } = require('./helpers/aggregate-inventory-golden');
 
 const rejectedInventoryErrors = {
@@ -20,25 +22,33 @@ const rejectedInventoryErrors = {
 };
 
 const matrixMode = process.env.ZLINK_INVENTORY_MATRIX_MODE;
+const endpoint = testEtcdEndpoint();
 if (!matrixMode) {
   test(
-    'Redis inventory matrix',
+    'etcd inventory matrix',
     { skip: 'Set ZLINK_INVENTORY_MATRIX_MODE to run the matrix' },
+    () => {}
+  );
+} else if (!endpoint) {
+  test(
+    'etcd inventory matrix',
+    { skip: 'ZLINK_ETCD_TEST_ENDPOINT is required to run the matrix' },
     () => {}
   );
 } else {
   assert(['write', 'mutate', 'read'].includes(matrixMode));
-  assert(process.env.ZLINK_REDIS_TEST_ENDPOINT);
   const golden = require(process.env.ZLINK_INVENTORY_MATRIX_GOLDEN);
   const accepted = [...golden.cases.filter(({ name }) => name !== 'empty-0'), golden.directJoin];
   const vectors = matrixMode === 'mutate' ? golden.rejected : [...accepted, ...golden.rejected];
   for (const vector of vectors) {
-    test(`Redis inventory matrix: ${vector.name}`, async () => {
+    test(`etcd inventory matrix: ${vector.name}`, async () => {
       const prefix = process.env.ZLINK_INVENTORY_MATRIX_PREFIX;
       assert(prefix);
-      const provider = new ZLinkRedisLocationStore({
-        url: testRedisUrl,
-        keyPrefix: `${prefix}:${vector.name}`
+      const namespace = `${prefix}:${vector.name}`;
+      const namespaceHandle = await prepareEtcdNamespace(endpoint, namespace);
+      const provider = new ZLinkEtcdLocationStore({
+        endpoints: [endpoint],
+        namespace
       });
       try {
         const base = vector.base ? accepted.find(({ name }) => name === vector.base) : vector;
@@ -100,7 +110,12 @@ if (!matrixMode) {
           }
         }
       } finally {
-        await provider.dispose();
+        try {
+          await provider.dispose();
+        } finally {
+          if (matrixMode === 'read') await namespaceHandle.dispose();
+          else await namespaceHandle.close();
+        }
       }
     });
   }

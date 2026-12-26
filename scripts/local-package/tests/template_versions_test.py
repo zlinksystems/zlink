@@ -80,7 +80,7 @@ class TemplateVersionTests(unittest.TestCase):
                 'ZLINK_TEMPLATE_NETWORK_SYNC_VERSION=0.36.0',
                 'ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION=1.30.1',
             ))
-        if language == 'java':
+        if language in ('java', 'node'):
             lines.append('ZLINK_TEMPLATE_LOCATION_SERVER_VERSION=0.37.0')
         (self.root / f'framework/languages/{language}/templates/TEMPLATE_VERSIONS').write_text(
             '\n'.join(lines) + '\n', encoding='utf-8', newline='\n'
@@ -218,19 +218,23 @@ class TemplateVersionTests(unittest.TestCase):
         self.assertNotIn('9.9.9', content)
 
     def test_location_server_pin_goes_only_into_the_compose_files(self):
-        owner = 'framework/languages/java/templates/TEMPLATE_VERSIONS'
-        previous = self.pins['java']['location_server']
-        self.edit(owner, f'LOCATION_SERVER_VERSION={previous}', 'LOCATION_SERVER_VERSION=9.8.7')
-        expected = sorted(
-            f'{template}/my-game/docker-compose.yml' for template in sync_version.template_directories('java')
-        )
-        self.assertEqual(self.changed(write=False), expected)
-        self.assertEqual(self.changed(write=True), expected)
-        self.assertEqual(self.changed(write=False), [])
-        for relative in expected:
-            before = self.original[relative].decode('utf-8')
-            after = (self.root / relative).read_bytes().decode('utf-8')
-            self.assertEqual(after, before.replace(f'zlink-location:{previous}', 'zlink-location:9.8.7'))
+        for language in ('java', 'node'):
+            owner = f'framework/languages/{language}/templates/TEMPLATE_VERSIONS'
+            previous = self.pins[language]['location_server']
+            self.edit(owner, f'LOCATION_SERVER_VERSION={previous}', 'LOCATION_SERVER_VERSION=9.8.7')
+            expected = sorted(
+                f'{template}/my-game/docker-compose.yml'
+                for template in sync_version.template_directories(language)
+            )
+            self.assertEqual(self.changed(write=False), expected)
+            self.assertEqual(self.changed(write=True), expected)
+            self.assertEqual(self.changed(write=False), [])
+            for relative in expected:
+                before = self.original[relative].decode('utf-8')
+                after = (self.root / relative).read_bytes().decode('utf-8')
+                self.assertEqual(after, before.replace(f'zlink-location:{previous}', 'zlink-location:9.8.7'))
+            self.edit(owner, 'LOCATION_SERVER_VERSION=9.8.7', f'LOCATION_SERVER_VERSION={previous}')
+            self.changed(write=True)
 
     def test_korean_template_readme_check_detects_stale_pin(self):
         relative = 'framework/languages/cpp/templates/starter/my-game/README.ko.md'

@@ -15,34 +15,22 @@ const { until } = require('./outage-control');
 
 function createLocationStore(args) {
   const etcdEndpoints = args['etcd-endpoints'];
-  if (etcdEndpoints !== undefined) {
-    const endpoints = etcdEndpoints
-      .split(',')
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    if (endpoints.length === 0) {
-      throw new Error('--etcd-endpoints must contain at least one endpoint');
-    }
-    const namespace = args['etcd-namespace'];
-    if (!namespace || !namespace.trim()) {
-      throw new Error('--etcd-namespace is required when --etcd-endpoints is set');
-    }
-    const { ZLinkEtcdLocationStore } = require('../packages/framework-locations-etcd/dist');
-    return new ZLinkEtcdLocationStore({ endpoints, namespace });
+  if (!etcdEndpoints) {
+    throw new Error('--etcd-endpoints is required');
   }
-  const redisEndpoint = args['redis-endpoint'];
-  if (!redisEndpoint) {
-    throw new Error('--etcd-endpoints or --redis-endpoint is required');
+  const endpoints = etcdEndpoints
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (endpoints.length === 0) {
+    throw new Error('--etcd-endpoints must contain at least one endpoint');
   }
-  const keyPrefix = args['redis-key-prefix'];
-  if (!keyPrefix) {
-    throw new Error('--redis-key-prefix is required when --redis-endpoint is set');
+  const namespace = args['etcd-namespace'];
+  if (!namespace || !namespace.trim()) {
+    throw new Error('--etcd-namespace is required when --etcd-endpoints is set');
   }
-  const { ZLinkRedisLocationStore } = require('../packages/framework-locations-redis/dist');
-  return new ZLinkRedisLocationStore({
-    url: `redis://${redisEndpoint}`,
-    keyPrefix: `${keyPrefix}:location`
-  });
+  const { ZLinkEtcdLocationStore } = require('../packages/framework-locations-etcd/dist');
+  return new ZLinkEtcdLocationStore({ endpoints, namespace });
 }
 
 const ACTOR_TYPE = 'cross-lang-actor-destroy-type';
