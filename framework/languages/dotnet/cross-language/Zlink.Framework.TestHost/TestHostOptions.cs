@@ -83,6 +83,7 @@ internal sealed record TestHostOptions(
             redis.KeyPrefix = $"{prefix}:location";
         });
     }
+
     public static TestHostOptions Parse(string[] args)
     {
         var parsed = new ParsedTestHostOptions();
