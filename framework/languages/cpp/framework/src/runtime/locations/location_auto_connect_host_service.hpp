@@ -518,15 +518,14 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                                          const target_t &target)
     {
         const bool automatic = automatic_route_target (manual, target);
-        const bool skip_disconnect = service->is_graceful_host_shutdown ();
         for (const auto &node : service->_mesh_nodes) {
             if (!node || node->mesh_name () != route.router_channel_id ())
                 continue;
             node->forget_peer (target.node_rid, target.endpoint);
-            if (automatic && !skip_disconnect)
+            if (automatic && !service->is_graceful_host_shutdown ())
                 node->disconnect_peer (target.node_rid, target.endpoint, true);
         }
-        if (automatic && !skip_disconnect)
+        if (automatic && !service->is_graceful_host_shutdown ())
             (void) route.disconnect (target.node_rid, target.endpoint);
     }
 

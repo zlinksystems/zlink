@@ -8,6 +8,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 #include "runtime/shutdown_linger.hpp"
 
 #include <zlink/Contracts/Core/byte_count.hpp>
@@ -33,6 +34,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -128,27 +130,87 @@ bool wait_for_mesh_linger_monitor_event (zlink::socket_monitor_t &monitor,
     return false;
 }
 
-bool finish_mesh_linger_host (std::thread &host,
-                              fw::app_t &app,
-                              const std::atomic_bool &exited,
-                              std::chrono::milliseconds timeout)
+struct mesh_linger_host_state_t
 {
-    const auto wait_exit = [&exited] (std::chrono::milliseconds limit) {
-        const auto deadline = std::chrono::steady_clock::now () + limit;
-        while (!exited.load (std::memory_order_acquire)
-               && std::chrono::steady_clock::now () < deadline)
-            std::this_thread::sleep_for (1ms);
-        return exited.load (std::memory_order_acquire);
-    };
-    if (wait_exit (timeout)) {
-        host.join ();
+    std::shared_ptr<fw::detail::mesh_node_builder_state_t> node_state;
+    std::shared_ptr<rt::runtime_failure_collector_t> failures;
+    fw::serializer_registry_t serializers;
+    fw::app_t app;
+    std::shared_ptr<rt::detail::mesh_node_runtime_t> node;
+    std::atomic_bool exited{false};
+    std::atomic_int exit_code{-1};
+
+    explicit mesh_linger_host_state_t (bool add_force_stop_service) :
+        node_state (
+          fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> ("linger-mesh")),
+        failures (std::make_shared<rt::runtime_failure_collector_t> ()),
+        app (fw::app_t::create ())
+    {
+        node_state->routing_id = zlink::routing_id_t::from ("sender");
+        node_state->core_context = std::make_shared<zlink::context_t> ();
+        node_state->core_context->options ().auto_hwm_enabled (false);
+        auto mesh = std::make_unique<rt::mesh_node_host_service_t> (
+          failures, std::vector<std::shared_ptr<fw::detail::mesh_node_builder_state_t>>{node_state},
+          serializers);
+        node = mesh->nodes ().front ();
+        app.add_hosted_service (std::move (mesh));
+        if (add_force_stop_service)
+            app.add_hosted_service (std::make_unique<force_stop_service_t> ());
+    }
+};
+
+struct scoped_mesh_linger_host_t;
+
+bool finish_mesh_linger_host (scoped_mesh_linger_host_t &host, std::chrono::milliseconds timeout);
+
+struct scoped_mesh_linger_host_t
+{
+    std::shared_ptr<mesh_linger_host_state_t> state;
+    std::thread thread;
+
+    explicit scoped_mesh_linger_host_t (bool add_force_stop_service) :
+        state (std::make_shared<mesh_linger_host_state_t> (add_force_stop_service)),
+        thread ([state = state] {
+            const int code = state->app.run (0, nullptr);
+            state->exit_code.store (code, std::memory_order_release);
+            state->exited.store (true, std::memory_order_release);
+        })
+    {
+    }
+
+    ~scoped_mesh_linger_host_t ()
+    {
+        if (thread.joinable ())
+            (void) finish_mesh_linger_host (*this, 1s);
+    }
+
+    scoped_mesh_linger_host_t (const scoped_mesh_linger_host_t &) = delete;
+    scoped_mesh_linger_host_t &operator= (const scoped_mesh_linger_host_t &) = delete;
+};
+
+bool wait_for_host_exit (const mesh_linger_host_state_t &state, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now () + timeout;
+    while (!state.exited.load (std::memory_order_acquire)
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (1ms);
+    return state.exited.load (std::memory_order_acquire);
+}
+
+bool finish_mesh_linger_host (scoped_mesh_linger_host_t &host, std::chrono::milliseconds timeout)
+{
+    if (!host.thread.joinable ())
+        return host.state->exited.load (std::memory_order_acquire);
+    const bool exited = wait_for_host_exit (*host.state, timeout)
+                        || ((void) host.state->app.shutdown (0ms).result_for (timeout),
+                            wait_for_host_exit (*host.state, timeout));
+    if (exited) {
+        host.thread.join ();
         return true;
     }
-    (void) app.shutdown (0ms).result_for (timeout);
-    if (wait_exit (timeout)) {
-        host.join ();
-        return true;
-    }
+    // state is owned by shared_ptr with no stack references, so detaching on
+    // shutdown timeout avoids std::terminate without creating dangling access.
+    host.thread.detach ();
     return false;
 }
 
@@ -158,13 +220,16 @@ struct reconcile_probe_result_t
     std::size_t active_count = 0;
 };
 
-fw::mesh_node_descriptor_t make_auto_connect_descriptor (const std::string &rid,
-                                                         std::uint64_t generation)
+fw::mesh_node_descriptor_t
+make_auto_connect_descriptor (const std::string &rid,
+                              std::uint64_t generation,
+                              const std::string &endpoint = "inproc://l4-peer",
+                              const std::string &mesh_name = "ordered-mesh")
 {
     fw::mesh_node_descriptor_t descriptor;
-    descriptor.mesh_name = "ordered-mesh";
+    descriptor.mesh_name = mesh_name;
     descriptor.rid = zlink::routing_id_t::from (rid);
-    descriptor.endpoint = "inproc://l4-peer";
+    descriptor.endpoint = endpoint;
     descriptor.owner_id = "remote-owner";
     descriptor.lease_generation = 1;
     descriptor.lifecycle_generation = generation;
@@ -213,7 +278,62 @@ reconcile_probe_result_t run_auto_connect_reconcile (
     return {disconnects, loop.active.size ()};
 }
 
-std::size_t
+bool is_linger_hello_record (const zlink::received_t &received)
+{
+    if (!received.routing_id ()
+        || received.routing_id ()->to_bytes () != zlink::routing_id_t::from ("sender").to_bytes ())
+        return false;
+    if (received.parts ().size () != 1)
+        return false;
+    try {
+        const auto view = rt::protocol::decode_record (received.parts ());
+        if (view.kind != rt::protocol::record_kind_t::service)
+            return false;
+        constexpr std::string_view expected_name = "LingerHello";
+        constexpr std::string_view expected_body = "hello";
+        const auto *name_begin = reinterpret_cast<const std::byte *> (expected_name.data ());
+        const auto *name_end = name_begin + expected_name.size ();
+        const bool has_name =
+          std::search (view.head.begin (), view.head.end (), name_begin, name_end)
+          != view.head.end ();
+        if (!has_name || view.payload.size () != expected_body.size ())
+            return false;
+        const auto *body_begin = reinterpret_cast<const std::byte *> (expected_body.data ());
+        return std::equal (body_begin, body_begin + expected_body.size (), view.payload.begin ());
+    }
+    catch (...) {
+        return false;
+    }
+}
+
+bool wait_for_linger_hello (zlink::router_socket_t &peer_router, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now () + timeout;
+    while (std::chrono::steady_clock::now () < deadline) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::max (std::chrono::steady_clock::duration::zero (),
+                    deadline - std::chrono::steady_clock::now ()));
+        if (remaining <= 0ms)
+            break;
+        peer_router.options ().recv_timeout (remaining);
+        zlink::received_t received;
+        if (peer_router.recv (received) != 0)
+            return false;
+        const bool matched = is_linger_hello_record (received);
+        received.close ();
+        if (matched)
+            return true;
+    }
+    return false;
+}
+
+struct queue_pressure_result_t
+{
+    std::size_t accepted = 0;
+    bool congested = false;
+};
+
+queue_pressure_result_t
 prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
                                zlink::router_socket_t &peer_router,
                                const std::string &peer_endpoint,
@@ -226,22 +346,22 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
     peer_descriptor.advertised_endpoint = peer_endpoint;
     peer_descriptor.state = rt::mesh::service_node_state_t::serving;
 
+    auto sender_monitor = rt::mesh::raw_mesh_node_owner_test_access_t::monitor (owner);
     {
-        auto sender_monitor = rt::mesh::raw_mesh_node_owner_test_access_t::monitor (owner);
         auto peer_monitor = peer_router.monitor_open (zlink::monitor_event::connection_ready);
         if (!owner.connect_peer (peer_endpoint, peer_descriptor)) {
             ADD_FAILURE () << "connect_peer returned false";
-            return 0;
+            return {};
         }
         if (!wait_for_mesh_linger_monitor_event (sender_monitor,
                                                  zlink::monitor_event::connection_ready, 5s)) {
             ADD_FAILURE () << "sender did not observe connection_ready";
-            return 0;
+            return {};
         }
         if (!wait_for_mesh_linger_monitor_event (peer_monitor,
                                                  zlink::monitor_event::connection_ready, 5s)) {
             ADD_FAILURE () << "peer did not observe connection_ready";
-            return 0;
+            return {};
         }
     }
 
@@ -249,7 +369,7 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
                           rt::mesh::service_liveness_registry_t::clock_t::now ())
         != rt::mesh::peer_admission_result_t::admitted) {
         ADD_FAILURE () << "admit_peer did not admit silent peer";
-        return 0;
+        return {};
     }
 
     const rt::mesh::protocol::application_payload_t hello{
@@ -257,46 +377,122 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
     const auto hello_result = owner.send_to_node_result (peer_rid_bytes, hello).result_for (2s);
     if (!hello_result || !*hello_result || hello_result->value () != zlink::submit_result_t::ok) {
         ADD_FAILURE () << "hello send was not accepted by Core";
-        return 0;
+        return {};
     }
-    peer_router.options ().recv_timeout (2s);
-    zlink::received_t received;
-    if (peer_router.recv (received) != 0) {
-        ADD_FAILURE () << "peer did not receive initial hello";
-        return 0;
+    if (!wait_for_linger_hello (peer_router, 2s)) {
+        ADD_FAILURE () << "peer did not receive LingerHello record from sender";
+        return {};
     }
-    if (!received.routing_id ()
-        || received.routing_id ()->to_bytes ()
-             != zlink::routing_id_t::from ("sender").to_bytes ()) {
-        ADD_FAILURE () << "hello arrived from unexpected routing id";
-        received.close ();
-        return 0;
-    }
-    received.close ();
 
-    // Stop reading on the peer so subsequent accepted sends remain queued in Core.
+    // Pause peer receive flow and wait until flow pause propagates to sender
+    // so subsequent pressure sends genuinely accumulate on the sender side.
     peer_router.set_receive_flow_state (zlink::receive_flow_state_t::paused);
+    const auto pause_deadline = std::chrono::steady_clock::now () + 5s;
+    while (sender_monitor.status ().flow_paused_connections == 0
+           && std::chrono::steady_clock::now () < pause_deadline)
+        std::this_thread::sleep_for (1ms);
+    if (sender_monitor.status ().flow_paused_connections == 0) {
+        ADD_FAILURE () << "sender did not observe peer flow pause";
+        return {};
+    }
 
     const auto pending_before = owner.pending_operation_count ();
     const rt::mesh::protocol::application_payload_t payload{
       "LingerPressure", "application/json", std::vector<std::uint8_t> (64u * 1024u, 0x5a)};
-    std::size_t accepted = 0;
-    for (std::size_t index = 0; index < 8; ++index) {
+    queue_pressure_result_t result;
+    // With auto_hwm_enabled(false), Core sndhwm defaults to ZLINK_HWM_BYTES_DFLT (~4 MiB);
+    // keep sending past that until actual sender-side backpressure is observed.
+    constexpr std::size_t max_pressure_sends = 1024u;
+    for (std::size_t index = 0; index < max_pressure_sends; ++index) {
         auto send = owner.send_to_node_result (peer_rid_bytes, payload);
-        if (owner.pending_operation_count () > pending_before) {
+        if (!send.await_ready () || owner.pending_operation_count () > pending_before) {
+            result.congested = true;
             pending_sends.push_back (std::move (send));
             break;
         }
         const auto settled = send.result_for (200ms);
-        if (!settled || !*settled) {
+        if (!settled) {
+            result.congested = true;
             pending_sends.push_back (std::move (send));
             break;
         }
-        if (settled->value () != zlink::submit_result_t::ok)
+        if (!*settled) {
+            ADD_FAILURE () << "pressure send failed unexpectedly";
             break;
-        ++accepted;
+        }
+        if (settled->value () == zlink::submit_result_t::backpressured) {
+            result.congested = true;
+            break;
+        }
+        if (settled->value () != zlink::submit_result_t::ok) {
+            ADD_FAILURE () << "pressure send returned unexpected submit result: "
+                           << static_cast<int> (settled->value ());
+            break;
+        }
+        ++result.accepted;
     }
-    return accepted;
+    return result;
+}
+
+void run_two_host_linger_case (bool force_stop, std::chrono::milliseconds shutdown_timeout)
+{
+    zlink::context_t peer_context;
+    peer_context.options ().auto_hwm_enabled (false);
+    zlink::router_socket_t peer_router (peer_context);
+    peer_router.set_routing_id (zlink::routing_id_t::from ("silent-peer"));
+    peer_router.options ().linger (0ms);
+    peer_router.options ().recv_hwm (zlink::byte_count_t::bytes (64));
+    peer_router.bind ("tcp://127.0.0.1:0");
+    const auto peer_endpoint = peer_router.options ().last_endpoint ();
+
+    scoped_mesh_linger_host_t host (force_stop);
+    wait_until_ready (host.state->app, 5s);
+    auto &owner = host.state->node->native_node ().transport ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    auto linger_at_close_ms = std::make_shared<std::atomic<std::int64_t>> (-1);
+    rt::mesh::raw_mesh_node_owner_test_access_t::set_before_router_close (
+      owner, [linger_at_close_ms] (const zlink::router_socket_t &router) {
+          linger_at_close_ms->store (router.options ().linger ().count (),
+                                     std::memory_order_release);
+      });
+#endif
+    std::vector<fw::task_t<zlink::submit_result_t>> pending_sends;
+    const auto pressure =
+      prime_unresponsive_peer_queue (owner, peer_router, peer_endpoint, pending_sends);
+    ASSERT_GT (pressure.accepted, 0u);
+    ASSERT_TRUE (pressure.congested);
+    const auto started = std::chrono::steady_clock::now ();
+    auto shutdown = host.state->app.shutdown (shutdown_timeout);
+    const auto terminal = shutdown.result_for (5s);
+    const auto elapsed = std::chrono::steady_clock::now () - started;
+    const bool joined = finish_mesh_linger_host (host, 5s);
+
+    ASSERT_TRUE (joined);
+    for (auto &send : pending_sends) {
+        const auto settled = send.result_for (2s);
+        EXPECT_TRUE (settled && *settled);
+    }
+    ASSERT_TRUE (terminal && *terminal);
+    if (force_stop) {
+        EXPECT_EQ (fw::termination_outcome_t::force_stopped, terminal->value ().outcome);
+        EXPECT_LT (elapsed, 950ms);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        EXPECT_EQ (
+          0ms, std::chrono::milliseconds (linger_at_close_ms->load (std::memory_order_acquire)));
+#endif
+    } else {
+        EXPECT_EQ (fw::termination_outcome_t::stopped, terminal->value ().outcome);
+        EXPECT_EQ (fw::termination_reason_t::none, terminal->value ().reason);
+        EXPECT_LT (elapsed, shutdown_timeout);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        const auto at_close =
+          std::chrono::milliseconds (linger_at_close_ms->load (std::memory_order_acquire));
+        EXPECT_GT (at_close, 0ms);
+        EXPECT_LE (at_close, 1000ms);
+        EXPECT_EQ (0u, rt::mesh::raw_mesh_node_owner_test_access_t::peer_disconnect_calls (owner));
+#endif
+        EXPECT_EQ (0, host.state->exit_code.load (std::memory_order_acquire));
+    }
 }
 
 TEST (MeshRouterShutdownLinger, ApplyShutdownLingerFloorsSubMillisecondAndCapsAtLimit)
@@ -361,23 +557,45 @@ TEST (MeshRouterShutdownLinger, GracefulAutoConnectStopSkipsPerPeerDisconnect)
     rt::location_auto_connect_host_service_t service (
       failures, builder.message_bus (), std::vector<fw::channel_snapshot_t>{}, handlers,
       serializers, [] { return fw::framework_runtime_state_t::serving; });
+    auto pending_connect = std::make_shared<fw::task_completion_source_t<void>> ();
+    bool drain_triggered = false;
     std::size_t disconnects = 0;
-    rt::location_auto_connect_test_access_t::add_test_loop (
+    rt::location_auto_connect_test_access_t::add_loop (
       service,
-      [&service] (std::string rid) {
-          if (rid == "remote-a")
-              service.begin_drain (std::chrono::steady_clock::now () + 60s);
+      [&drain_triggered,
+       pending_connect] (rt::location_auto_connect_test_access_t::target_t target) {
+          if (target.node_rid.to_string () == "remote-a") {
+              drain_triggered = true;
+              return pending_connect->task ();
+          }
+          return fw::task_t<void> (fw::result_t<void>::success ());
       },
-      [&disconnects] { ++disconnects; });
+      [&disconnects] (rt::location_auto_connect_test_access_t::target_t) {
+          ++disconnects;
+          return fw::task_t<void> (fw::result_t<void>::success ());
+      },
+      [&disconnects] (const rt::location_auto_connect_test_access_t::target_t &) {
+          ++disconnects;
+      });
     auto &loop = rt::location_auto_connect_test_access_t::first_loop (service);
-    const auto old_b = make_auto_connect_descriptor ("remote-b", 1);
+    const auto old_b =
+      make_auto_connect_descriptor ("remote-b", 1, "inproc://l4-peer-b", "l4-mesh");
     loop.active.emplace (old_b.rid.to_hex (), make_auto_connect_target (old_b));
     auto sources = std::make_shared<rt::live_location_reader_t::mesh_sources_t> ();
     sources->push_back (
-      {make_auto_connect_descriptor ("remote-a", 1), std::chrono::steady_clock::now () + 60s});
+      {make_auto_connect_descriptor ("remote-a", 1, "inproc://l4-peer-a", "l4-mesh"),
+       std::chrono::steady_clock::now () + 60s});
     sources->push_back (
-      {make_auto_connect_descriptor ("remote-b", 2), std::chrono::steady_clock::now () + 60s});
-    rt::location_auto_connect_test_access_t::reconcile (service, loop, sources).result ().value ();
+      {make_auto_connect_descriptor ("remote-b", 2, "inproc://l4-peer-b", "l4-mesh"),
+       std::chrono::steady_clock::now () + 60s});
+    auto reconcile_task =
+      rt::location_auto_connect_test_access_t::reconcile (service, loop, sources);
+    EXPECT_TRUE (drain_triggered);
+    EXPECT_FALSE (reconcile_task.await_ready ());
+    EXPECT_TRUE (loop.active.contains (old_b.rid.to_hex ()));
+    service.begin_drain (std::chrono::steady_clock::now () + 60s);
+    pending_connect->complete (fw::result_t<void>::success ());
+    reconcile_task.result ().value ();
     EXPECT_EQ (0u, disconnects);
     EXPECT_FALSE (loop.active.contains (old_b.rid.to_hex ()));
 }
@@ -460,129 +678,11 @@ TEST (MeshRouterShutdownLinger, HostServicePropagatesDrainDeadlineAndForceStop)
 
 TEST (MeshRouterShutdownLinger, TwoHostUnresponsivePeerStopsWithinDeadline)
 {
-    zlink::context_t peer_context;
-    peer_context.options ().auto_hwm_enabled (false);
-    zlink::router_socket_t peer_router (peer_context);
-    peer_router.set_routing_id (zlink::routing_id_t::from ("silent-peer"));
-    peer_router.options ().linger (0ms);
-    peer_router.options ().recv_hwm (zlink::byte_count_t::bytes (64));
-    peer_router.bind ("tcp://127.0.0.1:0");
-    const auto peer_endpoint = peer_router.options ().last_endpoint ();
-
-    auto state =
-      fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> ("linger-mesh");
-    state->routing_id = zlink::routing_id_t::from ("sender");
-    state->core_context = std::make_shared<zlink::context_t> ();
-    state->core_context->options ().auto_hwm_enabled (false);
-    fw::serializer_registry_t serializers;
-    auto app = fw::app_t::create ();
-    auto mesh = std::make_unique<rt::mesh_node_host_service_t> (
-      std::make_shared<rt::runtime_failure_collector_t> (),
-      std::vector<std::shared_ptr<fw::detail::mesh_node_builder_state_t>>{state}, serializers);
-    auto node = mesh->nodes ().front ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    std::chrono::milliseconds at_close{-1};
-#endif
-    app.add_hosted_service (std::move (mesh));
-
-    std::atomic_bool host_exited{false};
-    int exit_code = -1;
-    std::thread host ([&] {
-        exit_code = app.run (0, nullptr);
-        host_exited.store (true, std::memory_order_release);
-    });
-    wait_until_ready (app, 5s);
-    auto &owner = node->native_node ().transport ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    rt::mesh::raw_mesh_node_owner_test_access_t::set_before_router_close (
-      owner, [&at_close] (const zlink::router_socket_t &router) {
-          at_close = router.options ().linger ();
-      });
-#endif
-    std::vector<fw::task_t<zlink::submit_result_t>> pending_sends;
-    const auto accepted =
-      prime_unresponsive_peer_queue (owner, peer_router, peer_endpoint, pending_sends);
-    const auto started = std::chrono::steady_clock::now ();
-    auto shutdown = app.shutdown (2500ms);
-    const auto terminal = shutdown.result_for (5s);
-    const auto elapsed = std::chrono::steady_clock::now () - started;
-    const bool joined = finish_mesh_linger_host (host, app, host_exited, 5s);
-
-    ASSERT_TRUE (joined);
-    ASSERT_GT (accepted, 0u);
-    ASSERT_TRUE (pending_sends.empty ());
-    ASSERT_TRUE (terminal && *terminal);
-    EXPECT_EQ (fw::termination_outcome_t::stopped, terminal->value ().outcome);
-    EXPECT_EQ (fw::termination_reason_t::none, terminal->value ().reason);
-    EXPECT_LT (elapsed, 2500ms);
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    EXPECT_GT (at_close, 0ms);
-    EXPECT_LE (at_close, 1000ms);
-    EXPECT_EQ (0u, rt::mesh::raw_mesh_node_owner_test_access_t::peer_disconnect_calls (owner));
-#endif
-    EXPECT_EQ (0, exit_code);
+    run_two_host_linger_case (false, 2500ms);
 }
 
 TEST (MeshRouterShutdownLinger, TwoHostForcedStopDoesNotWaitForLinger)
 {
-    zlink::context_t peer_context;
-    peer_context.options ().auto_hwm_enabled (false);
-    zlink::router_socket_t peer_router (peer_context);
-    peer_router.set_routing_id (zlink::routing_id_t::from ("silent-peer"));
-    peer_router.options ().linger (0ms);
-    peer_router.options ().recv_hwm (zlink::byte_count_t::bytes (64));
-    peer_router.bind ("tcp://127.0.0.1:0");
-    const auto peer_endpoint = peer_router.options ().last_endpoint ();
-
-    auto state =
-      fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> ("linger-mesh");
-    state->routing_id = zlink::routing_id_t::from ("sender");
-    state->core_context = std::make_shared<zlink::context_t> ();
-    state->core_context->options ().auto_hwm_enabled (false);
-    fw::serializer_registry_t serializers;
-    auto app = fw::app_t::create ();
-    auto mesh = std::make_unique<rt::mesh_node_host_service_t> (
-      std::make_shared<rt::runtime_failure_collector_t> (),
-      std::vector<std::shared_ptr<fw::detail::mesh_node_builder_state_t>>{state}, serializers);
-    auto node = mesh->nodes ().front ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    std::chrono::milliseconds at_close{-1};
-#endif
-    app.add_hosted_service (std::move (mesh));
-    app.add_hosted_service (std::make_unique<force_stop_service_t> ());
-
-    std::atomic_bool host_exited{false};
-    int exit_code = -1;
-    std::thread host ([&] {
-        exit_code = app.run (0, nullptr);
-        host_exited.store (true, std::memory_order_release);
-    });
-    wait_until_ready (app, 5s);
-    auto &owner = node->native_node ().transport ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    rt::mesh::raw_mesh_node_owner_test_access_t::set_before_router_close (
-      owner, [&at_close] (const zlink::router_socket_t &router) {
-          at_close = router.options ().linger ();
-      });
-#endif
-    std::vector<fw::task_t<zlink::submit_result_t>> pending_sends;
-    const auto accepted =
-      prime_unresponsive_peer_queue (owner, peer_router, peer_endpoint, pending_sends);
-    const auto started = std::chrono::steady_clock::now ();
-    auto shutdown = app.shutdown (10s);
-    const auto terminal = shutdown.result_for (5s);
-    const auto elapsed = std::chrono::steady_clock::now () - started;
-    const bool joined = finish_mesh_linger_host (host, app, host_exited, 5s);
-
-    ASSERT_TRUE (joined);
-    ASSERT_GT (accepted, 0u);
-    ASSERT_TRUE (pending_sends.empty ());
-    ASSERT_TRUE (terminal && *terminal);
-    EXPECT_EQ (fw::termination_outcome_t::force_stopped, terminal->value ().outcome);
-    EXPECT_LT (elapsed, 950ms);
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    EXPECT_EQ (0ms, at_close);
-#endif
-    (void) exit_code;
+    run_two_host_linger_case (true, 10s);
 }
 } // namespace
