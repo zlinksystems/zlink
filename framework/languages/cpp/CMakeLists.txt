@@ -2505,6 +2505,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_tests_properties(test_cpp_framework_st_e1c_session_seal_timeout PROPERTIES
     TIMEOUT 60
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  add_zlink_framework_test(test_cpp_framework_location_store_only_relocation
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_store_only_relocation.cpp
+    "framework-unit;framework-contract;actor;spot;stream;relocation" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_location_store_only_relocation)
+  target_link_libraries(test_cpp_framework_location_store_only_relocation PRIVATE
+    zlink::stream_connector)
+  target_include_directories(test_cpp_framework_location_store_only_relocation PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_location_store_only_relocation PROPERTIES
+    TIMEOUT 60
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
 
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
     add_zlink_framework_test(test_cpp_framework_actor_late_result

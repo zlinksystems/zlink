@@ -140,11 +140,6 @@ mesh_node_runtime_t::seal_bound_sessions (
         try {
             submitted = co_await _node->seal_session_remote (
               session->session_owner_node, seal, timeout, operation_deadline,
-              [seal] {
-                  // The durable record keeps the exact seal request so
-                  // recovery can reject a different binding or coordinator.
-                  return runtime::protocol::encode_session_relocation_seal (seal);
-              },
               [completion] (operation_terminal_t terminal,
                             std::optional<host::session_relocation_seal_result_t> result) {
                   completion->complete (
@@ -205,23 +200,53 @@ task_t<void> mesh_node_runtime_t::abort_relocation_session_routes (
         session_seal.recovery_required = true;
 }
 
+task_t<void> mesh_node_runtime_t::clear_relocation_session_terminals (
+  session_relocation_seal_outcome_t &session_seal)
+{
+    auto checkpoints = std::exchange (session_seal.checkpoints, {});
+    if (!_node || checkpoints.empty ())
+        co_return;
+    for (const auto &checkpoint : checkpoints) {
+        co_await _node->clear_session_journal_terminal (checkpoint.seal.sealed.relocation,
+                                                        checkpoint.source.key);
+    }
+}
+
 task_t<bool> mesh_node_runtime_t::abort_bound_sessions (
   const std::vector<session_relocation_checkpoint_t> &checkpoints)
 {
     if (!_node)
         co_return checkpoints.empty ();
+    co_return co_await abort_bound_sessions_with (
+      checkpoints, [node = _node] (const zlink::routing_id_t &owner,
+                                   const runtime::protocol::session_relocation_route_t &route) {
+          return node->route_session_remote (owner, route);
+      });
+}
+
+task_t<bool> mesh_node_runtime_t::abort_bound_sessions_with (
+  std::vector<session_relocation_checkpoint_t> checkpoints,
+  std::function<task_t<bool> (const zlink::routing_id_t &,
+                              const runtime::protocol::session_relocation_route_t &)> send_route)
+{
+    if (!_node)
+        co_return checkpoints.empty ();
+    bool any_failed = false;
     for (const auto &checkpoint : checkpoints) {
-        const auto route = make_session_relocation_abort (checkpoint);
+        bool sent = false;
         try {
-            if (!co_await _node->route_session_remote (checkpoint.session.session_owner_node,
-                                                       route))
-                co_return false;
+            const auto route = make_session_relocation_abort (checkpoint);
+            sent = co_await send_route (checkpoint.session.session_owner_node, route);
         }
         catch (...) {
-            co_return false;
+            sent = false;
         }
+        co_await _node->clear_session_journal_terminal (checkpoint.seal.sealed.relocation,
+                                                        checkpoint.source.key);
+        if (!sent)
+            any_failed = true;
     }
-    co_return true;
+    co_return !any_failed;
 }
 
 runtime::stateful::relocation_session_binding_t
@@ -432,6 +457,8 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
             result.terminal = runtime::stateful::relocation_terminal_t::recovery_required;
             result.reason = runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
         }
+    } else if (result.terminal == runtime::stateful::relocation_terminal_t::completed) {
+        co_await clear_relocation_session_terminals (*session_seal);
     }
     co_return result;
 }
@@ -657,6 +684,8 @@ mesh_node_runtime_t::relocate_application_unit (
                 result.reason =
                   runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
             }
+        } else if (result.terminal == relocation_terminal_t::completed) {
+            co_await clear_relocation_session_terminals (*session_seal);
         }
         co_return runtime::stateful::aggregate_relocation_result_t{
           result.terminal, result.reason, {}, result.replay_records, result.target_handoff};
@@ -677,6 +706,8 @@ mesh_node_runtime_t::relocate_application_unit (
             result.terminal = relocation_terminal_t::recovery_required;
             result.reason = runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
         }
+    } else if (result.terminal == relocation_terminal_t::completed) {
+        co_await clear_relocation_session_terminals (*session_seal);
     }
     co_return result;
 }
