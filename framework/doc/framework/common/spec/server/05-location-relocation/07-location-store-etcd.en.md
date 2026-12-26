@@ -519,9 +519,10 @@ the four languages. The four languages use the same proto copy kept once in the 
 - **The interval for reconnecting a lost connection is at most 1 second per endpoint.** After a
   connection is refused or lost, the provider tries to connect again within 1 second, and the interval
   doesn't grow while attempts keep failing. The ±20% jitter gRPC adds to the interval is allowed. By
-  default gRPC lengthens the interval after each failure, up to 120 seconds, and fails calls
-  immediately in between. Left as is, owner lease renewal would keep failing even after the Location
-  server came back. This rule covers only the connection, and failed calls aren't sent again.
+  default gRPC lengthens the interval after each failure, with a cap of 120 seconds. Calls sent while
+  it waits for the next attempt (`TRANSIENT_FAILURE`) fail immediately. Left as is, owner lease
+  renewal could keep failing after the Location server came back, until the next connection attempt.
+  A failed RPC isn't sent again just because the connection recovered.
 - **Errors are classified by the gRPC status code together with the status description,** because
   etcd uses the same code for different errors. This table owns the error classification, and §6, §7,
   and §10 use its results.
@@ -602,7 +603,7 @@ provider.
 - Even if the leader is stopped right after a commit, a change that received `Applied` is read with the same version from the new leader.
 - If the leader is stopped before the result is received, the operation ends with commit status unknown, and whether it applied can be decided with a direct read and the version.
 - If the provider reaches only a member separated from the majority, read and commit return a Store failure and don't return an old value as success.
-- If an endpoint refuses connections for 60 seconds while the same provider instance keeps sending reads, and the endpoint then accepts connections again, a read on that instance succeeds within 2 seconds.
+- A provider instance that uses a single endpoint keeps sending reads while that endpoint refuses connections for 60 seconds. Within 2 seconds of the endpoint accepting connections and being able to serve reads again, a read that the instance keeps sending succeeds.
 - In a cluster whose quota is full, a write ends as a Store failure and isn't returned as `Conflict` or `Applied`.
 
 **Snapshot and cleanup**
