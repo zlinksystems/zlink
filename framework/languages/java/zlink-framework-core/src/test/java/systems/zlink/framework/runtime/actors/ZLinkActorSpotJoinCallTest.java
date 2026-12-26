@@ -41,7 +41,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 final class ZLinkActorSpotJoinCallTest {
     @Test
@@ -153,6 +155,75 @@ final class ZLinkActorSpotJoinCallTest {
         }
     }
 
+    @Test
+    void deferredJoinDeliversOneCompletionInMailboxOrder() throws Exception {
+        var reads = new AtomicInteger();
+        verifyDeferredCompletion(
+                () -> {
+                    if (reads.incrementAndGet() == 3) throw new IllegalStateException("clock");
+                    return 0L;
+                },
+                ZLinkFrameworkErrorKind.INTERNAL_FAILURE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {3, 4})
+    void deferredJoinUsesTheRegistrationDeadline(int deadlineRead) throws Exception {
+        var reads = new AtomicInteger();
+        // Registration, activation, admission and predecessor completion read the same clock.
+        verifyDeferredCompletion(
+                () -> reads.incrementAndGet() >= deadlineRead ? TimeUnit.SECONDS.toNanos(10) : 0L,
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED);
+    }
+
+    private static void verifyDeferredCompletion(
+            LongSupplier clock, ZLinkFrameworkErrorKind expected) throws Exception {
+        var node = RoutingId.from("node-a");
+        var laneExecutor = new LaneExecutor();
+        try {
+            var actors = actorRuntime(node, laneExecutor, clock);
+            var actor =
+                    (JoiningActor)
+                            await(actors.getOrCreateLocalActor("actor-1", JoiningActor.class))
+                                    .orElseThrow();
+            var completions = new LinkedBlockingQueue<ZLinkActorJoinCompletion>();
+            actor.onCompleted =
+                    completion -> {
+                        completions.add(completion);
+                        return CompletableFuture.completedFuture(null);
+                    };
+            await(
+                    ZLinkDeferredActorJoinHandlerScope.run(
+                            actors,
+                            "actor-1"::equals,
+                            () -> {
+                                joinCall(actor, node).defer();
+                                return CompletableFuture.completedFuture(null);
+                            }));
+            var turn = await(actors.dispatches.prepareAsync("actor-1"));
+            await(
+                    actors.dispatches.enqueue(
+                            turn,
+                            () -> {
+                                var context =
+                                        (ZLinkActorRuntime.DefaultActorContext) actor.context();
+                                Object claim = new Object();
+                                assertTrue(context.tryClaimDeferredJoin(claim));
+                                context.releaseDeferredJoin(claim);
+                                assertEquals(1, completions.size());
+                                var result =
+                                        assertInstanceOf(
+                                                ZLinkActorJoinCompletion.Failed.class,
+                                                completions.remove());
+                                assertEquals(expected, result.kind());
+                                return CompletableFuture.completedFuture(null);
+                            }));
+            assertTrue(completions.isEmpty());
+        } finally {
+            laneExecutor.shutdownNow();
+        }
+    }
+
     private static ZLinkActorSpotJoinCall joinCall(ZLinkActor actor, RoutingId node) {
         var context = (ZLinkActorRuntime.DefaultActorContext) actor.context();
         Function<Duration, CompletionStage<SpotTransportAddress>> target =
@@ -170,6 +241,11 @@ final class ZLinkActorSpotJoinCallTest {
     }
 
     private static ZLinkActorRuntime actorRuntime(RoutingId node, LaneExecutor laneExecutor) {
+        return actorRuntime(node, laneExecutor, System::nanoTime);
+    }
+
+    private static ZLinkActorRuntime actorRuntime(
+            RoutingId node, LaneExecutor laneExecutor, LongSupplier clock) {
         var type = ZLinkInternalSpotNode.class;
         var spotNode =
                 type.cast(
@@ -204,7 +280,8 @@ final class ZLinkActorSpotJoinCallTest {
                 ZLinkHandlerActivator.reflection(),
                 ZLinkStreamCodec.JSON,
                 (object, key) -> (admitted, release) -> CompletableFuture.completedFuture(null),
-                laneExecutor);
+                laneExecutor,
+                clock);
     }
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {
