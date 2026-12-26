@@ -2586,7 +2586,12 @@ public sealed partial class RelocationRuntimeTests
             operationId: new MeshOperationId(1, 6),
             deadlineUnixMs: checked(
                 (ulong)DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeMilliseconds()
-            )
+            ),
+            terminalReply: (_, _) =>
+            {
+                replyCount++;
+                return SubmitResult.Ok;
+            }
         );
         ZLinkBackendTerminalRequestCallback? callback = null;
 
