@@ -242,7 +242,8 @@ import {
   ZLinkHostServiceRelocationRuntime,
   ZLinkRelocationStateIncompatibleError
 } from './service-relocation-host-runtime';
-import { hasObjectClientCapability, ZLinkHostSpotAddressTransport } from './spot-address-transport';
+import { hasObjectClientCapability, selectObjectMesh } from './object-mesh-selection';
+import { ZLinkHostSpotAddressTransport } from './spot-address-transport';
 import { ZLinkSpotNodeRuntimeOptionsFactory } from './spot-node-runtime-options-factory';
 import { ZLinkSpotRuntimeOptionsFactory } from './spot-runtime-options-factory';
 import { ZLinkStatefulAuthorityRouteRuntime } from './stateful-authority-route-runtime';
@@ -2844,22 +2845,26 @@ export class ZLinkFrameworkRuntimeHost
       placementCreate: async (actorId, actorType, createOnly, call, signal) =>
         await this.admission.runMembershipOperation('Actor create', async () => {
           const placement = this.actorPlacement;
-          if (placement === undefined) {
-            throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
+          if (this.locationOwner.locationStore() === undefined || placement === undefined) {
+            throw createInternalFrameworkException(
+              ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
+              'Actor creation requires a Location Store.'
+            );
           }
+          const meshName = this.selectObjectMesh(call.meshName);
           const requestPayload = encodeOutboundCreationPayload(
             call.request,
             this.options.registration.messageSerializers,
             this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
             ZLinkDispatchErrorSurface.SpotActor,
             actorId,
-            call.meshName
+            meshName
           );
           return await placement.create(
             actorId,
             actorType,
             createOnly,
-            call.meshName,
+            meshName,
             requestPayload,
             call.timeoutMs,
             signal
@@ -2950,12 +2955,29 @@ export class ZLinkFrameworkRuntimeHost
     };
   }
 
+  private selectObjectMesh(requestedMeshName: string | undefined): string {
+    const objectMeshes = [...this.options.registration.spotNodes]
+      .filter(([, node]) => hasObjectClientCapability(node.objectRole))
+      .map(([meshName]) => meshName);
+    return selectObjectMesh(requestedMeshName, objectMeshes);
+  }
+
   createPublicSpotManager(
     local: DefaultZLinkSpotManager
   ): import('../../contracts').ZLinkSpotManager {
     const locationStore = this.locationOwner.locationStore();
     if (locationStore === undefined) {
-      throw new ZLinkConfigurationException('User Spot creation requires a Location Store.');
+      return new ZLinkPublicSpotManager({
+        local,
+        coordinator: undefined,
+        admission: this.admission,
+        selectObjectMesh: (meshName) => this.selectObjectMesh(meshName),
+        factories: new Map(),
+        resolver: () => undefined,
+        isLocalNode: () => false,
+        defaultTimeoutMs: this.options.registration.requestTimeoutMs,
+        messageSerializers: this.options.registration.messageSerializers
+      });
     }
     const leaseTracker = this.locationOwner.currentLeaseTracker!;
     const creationReservationTracker = new ZLinkUnconfirmedReservationTracker();
@@ -3047,29 +3069,7 @@ export class ZLinkFrameworkRuntimeHost
         }
       },
       target: async (requestedMesh, stableType, signal, excluded) => {
-        const clientMeshes = [...this.options.registration.spotNodes]
-          .filter(([, node]) => hasObjectClientCapability(node.objectRole))
-          .map(([meshName]) => meshName);
-        const meshes = requestedMesh === undefined ? clientMeshes : [requestedMesh];
-        if (meshes.length === 0) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
-            'No object-client RouteMesh is configured.'
-          );
-        }
-        if (requestedMesh === undefined && meshes.length > 1) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.MeshSelectionRequired,
-            'Multiple object-client RouteMeshes are configured; call inMesh(...).'
-          );
-        }
-        const meshName = meshes[0]!;
-        if (!clientMeshes.includes(meshName)) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
-            `RouteMesh '${meshName}' has no object-client role.`
-          );
-        }
+        const meshName = this.selectObjectMesh(requestedMesh);
         const meshNode = this.spotNodeRuntime?.meshNode(meshName);
         const selected =
           await this.spotNodeRuntime?.locationAutoConnect?.requestSources.selectPlacement(
@@ -3105,38 +3105,6 @@ export class ZLinkFrameworkRuntimeHost
         };
       }
     });
-    const selectUserSpotMesh = (requestedMeshName: string | undefined): string => {
-      const clientMeshes = [...this.options.registration.spotNodes]
-        .filter(([, node]) => hasObjectClientCapability(node.objectRole))
-        .map(([meshName]) => meshName);
-      const meshes = requestedMeshName === undefined ? clientMeshes : [requestedMeshName];
-      if (meshes.length === 0) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
-          'No object-client RouteMesh is configured.'
-        );
-      }
-      if (requestedMeshName === undefined && meshes.length > 1) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.MeshSelectionRequired,
-          'Multiple object-client RouteMeshes are configured; call inMesh(...).'
-        );
-      }
-      const meshName = meshes[0]!;
-      if (!this.options.registration.spotNodes.has(meshName)) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.MeshNotFound,
-          `RouteMesh '${meshName}' is not configured.`
-        );
-      }
-      if (!clientMeshes.includes(meshName)) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
-          `RouteMesh '${meshName}' has no object-client role.`
-        );
-      }
-      return meshName;
-    };
     const encodeUserSpotCreationReply = (reply: unknown) => {
       const message = encodeFrameworkPayloadMessage(
         reply,
@@ -3222,7 +3190,7 @@ export class ZLinkFrameworkRuntimeHost
         }
       },
       target: async (request, signal, excluded) => {
-        const meshName = selectUserSpotMesh(request.meshName);
+        const meshName = this.selectObjectMesh(request.meshName);
         const meshNode = this.spotNodeRuntime?.meshNode(meshName);
         const selected =
           await this.spotNodeRuntime?.locationAutoConnect?.requestSources.selectPlacement(
@@ -3549,6 +3517,8 @@ export class ZLinkFrameworkRuntimeHost
     return new ZLinkPublicSpotManager({
       local,
       coordinator,
+      admission: this.admission,
+      selectObjectMesh: (meshName) => this.selectObjectMesh(meshName),
       factories,
       dispatchErrors: this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       resolver: () => this.createLocationSpotRouteResolver(),

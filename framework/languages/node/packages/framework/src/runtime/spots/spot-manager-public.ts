@@ -19,6 +19,7 @@ import {
 import { ZLINK_MAX_SPOT_ID_BYTES } from '../../contracts/Common/CoreTypes';
 import type { ZLinkObjectFactoryRegistration } from '../../contracts/Configuration/RegistrationTypes';
 import { ZLinkDispatchErrorSurface } from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { ZLinkConfigurationException } from '../configuration';
 import { captureZLinkSpotSerialTurn, requireZLinkYieldTurn } from '../execution';
@@ -38,7 +39,9 @@ import type { ZLinkSpotRouteResolver } from './spot-routing-internal';
 
 export interface ZLinkPublicSpotManagerOptions {
   readonly local: DefaultZLinkSpotManager;
-  readonly coordinator: ZLinkUserSpotCreationCoordinator;
+  readonly coordinator?: ZLinkUserSpotCreationCoordinator;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
+  readonly selectObjectMesh?: (requestedMeshName: string | undefined) => string;
   readonly factories: ReadonlyMap<
     string,
     ReadonlyMap<string, ZLinkObjectFactoryRegistration<ZLinkSpot>>
@@ -101,6 +104,12 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
   }
 
   async close(spot: SpotRef, signal?: AbortSignal): Promise<boolean> {
+    if (this.options.coordinator === undefined) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
+        'User Spot close requires a Location Store.'
+      );
+    }
     const deadline = new Date(Date.now() + this.options.defaultTimeoutMs);
     const resolved = await this.options.coordinator.resolveCloseTarget(spot, signal);
     if (resolved === undefined) return false;
@@ -223,14 +232,6 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       );
     }
     state.submitted = true;
-    const requestBytes = encodeOutboundCreationPayload(
-      state.request,
-      this.options.messageSerializers,
-      this.options.dispatchErrors,
-      ZLinkDispatchErrorSurface.SpotRoute,
-      String(spotId),
-      state.meshName
-    );
     const timeoutMs = state.timeoutMs ?? this.options.defaultTimeoutMs;
     const deadline = performance.now() + timeoutMs;
     const remainingMs = deadline - performance.now();
@@ -241,9 +242,25 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
         true
       );
     }
+    this.options.admission?.requireSpotCreate('User Spot create', state.meshName);
+    if (this.options.coordinator === undefined) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
+        'User Spot creation requires a Location Store.'
+      );
+    }
+    const selectedMesh = this.options.selectObjectMesh?.(state.meshName) ?? state.meshName;
+    const requestBytes = encodeOutboundCreationPayload(
+      state.request,
+      this.options.messageSerializers,
+      this.options.dispatchErrors,
+      ZLinkDispatchErrorSurface.SpotRoute,
+      String(spotId),
+      selectedMesh
+    );
     const coordinated = await this.options.coordinator.getOrCreate(
       {
-        meshName: state.meshName,
+        meshName: selectedMesh,
         spotId,
         stableType,
         requestPayload: requestBytes,
@@ -285,7 +302,7 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       },
       async (cleanupSignal) => {
         const meshName =
-          state.meshName ??
+          selectedMesh ??
           [...this.options.factories].find(([, byType]) => byType.has(stableType))?.[0];
         if (meshName !== undefined) {
           await this.options.local.close(meshName, spotId, cleanupSignal);
