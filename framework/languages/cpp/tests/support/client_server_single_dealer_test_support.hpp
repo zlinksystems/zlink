@@ -308,39 +308,6 @@ inline bool wait_for_monitor (zlink::socket_monitor_t &monitor,
     return false;
 }
 
-inline bool wait_for_monitor_weight (zlink::socket_monitor_t &monitor,
-                                     std::uint64_t expected,
-                                     std::chrono::milliseconds timeout = 5s)
-{
-    std::uint64_t value = 0;
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
-    while (std::chrono::steady_clock::now () < deadline) {
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
-          std::max (std::chrono::steady_clock::duration::zero (),
-                    deadline - std::chrono::steady_clock::now ()));
-        if (wait_for_monitor (monitor, zlink::monitor_event::peer_weight_changed, remaining, &value)
-            && value == expected)
-            return true;
-    }
-    return false;
-}
-
-inline bool wait_for_server_weight (const std::string &endpoint,
-                                    std::uint64_t expected,
-                                    std::chrono::milliseconds timeout = 5s)
-{
-    zlink::context_t context;
-    zlink::dealer_socket_t probe (context);
-    probe.options ().linger (0ms);
-    auto monitor = probe.monitor_open (zlink::monitor_event::peer_weight_changed);
-    probe.connect (endpoint);
-    const bool observed = wait_for_monitor_weight (monitor, expected, timeout);
-    monitor.close ();
-    probe.close ();
-    return observed;
-}
-
-
 inline bool wait_for_monitor_readable (zlink::socket_monitor_t &monitor,
                                        std::chrono::milliseconds timeout = 2s)
 {
@@ -575,3 +542,21 @@ client_server_location_runtime_test_access_t::client_owner (
 #endif
 }
 } // namespace zlink::framework::runtime::client_server
+
+namespace
+{
+inline bool wait_for_server_weight (fw::service_provider_t &provider,
+                                    const std::string &channel,
+                                    std::uint32_t expected,
+                                    std::chrono::milliseconds timeout = 5s)
+{
+    auto &cs_runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
+      provider.get_required<fw::client_server_runtime_t> ());
+    const auto owner =
+      cs::client_server_location_runtime_test_access_t::server_owner (cs_runtime, channel);
+    if (!owner)
+        return false;
+    return wait_until (
+      [&] { return owner->router ().options ().peer_weight ().value () == expected; }, timeout);
+}
+} // namespace

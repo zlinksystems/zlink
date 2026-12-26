@@ -85,10 +85,10 @@ TEST (ClientServerSingleDealer, StoreServerDrainPublishesRouterWeightZeroAndPres
                         .listener_status (fw::listener_kind_t::client_server, "drain-weight")
                         .endpoint;
 
-    // Finish startup fencing before the raw DEALER connections used below. CONNECTION_READY and
-    // the initial peer-weight notification are separate Core events.
-    ASSERT_TRUE (wait_for_server_weight (ep_a, 100u));
-    ASSERT_TRUE (wait_for_server_weight (ep_b, 100u));
+    // Finish startup fencing before the raw DEALER connections used below. Observe the server's
+    // restored weight directly because the initial peer-weight notification may already have run.
+    ASSERT_TRUE (wait_for_server_weight (prov_a, "drain-weight", 100u));
+    ASSERT_TRUE (wait_for_server_weight (prov_b, "drain-weight", 100u));
 
     // Observe Store Server A directly from a raw Core DEALER to prove ZLINK_ROUTER_OPT_WEIGHT=0
     // travels on the Core wire without Store polling or kUpdate.
@@ -366,7 +366,7 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
     dealer.options ().linger (0ms);
     auto mon = dealer.monitor_open (zlink::monitor_event::connection_ready
                                     | zlink::monitor_event::peer_weight_changed);
-    ASSERT_TRUE (wait_for_server_weight (ep, 100u))
+    ASSERT_TRUE (wait_for_server_weight (prov, "fence-weight", 100u))
       << "server did not restore its startup weight before Store outage";
     dealer.connect (ep);
     ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::connection_ready));
@@ -1011,7 +1011,7 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsWeightZeroEvenWhileStoreCallH
     dealer.options ().linger (0ms);
     auto mon = dealer.monitor_open (zlink::monitor_event::connection_ready
                                     | zlink::monitor_event::peer_weight_changed);
-    ASSERT_TRUE (wait_for_server_weight (ep, 100u))
+    ASSERT_TRUE (wait_for_server_weight (prov, "hang-fence", 100u))
       << "server did not restore its startup weight before Store hang";
     dealer.connect (ep);
     ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::connection_ready));
