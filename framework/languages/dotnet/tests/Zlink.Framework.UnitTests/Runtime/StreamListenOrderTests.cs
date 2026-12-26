@@ -19,7 +19,9 @@ using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
@@ -341,14 +343,21 @@ public sealed class StreamListenOrderTests
         });
 
         await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var sealStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var sealTask = Task.Run(() =>
         {
+            sealStarted.TrySetResult();
             if (relocated)
                 gate.ClaimRelocated();
             else
                 gate.ClaimShutdown();
         });
+        await sealStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.WhenAny(sealTask, Task.Delay(50));
         Assert.False(sealTask.IsCompleted);
+        Assert.False(gate.IsTerminallySealed);
         releaseFirst.TrySetResult();
         await sealTask.WaitAsync(TimeSpan.FromSeconds(10));
         sealFinished.TrySetResult();
@@ -416,6 +425,63 @@ public sealed class StreamListenOrderTests
         {
             await retryApp.StopAsync();
         }
+    }
+
+    /// <summary>
+    /// Verifies that a synchronous failure while starting the receive lifetime rolls back owner
+    /// state so Start can retry and CloseAsync completes without waiting indefinitely.
+    /// </summary>
+    [Fact]
+    public async Task Receive_socket_owner_start_failure_allows_retry_and_clean_close()
+    {
+        var closedWithoutRetry = 0;
+        var closeOwner = new ZLinkReceiveSocketOwner(() =>
+        {
+            Interlocked.Increment(ref closedWithoutRetry);
+            return ValueTask.CompletedTask;
+        });
+        Assert.Throws<NullReferenceException>(() =>
+            closeOwner.Start(null!, "test-close", static _ => ValueTask.CompletedTask)
+        );
+        await closeOwner.CloseAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, Volatile.Read(ref closedWithoutRetry));
+
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closedAfterRetry = 0;
+        var retryOwner = new ZLinkReceiveSocketOwner(() =>
+        {
+            Interlocked.Increment(ref closedAfterRetry);
+            return ValueTask.CompletedTask;
+        });
+        Assert.Throws<NullReferenceException>(() =>
+            retryOwner.Start(null!, "test-retry", static _ => ValueTask.CompletedTask)
+        );
+        using var shutdown = new CancellationTokenSource();
+        var runner = new ZLinkRuntimeTaskRunner(new NoopFailureReporter(), shutdown.Token);
+        retryOwner.Start(
+            runner,
+            "test-retry",
+            async _ =>
+            {
+                received.TrySetResult();
+                await stop.Task.ConfigureAwait(false);
+            }
+        );
+        await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        stop.TrySetResult();
+        await retryOwner.CloseAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await runner.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, Volatile.Read(ref closedAfterRetry));
+    }
+
+    private sealed class NoopFailureReporter : IZLinkRuntimeFailureReporter
+    {
+        public void ReportHandlerException(Exception exception) { }
+
+        public void ReportUnhandledCallbackException(Exception exception) { }
+
+        public void ReportRuntimeTaskException(string taskName, Exception exception) { }
     }
 
     /// <summary>Ends the clients that still wait for an address, also when the start failed.</summary>
@@ -590,7 +656,7 @@ public sealed class StreamListenOrderTests
                     .ConfigureAwait(false);
             }
             var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
-            if (isHeldWrite)
+            if (isHeldWrite && result is ZLinkStoreWriteResult.Applied)
                 observer.RecordServingWriteCompleted();
             return result;
         }
@@ -922,13 +988,15 @@ public sealed class SActorSession(IZLinkSessionContext context, IZLinkActorManag
 
 public sealed class DispatchOrderObserver(int expectedRequests)
 {
+    private readonly object _sync = new();
     private long _sequence;
     private int _writtenCount;
     private long _lastRequestWrittenSequence;
     private long _releaseSequence;
-    private long _servingWriteCompletedSequence;
+    private long _publishCompletedSequence;
     private int _dispatchCount;
     private long _firstDispatchSequence;
+    private long _minimumDispatchSequence;
 
     public TaskCompletionSource AllRequestsWritten { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -936,15 +1004,49 @@ public sealed class DispatchOrderObserver(int expectedRequests)
     public TaskCompletionSource FirstDispatchEntered { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public int DispatchCount => Volatile.Read(ref _dispatchCount);
+    public int DispatchCount
+    {
+        get
+        {
+            lock (_sync)
+                return _dispatchCount;
+        }
+    }
+
+    public long FirstDispatchSequence
+    {
+        get
+        {
+            lock (_sync)
+                return _firstDispatchSequence;
+        }
+    }
+
+    public long MinimumDispatchSequence
+    {
+        get
+        {
+            lock (_sync)
+                return _minimumDispatchSequence;
+        }
+    }
+
+    public long PublishCompletedSequence
+    {
+        get
+        {
+            lock (_sync)
+                return _publishCompletedSequence;
+        }
+    }
 
     public bool AllRequestsWrittenBeforePublishRelease
     {
         get
         {
-            var written = Volatile.Read(ref _lastRequestWrittenSequence);
-            var released = Volatile.Read(ref _releaseSequence);
-            return written > 0 && released > written;
+            lock (_sync)
+                return _lastRequestWrittenSequence > 0
+                    && _releaseSequence > _lastRequestWrittenSequence;
         }
     }
 
@@ -952,36 +1054,57 @@ public sealed class DispatchOrderObserver(int expectedRequests)
     {
         get
         {
-            var published = Volatile.Read(ref _servingWriteCompletedSequence);
-            var dispatched = Volatile.Read(ref _firstDispatchSequence);
-            return published > 0 && dispatched > published;
+            lock (_sync)
+                return _publishCompletedSequence > 0
+                    && _firstDispatchSequence > _publishCompletedSequence
+                    && _minimumDispatchSequence > _publishCompletedSequence;
         }
     }
 
     public void RecordRequestWritten()
     {
-        var sequence = Interlocked.Increment(ref _sequence);
-        if (Interlocked.Increment(ref _writtenCount) == expectedRequests)
+        var completed = false;
+        lock (_sync)
         {
-            Volatile.Write(ref _lastRequestWrittenSequence, sequence);
-            AllRequestsWritten.TrySetResult();
+            var sequence = ++_sequence;
+            if (++_writtenCount == expectedRequests)
+            {
+                _lastRequestWrittenSequence = sequence;
+                completed = true;
+            }
         }
+        if (completed)
+            AllRequestsWritten.TrySetResult();
     }
 
-    public void RecordReleaseServingWrite() =>
-        Volatile.Write(ref _releaseSequence, Interlocked.Increment(ref _sequence));
+    public void RecordReleaseServingWrite()
+    {
+        lock (_sync)
+            _releaseSequence = ++_sequence;
+    }
 
-    public void RecordServingWriteCompleted() =>
-        Volatile.Write(ref _servingWriteCompletedSequence, Interlocked.Increment(ref _sequence));
+    public void RecordServingWriteCompleted()
+    {
+        lock (_sync)
+            _publishCompletedSequence = ++_sequence;
+    }
 
     public void RecordDispatchEntered()
     {
-        var sequence = Interlocked.Increment(ref _sequence);
-        if (Interlocked.Increment(ref _dispatchCount) == 1)
+        var isFirst = false;
+        lock (_sync)
         {
-            Volatile.Write(ref _firstDispatchSequence, sequence);
-            FirstDispatchEntered.TrySetResult();
+            var sequence = ++_sequence;
+            if (++_dispatchCount == 1)
+            {
+                _firstDispatchSequence = sequence;
+                isFirst = true;
+            }
+            if (_minimumDispatchSequence == 0 || sequence < _minimumDispatchSequence)
+                _minimumDispatchSequence = sequence;
         }
+        if (isFirst)
+            FirstDispatchEntered.TrySetResult();
     }
 }
 
