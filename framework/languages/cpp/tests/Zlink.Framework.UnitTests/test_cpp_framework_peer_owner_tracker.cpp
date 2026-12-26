@@ -1138,7 +1138,7 @@ TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrC
 
     // 1. Delete v1 while a1 is in flight -> late a1 completion must NOT resurrect it,
     // and the rejected commit retires a1's attempt tracking.
-    table.erase ("k");
+    table.erase ("k", 2);
     EXPECT_FALSE (table.commit ("k", "v2-late", t0 + 160ms, options.route_cache_max_age,
                                 at_sec (60), "2", 0, 0, 2, lookup_v1.handle));
     EXPECT_FALSE (table.contains ("k"));
@@ -1150,7 +1150,7 @@ TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrC
                                "1", 0, 0, 3));
     const auto lookup_v1_b = table.lookup ("k", t0 + 290ms, options, 0, at_sec (10));
     ASSERT_EQ (lookup_v1_b.action, route_cache_action_t::revalidate);
-    table.erase ("k");
+    table.erase ("k", 3);
     ASSERT_TRUE (table.commit ("k", "v1-reinserted", t0 + 295ms, options.route_cache_max_age,
                                at_sec (60), "1", 0, 0, 4));
     const auto lookup_v1_new = table.lookup ("k", t0 + 420ms, options, 0, at_sec (10));
@@ -1324,6 +1324,22 @@ TEST (PeerOwnerTracker, RouteCache_ConcurrentInitialSpotMissDoesNotResurrectAfte
     const auto after = resolvers.resolve_spot_address ("mesh-a", "spot-race").result ().value ();
     EXPECT_FALSE (after.has_value ());
     EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+}
+
+TEST (PeerOwnerTracker, RouteCacheTable_ExplicitInvalidationOrdersColdReadsAcrossPruning)
+{
+    route_cache_table_t<std::string> table;
+    const auto now = std::chrono::steady_clock::now ();
+    const auto read = owner_lease_read_order_t::begin (0).sequence;
+    table.erase ("cold");
+    ASSERT_TRUE (table.invalidated_after ("cold", read));
+    EXPECT_FALSE (table.commit ("cold", "old", now, 100ms, at_sec (60), "1", 0, 0, read));
+    for (std::size_t i = 0; i < table.k_max_observed_sequences; ++i)
+        table.erase ("unused-" + std::to_string (i));
+    EXPECT_FALSE (table.invalidated_after ("cold", read));
+    EXPECT_FALSE (table.commit ("cold", "old", now, 100ms, at_sec (60), "1", 0, 0, read));
+    const auto fresh = owner_lease_read_order_t::begin (0).sequence;
+    EXPECT_TRUE (table.commit ("cold", "new", now, 100ms, at_sec (60), "1", 0, 0, fresh));
 }
 
 TEST (PeerOwnerTracker, RouteCacheTable_PrunedTombstoneBlocksLateInitialAndProtectsInFlight)

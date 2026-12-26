@@ -418,7 +418,7 @@ template <typename TValue> class route_cache_table_t final
         const auto found = _entries.find (key);
         if (found == _entries.end () || !pred (found->second))
             return false;
-        erase_entry_keeping_sequence (found);
+        erase (key);
         return true;
     }
 
@@ -432,11 +432,20 @@ template <typename TValue> class route_cache_table_t final
 
     std::size_t size () const noexcept { return _entries.size (); }
     std::size_t in_flight_attempt_count () const noexcept { return _in_flight_attempts.size (); }
-    void erase (std::string_view key) noexcept
+    void erase (std::string_view key,
+                std::uint64_t sequence = owner_lease_read_order_t::begin (0).sequence)
     {
-        const auto found = _entries.find (key);
-        if (found != _entries.end ())
-            erase_entry_keeping_sequence (found);
+        // A cold read can still be awaiting owner admission before its first cache entry exists.
+        record_observed (key, sequence, std::nullopt, true);
+        if (const auto found = _entries.find (key); found != _entries.end ())
+            _entries.erase (found);
+    }
+
+    bool invalidated_after (std::string_view key, std::uint64_t read_sequence) const
+    {
+        const auto obs = _observed.find (key);
+        return obs != _observed.end () && obs->second.invalidated
+               && obs->second.sequence > read_sequence;
     }
     void clear () noexcept
     {
@@ -455,6 +464,7 @@ template <typename TValue> class route_cache_table_t final
     {
         std::uint64_t sequence = 0;
         std::optional<std::string> version;
+        bool invalidated = false;
     };
 
     using entries_map_t = std::map<std::string, entry_t, std::less<>>;
@@ -501,12 +511,12 @@ template <typename TValue> class route_cache_table_t final
 
     void record_observed (std::string_view key,
                           std::uint64_t sequence,
-                          std::optional<std::string> version)
+                          std::optional<std::string> version,
+                          bool invalidated = false)
     {
         if (const auto obs = _observed.find (key); obs != _observed.end ()) {
             if (sequence >= obs->second.sequence) {
-                obs->second.sequence = sequence;
-                obs->second.version = std::move (version);
+                obs->second = {sequence, std::move (version), invalidated};
             }
             return;
         }
@@ -536,7 +546,8 @@ template <typename TValue> class route_cache_table_t final
                 _observed.erase (oldest_tombstone);
             }
         }
-        _observed.emplace (std::string (key), observed_state_t{sequence, std::move (version)});
+        _observed.emplace (std::string (key),
+                           observed_state_t{sequence, std::move (version), invalidated});
     }
 
     std::uint64_t _recovery_generation = 0;

@@ -2480,10 +2480,16 @@ task_t<bool> store_location_resolvers_t::cache_ready_route (
     const auto now = std::chrono::steady_clock::now ();
     co_return _lane
       .run ([&] {
+          // Explicit eviction fences cache publication. The admitted caller can still use
+          // its own cold read within the same Store generation.
+          const auto generation = current_recovery_generation_owned ();
+          if (!expected_handle && start_recovery_generation == generation
+              && routes.invalidated_after (key, read_sequence))
+              return true;
           auto store_version = address.store_version;
           return routes.commit (std::move (key), std::move (address), now, max_age,
                                 owner_lease_expires_at, std::move (store_version),
-                                start_recovery_generation, current_recovery_generation_owned (),
+                                start_recovery_generation, generation,
                                 read_sequence, expected_handle);
       })
       .get ();
