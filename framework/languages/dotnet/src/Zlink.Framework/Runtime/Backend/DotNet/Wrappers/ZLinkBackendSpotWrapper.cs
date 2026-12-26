@@ -31,7 +31,10 @@ internal sealed class ZLinkBackendSpotWrapper
         _pump = pump;
         _completions = completions;
         _subscriptions = subscriptions;
-        _state = pump.RegisterSpot(ZLinkSpotId.FromNativeRoutingId(spot.RoutingId));
+        _state = pump.RegisterSpot(
+            ZLinkSpotId.FromNativeRoutingId(spot.RoutingId),
+            spot as ZLinkManagedSpot
+        );
     }
 
     private readonly ZLinkSpotSubscriptionTracker? _subscriptions;
@@ -159,7 +162,7 @@ internal sealed class ZLinkBackendSpotWrapper
         > handler
     )
     {
-        _pump.SetDispatchHandler(SpotId, handler);
+        _pump.SetDispatchHandler(SpotId, handler, _state);
     }
 
     public bool RequestToChannel(

@@ -8,6 +8,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_lifecycle.hpp"
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/streams/stream_runtime.hpp"
@@ -35,19 +36,48 @@ void app_state_t::framework_assembly_t::register_location_services (
               },
               service_lifetime_t::singleton);
         }
+        if (!_state->services.contains (std::type_index (typeid (runtime::peer_owner_tracker_t)))) {
+            _state->services.add_factory<runtime::peer_owner_tracker_t> (
+              [] (service_provider_t &provider) {
+                  auto &store = provider.get_required<location_repository_t> ();
+                  auto tracker = std::make_shared<runtime::peer_owner_tracker_t> (store);
+                  store.set_peer_owner_observer (tracker);
+                  return tracker;
+              },
+              service_lifetime_t::singleton);
+        }
         if (!_state->services.contains (std::type_index (typeid (runtime::location_runtime_t)))) {
             const auto location_options = options.location_options ();
             _state->services.add_factory<runtime::location_runtime_t> (
               [location_options, monitoring = _state->monitoring] (service_provider_t &provider) {
                   const auto resolver = detail::service_scope_access_t::get_required_shared<
                     runtime::store_location_resolvers_t> (provider);
+                  const auto tracker = detail::service_scope_access_t::get_required_shared<
+                    runtime::peer_owner_tracker_t> (provider);
                   auto runtime = std::make_unique<runtime::location_runtime_t> (
                     provider.get_required<location_repository_t> (), location_options,
-                    [resolver] (authority_key_t key, std::optional<std::string> version) {
-                        resolver->observe_authority_version (key, std::move (version));
+                    [resolver] (authority_key_t key, std::optional<std::string> version,
+                                std::optional<std::uint64_t> read_sequence) {
+                        resolver->observe_authority_version (key, std::move (version),
+                                                             read_sequence);
                     });
                   runtime->bind_monitoring (monitoring);
-                  runtime->on_store_replaced ([resolver] {
+                  const auto right = runtime->execution_right ();
+                  const auto confirmed_store_time = [right] {
+                      return right->confirmed_store_time ();
+                  };
+                  tracker->configure_store_time_reached (
+                    [right] (std::chrono::system_clock::time_point expires_at) {
+                        const auto confirmed = right->confirmed_store_time ();
+                        return confirmed && *confirmed >= expires_at;
+                    });
+                  provider.get_required<runtime::live_location_reader_t> ()
+                    .configure_confirmed_store_time (confirmed_store_time);
+                  tracker->configure_local_lease ([runtime_ptr = runtime.get ()] {
+                      return runtime_ptr->current_owner_observation ();
+                  });
+                  runtime->on_store_replaced ([resolver, tracker] {
+                      tracker->store_replaced ();
                       (void) resolver->invalidate_all_routes_after_store_recovery_async ();
                   });
                   return runtime;
@@ -59,8 +89,10 @@ void app_state_t::framework_assembly_t::register_location_services (
             const auto location_options = options.location_options ();
             _state->services.add_factory<runtime::live_location_reader_t> (
               [location_options] (service_provider_t &provider) {
+                  const auto tracker = detail::service_scope_access_t::get_required_shared<
+                    runtime::peer_owner_tracker_t> (provider);
                   return std::make_unique<runtime::live_location_reader_t> (
-                    provider.get_required<location_repository_t> (), location_options);
+                    provider.get_required<location_repository_t> (), location_options, tracker);
               },
               service_lifetime_t::singleton);
         }

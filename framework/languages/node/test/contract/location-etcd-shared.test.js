@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const grpc = require('@grpc/grpc-js');
+const deferred = require('./helpers/deferred.cjs');
 const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
 const { protoDefinition } = require('../../packages/framework-locations-etcd/dist/internal/client');
 const {
@@ -120,8 +121,8 @@ test('lost reply rejects applied writes and dependent decisions', async (t) => {
 });
 
 test('expired caller is removed before commit', async (t) => {
-  const firstApplyStarted = Promise.withResolvers();
-  const releaseFirstApply = Promise.withResolvers();
+  const firstApplyStarted = deferred();
+  const releaseFirstApply = deferred();
   let applyCount = 0;
   let readCount = 0;
   const store = await startFixture(
@@ -346,8 +347,8 @@ test('a later non-counter condition starts a new transaction', async (t) => {
 });
 
 test('a put completes while the shared add is waiting for its apply reply', async (t) => {
-  const started = Promise.withResolvers();
-  const reply = Promise.withResolvers();
+  const started = deferred();
+  const reply = deferred();
   let calls = 0;
   const store = await fixture(t, () => {
     if (++calls === 1) {

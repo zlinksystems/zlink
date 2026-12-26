@@ -31,6 +31,7 @@ import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -1402,15 +1403,18 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                             "Session binding is already sealed by another relocation: " + actorId));
         }
         removeSealRecords(actorId);
+        long installedNanos = relocationDiagnosticNanos();
         gate.seal = command.relocation();
         SealTerminal installed =
                 new SealTerminal(
                         command,
                         ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
                                 command,
-                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED));
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED),
+                        installedNanos);
         sealTerminals.put(sealKey(command), installed);
         installed.armDeadline(() -> expireRelocationSeal(installed), sessionRelocationSealTimeout);
+        logRelocationSeal(installed, "seal_installed");
         if (ingressDrainedCore(command)) {
             installed.completeSealed();
         }
@@ -1437,6 +1441,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             SealTerminal timeoutTerminal,
             RouteFlight failedRoute,
             String actorId) {
+        String reason = timeoutTerminal != null ? "seal_timeout" : "route_apply_failed";
         StopRelocationState stopped = stopRelocationOwnerCore(timeoutTerminal, failedRoute);
         if (stopped == null) {
             return;
@@ -1445,12 +1450,24 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 .whenComplete(
                         (ignored, retirementFailure) -> {
                             if (retirementFailure != null) failure.addSuppressed(retirementFailure);
-                            finishRelocationClose(stopped, failure, actorId);
+                            finishRelocationClose(
+                                    stopped,
+                                    failure,
+                                    actorId,
+                                    timeoutTerminal,
+                                    failedRoute,
+                                    reason);
                         });
     }
 
     private void finishRelocationClose(
-            StopRelocationState stopped, Throwable failure, String actorId) {
+            StopRelocationState stopped,
+            Throwable failure,
+            String actorId,
+            SealTerminal timeoutTerminal,
+            RouteFlight failedRoute,
+            String reason) {
+        logRelocationSealClose(stopped, timeoutTerminal, failedRoute, reason);
         try {
             stream.disconnectPeer(sessionRid);
         } catch (RuntimeException disconnectFailure) {
@@ -1472,6 +1489,70 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 .forEach(
                         actor -> notifyDisconnectedSafely(actor, RELAY_SUBMIT_TIMEOUT, null, null));
         completeRelocationStop(stopped, failure);
+    }
+
+    private void logRelocationSealClose(
+            StopRelocationState stopped,
+            SealTerminal timeoutTerminal,
+            RouteFlight failedRoute,
+            String reason) {
+        try {
+            if (!LOGGER.isLoggable(Level.FINE)) return;
+            SealTerminal diagnosticSeal =
+                    stopped.seals().stream()
+                            .filter(
+                                    terminal ->
+                                            timeoutTerminal != null
+                                                    ? terminal == timeoutTerminal
+                                                    : failedRoute != null
+                                                            && sealKey(terminal.seal())
+                                                                    .equals(
+                                                                            sealKey(
+                                                                                    failedRoute
+                                                                                            .command())))
+                            .findFirst()
+                            .orElse(null);
+            logRelocationSeal(diagnosticSeal, reason);
+        } catch (RuntimeException ignored) {
+            // Diagnostics must never interfere with session termination.
+        }
+    }
+
+    private void logRelocationSeal(SealTerminal terminal, String reason) {
+        try {
+            if (!LOGGER.isLoggable(Level.FINE)
+                    || terminal == null
+                    || terminal.installedNanos() == Long.MIN_VALUE) return;
+            ZLinkServiceM6BWireCodec.SessionRelocationSeal seal = terminal.seal();
+            String actorId = seal.actor().actor().actorId();
+            long elapsedMs =
+                    TimeUnit.NANOSECONDS.toMillis(nanoTime.getAsLong() - terminal.installedNanos());
+            LOGGER.log(
+                    Level.FINE,
+                    () ->
+                            "utc="
+                                    + Instant.now()
+                                    + " actorId="
+                                    + actorId
+                                    + " bindingGeneration="
+                                    + seal.session().bindingGeneration()
+                                    + " sessionRid="
+                                    + sessionRid
+                                    + " reason="
+                                    + reason
+                                    + " elapsedMs="
+                                    + elapsedMs);
+        } catch (RuntimeException ignored) {
+            // Diagnostic failures must not change Session termination or cleanup.
+        }
+    }
+
+    private long relocationDiagnosticNanos() {
+        try {
+            return LOGGER.isLoggable(Level.FINE) ? nanoTime.getAsLong() : Long.MIN_VALUE;
+        } catch (RuntimeException ignored) {
+            return Long.MIN_VALUE;
+        }
     }
 
     private boolean ingressDrainedCore(ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
@@ -1556,6 +1637,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     static final class SealTerminal {
         private final ZLinkServiceM6BWireCodec.SessionRelocationSeal seal;
         private final ZLinkServiceM6BWireCodec.SessionRelocationSealed sealed;
+        private final long installedNanos;
         private final CompletableFuture<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
                 completion = new CompletableFuture<>();
         private boolean consumed;
@@ -1563,9 +1645,15 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
 
         private SealTerminal(
                 ZLinkServiceM6BWireCodec.SessionRelocationSeal seal,
-                ZLinkServiceM6BWireCodec.SessionRelocationSealed sealed) {
+                ZLinkServiceM6BWireCodec.SessionRelocationSealed sealed,
+                long installedNanos) {
             this.seal = seal;
             this.sealed = sealed;
+            this.installedNanos = installedNanos;
+        }
+
+        private long installedNanos() {
+            return installedNanos;
         }
 
         private ZLinkServiceM6BWireCodec.SessionRelocationSeal seal() {

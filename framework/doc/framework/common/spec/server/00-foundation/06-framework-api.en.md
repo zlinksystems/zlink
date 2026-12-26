@@ -983,8 +983,8 @@ The Actor creation callback's outcome is handled as follows.
 | Callback exception | Distinguished as `Failed` |
 | Recovery cleanup | Distinguished as `Abort`, which doesn't create a terminal |
 
-A different operation that was waiting on Creating
-returns `Existing` once it becomes Ready, and competes for a new reservation once it becomes
+Once Creating becomes Ready, a different `GetOrCreate` operation that was waiting on it returns
+`Existing`, and a different `Create` operation ends with an already-exists error. Either one competes for a new reservation when the record becomes
 Missing via rejection/failure cleanup. It doesn't share an earlier attempt's application
 reply.
 

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -37,6 +38,11 @@ final class ZLinkDeferredPerActorJoinSealTest {
     private static final Duration WAIT = Duration.ofSeconds(10);
     private static final Duration JOIN_TIMEOUT = Duration.ofSeconds(3);
     private static volatile Observations observations;
+
+    @AfterEach
+    void clearObservations() {
+        observations = null;
+    }
 
     @Test
     void crossNodeJoinDeferredFromPerActorSpotHandlerCompletesWhenBarrierStartsFirst()
@@ -83,6 +89,7 @@ final class ZLinkDeferredPerActorJoinSealTest {
                                         .submit(String.class)));
                 assertInstanceOf(
                         ZLinkActorJoinCompletion.Accepted.class, await(evidence.enteredSource));
+                await(ZLinkFrameworkRuntimeTestAccess.actors(source).awaitMembershipSettled());
 
                 assertEquals(
                         "scheduled",
@@ -150,6 +157,7 @@ final class ZLinkDeferredPerActorJoinSealTest {
                                         .submit(String.class)));
                 assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, await(evidence.enteredA));
                 assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, await(evidence.enteredB));
+                await(ZLinkFrameworkRuntimeTestAccess.actors(source).awaitMembershipSettled());
 
                 assertEquals(
                         "scheduled",

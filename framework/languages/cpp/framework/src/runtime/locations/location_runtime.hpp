@@ -328,12 +328,15 @@ class location_runtime_t
       location_repository_t &store,
       location_options_t options = {},
       std::string owner_id = make_owner_id (),
-      std::function<void (authority_key_t, std::optional<std::string>)> observe_route = {});
+      std::function<void (authority_key_t,
+                          std::optional<std::string>,
+                          std::optional<std::uint64_t>)> observe_route = {});
 
     location_runtime_t (
       location_repository_t &store,
       location_options_t options,
-      std::function<void (authority_key_t, std::optional<std::string>)> observe_route) :
+      std::function<void (
+        authority_key_t, std::optional<std::string>, std::optional<std::uint64_t>)> observe_route) :
         location_runtime_t (store, std::move (options), make_owner_id (), std::move (observe_route))
     {
     }

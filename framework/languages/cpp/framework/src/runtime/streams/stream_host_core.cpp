@@ -108,8 +108,9 @@ void stream_host_service_t::listener_t::schedule_core_liveness (
 }
 
 void stream_host_service_t::listener_t::run_core_liveness (
-  const std::weak_ptr<core_session_t> &session)
-{
+  const std::weak_ptr<core_session_t> &session,
+  std::optional<session_liveness_t::clock_t::time_point> released) noexcept
+try {
     const auto current = session.lock ();
     if (!current || current->closing || _stop->load (std::memory_order_acquire))
         return;
@@ -117,11 +118,17 @@ void stream_host_service_t::listener_t::run_core_liveness (
     // A pending route must expire even if its queued packets exhaust the receive permits.
     const session_liveness_t::reader_t unpaused;
     const auto &reader = find_core_transport (rid) ? _core_reader_liveness : unpaused;
-    evaluate_liveness (current->stream, current->liveness, reader,
-                       [this, rid] (stream_close_reason_t reason) {
-                           request_core_peer_disconnect (rid, liveness_close_label (reason));
-                       });
+    const auto decision = _core_expiry.evaluate (
+      session, *current->liveness, reader, session_liveness_t::clock_t::now (),
+      [this] { return active_session_count (); }, released);
+    apply_liveness (current->stream, current->liveness, decision,
+                    [this, rid] (stream_close_reason_t reason) {
+                        request_core_peer_disconnect (rid, liveness_close_label (reason));
+                    });
     schedule_core_liveness (current, reader);
+}
+catch (...) {
+    report_control_failure ([] { return std::current_exception (); });
 }
 
 /* The one place a Core submit failure becomes a Framework failure. Called from the handler of the
@@ -450,15 +457,27 @@ void stream_host_service_t::listener_t::run_core_stream ()
             }
             return stream_events;
         };
+        const auto settle = [this] (const auto &session, auto due) {
+            run_core_liveness (session, due);
+        };
         try {
             while (!_stop->load (std::memory_order_acquire)) {
-                auto revents = poll_stream (std::chrono::milliseconds{-1});
+                using clock = session_liveness_t::clock_t;
+                // A full batch need not leave another readiness event.
+                _core_expiry.begin_turn ();
+                const auto started = clock::now ();
+                const auto timeout = _core_expiry.poll_timeout (pollin_armed, started);
+                const bool probe = timeout == std::chrono::milliseconds::zero ();
+                auto cut = probe ? started : clock::time_point::min ();
+                auto revents = poll_stream (timeout);
                 if (_stop->load (std::memory_order_acquire))
                     break;
-                // A wake and socket readiness can arrive separately. Give the
-                // existing poller one nonblocking observation before settling work.
-                if ((revents & (pollin | pollerr)) == 0)
+                if (!probe && pollin_armed && (revents & (pollin | pollerr)) == 0) {
+                    cut = clock::now ();
                     revents = poll_stream (std::chrono::milliseconds::zero ());
+                }
+                if ((revents & (pollin | pollerr)) != 0)
+                    cut = clock::time_point::min ();
 
                 receive_batch_budget_t batch;
                 // Defer worker notifications from this poller until the batch ends.
@@ -487,8 +506,15 @@ void stream_host_service_t::listener_t::run_core_stream ()
                     auto reserved = permits->take ();
                     zlink::stream_packet_t packet;
                     try {
-                        if (!_core_socket->recv_packet (packet, zlink::recv_flags_t::dontwait))
+                        if (!_core_socket->recv_packet (packet, zlink::recv_flags_t::dontwait)) {
+                            // A packet pump can yield on partial input. Only complete
+                            // packets are visible through the existing poller.
+                            const auto checked = clock::now ();
+                            revents = poll_stream (std::chrono::milliseconds::zero ());
+                            if (!(revents & pollin))
+                                cut = checked;
                             break;
+                        }
                     }
                     catch (const zlink::recv_error_t &error) {
                         if (_stop->load (std::memory_order_acquire)
@@ -505,7 +531,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
                         }
                         throw;
                     }
-                    const auto received_at = session_liveness_t::clock_t::now ();
+                    const auto received_at = clock::now ();
+                    _core_expiry.advance (received_at, settle);
                     drain_core_monitor_events ();
                     const auto routing_id = packet.routing_id ();
                     const auto header_bytes = packet.header ().size ();
@@ -519,7 +546,7 @@ void stream_host_service_t::listener_t::run_core_stream ()
                                              + " payload_bytes=" + std::to_string (payload_bytes),
                                            &_runtime.dispatch_options_ref ());
                     }
-                    if (batch.exhausted ())
+                    if (_core_expiry.record_frame (received_at) || batch.exhausted ())
                         break;
                 }
                 permits.reset ();    // unused permits return to the queue
@@ -527,7 +554,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 if ((revents & pollerr) != 0 && (revents & pollin) == 0)
                     break;
 
-                // Only the reader settles liveness, after this receive round.
+                _core_expiry.finish_turn (cut, settle);
+                _core_expiry.advance (clock::now (), settle);
                 drain_pending_core_work ();
             }
         }
@@ -777,7 +805,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
                                      connected.error () ? connected.error ()->what ()
                                                         : "STREAM connected dispatch failed");
     }
-    schedule_core_liveness (created, session_liveness_t::reader_t{});
+    // Register both the deadline and ping timer on the reader.
+    post_core_work (std::weak_ptr<core_session_t> (created));
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     if (_shutdown_test_hooks.registered)
         _shutdown_test_hooks.registered (
@@ -1011,12 +1040,7 @@ void stream_host_service_t::listener_t::drain_pending_core_work () noexcept
         }
 #endif
         if (const auto *session = std::get_if<std::weak_ptr<core_session_t>> (&work)) {
-            try {
-                run_core_liveness (*session);
-            }
-            catch (...) {
-                report_control_failure ([] { return std::current_exception (); });
-            }
+            run_core_liveness (*session);
             continue;
         }
         auto &intent = std::get<core_close_intent_t> (work);

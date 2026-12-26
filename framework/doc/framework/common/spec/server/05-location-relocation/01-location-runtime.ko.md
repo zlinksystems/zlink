@@ -1263,10 +1263,10 @@ Application이 반환한 `Rejected`와 callback exception은 다른 결과다. P
 | 현재 record | `Create` | `GetOrCreate` |
 |---|---|---|
 | 같은 type의 `Ready` | `AlreadyExists` | 기존 ref |
-| 같은 type의 `Creating` | `AlreadyExists` | 진행 중인 생성 결과를 기다린다. |
+| 같은 type의 `Creating` | Actor는 진행 중인 생성 결과를 기다린 뒤 [Actor 모델 §6.5](../03-spot-actor/04-actor-model.ko.md#65-create와-getorcreate의-차이)를 따른다. User Spot은 `AlreadyExists`다. | 진행 중인 생성 결과를 기다린다. |
 | 같은 type의 `Closing` | `AlreadyExists` | Actor와 User Spot은 [Spot 주소 메시징 §3.2](../03-spot-actor/06-spot-address-messaging.ko.md#32-동시-요청의-수렴)의 authority 변경 대기와 후속 절차를 따른다. 그 Actor를 destroy한 turn에서 호출하면 Store를 읽기 전에 [Actor 모델 §6.5](../03-spot-actor/04-actor-model.ko.md#65-create와-getorcreate의-차이)의 오류로 끝난다. |
 | 다른 Actor type | `TypeMismatch` | `TypeMismatch` |
-| 다른 Spot 종류 또는 type | `TypeMismatch` | `TypeMismatch` |
+| 다른 Spot 종류 또는 type | User Spot은 `AlreadyExists`다. ID를 Framework가 발급하므로 type을 비교하지 않는다. | `TypeMismatch` |
 
 기다리는 동안 생성 완료 조건을 만족하지 못한 채 deadline을 넘으면
 [`DeadlineExceeded`](../00-foundation/02-glossary.ko.md#deadlineexceeded)다. 다음 call은 Location Store를
@@ -2313,8 +2313,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   최종 결과 record 외의 생성 record가 생기지 않는다.
 - 여러 source가 한 target에 동시에 만들 때 그 target의 수용 공간을 확보하는 batch는 모두 그 target이 제출한다.
 - 첫 후보에 자리가 없으면 source가 다음 후보에서 만들고, 첫 후보에는 예약과 pending 공간이 남지 않는다.
-- 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽어, `Create`는 `AlreadyExists`,
-  `GetOrCreate`는 `Existing`으로 끝난다.
+- 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽는다. 읽은 record가 같은
+  type의 `Ready`이면 `Create`는 `AlreadyExists`, `GetOrCreate`는 `Existing`으로 끝나고, `Creating`이면 §7의 표를 따른다.
 - Actor와 User Spot에서 deadline 전에 연결이 끊겨 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고,
   요청을 다시 보내지 않는다.
 - Command 20을 잃고 Store가 답하지 않으면, renew timeout이 먼저 끝날 때는 원래의 실패로, 호출의 deadline이 먼저 될 때는 그

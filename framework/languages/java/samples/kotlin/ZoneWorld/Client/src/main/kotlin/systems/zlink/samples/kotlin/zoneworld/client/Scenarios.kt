@@ -427,6 +427,7 @@ internal object Scenarios {
                             )
                             .timeout(REQUEST_TIMEOUT)
                             .await()
+                    println("d1 announcementId=${published.announcementId}")
                     waits.forEach {
                         ensure(
                             it.await().announcementId == published.announcementId,

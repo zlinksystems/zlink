@@ -72,7 +72,8 @@ final class ZLinkFrameworkActorSubsystem {
             ZLinkLocationRepository locationStore,
             Map<String, ZLinkInternalMeshNode> meshNodes,
             ZLinkMeshDrainCoordinator meshDrains,
-            CompletionStage<Void> runtimeReady) {
+            CompletionStage<Void> runtimeReady,
+            java.util.function.LongSupplier joinNanoTime) {
         var legacyActorNode =
                 registration.spotNodes().stream()
                         .filter(node -> !node.actorFactories().isEmpty())
@@ -142,7 +143,8 @@ final class ZLinkFrameworkActorSubsystem {
                                 runtimeHandlers,
                                 defaultStreamCodec,
                                 null,
-                                registration.serialExecutor())
+                                registration.serialExecutor(),
+                                joinNanoTime)
                         : null;
         ZLinkActorDirectory actorDirectory =
                 actors != null
