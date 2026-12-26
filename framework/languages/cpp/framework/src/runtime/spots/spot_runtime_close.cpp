@@ -857,13 +857,13 @@ void spot_context_state_t::defer_relocation_ready ()
     if (execution_mode != user_spot_execution_mode_t::spot_wide
         || relocation_coordination_mode != spot_relocation_coordination_mode_t::application_signaled
         || is_entry_spot () || is_instance_spot () || !owns_current_serial_turn ()) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness can be deferred only from an "
                                      "application-signaled SpotWide User Spot turn");
     }
     if (state_sync (
           [this] { return relocation_ready.phase != relocation_ready_phase_t::unregistered; })) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness is already deferred");
     }
     // Collect membership when this lifecycle item reaches its FIFO position:
