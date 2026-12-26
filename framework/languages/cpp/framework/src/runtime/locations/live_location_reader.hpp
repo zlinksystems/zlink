@@ -52,6 +52,41 @@ class live_location_reader_t final
         return _tracker;
     }
 
+    struct owner_lease_window_t
+    {
+        std::chrono::steady_clock::duration admission_lifetime{};
+        std::chrono::system_clock::time_point expires_at{};
+    };
+
+    using confirmed_store_time_fn_t =
+      std::function<std::optional<std::chrono::system_clock::time_point> ()>;
+
+    void configure_confirmed_store_time (confirmed_store_time_fn_t fn)
+    {
+        const std::lock_guard lock (_tracker_mutex);
+        _confirmed_store_time = std::move (fn);
+    }
+
+    std::optional<std::chrono::system_clock::time_point> confirmed_store_time () const
+    {
+        confirmed_store_time_fn_t fn;
+        {
+            const std::lock_guard lock (_tracker_mutex);
+            fn = _confirmed_store_time;
+        }
+        return fn ? fn () : std::nullopt;
+    }
+
+    task_t<std::optional<owner_lease_window_t>> owner_lease_window (location_owner_token_t owner)
+    {
+        const auto lease = co_await _store->read_owner_lease (owner.owner_id);
+        const auto *found = std::get_if<owner_lease_found_t> (&lease);
+        const auto lifetime = admission_lifetime (owner, found);
+        if (!lifetime)
+            co_return std::nullopt;
+        co_return owner_lease_window_t{*lifetime, found->lease_expires_at};
+    }
+
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (std::string owner_id)
     {
@@ -65,9 +100,10 @@ class live_location_reader_t final
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (location_owner_token_t owner)
     {
-        const auto lease = co_await _store->read_owner_lease (owner.owner_id);
-        const auto *found = std::get_if<owner_lease_found_t> (&lease);
-        co_return admission_lifetime (owner, found);
+        const auto window = co_await owner_lease_window (std::move (owner));
+        co_return window
+          ? std::optional<std::chrono::steady_clock::duration>{window->admission_lifetime}
+          : std::nullopt;
     }
 
   private:
@@ -331,6 +367,7 @@ class live_location_reader_t final
     location_options_t _options;
     mutable std::mutex _tracker_mutex;
     std::shared_ptr<peer_owner_tracker_t> _tracker;
+    confirmed_store_time_fn_t _confirmed_store_time;
 };
 
 } // namespace zlink::framework::runtime

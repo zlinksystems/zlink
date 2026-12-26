@@ -13,6 +13,7 @@
 #include "runtime/handlers/handler_registry_runtime.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/locations/route_cache_policy.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -294,7 +295,7 @@ class actor_client_impl_t final : public actor_client_t,
         if (!first_mesh_node ())
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "actor send requires a running MeshNode");
-        auto actor = co_await await_result (resolve_actor (std::string (actor_id.value ())));
+        auto actor = co_await await_result (resolve_actor (std::string (actor_id.value ()), true));
         if (!actor) {
             const auto failed =
               detail::propagate_failure<void> (actor, "actor route was not found");
@@ -400,25 +401,132 @@ class actor_client_impl_t final : public actor_client_t,
         location_owner_token_t owner;
     };
 
-    task_t<resolved_actor_t> resolve_actor (std::string actor_id)
+    static task_t<void> revalidate_actor_bg (std::shared_ptr<actor_client_impl_t> self,
+                                             std::string actor_id,
+                                             std::string expected_version)
+    {
+        auto read =
+          co_await await_result (self->_store->read_authority (actor_authority_key (actor_id)));
+        if (!read.has_value ()) {
+            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (read)))
+                self->record_retry_failed (actor_id);
+            co_return;
+        }
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
+        const auto projection =
+          snapshot && snapshot->allocation.state == placement_allocation_state_t::active
+              && snapshot->allocation.object_kind == placement_object_kind_t::actor
+            ? zlink::framework::runtime::decode_actor_authority_payload (
+                snapshot->payload, snapshot->object_generation, actor_id)
+            : std::nullopt;
+        if (!projection || projection->spot_id.empty ()) {
+            self->evict_cached_route_if_version (actor_id, expected_version);
+            co_return;
+        }
+        auto resolved =
+          resolved_actor_t{projection->actor,
+                           projection->actor,
+                           snapshot->allocation.target.node_lifecycle_generation,
+                           projection->spot_id,
+                           snapshot->allocation.target.mesh_name,
+                           snapshot->authority_owner_generation,
+                           static_cast<std::uint64_t> (snapshot->owner.lease_generation),
+                           snapshot->owner};
+        const auto lease =
+          co_await await_result (self->_store->owner_lease_window (snapshot->owner));
+        if (!lease.has_value ()) {
+            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (lease)))
+                self->record_retry_failed (actor_id);
+            co_return;
+        }
+        if (!lease.value ()) {
+            self->evict_cached_route_if_version (actor_id, expected_version);
+            co_return;
+        }
+        self->store_cached_route (actor_id, std::move (resolved), lease.value ()->expires_at,
+                                  snapshot->store_version);
+    }
+
+    void record_retry_failed (const std::string &actor_id)
+    {
+        const auto now = std::chrono::steady_clock::now ();
+        std::lock_guard lock (_route_cache_gate);
+        const auto found = _route_cache.find (actor_id);
+        if (found != _route_cache.end ())
+            route_cache_policy_t::record_retry_failed (found->second.meta, now);
+    }
+
+    void evict_cached_route_if_version (const std::string &actor_id,
+                                        const std::string &expected_version)
+    {
+        std::lock_guard lock (_route_cache_gate);
+        const auto found = _route_cache.find (actor_id);
+        if (found != _route_cache.end () && found->second.meta.store_version == expected_version)
+            _route_cache.erase (found);
+    }
+
+    void store_cached_route (const std::string &actor_id,
+                             resolved_actor_t resolved,
+                             std::chrono::system_clock::time_point owner_lease_expires_at,
+                             std::string store_version)
+    {
+        if (_location_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
+            return;
+        const auto now = std::chrono::steady_clock::now ();
+        std::lock_guard lock (_route_cache_gate);
+        auto meta =
+          route_cache_policy_t::make_entry (now, _location_options.route_cache_max_age,
+                                            owner_lease_expires_at, std::move (store_version), 0);
+        _route_cache.insert_or_assign (actor_id,
+                                       cached_actor_t{std::move (resolved), std::move (meta)});
+    }
+
+    task_t<resolved_actor_t> resolve_actor (std::string actor_id, bool background_retry = false)
     {
         const auto runtime = first_mesh_node ();
         if (!runtime) {
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable, "actor lookup requires a running MeshNode");
         }
+        std::optional<resolved_actor_t> retained;
+        std::string retained_version;
+        bool revalidating = false;
         if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()) {
+            const auto confirmed = _store->confirmed_store_time ();
+            const auto now = std::chrono::steady_clock::now ();
             std::lock_guard lock (_route_cache_gate);
             const auto cached = _route_cache.find (actor_id);
             if (cached != _route_cache.end ()) {
-                if (std::chrono::steady_clock::now () < cached->second.expires_at) {
+                const auto action = route_cache_policy_t::evaluate (
+                  cached->second.meta, now, _location_options, 0, confirmed);
+                if (action == route_cache_action_t::hit
+                    || action == route_cache_action_t::use_retained_during_outage) {
                     co_return result_t<resolved_actor_t>::success (cached->second.actor);
                 }
-                _route_cache.erase (cached);
+                if (action == route_cache_action_t::evict) {
+                    _route_cache.erase (cached);
+                } else {
+                    route_cache_policy_t::record_retry_started (cached->second.meta);
+                    retained = cached->second.actor;
+                    retained_version = cached->second.meta.store_version;
+                    revalidating = true;
+                }
             }
+        }
+        if (revalidating && background_retry) {
+            auto pending = std::make_shared<task_t<void>> (
+              revalidate_actor_bg (shared_from_this (), actor_id, retained_version));
+            detail::observe_task_terminal (*pending,
+                                           [pending] (const result_t<void> &) noexcept {});
+            co_return result_t<resolved_actor_t>::success (std::move (*retained));
         }
         auto read = co_await await_result (_store->read_authority (actor_authority_key (actor_id)));
         if (!read) {
+            if (revalidating
+                && route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
+                record_retry_failed (actor_id);
+                co_return result_t<resolved_actor_t>::success (std::move (*retained));
+            }
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "actor authority lookup failed");
         }
@@ -430,10 +538,14 @@ class actor_client_impl_t final : public actor_client_t,
                 snapshot->payload, snapshot->object_generation, actor_id)
             : std::nullopt;
         if (!projection) {
+            if (revalidating)
+                evict_cached_route_if_version (actor_id, retained_version);
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::not_found,
                                                            "actor route was not found");
         }
         if (projection->spot_id.empty ()) {
+            if (revalidating)
+                evict_cached_route_if_version (actor_id, retained_version);
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::not_found,
                                                            "actor SPOT route was not found");
         }
@@ -446,18 +558,23 @@ class actor_client_impl_t final : public actor_client_t,
                            snapshot->authority_owner_generation,
                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
                            snapshot->owner};
-        const auto lease_lifetime = co_await _store->owner_admission_lifetime (snapshot->owner);
-        if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()
-            && lease_lifetime) {
-            const auto lifetime =
-              std::min (std::chrono::duration_cast<std::chrono::steady_clock::duration> (
-                          _location_options.route_cache_max_age),
-                        *lease_lifetime);
-            if (lifetime > std::chrono::steady_clock::duration::zero ()) {
-                std::lock_guard lock (_route_cache_gate);
-                _route_cache.insert_or_assign (
-                  actor_id, cached_actor_t{resolved, std::chrono::steady_clock::now () + lifetime});
+        const auto lease_result =
+          co_await await_result (_store->owner_lease_window (snapshot->owner));
+        if (!lease_result.has_value ()) {
+            if (revalidating
+                && route_cache_policy_t::is_communication_failure (
+                  detail::failure_kind (lease_result))) {
+                record_retry_failed (actor_id);
+                co_return result_t<resolved_actor_t>::success (std::move (*retained));
             }
+            co_return detail::propagate_failure<resolved_actor_t> (
+              lease_result, "actor owner lease lookup failed");
+        }
+        if (lease_result.value ()) {
+            store_cached_route (actor_id, resolved, lease_result.value ()->expires_at,
+                                snapshot->store_version);
+        } else if (revalidating) {
+            evict_cached_route_if_version (actor_id, retained_version);
         }
         co_return result_t<resolved_actor_t>::success (std::move (resolved));
     }
@@ -501,17 +618,6 @@ class actor_client_impl_t final : public actor_client_t,
                                         message_t message,
                                         actor_send_call_t::metadata_map_t metadata)
     {
-        /* A one-way remote send has no owner terminal to repair a route-cache
-         * hit after an exact Actor destroy.  Re-read only the existence bit:
-         * an active or moving authority keeps the normal route/backlog path,
-         * while an actually missing authority is exposed as NotFound before
-         * transport admission. */
-        if (co_await cached_route_target_deleted (
-              std::string (actor.framework_ref.actor_id ().value ()))) {
-            invalidate_cached_route_on_stale (actor, framework_error_kind_t::not_found);
-            co_return result_t<void>::failure (framework_error_kind_t::not_found,
-                                               "actor route was not found");
-        }
         auto runtime = mesh_node (actor.mesh_name);
         if (!runtime) {
             co_return result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -524,25 +630,6 @@ class actor_client_impl_t final : public actor_client_t,
             co_return detail::propagate_failure<void> (relayed, "actor send failed");
         }
         co_return result_t<void>::success ();
-    }
-
-    task_t<bool> cached_route_target_deleted (std::string actor_id)
-    {
-        {
-            std::lock_guard lock (_route_cache_gate);
-            if (!_route_cache.contains (actor_id))
-                co_return false;
-        }
-        try {
-            const auto read =
-              co_await await_result (_store->read_authority (actor_authority_key (actor_id)));
-            if (!read)
-                co_return false;
-            co_return std::get_if<authority_snapshot_t> (&read.value ()) == nullptr;
-        }
-        catch (...) {
-            co_return false;
-        }
     }
 
     task_t<std::optional<zlink::message_t>>
@@ -842,7 +929,7 @@ class actor_client_impl_t final : public actor_client_t,
     struct cached_actor_t
     {
         resolved_actor_t actor;
-        std::chrono::steady_clock::time_point expires_at;
+        route_cache_entry_meta_t meta;
     };
     std::mutex _route_cache_gate;
     std::map<std::string, cached_actor_t> _route_cache;

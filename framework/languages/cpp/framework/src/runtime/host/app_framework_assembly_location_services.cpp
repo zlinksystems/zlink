@@ -61,11 +61,16 @@ void app_state_t::framework_assembly_t::register_location_services (
                     });
                   runtime->bind_monitoring (monitoring);
                   const auto right = runtime->execution_right ();
+                  const auto confirmed_store_time = [right] {
+                      return right->confirmed_store_time ();
+                  };
                   tracker->configure_store_time_reached (
                     [right] (std::chrono::system_clock::time_point expires_at) {
                         const auto confirmed = right->confirmed_store_time ();
                         return confirmed && *confirmed >= expires_at;
                     });
+                  provider.get_required<runtime::live_location_reader_t> ()
+                    .configure_confirmed_store_time (confirmed_store_time);
                   tracker->configure_local_lease ([runtime_ptr = runtime.get ()] {
                       return runtime_ptr->current_owner_observation ();
                   });

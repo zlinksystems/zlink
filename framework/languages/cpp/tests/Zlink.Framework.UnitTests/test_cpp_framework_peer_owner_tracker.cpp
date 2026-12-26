@@ -5,6 +5,8 @@
 #include "runtime/locations/owner_lease_read_order.hpp"
 #include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/locations/route_cache_policy.hpp"
+#include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/store_observation.hpp"
 
 #include <gtest/gtest.h>
@@ -552,4 +554,52 @@ TEST (PeerOwnerTracker, AdmissionPrefetchAndPollingRefreshManualPeer)
     EXPECT_TRUE (reader.cached_request_source ("mesh-a", manual_peer.rid.to_bytes (), 5));
     confirmed_time.store (50, std::memory_order_release);
     EXPECT_FALSE (reader.cached_request_source ("mesh-a", manual_peer.rid.to_bytes (), 5));
+}
+
+TEST (PeerOwnerTracker, RouteCachePolicy_RetainsOnOutageAndRetriesAtRenewInterval)
+{
+    location_options_t options;
+    options.route_cache_max_age = 100ms;
+    options.owner_lease_renew_interval = 500ms;
+    const auto t0 = std::chrono::steady_clock::now ();
+    auto entry =
+      route_cache_policy_t::make_entry (t0, options.route_cache_max_age, at_sec (30), "10", 1);
+
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 50ms, options, 1, at_sec (10)),
+               route_cache_action_t::hit);
+    // Past RouteCacheMaxAge -> revalidate once.
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 150ms, options, 1, at_sec (10)),
+               route_cache_action_t::revalidate);
+    route_cache_policy_t::record_retry_started (entry);
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 160ms, options, 1, at_sec (10)),
+               route_cache_action_t::use_retained_during_outage);
+    // Communication failure retains entry and throttles retries for owner_lease_renew_interval.
+    route_cache_policy_t::record_retry_failed (entry, t0 + 160ms);
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 300ms, options, 1, at_sec (10)),
+               route_cache_action_t::use_retained_during_outage);
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 700ms, options, 1, at_sec (10)),
+               route_cache_action_t::revalidate);
+    // Confirmed Store time reaching owner_lease_expires_at evicts immediately.
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 50ms, options, 1, at_sec (30)),
+               route_cache_action_t::evict);
+    // Recovery generation mismatch and disabled cache evict immediately.
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 50ms, options, 2, at_sec (10)),
+               route_cache_action_t::evict);
+    location_options_t disabled = options;
+    disabled.route_cache_max_age = 0ms;
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 50ms, disabled, 1, at_sec (10)),
+               route_cache_action_t::evict);
+    // StoreVersion comparison and communication failure classification.
+    EXPECT_TRUE (route_cache_policy_t::is_higher_store_version ("10", "11"));
+    EXPECT_FALSE (route_cache_policy_t::is_higher_store_version ("10", "10"));
+    EXPECT_FALSE (route_cache_policy_t::is_higher_store_version ("10", "9"));
+    EXPECT_TRUE (route_cache_policy_t::is_higher_store_version ("opaque-a", "opaque-b"));
+    EXPECT_TRUE (
+      route_cache_policy_t::is_communication_failure (framework_error_kind_t::unavailable));
+    EXPECT_TRUE (
+      route_cache_policy_t::is_communication_failure (framework_error_kind_t::deadline_exceeded));
+    EXPECT_FALSE (
+      route_cache_policy_t::is_communication_failure (framework_error_kind_t::not_found));
+    EXPECT_FALSE (
+      route_cache_policy_t::is_communication_failure (framework_error_kind_t::data_lost));
 }

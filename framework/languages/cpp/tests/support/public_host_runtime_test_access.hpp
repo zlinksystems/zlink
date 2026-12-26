@@ -203,6 +203,16 @@ struct public_host_runtime_test_access_t
         return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done));
     }
 
+    static task_t<void>
+    activate_claimed (public_host_runtime_t &host,
+                      protocol::instance_activation_message_t command,
+                      mesh::service_mailbox_t::claim_handle_t slot,
+                      std::function<void (instance_spot_activation_result_t)> done)
+    {
+        return host.dispatch_instance_spot_activation (std::move (command), std::move (slot),
+                                                       std::move (done));
+    }
+
     // The last operation that waits for the creation of this Spot. Null without one.
     static const void *latest_activation (public_host_runtime_t &host, const std::string &spot_id)
     {

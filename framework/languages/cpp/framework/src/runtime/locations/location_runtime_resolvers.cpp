@@ -109,7 +109,9 @@ void store_location_resolvers_t::observe_authority_version (const authority_key_
           }
           const auto cached = _spot_routes.find (id);
           if (cached != _spot_routes.end ()
-              && (!version || cached->second.address.store_version != *version))
+              && (!version
+                  || route_cache_policy_t::is_higher_store_version (
+                    cached->second.meta.store_version, *version)))
               _spot_routes.erase (cached);
       })
       .get ();

@@ -11,6 +11,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/route_cache_policy.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 
 #include <zlink/framework/contracts/locations/resolvers.hpp>
@@ -103,14 +104,14 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     struct ready_authority_t
     {
         authority_snapshot_t snapshot;
-        std::optional<std::chrono::steady_clock::time_point> owner_admission_deadline;
+        std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at;
         std::optional<user_spot_authority_state_t> spot_state;
     };
 
     struct resolved_actor_address_t
     {
         spot_address_t address;
-        std::optional<std::chrono::steady_clock::time_point> owner_admission_deadline;
+        std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at;
     };
 
     task_t<std::optional<resolved_actor_address_t>>
@@ -124,19 +125,31 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     struct cached_address_t
     {
         spot_address_t address;
-        std::chrono::steady_clock::time_point expires_at;
-        std::uint64_t store_recovery_generation = 0;
+        route_cache_entry_meta_t meta;
     };
 
-    std::optional<spot_address_t> cached_route (std::map<std::string, cached_address_t> &routes,
-                                                std::string_view key);
+    struct route_lookup_t
+    {
+        route_cache_action_t action = route_cache_action_t::evict;
+        std::optional<spot_address_t> address;
+    };
 
-    task_t<void> cache_ready_route (
-      std::map<std::string, cached_address_t> &routes,
-      std::string key,
-      spot_address_t address,
-      std::optional<std::chrono::steady_clock::time_point> owner_admission_deadline,
-      std::shared_ptr<spot_route_read_t> read = {});
+    route_lookup_t lookup_route (std::map<std::string, cached_address_t> &routes,
+                                 std::string_view key);
+
+    void record_route_retry_failed (std::map<std::string, cached_address_t> &routes,
+                                    std::string_view key);
+
+    void evict_route_if_matches (std::map<std::string, cached_address_t> &routes,
+                                 std::string_view key,
+                                 std::string_view expected_version);
+
+    task_t<void>
+    cache_ready_route (std::map<std::string, cached_address_t> &routes,
+                       std::string key,
+                       spot_address_t address,
+                       std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at,
+                       std::shared_ptr<spot_route_read_t> read = {});
 
     task_t<bool> creation_target_is_live (const object_creation_target_t &target);
 
