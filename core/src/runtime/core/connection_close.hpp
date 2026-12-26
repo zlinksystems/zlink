@@ -19,7 +19,7 @@ namespace zlink
 class lane_set_end_t
 {
   public:
-    lane_set_end_t () : _completion_open (false) {}
+    lane_set_end_t () : _completion_open (false), _application_open (false) {}
 
     //  The Completion connection keeps the result until it has ended.
     static std::shared_ptr<void> open_completion (const std::shared_ptr<lane_set_end_t> &set_)
@@ -29,6 +29,16 @@ class lane_set_end_t
             set_->_completion_open = true;
         }
         return std::shared_ptr<void> (set_.get (), [set_] (void *) { set_->end_completion (); });
+    }
+
+    //  The Application connection keeps the result until its network side ends.
+    static std::shared_ptr<void> open_application (const std::shared_ptr<lane_set_end_t> &set_)
+    {
+        {
+            std::lock_guard<std::mutex> lock (set_->_sync);
+            set_->_application_open = true;
+        }
+        return std::shared_ptr<void> (set_.get (), [set_] (void *) { set_->end_application (); });
     }
 
     //  Returns false when there is nothing to wait for. Otherwise ended_ is
@@ -49,6 +59,23 @@ class lane_set_end_t
         _ended = nullptr;
     }
 
+    //  Returns false when the Application connection has already ended.
+    //  Otherwise ended_ is called once on the thread that ends it.
+    bool wait_for_application (std::function<void ()> ended_)
+    {
+        std::lock_guard<std::mutex> lock (_sync);
+        if (!_application_open)
+            return false;
+        _app_ended = std::move (ended_);
+        return true;
+    }
+
+    void stop_waiting_application ()
+    {
+        std::lock_guard<std::mutex> lock (_sync);
+        _app_ended = nullptr;
+    }
+
   private:
     void end_completion ()
     {
@@ -59,9 +86,20 @@ class lane_set_end_t
         _ended = nullptr;
     }
 
+    void end_application ()
+    {
+        std::lock_guard<std::mutex> lock (_sync);
+        _application_open = false;
+        if (_app_ended)
+            _app_ended ();
+        _app_ended = nullptr;
+    }
+
     std::mutex _sync;
     bool _completion_open;
+    bool _application_open;
     std::function<void ()> _ended;
+    std::function<void ()> _app_ended;
 };
 
 //  What is left at now_ of a linger period that ends at end_, as a
