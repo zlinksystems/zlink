@@ -185,6 +185,17 @@ public sealed class ObjectCreationConfigurationErrorTests
                 )
             );
             Assert.Equal(meshName, decoded!.MeshName);
+            Assert.True(
+                await spots.CloseAsync(created.Spot).AsTask().WaitAsync(Wait).ConfigureAwait(false)
+            );
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await runtime
+                    .Registration.Locations.ResolveStore()!
+                    .ReadAuthorityAsync(
+                        ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(created.Spot.SpotId)
+                    )
+                    .ConfigureAwait(false)
+            );
         }
         finally
         {
@@ -293,6 +304,267 @@ public sealed class ObjectCreationConfigurationErrorTests
         Assert.Equal("from-relocating", reply.Marker);
         Assert.Contains("from-relocating", target.State.InstanceHandlerMarkers);
         Assert.DoesNotContain("from-relocating", source.State.InstanceHandlerMarkers);
+    }
+
+    [Fact]
+    public async Task InstanceSpotRequestSealedForRelocationDuringLookup_RunsOnServingPeer()
+    {
+        const string spotId = "inst-sealed-during-lookup";
+        var targetKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+        );
+        var lookupHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseLookup = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var heldOnce = 0;
+
+        await using var source = await SpotCloseHost.StartAsync();
+        await using var target = await SpotCloseHost.StartAsync(source.Store);
+        using var ready = new CancellationTokenSource(Wait);
+        await Task.WhenAll(
+            source.WaitForPeerAsync(target, ready.Token),
+            target.WaitForPeerAsync(source, ready.Token)
+        );
+        Assert.True(await source.Runtime.PublishRetiringAsync(CancellationToken.None));
+
+        source.Store.BeforeRead = async key =>
+        {
+            if (
+                string.Equals(key.Value, targetKey.Value, StringComparison.Ordinal)
+                && Interlocked.Exchange(ref heldOnce, 1) == 0
+            )
+            {
+                lookupHeld.TrySetResult();
+                await releaseLookup.Task.WaitAsync(Wait).ConfigureAwait(false);
+            }
+        };
+        try
+        {
+            var request = source.RequestInstanceAsync(spotId, "after-seal", Wait);
+            await lookupHeld.Task.WaitAsync(Wait).ConfigureAwait(false);
+            Assert.True(source.Runtime.DrainAdmission.TrySealRelocationFence());
+            Assert.True(source.Runtime.DrainAdmission.IsSealed);
+            Assert.Equal(ZLinkDrainOwner.Relocation, source.Runtime.DrainAdmission.DrainOwner);
+            releaseLookup.TrySetResult();
+
+            var reply = await request.WaitAsync(Wait).ConfigureAwait(false);
+            Assert.Equal("after-seal", reply.Marker);
+            Assert.Contains("after-seal", target.State.InstanceHandlerMarkers);
+            Assert.DoesNotContain("after-seal", source.State.InstanceHandlerMarkers);
+        }
+        finally
+        {
+            releaseLookup.TrySetResult();
+            source.Store.BeforeRead = null;
+        }
+    }
+
+    [Theory]
+    [InlineData("shutdown-draining")]
+    [InlineData("shutdown-sealed")]
+    [InlineData("relocated-sealed")]
+    public async Task AlreadyAdmittedInstanceSpotRequest_RejectsWithShuttingDownWhenTerminalDuringLookup(
+        string mode
+    )
+    {
+        var spotId = $"inst-terminal-{mode}";
+        var targetKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+        );
+        var lookupHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseLookup = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var heldOnce = 0;
+
+        await using var source = await SpotCloseHost.StartAsync();
+        await using var target = await SpotCloseHost.StartAsync(source.Store);
+        using var ready = new CancellationTokenSource(Wait);
+        await Task.WhenAll(
+            source.WaitForPeerAsync(target, ready.Token),
+            target.WaitForPeerAsync(source, ready.Token)
+        );
+        Assert.True(await source.Runtime.PublishRetiringAsync(CancellationToken.None));
+
+        source.Store.BeforeRead = async key =>
+        {
+            if (
+                string.Equals(key.Value, targetKey.Value, StringComparison.Ordinal)
+                && Interlocked.Exchange(ref heldOnce, 1) == 0
+            )
+            {
+                lookupHeld.TrySetResult();
+                await releaseLookup.Task.WaitAsync(Wait).ConfigureAwait(false);
+            }
+        };
+        try
+        {
+            var request = source.RequestInstanceAsync(spotId, mode, Wait);
+            await lookupHeld.Task.WaitAsync(Wait).ConfigureAwait(false);
+            switch (mode)
+            {
+                case "shutdown-draining":
+                    Assert.True(source.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown));
+                    break;
+                case "shutdown-sealed":
+                    source.Runtime.DrainAdmission.ClaimShutdown();
+                    break;
+                case "relocated-sealed":
+                    source.Runtime.DrainAdmission.ClaimRelocated();
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(mode));
+            }
+            releaseLookup.TrySetResult();
+
+            var error = await Assert
+                .ThrowsAsync<ZLinkFrameworkException>(async () =>
+                    await request.WaitAsync(Wait).ConfigureAwait(false)
+                )
+                .ConfigureAwait(false);
+            AssertKind(mode, ZLinkFrameworkErrorKind.ShuttingDown, error);
+            Assert.DoesNotContain(mode, target.State.InstanceHandlerMarkers);
+            Assert.DoesNotContain(mode, source.State.InstanceHandlerMarkers);
+        }
+        finally
+        {
+            releaseLookup.TrySetResult();
+            source.Store.BeforeRead = null;
+        }
+    }
+
+    [Fact]
+    public async Task ReadyInstanceAndUserSpot_ExplicitTypeOrKindMismatch_FailsWithTypeMismatchBeforeMeshSelection()
+    {
+        const string instanceSpotId = "ready-instance-type-mismatch";
+        const string otherType = "other-instance-type";
+        var state = new SpotCloseProbeState();
+        var services = new ServiceCollection();
+        services.AddSingleton(state);
+        services.AddScoped<SpotCloseScopedResource>();
+        services.AddTransient<SpotCloseInstanceHandler>();
+        services.AddTransient<SpotCloseInstanceSignalHandler>();
+        services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddRelocationStore(new InMemoryRelocationStore());
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            options
+                .AddRouteMesh(SpotCloseHost.MeshName)
+                .Listen("tcp://127.0.0.1:0")
+                .SetSpotLimit(10)
+                .Objects()
+                .Server()
+                .AddSpotFactory<SpotCloseProbeSpot>("room", static f => f.DisableRelocation())
+                .AddInstanceSpotFactory<SpotCloseInstance>(
+                    SpotCloseHost.InstanceType,
+                    static factory => factory.DisableRelocation()
+                );
+            options.AddRouteMesh("extra-mesh").Listen("tcp://127.0.0.1:0").Objects().Client();
+        });
+        await using var provider = services.BuildServiceProvider();
+        var hosted = provider
+            .GetServices<IHostedService>()
+            .Single(static service => service is ZLinkFrameworkHostedService);
+        await hosted.StartAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            var spotClient = provider.GetRequiredService<IZLinkSpotClient>();
+            var spotManager = provider.GetRequiredService<IZLinkSpotManager>();
+
+            var initial = await spotClient
+                .RequestToSpot(instanceSpotId, new SpotCloseProbeRequest("init"))
+                .InstanceSpot(SpotCloseHost.InstanceType)
+                .InMesh(SpotCloseHost.MeshName)
+                .Timeout(Wait)
+                .Async<SpotCloseInstanceReply>()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Assert.Equal("init", initial.Marker);
+
+            var userSpot = await spotManager
+                .Create("room")
+                .InMesh(SpotCloseHost.MeshName)
+                .Timeout(Wait)
+                .Async()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Assert.Equal(ZLinkSpotCreateState.Created, userSpot.State);
+
+            foreach (var meshName in new string?[] { "unknown", null })
+            {
+                var label = meshName ?? "omitted";
+                await AssertFaultedAsync(
+                    $"ready-instance.Send.TypeMismatch({label})",
+                    () =>
+                        WithMesh(
+                                spotClient
+                                    .SendToSpot(instanceSpotId, new SpotCloseProbeSignal("bad"))
+                                    .InstanceSpot(otherType),
+                                meshName
+                            )
+                            .Async(),
+                    ZLinkFrameworkErrorKind.TypeMismatch
+                );
+                await AssertFaultedAsync(
+                    $"ready-instance.Request.TypeMismatch({label})",
+                    () =>
+                        WithMesh(
+                                spotClient
+                                    .RequestToSpot(instanceSpotId, new SpotCloseProbeRequest("bad"))
+                                    .InstanceSpot(otherType),
+                                meshName
+                            )
+                            .Timeout(Wait)
+                            .Async<SpotCloseInstanceReply>()
+                            .Reply,
+                    ZLinkFrameworkErrorKind.TypeMismatch
+                );
+                await AssertFaultedAsync(
+                    $"ready-user.Send.KindMismatch({label})",
+                    () =>
+                        WithMesh(
+                                spotClient
+                                    .SendToSpot(
+                                        userSpot.Spot.SpotId,
+                                        new SpotCloseProbeSignal("bad")
+                                    )
+                                    .InstanceSpot(SpotCloseHost.InstanceType),
+                                meshName
+                            )
+                            .Async(),
+                    ZLinkFrameworkErrorKind.TypeMismatch
+                );
+                await AssertFaultedAsync(
+                    $"ready-user.Request.KindMismatch({label})",
+                    () =>
+                        WithMesh(
+                                spotClient
+                                    .RequestToSpot(
+                                        userSpot.Spot.SpotId,
+                                        new SpotCloseProbeRequest("bad")
+                                    )
+                                    .InstanceSpot(SpotCloseHost.InstanceType),
+                                meshName
+                            )
+                            .Timeout(Wait)
+                            .Async<SpotCloseInstanceReply>()
+                            .Reply,
+                    ZLinkFrameworkErrorKind.TypeMismatch
+                );
+            }
+        }
+        finally
+        {
+            await hosted.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     [Fact]

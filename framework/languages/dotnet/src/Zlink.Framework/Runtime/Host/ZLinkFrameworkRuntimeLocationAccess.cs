@@ -113,10 +113,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                         StringComparison.Ordinal
                     )
                 )
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.TypeMismatch,
-                        $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
-                    );
+                    throw InstanceSpotTypeMismatch(address.SpotId, address.InstanceSpotType);
 
                 // Normal stop seals admission before waiting for this operation to finish.
                 ThrowIfSpotResolutionShuttingDown();
@@ -199,6 +196,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
                 && existing.State == ZLinkInstanceSpotAuthorityState.Ready
             )
+            {
+                if (
+                    !string.IsNullOrEmpty(address.InstanceSpotType)
+                    && !string.Equals(
+                        existing.StableType,
+                        address.InstanceSpotType,
+                        StringComparison.Ordinal
+                    )
+                )
+                    throw InstanceSpotTypeMismatch(address.SpotId, address.InstanceSpotType);
                 return (
                     address with
                     {
@@ -207,19 +214,26 @@ internal sealed partial class ZLinkFrameworkRuntime
                     },
                     null
                 );
+            }
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Instance Spot '{address.SpotId}' is currently unavailable."
             );
         }
-        if (
-            row is not null
-            && row.SpotKind == ZLinkSpotKind.Instance
-            && (
-                string.IsNullOrEmpty(address.InstanceSpotType)
-                || string.Equals(row.SpotType, address.InstanceSpotType, StringComparison.Ordinal)
+        if (row is not null)
+        {
+            if (
+                row.SpotKind != ZLinkSpotKind.Instance
+                || (
+                    !string.IsNullOrEmpty(address.InstanceSpotType)
+                    && !string.Equals(
+                        row.SpotType,
+                        address.InstanceSpotType,
+                        StringComparison.Ordinal
+                    )
+                )
             )
-        )
+                throw InstanceSpotTypeMismatch(address.SpotId, address.InstanceSpotType);
             return (
                 address,
                 new ZLinkResolvedSpotHandle(
@@ -243,12 +257,24 @@ internal sealed partial class ZLinkFrameworkRuntime
                     () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
                 )
             );
+        }
         return (address, null);
     }
 
+    private static ZLinkFrameworkException InstanceSpotTypeMismatch(
+        string spotId,
+        string instanceSpotType
+    ) =>
+        new(
+            ZLinkFrameworkErrorKind.TypeMismatch,
+            string.IsNullOrEmpty(instanceSpotType)
+                ? $"Spot '{spotId}' is not an Instance Spot."
+                : $"Instance Spot '{spotId}' is not registered as '{instanceSpotType}'."
+        );
+
     private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
     {
-        if (DrainAdmission.IsSealedOrShuttingDown)
+        if (DrainAdmission.IsShuttingDown || DrainAdmission.IsTerminallySealed)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 "ZLink framework runtime is shutting down.",

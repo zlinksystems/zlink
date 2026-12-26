@@ -822,7 +822,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                         );
                     var source = state.SpotNodes.Values.FirstOrDefault(node =>
                         string.Equals(
-                            node.Registration.SpotNodeName,
+                            node.Registration.SpotMeshChannelName ?? node.Registration.SpotNodeName,
                             address.MeshName,
                             StringComparison.Ordinal
                         )

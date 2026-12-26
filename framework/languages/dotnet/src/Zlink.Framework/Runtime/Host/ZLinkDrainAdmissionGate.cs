@@ -197,6 +197,12 @@ internal sealed class ZLinkDrainAdmissionGate
         }
     }
 
+    //  Shutdown requested (draining or sealed). Unlike IsSealedOrShuttingDown,
+    //  a relocation fence alone is not a shutdown.
+    internal bool IsShuttingDown =>
+        (ZLinkDrainOwner)(Volatile.Read(ref _admissionState) & ~SealedBit)
+        == ZLinkDrainOwner.Shutdown;
+
     //  Spec 30 §14 step 1: the mesh node follows the host's *shutdown* seal
     //  (no new peer admission). A relocation fence also seals application
     //  admission but is not a shutdown, so the owner decides.
