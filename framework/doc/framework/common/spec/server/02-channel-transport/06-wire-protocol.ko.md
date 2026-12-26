@@ -296,7 +296,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 23 | `logicalMulticast` | application | 필수 | 허용 | `send` | logical multicast |
 | 24 | `actorSend` | application | 필수 | 허용 | `send` | Actor one-way |
 | 25 | `actorRequest` | application | 필수 | 허용 | `request` | Actor request |
-| 26 | reserved (`actorLookup`) | — | — | — | — | 네 언어 중 한 언어 이하만 쓰고 의미 계약이 없던 command(0.38.0에서 제거) |
+| 26 | reserved (`actorLookup`) | — | — | — | — | 네 언어 중 한 언어 이하만 쓰고 의미 계약이 없던 command(0.37.0에서 제거) |
 | 27 | `actorDestroy` | infrastructure | 없음 | — | `send` | Actor destroy coordination |
 | 28 | `actorJoin` | infrastructure | 선택 | — | `request` | Actor가 어느 Spot에 속하는지 나타내는 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership) proposal |
 | 29 | `actorLeft` | infrastructure | 없음 | — | `send` | Actor leave commit |
@@ -307,7 +307,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 34 | `relocationCutover` | infrastructure | 없음 | — | `send` | boundary 전 relay 전송 완료를 알리는 one-way control |
 | 35 | reserved (`relocationComplete`) | — | — | — | — | 제거된 target completion reply command |
 | 36 | `boundSessionSend` | application | 필수 | — | `send` | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress. `channel` 필드가 있으면 비신뢰 송신(채널마다 최신 1건)이며, 없으면 신뢰 송신이다. 비신뢰 송신이면 수신 노드는 그 session 연결의 비신뢰 경로로 보낸다([stream-connector §5.1](../../stream-connector/32-stream-connector.ko.md#51-message-kind)) |
-| 37 | reserved (`actorJoined`) | — | — | — | — | 네 언어 중 한 언어 이하만 쓰고 의미 계약이 없던 command(0.38.0에서 제거) |
+| 37 | reserved (`actorJoined`) | — | — | — | — | 네 언어 중 한 언어 이하만 쓰고 의미 계약이 없던 command(0.37.0에서 제거) |
 | 38 | `boundSessionBind` | infrastructure | 없음 | — | `request` | Session binding 요청 · 중복 bind의 콘텐츠 판정은 Session–Actor binding §6이며, 거부 메시지는 command 20의 `streamBind` rejection tail로 반환한다 |
 | 39 | `instanceSpot` | application | 필수 | 허용 | `operationKind` | logical Instance Spot operation |
 | 40 | `relocationPrepare` | infrastructure | 없음 | — | `request` | temporary queue 설치·final-stage(과 선택적 base-stage) payload manifest 선언·relay 준비 request |
@@ -374,7 +374,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 
 - RouteMesh는 `hello → admit|reject`로 current physical connection을 service route로 승인한다. ClientServer에는 이 절차가 없다.
   REJECT 뒤의 route·peer 상태는 [MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md)이 정한다.
-- `Hello`의 `wire_major`가 이 구현의 값과 다르면 reject한다. 다른 command에서는 `wire_major`를 확인하지 않는다. 같은 버전으로 배포한 node끼리만 한 mesh를 만들며 협상은 없다. 0.37.x 이하 node의 `hello`는 parse되지 않거나 reject되어 연결되지 않는다.
+- `Hello`의 `wire_major`가 이 구현의 값과 다르면 reject한다. 다른 command에서는 `wire_major`를 확인하지 않는다. 같은 버전으로 배포한 node끼리만 한 mesh를 만들며 협상은 없다. 0.36.x 이하 node의 `hello`는 parse되지 않거나 reject되어 연결되지 않는다.
 - Manual 구성의 lifecycle token은 예측하기 어려운 난수를 만드는 [CSPRNG](../00-foundation/02-glossary.ko.md#csprng)로 만든 non-zero opaque equality token이다.
 - 숫자 크기로 새 값을 판단하지 않으며 current physical connection의 handover와 liveness로 이전 token을 차단한다.
 
