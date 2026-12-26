@@ -492,15 +492,17 @@ after the start of the previous renewal without the next one starting, the host 
 node may have re-created its Spots and Actors in the meantime. The time counts from the previous renewal, so a pause shorter than
 8 seconds can also qualify.
 
-1. It holds back new handler runs, renews its registration and waits for the connected nodes to confirm. This check takes at most
-   15 seconds.
-2. When its registration is valid and nothing else holds it back, it keeps its Spots and Actors and carries on.
+1. It holds back new handler runs and renews its registration. For each connected node, it waits until the node answers or the
+   connection closes. This check takes at most 15 seconds.
+2. When its registration is valid and nothing else holds it back, it carries on with the Spots and Actors it still has.
 3. If the registration expired or was replaced by another one, it **discards all of its Spots and Actors** and joins again. State
    held only in memory is lost. A registration stays valid for `OwnerLeaseTtl`, 30 seconds by default.
 4. If the registration is valid and only one Spot or Actor moved to another node, it discards only that one.
 
-When other nodes could take over its Spots and Actors, and the host keeps failing to renew and has no connection to those nodes,
-it discards everything even before the registration expires.
+A host that never paused does the same after a long loss of contact with both the Location Store and the other nodes. Where other
+hosts can take over its Spots and Actors, it holds back new handler runs once 60 seconds (the default) have passed since the start
+of its last successful renewal and no connected node has reported using the same Location Store. If there is still no such node for
+the next 15 seconds, it discards everything, even though it could not confirm that its registration expired.
 
 STREAM connections may drop as well. The client reconnects and logs in again. An app installed on a PC that sleeps should record
 the state it cannot lose in its own storage, and read it back when it creates a Spot or an Actor. The exact rules are in
