@@ -55,8 +55,8 @@ public final class ZLinkJavaDurableRequest<P, T> {
     private static final CompletionStage<Void> SUBMITTING = CompletableFuture.completedStage(null);
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaDurableRequest.class.getName());
     private static final BooleanSupplier NEVER_FAIL_FAST = () -> false;
-    private static final String DRAINING_UNAVAILABLE_MESSAGE =
-            "remote request route is unavailable during shutdown";
+    private static final String DRAINING_SHUTTING_DOWN_MESSAGE =
+            "remote request cannot start during shutdown";
     private final Supplier<P> prepare;
     private final PreparedSubmit<P, T> submit;
     private final Supplier<PeerRouteObservation> route;
@@ -295,7 +295,7 @@ public final class ZLinkJavaDurableRequest<P, T> {
                 return caller;
             }
         } else if (failFastWhenDraining.getAsBoolean()) {
-            failUnavailableDuringDrain(terminal, admission);
+            failDuringDrain(terminal, admission);
             abandon.run();
             return caller;
         }
@@ -413,7 +413,7 @@ public final class ZLinkJavaDurableRequest<P, T> {
         // Only a new request with an already admitted selected route bypasses past failures.
         if (!currentRoute.ready()) {
             if (failFastWhenDraining.getAsBoolean()) {
-                failUnavailableDuringDrain(terminal, admission);
+                failDuringDrain(terminal, admission);
                 return;
             }
             // Waiting starts with the observer: a removal before it would otherwise be missed.
@@ -464,7 +464,7 @@ public final class ZLinkJavaDurableRequest<P, T> {
         Duration remaining = operations.remainingTimeout(caller.id());
         if (remaining.isZero() || !operations.isPending(caller.id())) return null;
         if (failFastWhenDraining.getAsBoolean() && !route.get().ready()) {
-            failUnavailableDuringDrain(terminal, admission);
+            failDuringDrain(terminal, admission);
             return null;
         }
         caller.requestProgress().peerAdmitted();
@@ -474,7 +474,7 @@ public final class ZLinkJavaDurableRequest<P, T> {
             remaining = operations.remainingTimeout(caller.id());
             if (remaining.isZero() || !operations.isPending(caller.id())) return null;
             if (failFastWhenDraining.getAsBoolean() && !route.get().ready()) {
-                failUnavailableDuringDrain(terminal, admission);
+                failDuringDrain(terminal, admission);
                 return null;
             }
             // §5: after this binding operation starts, route changes cannot resubmit it.
@@ -494,11 +494,11 @@ public final class ZLinkJavaDurableRequest<P, T> {
         }
     }
 
-    private static <T> void failUnavailableDuringDrain(
+    private static <T> void failDuringDrain(
             BiConsumer<T, Throwable> terminal, CompletableFuture<Void> admission) {
         var failure =
                 new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.UNAVAILABLE, DRAINING_UNAVAILABLE_MESSAGE);
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN, DRAINING_SHUTTING_DOWN_MESSAGE);
         if (admission != null) {
             admission.completeExceptionally(failure);
         }

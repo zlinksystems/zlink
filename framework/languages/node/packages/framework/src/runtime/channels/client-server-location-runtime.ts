@@ -67,7 +67,9 @@ export class ZLinkClientServerLocationRuntime {
     this.unsubscribeOwnerAdmission = this.locationRuntime.onOwnerAdmissionChanged((open) => {
       this.sockets.setClientServerServersFenced(!open);
     });
-    this.sockets.setClientServerServersFenced(!this.locationRuntime.ownerAdmissionOpen);
+    // Read the state onOwnerAdmissionChanged reports, not a fresh clock check:
+    // fencing on a deadline that was never announced leaves no later report to undo it.
+    this.sockets.setClientServerServersFenced(!this.locationRuntime.announcedOwnerAdmissionOpen);
     this.schedule();
   }
 

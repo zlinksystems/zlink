@@ -5,6 +5,7 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/spot_runtime_internal.hpp"
 #include "../support/scope_exit.hpp"
 #include <zlink/framework/contracts/spots/spot.hpp>
 #include <atomic>
@@ -18,6 +19,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -420,5 +422,243 @@ bool verify_spot_close_returns_turn_while_store_step_is_pending ()
            && order
                 == (std::vector<std::pair<std::string, bool>>{
                   {"onClosing", false}, {"authorityReleased", false}, {"application", true}});
+}
+
+// relocation_out preserves the incarnation on the target owner, so explicit
+// close() (both after detachment and queued behind an active turn) reports
+// Unavailable(SPOT_MOVING) for both Instance and User Spots, while
+// host_shutdown still returns success(false) (Spot address messaging §7.1, §9).
+bool verify_relocation_out_close_returns_spot_moving ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    using terminal_t = runtime::serial_execution_queue_t::async_completion_t;
+
+    const auto expected_code =
+      static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING);
+    const auto is_spot_moving = [expected_code] (const result_t<bool> &result) {
+        return !result && result.error_kind () == framework_error_kind_t::unavailable
+               && result.error () && detail::failure_code (*result.error ()) == expected_code;
+    };
+    const auto is_false_success = [] (const result_t<bool> &result) {
+        return result && !result.value ();
+    };
+
+    const auto make_detached_spot = [] (spot_lifecycle_domain_t domain, std::string id,
+                                        std::string name) {
+        auto node =
+          zlink::framework::test::runtime_failure_fixture<spot_node_builder_state_t> (id + "-node");
+        auto executor = std::make_shared<runtime::offload_executor_t> (1);
+        auto state = std::make_shared<spot_context_state_t> ();
+        state->lane_owner = node;
+        state->node = node;
+        state->serial_executor = executor;
+        state->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+          *executor, runtime::serial_execution_queue_options_t{});
+        state->spot_id = std::move (id);
+        state->spot_name = std::move (name);
+        state->lifecycle_domain = domain;
+        state->object_generation = 3;
+        state->authority_owner_generation = 5;
+        state->spot_instance = std::make_shared<int> (1);
+        node->lane
+          .run ([&] {
+              node->spot_ids_by_name.emplace (state->spot_name, state->spot_id);
+              node->spot_names_by_id.emplace (state->spot_id, state->spot_name);
+              node->spot_contexts_by_id.emplace (state->spot_id,
+                                                 spot_context_access_t::create (state));
+          })
+          .get ();
+        return std::make_tuple (std::move (node), std::move (executor), std::move (state));
+    };
+
+    const auto detach_as_relocation_out =
+      [] (const std::shared_ptr<spot_node_builder_state_t> &node,
+          const std::shared_ptr<spot_context_state_t> &state) {
+          node->lane
+            .run ([&] {
+                state->closed = spot_close_reason_t::relocation_out;
+                state->admission_sealed = true;
+                state->spot_instance.reset ();
+                node->spot_contexts_by_id.erase (state->spot_id);
+                node->spot_ids_by_name.erase (state->spot_name);
+                node->spot_names_by_id.erase (state->spot_id);
+                state->node.reset ();
+            })
+            .get ();
+      };
+
+    const auto check_kind = [&] (spot_lifecycle_domain_t domain, const char *label) {
+        // Case 1: explicit close() and request_close() after relocation_out completed.
+        {
+            auto [node, executor, state] = make_detached_spot (
+              domain, std::string ("reloc-out-after-") + label, std::string ("type-") + label);
+            scope_exit_t drain_on_exit ([&] { state->drain_serial (); });
+            detach_as_relocation_out (node, state);
+
+            auto public_context = spot_context_access_t::create (state);
+            const auto close_result = public_context.close ().result ();
+            if (!is_spot_moving (close_result)) {
+                std::cerr << label << " close() after relocation_out returned unexpected result\n";
+                return false;
+            }
+
+            std::promise<result_t<bool>> explicit_done;
+            state->request_close (
+              {}, [&] (result_t<bool> result) { explicit_done.set_value (std::move (result)); },
+              spot_close_reason_t::explicit_close);
+            if (!is_spot_moving (explicit_done.get_future ().get ())) {
+                std::cerr << label
+                          << " request_close(explicit_close) after relocation_out failed\n";
+                return false;
+            }
+
+            std::promise<result_t<bool>> shutdown_request_done;
+            state->request_close (
+              {},
+              [&] (result_t<bool> result) { shutdown_request_done.set_value (std::move (result)); },
+              spot_close_reason_t::host_shutdown);
+            if (!is_false_success (shutdown_request_done.get_future ().get ())) {
+                std::cerr << label << " request_close(host_shutdown) after relocation_out failed\n";
+                return false;
+            }
+
+            std::promise<result_t<bool>> shutdown_now_done;
+            state->close_now (
+              spot_context_state_t::local_close_step (),
+              [&] (result_t<bool> result) { shutdown_now_done.set_value (std::move (result)); }, {},
+              spot_close_reason_t::host_shutdown, {}, std::chrono::system_clock::time_point::max (),
+              {}, framework_error_kind_t::not_found);
+            if (!is_false_success (shutdown_now_done.get_future ().get ())) {
+                std::cerr << label << " close_now(host_shutdown) after relocation_out failed\n";
+                return false;
+            }
+        }
+
+        // Case 2: "spot-close" queued behind an active turn, then relocation_out detaches first.
+        {
+            auto [node, executor, state] = make_detached_spot (
+              domain, std::string ("reloc-out-queued-") + label, std::string ("type-") + label);
+            std::promise<terminal_t> entered;
+            auto active = entered.get_future ();
+            if (!state->serial_queue->try_post_async (
+                  "active-before-close",
+                  [&] (terminal_t terminal) { entered.set_value (std::move (terminal)); })) {
+                std::cerr << label << " failed to post active turn\n";
+                return false;
+            }
+            auto finish_active = active.get ();
+            bool active_finished = false;
+            const auto complete_active = [&] {
+                if (!active_finished) {
+                    active_finished = true;
+                    finish_active ([] {});
+                }
+            };
+            scope_exit_t drain_on_exit ([&] {
+                complete_active ();
+                state->drain_serial ();
+            });
+
+            auto public_context = spot_context_access_t::create (state);
+            auto queued_close = public_context.close ();
+            detach_as_relocation_out (node, state);
+
+            complete_active ();
+            state->drain_serial ();
+
+            const auto queued_result = queued_close.result ();
+            if (!is_spot_moving (queued_result)) {
+                std::cerr << label
+                          << " queued close() after relocation_out returned unexpected result\n";
+                return false;
+            }
+        }
+
+        // Case 3: relocation_out close holds close_reservation while step 1 is pending.
+        {
+            using commit_t = runtime::host::spot_close_commit_t;
+            auto [node, executor, state] = make_detached_spot (
+              domain, std::string ("reloc-out-reserved-") + label, std::string ("type-") + label);
+            auto step = std::make_shared<task_completion_source_t<commit_t>> ();
+            auto step_started = std::make_shared<std::promise<void>> ();
+            auto started = step_started->get_future ();
+            auto reloc_done = std::make_shared<std::promise<result_t<bool>>> ();
+            auto reloc_result = reloc_done->get_future ();
+            auto explicit_done = std::make_shared<std::promise<result_t<bool>>> ();
+            auto explicit_result = explicit_done->get_future ();
+            scope_exit_t drain_on_exit ([&] {
+                (void) step->complete (result_t<commit_t>::success (
+                  commit_t{result_t<bool>::success (true),
+                           [] { return task_t<bool> (result_t<bool>::success (true)); }}));
+                state->drain_serial ();
+            });
+
+            state->close_now (
+              [step, step_started] {
+                  step_started->set_value ();
+                  return step->task ();
+              },
+              [reloc_done] (result_t<bool> result) { reloc_done->set_value (std::move (result)); },
+              {}, spot_close_reason_t::relocation_out, {},
+              std::chrono::system_clock::time_point::max (), {}, framework_error_kind_t::not_found);
+            if (started.wait_for (5s) != std::future_status::ready) {
+                std::cerr << label << " relocation_out close_now step 1 did not start\n";
+                return false;
+            }
+            const bool reserved_without_closed =
+              node->lane
+                .run ([&] { return state->close_reservation != 0 && !state->closed.has_value (); })
+                .get ();
+            if (!reserved_without_closed) {
+                std::cerr << label << " relocation_out close_now did not hold open reservation\n";
+                return false;
+            }
+
+            auto public_context = spot_context_access_t::create (state);
+            auto close_task = public_context.close ();
+            if (!close_task.await_ready () || !is_spot_moving (close_task.result ())) {
+                std::cerr << label
+                          << " close() during reserved relocation_out returned unexpected result\n";
+                return false;
+            }
+
+            state->request_close (
+              {},
+              [explicit_done] (result_t<bool> result) {
+                  explicit_done->set_value (std::move (result));
+              },
+              spot_close_reason_t::explicit_close);
+            if (explicit_result.wait_for (0ms) != std::future_status::ready
+                || !is_spot_moving (explicit_result.get ())) {
+                std::cerr << label
+                          << " request_close(explicit_close) during reserved relocation_out "
+                             "failed\n";
+                return false;
+            }
+            if (reloc_result.wait_for (0ms) != std::future_status::timeout) {
+                std::cerr << label << " relocation_out close_now finished before step 1 resumed\n";
+                return false;
+            }
+
+            (void) step->complete (result_t<commit_t>::success (
+              commit_t{result_t<bool>::success (true),
+                       [] { return task_t<bool> (result_t<bool>::success (true)); }}));
+            if (reloc_result.wait_for (5s) != std::future_status::ready) {
+                std::cerr << label << " relocation_out close_now did not complete after resume\n";
+                return false;
+            }
+            const auto completed = reloc_result.get ();
+            state->drain_serial ();
+            if (!completed || !completed.value ()) {
+                std::cerr << label << " relocation_out close_now returned unexpected result\n";
+                return false;
+            }
+        }
+        return true;
+    };
+
+    return check_kind (spot_lifecycle_domain_t::instance (), "instance")
+           && check_kind (spot_lifecycle_domain_t::user (), "user");
 }
 }

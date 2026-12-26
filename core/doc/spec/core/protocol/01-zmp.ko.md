@@ -276,6 +276,8 @@ Count `2`의 socket을 닫을 때는 Completion connection을 끝낸 뒤 Applica
 기다리는 시간은 connection마다 보낼 것을 모두 쓴 때부터 잰다. Application connection이 Completion connection의 끝을 기다리는
 시간도 여기에 들어가므로 두 기다림은 더해지지 않는다.
 
+수신 측이 Completion connection의 정상 EOF를 먼저 받으면 Completion connection은 바로 닫고, Application connection만 자기 EOF까지 최대 1초 동안 네트워크에서 계속 받는다. 여기서 1초는 Application EOF가 올 때까지 네트워크에서 추가 byte를 기다리는 시간의 상한이며, 1초가 지나면 수신을 멈추고(수신 측 자신의 미전송 송신이 남아 있으면 그 송신만 수신 측 자신의 linger 규칙을 따른다), 이미 pipe에 들어온 message는 count `1` 연결이 끊긴 뒤와 같이 다른 pipe가 선택되기 전까지 1초가 지나도 버리지 않아 application이 나중에 꺼낼 수 있다. 이 대기 동안 해당 lane set은 이미 종료 중으로 취급한다: 그 peer로 향하는 새 send·request는 이 lane set으로 보내지 않으며 연결이 끊긴 뒤의 기존 규칙을 따르고(non-blocking send와 request는 즉시 실패), 대기 중 받은 request에 대한 reply는 Completion connection이 없으므로 기다리지 않고 기존 오류로 즉시 실패한다. 기다리는 동안 같은 RID에 다른 pipe가 선택되면 기다림을 끝내고, 남은 record는 ROUTER §10.1에 따라 버린다. 거는 쪽(dialer)의 재연결은 Application connection이 수신을 끝낸 뒤(자기 EOF 또는 1초 중 이른 쪽)에 시작한다. 새 generation이 ready가 되면 이전 connection ID·generation의 REPLY와 FLOWSTATE를 폐기하는 기존 규칙은 그대로 유지한다. 비정상 끊김(RST, timeout, protocol error)이면 기다리지 않고 두 lane을 모두 바로 닫는다. 수신 측이 자기 socket을 닫거나 그 peer를 disconnect할 때도 기다리지 않고 수신 측 자신의 linger 규칙을 따른다.
+
 DEALER-ROUTER single connection의 DATA·REQUEST·REPLY·error reply는 같은 physical FIFO와
 Application byte HWM을 사용하고 peer가 알린 PAUSED를 함께 적용한다. FLOWSTATE와 WEIGHT는 Core
 control이므로 HWM·remote PAUSED를 우회하지만 이미 commit한 record와 열린 multipart를

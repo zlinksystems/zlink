@@ -156,16 +156,11 @@ test(
     let acknowledged;
     let beforeUnknown;
 
-    await t.test('standby rejects all Location and Relocation Store operations', async () => {
+    await t.test('standby rejects all Location Store operations', async () => {
       const location = f.createLocation(f.standbyEndpoint);
-      const relocation = f.createRelocation(f.standbyEndpoint);
       await assert.rejects(read(location, 'key'), failure);
       await assert.rejects(write(location, [put('key', 'payload')]), failure);
       await assert.rejects(location.scan({ prefix: '', limit: 1 }), failure);
-      await assert.rejects(relocation.read(key('key')), failure);
-      await assert.rejects(relocation.put(key('key'), Buffer.from('blob'), 60000), failure);
-      await assert.rejects(relocation.renew(key('key'), 60000), failure);
-      await assert.rejects(relocation.delete(key('key')), failure);
     });
 
     await t.test('disconnected synchronous standby causes Store failure', async () => {

@@ -12,7 +12,6 @@ import type {
   ZLinkHandlerFilter,
   ZLinkLocationStore,
   ZLinkLocationOptions,
-  ZLinkRelocationStore,
   ZLinkActorFactoryBuilder,
   ZLinkInstanceSpotFactoryBuilder,
   ZLinkUserSpotFactoryBuilder,
@@ -216,7 +215,6 @@ export interface ZLinkNestFrameworkOptionsBuilder {
   configureDispatch(): ZLinkDispatchOptionsBuilder;
   configureInboundDispatch(): ZLinkInboundDispatchOptions;
   addLocationStore(store: ZLinkLocationStore): this;
-  addRelocationStore(store: ZLinkRelocationStore): this;
   setApplicationVersion(version: bigint): this;
   setMaintenanceWave(waveId: string): this;
   setActorTransferTimeout(timeoutMs: number): this;

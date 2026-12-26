@@ -51,10 +51,6 @@ export * from './contracts/Configuration/Registration';
 export * from './contracts/Locations/Stores';
 export * from './runtime/locations/provider-write-request';
 export * from './runtime/locations/provider-store-input';
-export {
-  ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES,
-  ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES
-} from './contracts/Configuration/InternalDefaults';
 export { ZLINK_MAX_STABLE_TYPE_BYTES } from './contracts/Common/CoreTypes';
 export {
   MAX_LISTENER_PORT,

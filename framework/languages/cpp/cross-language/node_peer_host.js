@@ -547,12 +547,7 @@ async function entrySpotRelocate() {
             url: `redis://${require_('redis-endpoint')}`,
             keyPrefix: `${keyPrefix}:location`
           });
-          const relocationStore = new locations.ZLinkRedisRelocationStore({
-            url: `redis://${require_('redis-endpoint')}`,
-            keyPrefix: `${keyPrefix}:relocation`
-          });
           builder.addLocationStore(store);
-          builder.addRelocationStore(relocationStore);
           const mesh = builder
             .addRouteMesh(meshName)
             .listen(require_('bind-endpoint'))

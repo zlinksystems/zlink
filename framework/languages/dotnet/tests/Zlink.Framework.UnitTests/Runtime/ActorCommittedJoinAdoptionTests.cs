@@ -19,7 +19,7 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
-public sealed class CommittedActorJoinPublicationRecoveryTests
+public sealed class ActorCommittedJoinAdoptionTests
 {
     private const string MeshName = "join-pub-recovery";
     private const string ActorType = "recovery-player";
@@ -59,9 +59,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Cross_node_join_completes_after_single_post_commit_store_failure(
-        bool failReadAfterCommit
-    )
+    public async Task Cross_node_join_adopts_committed_authority_on_target(bool failReadAfterCommit)
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
@@ -79,7 +77,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         var ownedAtJoin = false;
         var faultFiredAfterJoin = false;
         ZLinkFrameworkRuntime? targetRuntime = null;
-        var targetStore = new PostCommitFaultStore(
+        var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
             failReadAfterCommit,
@@ -175,14 +173,14 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 return read is ZLinkStoreReadResult.Found found
                     && RelocationPhase(found.Value.Bytes) is null;
             },
-            "Actor relocation phase did not normalize after post-commit recovery."
+            "Actor relocation phase did not normalize after committed join adoption."
         );
         Assert.Equal(1, Volatile.Read(ref joinedCount));
         Assert.Equal(1, Volatile.Read(ref completionCount));
     }
 
     [Fact]
-    public async Task Post_commit_adoption_deferred_while_closed_recovers_on_execution_reopen_without_duplicate_cutover()
+    public async Task Committed_join_adoption_resumes_when_execution_reopens_without_duplicate_cutover()
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
@@ -239,7 +237,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 completion.TrySetResult(c);
             },
         };
-        var targetStore = new PostCommitFaultStore(
+        var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
             failReadAfterCommit: false,
@@ -424,8 +422,8 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
         );
 
-        // Keep the rule 4 peer confirmation deferred while OwnerLeaseRenewed completes, so
-        // renewal runs while execution right is still closed and cannot schedule recovery.
+        // Keep rule 4 peer confirmation pending while OwnerLeaseRenewed completes, so
+        // renewal runs while execution right is still closed.
         var pendingConfirmation = Assert.IsType<ZLinkExecutionRight.Confirmation>(
             targetLocations.ExecutionRight.PendingConfirmation
         );
@@ -441,7 +439,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         await ackDeferred.Task.WaitAsync(Wait);
         var leaseRenewedBeforeOpen = Volatile.Read(ref leaseRenewedCount);
 
-        // Now deliver the deferred peer confirmation so ExecutionOpened alone reopens and recovers.
+        // Deliver the pending peer confirmation so ExecutionOpened reopens execution and resumes adoption.
         Volatile.Write(ref allowProbeAck, 1);
         while (deferredProbeAcks.TryDequeue(out var replayAck))
         {
@@ -489,7 +487,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
     }
 
     [Fact]
-    public async Task Post_commit_adoption_failure_recovers_on_owner_lease_renewed_while_execution_remains_open()
+    public async Task Committed_join_adoption_resumes_on_owner_lease_renewal_while_execution_is_open()
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
@@ -527,7 +525,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 completion.TrySetResult(c);
             },
         };
-        var targetStore = new PostCommitFaultStore(
+        var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
             failReadAfterCommit: false,
@@ -601,7 +599,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                         && s.AuthorityPublished
                         && s.RemoteJoinRequest is not null
                 ),
-            "Committed target stage was not retained after adoption failure."
+            "Committed target stage was not retained before adoption completed."
         );
 
         var slot = Assert.Single(standalone._targetAttempts.Values);
@@ -625,8 +623,8 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         Assert.Equal(0, Volatile.Read(ref joinedCount));
         Assert.Equal(0, Volatile.Read(ref completionCount));
 
-        // Advance only by renewInterval (< renewInterval + renewTimeout) so rule 4 stall does not
-        // close execution right; recovery must come solely from OwnerLeaseRenewed.
+        // Advance only by renewInterval (< renewInterval + renewTimeout) so rule 4 does not
+        // close execution right; resumption comes from OwnerLeaseRenewed.
         targetTime.Advance(renewInterval);
         await leaseRenewedDone.Task.WaitAsync(Wait);
         Assert.True(target.Runtime.IsOwnerAdmissionOpen);
@@ -670,7 +668,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
     }
 
     [Fact]
-    public async Task Post_commit_adoption_failure_recovers_on_duplicate_cutover_without_execution_reopen()
+    public async Task Committed_join_adoption_resumes_on_repeated_cutover_request()
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
@@ -703,7 +701,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 completion.TrySetResult(c);
             },
         };
-        var targetStore = new PostCommitFaultStore(
+        var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
             failReadAfterCommit: false,
@@ -771,7 +769,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                         && s.AuthorityPublished
                         && s.RemoteJoinRequest is not null
                 ),
-            "Committed target stage was not retained after adoption failure."
+            "Committed target stage was not retained before adoption completed."
         );
 
         var slot = Assert.Single(standalone._targetAttempts.Values);
@@ -795,8 +793,8 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum([])
         );
 
-        // ResumeBackgroundWorkAsync no longer publishes a recovery event, so recovery below
-        // comes solely from the duplicate cutover packet.
+        // ResumeBackgroundWorkAsync does not emit a resumption signal, so resumption below
+        // comes from the repeated cutover request.
         await target.Runtime.LocationLifecycle.ActorOwnership.ResumeBackgroundWorkAsync();
         Assert.Equal(0, Volatile.Read(ref executionOpenedCount));
         Assert.Equal(0, Volatile.Read(ref leaseRenewedCount));
@@ -846,7 +844,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
     }
 
     [Fact]
-    public async Task Duplicate_cutover_while_completion_normalization_is_held_completes_once()
+    public async Task Repeated_cutover_during_completion_normalization_completes_once()
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
@@ -878,7 +876,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 completion.TrySetResult(c);
             },
         };
-        var targetStore = new PostCommitFaultStore(
+        var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
             failReadAfterCommit: false,
@@ -994,7 +992,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
     }
 
     [Fact]
-    public async Task Duplicate_cutover_after_activated_read_when_normalization_completes_first_completes_once()
+    public async Task Repeated_cutover_after_normalized_steady_authority_completes_once()
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
@@ -1032,7 +1030,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
                 completion.TrySetResult(c);
             },
         };
-        var targetStore = new PostCommitFaultStore(
+        var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
             failReadAfterCommit: false,
@@ -1158,7 +1156,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
     }
 
     [Fact]
-    public void Transient_read_failure_classification_stops_on_permanent_and_canceled_errors()
+    public void Committed_adoption_read_classification_stops_on_permanent_and_canceled_errors()
     {
         using var active = new CancellationTokenSource();
         using var cancelled = new CancellationTokenSource();
@@ -1424,7 +1422,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         ) => ValueTask.CompletedTask;
     }
 
-    private sealed class PostCommitFaultStore(
+    private sealed class CommittedAdoptionTestStore(
         IZLinkLocationStore inner,
         ZLinkStoreKey actorRow,
         bool failReadAfterCommit,

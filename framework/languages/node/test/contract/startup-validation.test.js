@@ -716,12 +716,6 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
   class RoomSpot {}
   class RoomInstanceSpot {}
   class RoomAdapter {}
-  class TestRelocationStore {
-    async put() { return { reference: 'ref' }; }
-    async read() { return undefined; }
-    async renew() { return true; }
-    async delete() { return true; }
-  }
 
   for (const role of ['client', 'server']) {
     assert.throws(
@@ -762,20 +756,6 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
           builder
             .addRouteMesh('game')
             .listen('inproc://relocatable-room')
-            .objects()
-            .server()
-            .addSpotFactory('room', RoomSpot, configure);
-        })
-      )
-    );
-    assert.doesNotThrow(() =>
-      framework.createFrameworkRegistration(
-        framework.createFrameworkOptions((builder) => {
-          builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
-          builder.addRelocationStore(new TestRelocationStore());
-          builder
-            .addRouteMesh('game')
-            .listen('inproc://relocatable-room-with-store')
             .objects()
             .server()
             .addSpotFactory('room', RoomSpot, configure);
@@ -823,21 +803,4 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
       )
     );
   }
-
-  assert.doesNotThrow(() =>
-    framework.createFrameworkRegistration(
-      framework.createFrameworkOptions((builder) => {
-        builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
-        builder.addRelocationStore(new TestRelocationStore());
-        builder
-          .addRouteMesh('game')
-          .listen('inproc://instance-room-with-store')
-          .objects()
-          .server()
-          .addInstanceSpotFactory('room', RoomInstanceSpot, (factory) =>
-            factory.disableRelocation()
-          );
-      })
-    )
-  );
 });

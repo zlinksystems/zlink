@@ -3,7 +3,6 @@
     "addClientServerChannel",
     "addFanoutChannel",
     "addLocationStore",
-    "addRelocationStore",
     "addRouteMesh",
     "addStreamNode",
     "build",

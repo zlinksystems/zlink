@@ -74,6 +74,10 @@ class wss_transport_t : public i_asio_transport
     {
         return ws_transport_common_internal::read_message_binary (_connection);
     }
+    bool last_read_eof () const ZLINK_OVERRIDE
+    {
+        return ws_transport_common_internal::last_read_eof (_connection);
+    }
 
     void async_write_some (const unsigned char *buffer,
                            std::size_t buffer_size,
@@ -121,7 +125,8 @@ class wss_transport_t : public i_asio_transport
             stream (std::move (stream_)),
             ssl_handshake_complete (false),
             ws_handshake_complete (false),
-            handshake_type (client)
+            handshake_type (client),
+            read_eof (false)
         {
         }
 
@@ -130,6 +135,7 @@ class wss_transport_t : public i_asio_transport
         bool ssl_handshake_complete;
         bool ws_handshake_complete;
         int handshake_type;
+        bool read_eof;
     };
 
     boost::asio::ssl::context &_ssl_ctx;

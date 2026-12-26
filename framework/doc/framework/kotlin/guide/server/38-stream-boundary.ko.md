@@ -90,7 +90,8 @@ sequence로 돌아간다.
 client가 보내는 message 하나(6-byte 길이 prefix를 뺀 header와 payload 합)의 상한은 기본 64 KiB다. 서버가 보내는
 message에는 적용하지 않는다. 상한을 넘은 message는 session callback에 일부도 전달하지 않고,
 서버에 `EMSGSIZE`를 기록한 뒤 연결을 끊는다. client는 오류 코드를 받지 않고 연결 종료만 본다.
-`0`으로 설정하면 Framework 상한을 두지 않는다.
+`0`으로 설정하면 Framework 상한을 두지 않는다. 설정 이름은 `maxMessageSize`이고, 코드와 값을 정하는 방법은
+[STREAM §3.4](23-stream.ko.md#max-message-size)에 있다.
 
 ## 5. 오류가 가는 곳
 

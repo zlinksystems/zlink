@@ -156,14 +156,9 @@ internal sealed record ZLinkSpotRetireReservation(
 );
 
 internal sealed record ZLinkPreparedSpotRetireStaging(
-    ZLinkPreparedRelocation Root,
+    ZLinkRelocationEnvelope Envelope,
     IReadOnlyList<ZLinkAggregateRelocationParticipant> Participants
-)
-{
-    internal ZLinkRelocationStored Relocation => Root.Relocation;
-
-    internal ZLinkRelocationEnvelope Envelope => Root.Envelope;
-}
+);
 
 /// <summary>
 /// Runs one source Spot relocation transaction. Any failure before authority
@@ -171,7 +166,6 @@ internal sealed record ZLinkPreparedSpotRetireStaging(
 /// </summary>
 internal sealed class ZLinkSpotRetireScheduler(
     IZLinkLocationRepository authorityStore,
-    IZLinkRelocationRepository relocationStore,
     IZLinkSpotRetireTarget target,
     ZLinkFrameworkRuntime runtime,
     IZLinkBackendSpotNode sourceNode
@@ -711,14 +705,9 @@ internal sealed class ZLinkSpotRetireScheduler(
                     inventory.SourceNodeRid,
                     sourceDescriptor.ApplicationVersion
                 );
-                var stagingRoot = await new ZLinkRelocationPublicationCoordinator(
-                    runtime.ErrorSink,
-                    authorityStore,
-                    relocationStore
-                )
-                    .PrepareAsync(stagingEnvelope, cancellationToken)
-                    .ConfigureAwait(false);
-                staging = new ZLinkPreparedSpotRetireStaging(stagingRoot, participants);
+                // Direct transfer: the encoded envelope stays in memory and is
+                // sent directly to the target without writing to a Relocation Store.
+                staging = new ZLinkPreparedSpotRetireStaging(stagingEnvelope, participants);
                 await WriteSourceProgressAsync(
                         preparingAuthority,
                         preparing with
@@ -734,7 +723,6 @@ internal sealed class ZLinkSpotRetireScheduler(
                 );
                 published = new ZLinkAggregateRelocationPublished(
                     new ZLinkAggregateFence(aggregateId, 1),
-                    staging.Relocation,
                     staging.Envelope
                 );
                 stageStarted = true;
@@ -1284,19 +1272,10 @@ internal sealed class ZLinkSpotRetireScheduler(
                         .ConfigureAwait(false);
             }
 
-            async ValueTask DiscardStagingAsync()
+            ValueTask DiscardStagingAsync()
             {
-                if (staging is null)
-                    return;
-                var discard = staging;
                 staging = null;
-                await new ZLinkRelocationPublicationCoordinator(
-                    runtime.ErrorSink,
-                    authorityStore,
-                    relocationStore
-                )
-                    .DiscardPreparedAsync(discard.Root)
-                    .ConfigureAwait(false);
+                return ValueTask.CompletedTask;
             }
         }
         finally

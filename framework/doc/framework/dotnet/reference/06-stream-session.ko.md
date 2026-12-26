@@ -30,9 +30,23 @@ public void Configure()
 | `.AddHandler<THandler>()` | packet name은 메시지 타입에서 결정 | `IZLinkSessionPacketHandler<TSessionContext, TMessage>` 구현체 등록 |
 | `.AddHandler<THandler>(packetName)` | — | packet name을 명시적으로 지정 |
 
-**완료 결과.** 반환값 없이 동기로 등록된다. `TryHandleAsync(dispatch, payload, ct)`는 등록된
-handler로 실제 dispatch를 시도하는 내부 진입점이며, application 코드가 직접 호출하지 않는다 —
-Framework의 recv loop가 수신한 각 packet마다 호출한다.
+**완료 결과.** 반환값 없이 동기로 등록된다. 등록만으로는 handler가 실행되지 않는다. Framework는 받은 packet마다
+session의 `OnDispatchAsync`를 호출하고, **application은 그 안에서 `Context.Handlers.TryHandleAsync(dispatch, payload, ct)`를
+호출한다.** 맞는 handler가 있으면 실행하고 `true`를, 없으면 `false`를 반환한다. `false`이면 bound Actor에 넘기거나
+오류로 답한다.
+
+```csharp
+public async ValueTask OnDispatchAsync(
+    ZLinkSessionDispatchContext dispatch,
+    ZLinkMessage payload,
+    CancellationToken cancellationToken)
+{
+    if (await Context.Handlers.TryHandleAsync(dispatch, payload, cancellationToken))
+        return;
+
+    // 등록한 handler가 없는 packet을 여기서 처리한다.
+}
+```
 
 **선택 기준.** `Configure()`가 호출될 때마다 이 session이 처리할 모든 packet handler를 등록한다.
 

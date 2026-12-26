@@ -18,7 +18,6 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
   new AbortController().signal
 );
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const channelProtocol = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const {
   holdTcpEndpoint,
@@ -1682,7 +1681,7 @@ test('ZLinkModule.forRoot attaches discovered packet handlers to Instance Spot f
 
   const options = nestjs.zlinkFramework()
     .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   options.addRouteMesh('matchmaking')
     .listen(spotEndpoint)
     .routingId('matchmaking-node')
@@ -1947,7 +1946,7 @@ test('zlinkFramework preserves actor relocation adapters in the factory registra
   class PlayerActorRelocationAdapter {}
   const builder = nestjs.zlinkFramework()
     .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   const mesh = builder.addRouteMesh('game')
     .listen('inproc://actor-transfer')
     .routingId('game-node');
@@ -2049,7 +2048,6 @@ test('framework options builder maps the formal RouteMesh registration flow into
 
   const options = framework.createFrameworkOptions((builder) => {
     builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
-    builder.addRelocationStore(new MemoryRelocationStore());
     builder.configureStreamCompression().use(streamCompressionCodec);
     const events = builder.addFanoutChannel('events');
     events

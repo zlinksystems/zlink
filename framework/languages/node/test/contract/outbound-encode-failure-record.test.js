@@ -28,7 +28,6 @@ const {
 } = require('../../packages/framework/dist/runtime/channels/spot-route-dispatch-strategy');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { RequestRuntime } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { waitForClientServerStatus } = require('./helpers/client-server-readiness');
 
 const Kept = protobuf
@@ -233,7 +232,7 @@ async function startHost(t) {
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   builder.configureLocations().pollingIntervalMs(20);
   builder.configureDispatch().messageFlow('normal');
   const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');

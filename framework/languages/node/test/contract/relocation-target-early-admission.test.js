@@ -17,7 +17,6 @@ const {
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { ServiceWireFrameworkErrorCode: code } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
@@ -57,7 +56,6 @@ for (const kind of ['actor', 'user_spot']) {
       const targetRid = `target-${nonce}`;
       const observerRid = `observer-${nonce}`;
       const locationStore = new ZLinkInMemoryProviderLocationStore();
-      const relocationStore = new MemoryRelocationStore();
       const join = deferred();
       const committed = deferred();
       const open = deferred();
@@ -160,8 +158,7 @@ for (const kind of ['actor', 'user_spot']) {
       async function start(rid, peerRid, endpoint) {
         const builder = nest
           .zlinkFramework()
-          .addLocationStore(locationStore)
-          .addRelocationStore(relocationStore);
+          .addLocationStore(locationStore);
         builder.configureDispatch().messageFlow('normal');
         builder.configureInboundDispatch().maxQueuedApplicationJobs(1n);
         builder

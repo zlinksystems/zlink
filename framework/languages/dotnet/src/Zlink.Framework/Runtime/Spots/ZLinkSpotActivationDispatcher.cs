@@ -209,27 +209,12 @@ internal sealed class ZLinkSpotActivationDispatcher
         if (
             !string.Equals(
                 header.MessageName,
-                ZLinkRemoteActorJoinPackets.RequestPacketName,
-                StringComparison.Ordinal
-            )
-            && !string.Equals(
-                header.MessageName,
                 ZLinkRemoteActorJoinPackets.AdmissionPacketName,
                 StringComparison.Ordinal
             )
             && !string.Equals(
                 header.MessageName,
                 ZLinkRemoteActorJoinPackets.AdmissionAbortPacketName,
-                StringComparison.Ordinal
-            )
-            && !string.Equals(
-                header.MessageName,
-                ZLinkRemoteActorJoinPackets.CommitPacketName,
-                StringComparison.Ordinal
-            )
-            && !string.Equals(
-                header.MessageName,
-                ZLinkRemoteActorJoinPackets.HandoffCompletionPacketName,
                 StringComparison.Ordinal
             )
         )
@@ -311,56 +296,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                 return true;
             }
 
-            if (
-                string.Equals(
-                    header.MessageName,
-                    ZLinkRemoteActorJoinPackets.HandoffCompletionPacketName,
-                    StringComparison.Ordinal
-                )
-            )
-            {
-                var completionRequest = ZLinkRemoteActorJoinPackets.DecodeHandoffCompletionRequest(
-                    received.Parts
-                );
-                await runtime
-                    .CompleteRoutedActorHandoffAsync(
-                        ZLinkSpotId.FromNativeRoutingId(nativeSpot.RoutingId),
-                        completionRequest,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                var completionReplyParts = ZLinkSpotReplyEnvelope.EncodeResponseParts(
-                    channelName,
-                    header.MessageName,
-                    header.CorrelationId,
-                    completionRequest,
-                    typeof(ZLinkRemoteActorHandoffCompletionRequest)
-                );
-                ZLinkSpotReplySubmitter.SubmitAndDispose(received, completionReplyParts);
-                return true;
-            }
-
-            var joinRequest = ZLinkRemoteActorJoinPackets.DecodeJoinRequest(received.Parts);
-            // The commit outlives a single RPC attempt: the joined callback
-            // may hold longer than the request timeout, and the source's
-            // deduped retry awaits the same preparation. Cancelling the
-            // processing with the request would abort the in-flight join.
-            var reply = await runtime
-                .JoinRoutedActorAsync(
-                    ZLinkSpotId.FromNativeRoutingId(nativeSpot.RoutingId),
-                    joinRequest,
-                    runtime.ShutdownToken
-                )
-                .ConfigureAwait(false);
-            var replyParts = ZLinkRemoteActorJoinPackets.EncodeJoinReplyEnvelope(
-                channelName,
-                header.MessageName,
-                header.CorrelationId,
-                reply
-            );
-            ZLinkSpotReplySubmitter.SubmitAndDispose(received, replyParts);
-
-            return true;
+            return false;
         }
         catch (Exception ex)
         {
@@ -437,11 +373,8 @@ internal sealed class ZLinkSpotActivationDispatcher
         {
             var header = ZLinkEnvelopeCodec.DecodeHeader(received.Parts, validateFlow: false);
             return header.MessageName
-                is ZLinkRemoteActorJoinPackets.RequestPacketName
-                    or ZLinkRemoteActorJoinPackets.AdmissionPacketName
-                    or ZLinkRemoteActorJoinPackets.AdmissionAbortPacketName
-                    or ZLinkRemoteActorJoinPackets.CommitPacketName
-                    or ZLinkRemoteActorJoinPackets.HandoffCompletionPacketName;
+                is ZLinkRemoteActorJoinPackets.AdmissionPacketName
+                    or ZLinkRemoteActorJoinPackets.AdmissionAbortPacketName;
         }
         catch
         {

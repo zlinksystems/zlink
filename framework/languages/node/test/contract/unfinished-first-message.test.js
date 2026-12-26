@@ -103,8 +103,8 @@ for (const provider of [false, true]) {
     f.endLeases();
     const restarted = await f.start('node-a', 'owner-2', 2n);
     const requestSources = new ZLinkRequestSourceResolver({
-      listLiveMeshNodes: async (meshName) => (await f.store.listMeshNodes(meshName)).items,
-      remainingOwnerTokenLeaseMs: async () => LEASE_TTL_MS
+      listMeshNodes: async (meshName) => (await f.store.listMeshNodes(meshName)).items,
+      readOwnerLease: (ownerId, signal) => f.store.readOwnerLease(ownerId, signal)
     });
     const resolver = new internal.ZLinkAuthoritySpotRouteResolver(
       f.store,

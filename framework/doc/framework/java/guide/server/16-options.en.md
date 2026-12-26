@@ -167,7 +167,7 @@ limit belongs to the STREAM node and the ClientServer listener
 | `ownerLeaseFencingMargin` | Margin for releasing authority before expiry | 5 seconds |
 | `pollingInterval` | How often a store without change notification is re-read | 1 second |
 | `storeFailureGrace` | How long a store failure is tolerated | 30 seconds |
-| `OwnerIsolationTimeout` | How long until a host that can't reach the store and isn't connected to any other host closes new work. Keep its difference from `ownerLeaseTtl` the same on every host in the same namespace | `ownerLeaseTtl` + 30 seconds (60 seconds) |
+| `ownerIsolationTimeout` | How long until a host that can't reach the store and isn't connected to any other host closes new work. Keep its difference from `ownerLeaseTtl` the same on every host in the same namespace | `ownerLeaseTtl` + 30 seconds (60 seconds) |
 | `routeCacheMaxAge` | How long a resolved location is reused | 15 seconds |
 | `messageFollowDuration` | How long the former owner forwards messages to the new owner | 30 seconds |
 | `sessionRelocationSealTimeout` | Limit for waiting on a session route update | 3 seconds |
@@ -178,7 +178,7 @@ limit belongs to the STREAM node and the ClientServer listener
 
 **The lease values move together.** `max(OwnerLeaseRenewInterval, OwnerLeaseRenewTimeout) + OwnerLeaseRenewTimeout` must be
 smaller than `OwnerLeaseTtl - OwnerLeaseFencingMargin`. The defaults satisfy this at 8 seconds
-against 25 seconds. Two more relations involve `OwnerIsolationTimeout`, and they are
+against 25 seconds. Two more relations involve `ownerIsolationTimeout`, and they are
 checked even when you don't set it.
 `15 seconds + OwnerLeaseTtl + OwnerLeaseRenewInterval + 2 × OwnerLeaseRenewTimeout` must be smaller than
 `OwnerIsolationTimeout + OwnerLeaseFencingMargin` (56 seconds against 65 seconds by default), and

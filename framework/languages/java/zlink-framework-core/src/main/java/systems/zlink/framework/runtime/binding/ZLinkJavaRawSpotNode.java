@@ -1120,19 +1120,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             SendFlags flags,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
-        return requestExactActor(actor, parts, flags, timeout, requestAdmission, false);
-    }
-
-    CompletionStage<List<Message>> requestExactActor(
-            ZLinkBackendActorRef actor,
-            List<Message> parts,
-            SendFlags flags,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission,
-            boolean failFastWhenDraining) {
         if (!routingId().equals(actor.nodeRid())) {
-            return owner.requestExactActor(
-                    actor, parts, timeout, requestAdmission, failFastWhenDraining);
+            return owner.requestExactActor(actor, parts, timeout, requestAdmission);
         }
         if (!actors.containsKey(actor.actorId()) && messageFollowSourceFence(actor) == null) {
             return CompletableFuture.failedFuture(
