@@ -59,7 +59,7 @@ public sealed class ActorCommittedJoinAdoptionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Cross_node_join_adopts_committed_authority_on_target(bool failReadAfterCommit)
+    public async Task Cross_node_join_adopts_committed_authority_on_target(bool deferFirstRead)
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
@@ -80,7 +80,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
-            failReadAfterCommit,
+            deferFirstRead,
             static () => new IOException("Transient location store failure."),
             injected,
             joined
@@ -153,7 +153,7 @@ public sealed class ActorCommittedJoinAdoptionTests
 
         await injected.Task.WaitAsync(Wait);
         faultFiredAfterJoin = targetStore.FaultFiredAfterJoin;
-        if (failReadAfterCommit)
+        if (deferFirstRead)
             Assert.True(faultFiredAfterJoin);
 
         var received = await completion.Task.WaitAsync(Wait);
@@ -240,7 +240,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
-            failReadAfterCommit: false,
+            deferFirstRead: false,
             static () => new IOException("Unused"),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -528,7 +528,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
-            failReadAfterCommit: false,
+            deferFirstRead: false,
             static () => new IOException("Unused"),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -704,7 +704,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
-            failReadAfterCommit: false,
+            deferFirstRead: false,
             static () => new IOException("Unused"),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -879,7 +879,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
-            failReadAfterCommit: false,
+            deferFirstRead: false,
             static () => new IOException("Unused"),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -1033,7 +1033,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var targetStore = new CommittedAdoptionTestStore(
             shared,
             actorRow,
-            failReadAfterCommit: false,
+            deferFirstRead: false,
             static () => new IOException("Unused"),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -1425,7 +1425,7 @@ public sealed class ActorCommittedJoinAdoptionTests
     private sealed class CommittedAdoptionTestStore(
         IZLinkLocationStore inner,
         ZLinkStoreKey actorRow,
-        bool failReadAfterCommit,
+        bool deferFirstRead,
         Func<Exception> createFailure,
         TaskCompletionSource injected,
         TaskCompletionSource joined,
@@ -1455,7 +1455,7 @@ public sealed class ActorCommittedJoinAdoptionTests
             if (key == actorRow && Volatile.Read(ref _targetCommitted) == 1)
             {
                 Interlocked.Increment(ref _readsAfterCommit);
-                if (failReadAfterCommit && Interlocked.CompareExchange(ref _faultFired, 1, 0) == 0)
+                if (deferFirstRead && Interlocked.CompareExchange(ref _faultFired, 1, 0) == 0)
                 {
                     if (joined.Task.IsCompletedSuccessfully)
                         Volatile.Write(ref _faultFiredAfterJoin, 1);
@@ -1511,7 +1511,7 @@ public sealed class ActorCommittedJoinAdoptionTests
                     if (
                         onCommitted is null
                         && onNormalizationWrite is null
-                        && !failReadAfterCommit
+                        && !deferFirstRead
                         && phase is null
                         && versioned
                         && Volatile.Read(ref _targetCommitted) == 1
