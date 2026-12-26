@@ -281,7 +281,7 @@ def node_package_version_pattern(package_name: str) -> str:
 
 
 FRAMEWORK_NODE_INTERNAL_NAME = (
-    r"@zlink-systems/(?:framework(?:-codec-(?:msgpack|protobuf)|-locations-(?:redis|postgresql))?|"
+    r"@zlink-systems/(?:framework(?:-codec-(?:msgpack|protobuf)|-locations-(?:etcd|redis|postgresql))?|"
     r"http-client|nestjs|stream-connector|stream-wire)"
 )
 
@@ -965,14 +965,15 @@ TEMPLATE_DOTNET_NETWORK_SYNC_KEYS = {
     "ZLINK_TEMPLATE_NETWORK_SYNC_VERSION": "network_sync",
     "ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION": "network_sync_binding",
 }
-# The Location server image is released separately. docker-compose.yml of each Java and Kotlin
-# template is the only file that names it, so documents mention no image version.
-TEMPLATE_JAVA_LOCATION_SERVER_KEYS = {
+# The Location server image is released separately. docker-compose.yml of each Java, Kotlin and
+# Node template is the only file that names it, so documents mention no image version.
+TEMPLATE_LOCATION_SERVER_KEYS = {
     "ZLINK_TEMPLATE_LOCATION_SERVER_VERSION": "location_server",
 }
 TEMPLATE_EXTRA_KEYS = {
     "dotnet": TEMPLATE_DOTNET_NETWORK_SYNC_KEYS,
-    "java": TEMPLATE_JAVA_LOCATION_SERVER_KEYS,
+    "java": TEMPLATE_LOCATION_SERVER_KEYS,
+    "node": TEMPLATE_LOCATION_SERVER_KEYS,
 }
 # C++ templates take the binding from the Framework prebuilt, so they pin no binding.
 TEMPLATE_BINDING_LANGUAGES = ("dotnet", "java", "node")
@@ -1081,6 +1082,11 @@ TEMPLATE_CONFIG_FIELDS = {
             "package.json",
             "binding",
             rf'("@zlink-systems/zlink"\s*:\s*")(?P<version>{SEMVER})(")',
+        ),
+        TemplateField(
+            "docker-compose.yml",
+            "location_server",
+            rf'(ghcr\.io/zlinksystems/zlink-location:)(?P<version>{SEMVER})',
         ),
     ),
 }

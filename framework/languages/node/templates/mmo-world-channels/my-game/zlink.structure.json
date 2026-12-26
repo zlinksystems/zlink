@@ -18,7 +18,12 @@
         ".\\run-e2e.cmd -Scenario worlds,channel,reconnect,update"
       ]
     },
-    "scenarios": ["worlds", "channel", "reconnect", "update"]
+    "scenarios": [
+      "worlds",
+      "channel",
+      "reconnect",
+      "update"
+    ]
   },
   "nodes": [
     {
@@ -73,6 +78,18 @@
       "id": "dbB",
       "role": "world-db",
       "title": "dbB",
+      "config": "docker-compose.yml"
+    },
+    {
+      "id": "locationA",
+      "role": "location-store",
+      "title": "Location server A",
+      "config": "docker-compose.yml"
+    },
+    {
+      "id": "locationB",
+      "role": "location-store",
+      "title": "Location server B",
       "config": "docker-compose.yml"
     }
   ],
@@ -161,6 +178,18 @@
       "from": "channelB",
       "to": "dbB",
       "label": "game data"
+    },
+    {
+      "from": "channelA2",
+      "to": "locationA",
+      "label": "Location / lease",
+      "semantic": "location-authority"
+    },
+    {
+      "from": "channelB",
+      "to": "locationB",
+      "label": "Location / lease",
+      "semantic": "location-authority"
     }
   ]
 }

@@ -31,7 +31,7 @@ Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/nod
 
 This Node.js 22 (TypeScript, NestJS) project is an MMO server example with isolated worlds, each with its own Session endpoint, mesh, Redis database, and Player Actors. Players earn persistent gold and switch between the fixed channel Zones of a world without replacing their connected Session. It runs an accounts API node that publishes the world list over HTTP, Session nodes A and B, play nodes A1, A2, and B (channel), and a separate Redis per world. `package.json` pins the ZLink Framework and connector packages to `0.34.0`.
 
-The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [Node.js guide](https://docs.zlink.systems/node/guide/server/), [API reference](https://docs.zlink.systems/node/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the package pinned in `package.json`.
 
@@ -95,7 +95,7 @@ With [STREAM](https://docs.zlink.systems/node/guide/server/23-stream/), `Session
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/node/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses the Location server (`@zlink-systems/framework-locations-etcd`). Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/node/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 

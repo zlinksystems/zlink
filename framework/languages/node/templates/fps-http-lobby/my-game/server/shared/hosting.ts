@@ -4,7 +4,7 @@ import '../../.zlink-framework-json-schemas.cjs';
 import { NestFactory } from '@nestjs/core';
 import { Global, Module, type Type, type INestApplicationContext } from '@nestjs/common';
 import { createInterface } from 'node:readline';
-import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
+import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import {
   zlinkFramework,
   zlinkModule,
@@ -42,9 +42,9 @@ export async function runHost(
   ) => HostComposition
 ): Promise<void> {
   const config = readConfig(process.argv[2]);
-  const location = new ZLinkRedisLocationStore({
-    url: `redis://${config.redisEndpoint}`,
-    keyPrefix: `${config.keyPrefix}location`
+  const location = new ZLinkEtcdLocationStore({
+    endpoints: [config.locationEndpoint],
+    namespace: config.locationNamespace
   });
   @Global()
   @Module({

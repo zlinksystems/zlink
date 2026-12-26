@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 export const NODE_CONFIG = Symbol('MyGame.NodeConfig');
 export interface NodeConfig {
   id: string;
-  redisEndpoint: string;
-  keyPrefix: string;
+  locationEndpoint: string;
+  locationNamespace: string;
   meshEndpoint: string;
   streamEndpoint: string | null;
   bootstrapMatchmaking: boolean;
@@ -11,7 +11,7 @@ export interface NodeConfig {
 }
 export function readConfig(path: string): NodeConfig {
   const value = JSON.parse(readFileSync(path, 'utf8')) as NodeConfig;
-  for (const key of ['id', 'redisEndpoint', 'keyPrefix', 'meshEndpoint'] as const)
+  for (const key of ['id', 'locationEndpoint', 'locationNamespace', 'meshEndpoint'] as const)
     if (typeof value[key] !== 'string' || !value[key]) throw new Error(`Invalid config ${key}`);
   if (
     value.streamEndpoint !== null &&

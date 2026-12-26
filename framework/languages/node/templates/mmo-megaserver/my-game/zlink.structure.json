@@ -20,7 +20,14 @@
         ".\\run-e2e.cmd -CheckDomain"
       ]
     },
-    "scenarios": ["connect", "region", "movement", "dungeon", "reconnect", "update"]
+    "scenarios": [
+      "connect",
+      "region",
+      "movement",
+      "dungeon",
+      "reconnect",
+      "update"
+    ]
   },
   "nodes": [
     {
@@ -56,7 +63,7 @@
     {
       "id": "location",
       "role": "location-store",
-      "title": "Redis",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],
