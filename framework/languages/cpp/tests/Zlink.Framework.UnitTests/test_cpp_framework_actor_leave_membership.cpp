@@ -1198,6 +1198,8 @@ struct two_member_shared_t
 
     signal_t a_entered;
     signal_t a_leave_returned;
+    signal_t start_timer_now;
+    signal_t timer_started;
     signal_t a_release;
     signal_t a_handler_exited;
     signal_t spot_handler_entered;
@@ -1217,8 +1219,8 @@ struct two_member_shared_t
 
     void release_all ()
     {
-        for (auto *signal :
-             {&a_release, &a_leave_release, &b_leave_release, &b_entry_joined_release})
+        for (auto *signal : {&start_timer_now, &a_release, &a_leave_release, &b_leave_release,
+                             &b_entry_joined_release})
             signal->set ();
     }
 };
@@ -1357,10 +1359,6 @@ class two_member_room_t final : public fw::spot_t<two_member_t>
         _shared->a_turn_active.store (true, std::memory_order_release);
         two_member_turn_guard_t guard{_shared->a_turn_active, _shared->a_finished,
                                       _shared->a_handler_exited};
-        if (_shared->start_timer_in_a_turn.load (std::memory_order_acquire) && !_has_timer) {
-            _timer = _context.add_timer<two_member_timer_t> ("two-member-gate-timer", 5ms);
-            _has_timer = true;
-        }
         _shared->a_entered.set ();
         auto result = co_await rt::await_result (_context.leave_actor (*target));
         _shared->a_leave_result.emplace (std::move (result));
@@ -1372,6 +1370,14 @@ class two_member_room_t final : public fw::spot_t<two_member_t>
               std::memory_order_release);
         }
         _shared->a_leave_returned.set ();
+        if (_shared->start_timer_in_a_turn.load (std::memory_order_acquire)) {
+            co_await _shared->start_timer_now.wait ();
+            if (!_has_timer) {
+                _timer = _context.add_timer<two_member_timer_t> ("two-member-gate-timer", 5ms);
+                _has_timer = true;
+            }
+            _shared->timer_started.set ();
+        }
         co_await _shared->a_release.wait ();
     }
     fw::task_t<void> spot_probe (const probe_t &)
@@ -1614,12 +1620,29 @@ TEST_F (TwoMemberActorLeave, SpotWideMemberLeaveOtherMemberDefersAndKeepsGateExc
     EXPECT_FALSE (shared->b_leave_entered.is_set ());
     EXPECT_FALSE (shared->timer_entered.is_set ());
 
+    const auto pending_before_probe =
+      room_state->serial_queue->pending_count (rt::serial_work_lane_t::application);
     ASSERT_NO_FATAL_FAILURE (post_spot_probe ());
     ASSERT_TRUE (host_lifecycle::wait_until (
-      [this] {
+      [this, pending_before_probe] {
           return shared->spot_handler_entered.is_set ()
                  || room_state->serial_queue->pending_count (rt::serial_work_lane_t::application)
-                      != 0;
+                      > pending_before_probe;
+      },
+      signal_limit));
+    EXPECT_FALSE (shared->spot_handler_entered.is_set ())
+      << "Spot handler overlapped with member A's active turn";
+    const auto pending_after_probe =
+      room_state->serial_queue->pending_count (rt::serial_work_lane_t::application);
+    ASSERT_GT (pending_after_probe, pending_before_probe);
+
+    shared->start_timer_now.set ();
+    ASSERT_TRUE (shared->timer_started.reached ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [this, pending_after_probe] {
+          return shared->timer_entered.is_set ()
+                 || room_state->serial_queue->pending_count (rt::serial_work_lane_t::application)
+                      > pending_after_probe;
       },
       signal_limit));
     EXPECT_FALSE (shared->spot_handler_entered.is_set ())
@@ -1628,21 +1651,23 @@ TEST_F (TwoMemberActorLeave, SpotWideMemberLeaveOtherMemberDefersAndKeepsGateExc
       << "Member B on_leave_actor overlapped with member A's active turn";
     EXPECT_FALSE (shared->timer_entered.is_set ())
       << "Spot timer overlapped with member A's active turn";
+    EXPECT_FALSE (shared->a_handler_exited.is_set ())
+      << "Member A turn exited before explicit release";
 
     shared->a_release.set ();
     ASSERT_TRUE (shared->a_handler_exited.reached ());
     ASSERT_TRUE (shared->b_leave_entered.reached ()) << "Member B on_leave_actor did not run";
-    ASSERT_TRUE (shared->spot_handler_entered.reached ()) << "Queued Spot handler did not run";
-    ASSERT_TRUE (shared->timer_entered.reached ()) << "Spot timer did not run after turn ended";
+    EXPECT_TRUE (shared->b_leave_saw_a_finished.load (std::memory_order_acquire));
+    EXPECT_TRUE (shared->b_leave_owned_spot_turn.load (std::memory_order_acquire));
     shared->b_leave_release.set ();
     ASSERT_TRUE (shared->b_leave_finished.reached ());
+    ASSERT_TRUE (shared->spot_handler_entered.reached ()) << "Queued Spot handler did not run";
+    ASSERT_TRUE (shared->timer_entered.reached ()) << "Spot timer did not run after turn ended";
     ASSERT_TRUE (shared->b_entry_joined_entered.reached ());
     ASSERT_TRUE (shared->deferred_leave_finished.reached ());
 
     EXPECT_FALSE (shared->deferred_leave_failed.load (std::memory_order_acquire));
     EXPECT_FALSE (shared->overlap_detected.load (std::memory_order_acquire));
-    EXPECT_TRUE (shared->b_leave_saw_a_finished.load (std::memory_order_acquire));
-    EXPECT_TRUE (shared->b_leave_owned_spot_turn.load (std::memory_order_acquire));
     EXPECT_TRUE (shared->spot_handler_saw_a_finished.load (std::memory_order_acquire));
     EXPECT_TRUE (shared->timer_saw_a_finished.load (std::memory_order_acquire));
     EXPECT_EQ (std::string (*entry_id), stored_spot (two_member_b_id));
