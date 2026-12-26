@@ -51,10 +51,8 @@ namespace
 {
 
 template <typename TContext>
-concept accepts_implicit_publish = requires (TContext & context, event_t event)
-{
-    context.publish (std::string{}, event);
-};
+concept accepts_implicit_publish =
+  requires (TContext &context, event_t event) { context.publish (std::string{}, event); };
 static_assert (!accepts_implicit_publish<fw::spot_context_t>);
 static_assert (std::same_as<decltype (std::declval<fw::spot_context_t &> ().publish (
                               std::string{}, std::string{}, event_t{})),

@@ -249,20 +249,30 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     const bool normalize_before_join = canonical_application_join && attempt.replies->empty ();
     std::function<void ()> before_actor_join_completion;
     std::function<void ()> actor_join_dispatch_open;
-    if (normalize_before_join) {
+    if (canonical_application_join) {
         before_actor_join_completion = [&] {
             try {
-                if (!normalize_relocation_target (attempt))
+                if (normalize_before_join && !normalize_relocation_target (attempt))
                     throw framework_exception_t (
                       framework_error_kind_t::unavailable,
                       "Relocation target lost its authority publication fence");
+                // Bind the execution gate and record the location fence before
+                // commit_relocation_materialization delivers actor_join_accepted_t.
+                // Otherwise a lease loss immediately after join completion can run
+                // discard_location_execution before confirm_fences below, leaving
+                // the discarded Actor's authority row uncleaned in the Store.
+                if (!attempt.ready_fences_confirmed)
+                    (void) relocation_finalize_steps_t::confirm_fences (this, key, &attempt)
+                      .result ()
+                      .value ();
             }
             catch (...) {
                 commit_failure = std::current_exception ();
                 throw;
             }
         };
-    } else if (canonical_application_join) {
+    }
+    if (!normalize_before_join && canonical_application_join) {
         // The Actor lifecycle opens dispatch asynchronously. Resume publication from that boundary.
         co_await _relocation_session_terminal_lane.run_task ([&] {
             const auto found = _relocation_target_attempts.find (key);
@@ -338,10 +348,12 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                                                 std::chrono::steady_clock::time_point::max ());
         }
     });
-    const bool confirmed =
-      co_await relocation_finalize_steps_t::confirm_fences (this, key, &attempt);
-    if (!confirmed)
-        co_return false;
+    if (!attempt.ready_fences_confirmed) {
+        const bool confirmed =
+          co_await relocation_finalize_steps_t::confirm_fences (this, key, &attempt);
+        if (!confirmed)
+            co_return false;
+    }
 
     // Relocation flow §4.6: the targets are Ready here, so the host that opened them notifies
     // the queues they restored. The Join still orders its Actor's first handler.

@@ -277,7 +277,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                 co_return result_t<actor_create_result_t>::failure (
                   framework_error_kind_t::unavailable, "Actor placement candidates were exhausted");
             std::tie (target, target_runtime, target_peer_epoch, reserve) =
-              co_await * has_next_target;
+              co_await *has_next_target;
             continue;
         }
         if (const auto *winner = std::get_if<object_reserved_t> (&reserved)) {
@@ -319,7 +319,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                       framework_error_kind_t::unavailable,
                       "Actor placement candidates were exhausted");
                 std::tie (target, target_runtime, target_peer_epoch, reserve) =
-                  co_await * has_next_target;
+                  co_await *has_next_target;
                 continue;
             }
             //  Actor model §6.3: this local target has no Entry Spot accepting the type, so the
@@ -344,7 +344,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                       framework_error_kind_t::unavailable,
                       "Actor placement candidates were exhausted");
                 std::tie (target, target_runtime, target_peer_epoch, reserve) =
-                  co_await * has_next_target;
+                  co_await *has_next_target;
                 continue;
             }
             co_return co_await create_reserved_local_actor (

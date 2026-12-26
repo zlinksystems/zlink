@@ -211,9 +211,8 @@ public_host_runtime_t::prepare_store_ready (stateful::object_ref_t object)
     auto writer = co_await _store_ready_observer (object);
     if (!writer)
         co_return confirmation_t{};
-    co_return[host = shared_from_this (), object = std::move (object), writer = std::move (writer),
-              clock = _location_execution_clock](std::optional<authority_snapshot_t> snapshot)
-    {
+    co_return [host = shared_from_this (), object = std::move (object), writer = std::move (writer),
+               clock = _location_execution_clock] (std::optional<authority_snapshot_t> snapshot) {
         return host->_objects.confirm_location_ready (object, std::move (snapshot), writer,
                                                       clock ());
     };
