@@ -199,6 +199,7 @@
         <Compile Include="Runtime/JoinPostCommitCallbackFailureTests.cs"/>
         <Compile Include="Runtime/JoinCommitGenerationTests.cs"/>
         <Compile Include="Runtime/RemoteActorSourceLeaveTests.cs"/>
+        <Compile Include="Runtime/ActorJoinFailureErrorKindTests.cs"/>
         <Compile Include="Runtime/ActorJoinPrewarmRegistryTests.cs"/>
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
