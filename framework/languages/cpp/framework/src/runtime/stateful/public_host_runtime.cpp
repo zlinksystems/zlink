@@ -559,6 +559,8 @@ void public_host_runtime_t::configure_stateful_dispatch (
         /* flow-correlation §4: the ingest path gates flow capture on the host's
            * provider; the host outlives the dispatch it owns. */
         _stateful_dispatch->set_flow_capture_provider ([this] { return capture_flow (); });
+        if (_message_follow_handler)
+            _stateful_dispatch->set_local_message_follow_handler (_message_follow_handler);
     });
     // The source seal cut takes accepted originals through this stateful dispatch.
     _objects.configure_relocation_cut (

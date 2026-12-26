@@ -385,6 +385,8 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
         }
         seal->second.binding->bound.store (false, std::memory_order_release);
         finish = std::move (seal->second.binding->finish);
+        for (const auto &key : seal->second.message_follow_keys)
+            _message_follow_suppression.erase (key);
         _relocation_seals.erase (seal);
         notify_quiescence ();
         return stateful_error_t::none;
@@ -442,6 +444,55 @@ void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_s
     seal.ingress_phase = relocation_ingress_phase_t::follow_only;
     seal.frozen.clear ();
     seal.boundary_application.clear ();
+}
+
+task_t<bool> stateful_object_runtime_t::try_begin_message_follow_notification (
+  const object_ref_t &owner,
+  const protocol::spot_route_fence_t &source,
+  const protocol::spot_route_fence_t &target)
+{
+    co_return co_await _lane.run_task ([this, owner, source, target] {
+        const auto object = _objects.find (key_for (owner));
+        if (object == _objects.end () || !finalized_relocation_source_on_lane (object->second))
+            return false;
+        auto &seal = _relocation_seals.at (object->second.barrier_generation);
+        if (match_relocation_follow_source (
+              object->second.reference, seal.source_fence, source.object_generation,
+              source.authority_owner_generation, source.target_node_routing_id,
+              source.target_node_generation, source.owner_lease_generation)
+            != stateful_error_t::none)
+            return false;
+        if (target.spot_id != source.spot_id || target.object_generation != source.object_generation
+            || target.authority_owner_generation <= source.authority_owner_generation)
+            return false;
+        detail::message_follow_suppression_key_t key{source, target};
+        if (std::find (seal.message_follow_keys.begin (), seal.message_follow_keys.end (), key)
+            == seal.message_follow_keys.end ()) {
+            _message_follow_suppression.retain (key);
+            seal.message_follow_keys.push_back (key);
+        }
+        return _message_follow_suppression.try_begin (key);
+    });
+}
+
+task_t<bool> stateful_object_runtime_t::complete_message_follow_notification (
+  const object_ref_t &owner,
+  const protocol::spot_route_fence_t &source,
+  const protocol::spot_route_fence_t &target,
+  bool transport_accepted)
+{
+    co_return co_await _lane.run_task ([this, owner, source, target, transport_accepted] {
+        const auto object = _objects.find (key_for (owner));
+        if (object == _objects.end () || !finalized_relocation_source_on_lane (object->second))
+            return false;
+        const auto &seal = _relocation_seals.at (object->second.barrier_generation);
+        const detail::message_follow_suppression_key_t key{source, target};
+        if (std::find (seal.message_follow_keys.begin (), seal.message_follow_keys.end (), key)
+            == seal.message_follow_keys.end ())
+            return false;
+        return transport_accepted ? _message_follow_suppression.mark_sent (key)
+                                  : _message_follow_suppression.abort (key);
+    });
 }
 
 task_t<stateful_error_t>

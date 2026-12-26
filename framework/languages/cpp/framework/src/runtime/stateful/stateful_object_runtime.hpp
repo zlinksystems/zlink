@@ -573,6 +573,13 @@ class stateful_object_runtime_t
       std::uint64_t token,
       std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver =
         std::nullopt);
+    task_t<bool> try_begin_message_follow_notification (const object_ref_t &owner,
+                                                        const protocol::spot_route_fence_t &source,
+                                                        const protocol::spot_route_fence_t &target);
+    task_t<bool> complete_message_follow_notification (const object_ref_t &owner,
+                                                       const protocol::spot_route_fence_t &source,
+                                                       const protocol::spot_route_fence_t &target,
+                                                       bool transport_accepted);
     task_t<stateful_error_t>
     restore_relocation (frozen_object_state_t frozen,
                         object_ref_t target,
@@ -662,6 +669,7 @@ class stateful_object_runtime_t
         std::vector<std::vector<turn_record_t>> boundary_application;
         std::function<void (const object_ref_t &, const turn_record_t &)> deliver;
         protocol::request_source_fence_t source_fence;
+        std::vector<detail::message_follow_suppression_key_t> message_follow_keys;
     };
 
     std::optional<retained_relocation_source_t>
@@ -786,6 +794,7 @@ class stateful_object_runtime_t
     std::map<std::uint64_t, object_key_t> _attempts;
     std::map<std::uint64_t, membership_move_t> _membership_moves;
     std::map<std::uint64_t, relocation_seal_state_t> _relocation_seals;
+    detail::message_follow_suppression_registry_t _message_follow_suppression;
     std::map<object_key_t, std::uint64_t> _relocation_restore_reservations;
     relocation_state_capture_t _relocation_state_capture;
     relocation_state_restore_t _relocation_state_restore;

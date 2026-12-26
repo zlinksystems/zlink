@@ -366,5 +366,36 @@ void verify_message_follow_route_admission_and_suppression ()
     const auto expired = coordinator.try_acquire_message_follow ("player:expired-message-follow", 7,
                                                                  1, 0, source_fence);
     assert (!expired && expired.error_kind () == framework_error_kind_t::unavailable);
+
+    // Spot fences share the same suppression registry and key on kind plus all fence fields.
+    spots::message_follow_suppression_registry_t spot_registry;
+    const auto spot_source = runtime::protocol::spot_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-a").to_bytes (), 11, 13, 17};
+    const auto spot_target = runtime::protocol::spot_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-b").to_bytes (), 12, 16, 18};
+    const auto actor_same_id_source = runtime::protocol::actor_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-a").to_bytes (), 11, 13, 17};
+    const auto actor_same_id_target = runtime::protocol::actor_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-b").to_bytes (), 12, 16, 18};
+    const spots::message_follow_suppression_key_t spot_key{spot_source, spot_target};
+    const spots::message_follow_suppression_key_t actor_same_id_key{actor_same_id_source,
+                                                                    actor_same_id_target};
+    auto diff_target_lease = spot_target;
+    ++diff_target_lease.owner_lease_generation;
+    const spots::message_follow_suppression_key_t diff_lease_key{spot_source, diff_target_lease};
+    spot_registry.retain (spot_key);
+    spot_registry.retain (actor_same_id_key);
+    spot_registry.retain (diff_lease_key);
+    assert (spot_registry.size () == 3);
+    assert (spot_registry.try_begin (spot_key));
+    assert (!spot_registry.try_begin (spot_key));
+    assert (spot_registry.try_begin (actor_same_id_key));
+    assert (spot_registry.try_begin (diff_lease_key));
+    assert (spot_registry.abort (spot_key));
+    assert (spot_registry.try_begin (spot_key));
+    assert (spot_registry.mark_sent (spot_key));
+    assert (!spot_registry.try_begin (spot_key));
+    spot_registry.erase (spot_key);
+    assert (spot_registry.size () == 2);
 }
 }

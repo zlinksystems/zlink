@@ -909,10 +909,13 @@ bool client_server_location_runtime_t::wait_for_handlers_until (
             }
             return true;
         };
-        while (!settled () && std::chrono::steady_clock::now () < deadline) {
+        for (;;) {
+            if (settled ())
+                return true;
+            if (std::chrono::steady_clock::now () >= deadline)
+                return false;
             _server_progress_changed.wait_until (lock, deadline);
         }
-        return settled ();
     }
     catch (const std::exception &) {
         _channel_runtime.runtime_failures ()->report (std::current_exception ());

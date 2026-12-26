@@ -8,6 +8,7 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -21,6 +22,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -586,5 +588,149 @@ TEST_F (InstanceSpotHostRelocation, InstanceRequestFollowsStaleAuthorityWithOrig
         ASSERT_EQ (observation->sends.size (), 3u);
         EXPECT_EQ (observation->sends.back ().first, target_rid);
     }
+}
+
+TEST_F (InstanceSpotHostRelocation, SourceNodeReachesInstanceSpotRightAfterRelocation)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto client = source.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    // Seed state and ensure source's positive route cache holds the pre-move route.
+    ASSERT_TRUE (client.send_to_spot (spot_id, event_t{7}).async ().result ());
+    const auto before = client.request_to_spot (spot_id, request_t{})
+                          .timeout (wait_budget)
+                          .async<reply_t> ()
+                          .result ();
+    ASSERT_TRUE (before) << (before.error () ? before.error ()->what () : "");
+    ASSERT_EQ (before.value ().value, 7);
+
+    ASSERT_NO_FATAL_FAILURE (relocate ());
+    ASSERT_TRUE (target_spot);
+    const auto first = client.request_to_spot (spot_id, request_t{})
+                         .timeout (wait_budget)
+                         .async<reply_t> ()
+                         .result ();
+    ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "");
+    EXPECT_EQ (first.value ().value, 7);
+    EXPECT_EQ (target_spot->requests.load (), 1u);
+}
+
+TEST_F (InstanceSpotHostRelocation, ObserverFollowsRelocatedInstanceSpotAndInvalidatesRouteCache)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    host_t observer;
+    {
+        // Client-only role keeps relocation strictly targeting target_rid.
+        auto &options = observer.app.add_zlink_framework ();
+        options.add_location_store (locations);
+        options.add_relocation_store (relocations);
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.add_route_mesh (mesh_name)
+          .set_object_role (fw::object_role_t::client)
+          .set_routing_id (zlink::routing_id_t::from ("instance-observer"))
+          .listen ("tcp://127.0.0.1:0");
+    }
+    ASSERT_TRUE (observer.start ());
+    auto observer_services = observer.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (observe ([&] {
+        return observer_services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->ready_peer_count
+               == 2;
+    }));
+    auto observer_spot =
+      fw::detail::spot_node_runtime_t::from (observer.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (observer_spot);
+    auto &observer_resolver =
+      observer_services.get_required<fw::runtime::store_location_resolvers_t> ();
+    struct invalidation_spy_t final : fw::runtime::spot_address_resolver_t
+    {
+        explicit invalidation_spy_t (fw::runtime::spot_address_resolver_t &inner) : inner (inner) {}
+        fw::task_t<std::optional<fw::runtime::spot_address_t>>
+        resolve_spot_address (std::string mesh, std::string spot) override
+        {
+            return inner.resolve_spot_address (std::move (mesh), std::move (spot));
+        }
+        fw::task_t<std::optional<fw::runtime::spot_address_t>>
+        resolve_spot_address (std::string mesh, std::string spot, bool instance_intent) override
+        {
+            return inner.resolve_spot_address (std::move (mesh), std::move (spot), instance_intent);
+        }
+        void invalidate_spot_address (std::string_view spot) override
+        {
+            inner.invalidate_spot_address (spot);
+        }
+        bool
+        invalidate_spot_address_if_matches (std::string_view spot,
+                                            const fw::runtime::spot_address_t &expected) override
+        {
+            const bool removed = inner.invalidate_spot_address_if_matches (spot, expected);
+            if (removed) {
+                std::lock_guard lock (mutex);
+                invalidated.push_back (expected);
+                changed.notify_all ();
+            }
+            return removed;
+        }
+        void invalidate_all_routes_after_store_recovery () override
+        {
+            inner.invalidate_all_routes_after_store_recovery ();
+        }
+
+        fw::runtime::spot_address_resolver_t &inner;
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::vector<fw::runtime::spot_address_t> invalidated;
+    };
+    auto spy = std::make_shared<invalidation_spy_t> (observer_resolver);
+    observer_spot->bind_spot_location_resolver (spy);
+    auto observer_client = observer.app.advanced ().zlink ().route_client (
+      observer_services.get_required<fw::serializer_registry_t> ());
+    ASSERT_TRUE (observer_client.send_to_spot (spot_id, event_t{5}).async ().result ());
+    const auto before = observer_client.request_to_spot (spot_id, request_t{})
+                          .timeout (wait_budget)
+                          .async<reply_t> ()
+                          .result ();
+    ASSERT_TRUE (before) << (before.error () ? before.error ()->what () : "");
+    ASSERT_EQ (before.value ().value, 5);
+
+    ASSERT_NO_FATAL_FAILURE (relocate ());
+    ASSERT_TRUE (target_spot);
+    const auto first = observer_client.request_to_spot (spot_id, request_t{})
+                         .timeout (wait_budget)
+                         .async<reply_t> ()
+                         .result ();
+    ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "");
+    EXPECT_EQ (first.value ().value, 5);
+    EXPECT_EQ (target_spot->requests.load (), 1u);
+    {
+        std::unique_lock lock (spy->mutex);
+        ASSERT_TRUE (
+          spy->changed.wait_for (lock, wait_budget, [&] { return !spy->invalidated.empty (); }));
+        const auto &expected = spy->invalidated.front ();
+        EXPECT_EQ (expected.spot_id, spot_id);
+        EXPECT_EQ (expected.node_rid.to_string (), source_rid);
+        EXPECT_NE (expected.node_generation, 0u);
+        EXPECT_NE (expected.object_generation, 0u);
+        EXPECT_NE (expected.authority_owner_generation, 0u);
+        EXPECT_GT (expected.owner.lease_generation, 0);
+    }
+    const auto reads_before_second = locations->authority_reads.load ();
+    const auto second = observer_client.request_to_spot (spot_id, request_t{})
+                          .timeout (wait_budget)
+                          .async<reply_t> ()
+                          .result ();
+    ASSERT_TRUE (second) << (second.error () ? second.error ()->what () : "");
+    EXPECT_EQ (second.value ().value, 5);
+    EXPECT_EQ (target_spot->requests.load (), 2u);
+    // Route cache invalidation forces the next request to re-read authority.
+    EXPECT_GT (locations->authority_reads.load (), reads_before_second);
+    const auto resolved = observer_resolver.resolve_spot_address ({}, spot_id, true).result ();
+    ASSERT_TRUE (resolved && resolved.value ());
+    EXPECT_EQ (resolved.value ()->node_rid.to_string (), target_rid);
 }
 }
