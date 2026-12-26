@@ -246,9 +246,10 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
 {
     mesh::raw_mesh_node_owner_t source (make_options ('p'));
     source.start ();
+    mesh::raw_mesh_node_owner_t target (make_options ('u'));
+    target.start ();
     const auto local = source.topology ().local_descriptor ();
-    auto remote = make_descriptor ('u', "tcp://127.0.0.1:1");
-    remote.lifecycle_generation = 2;
+    const auto remote = target.topology ().local_descriptor ();
     source.expect_peer (remote);
 
     const protocol::application_payload_t payload{
@@ -426,8 +427,7 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       },
       runtime::mesh_request_surface_t::none, true));
 
-    wait_until ([&] { return source.pending_operation_count () == 13u; },
-                [&] { pump_node (source); });
+    wait_until ([&] { return source.pending_operation_count () == 13u; }, [] {});
 
     const auto started = std::chrono::steady_clock::now ();
     source.publish_draining ().result ().value ();
@@ -518,6 +518,7 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
 
     assert (source.pending_operation_count () == 0u);
     source.close ();
+    target.close ();
 }
 
 void verify_channel_request_cancels_with_shutting_down ()
