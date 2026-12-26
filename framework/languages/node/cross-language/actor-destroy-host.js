@@ -297,10 +297,11 @@ async function actorDestroyHost(owner, args, required, appendEvent, writeReady) 
       destroy(label) {
         assert(DESTROY_LABELS.includes(label), `invalid destroy label ${label}`);
         assert(oldRef, 'the first ActorRef was not observed');
+        if (label === 'retry' && scenario === 'f') store.expectRelease();
         const started = nowUs();
         start(
           label,
-          () => store.observeOperation(label, () => actors.destroy(oldRef, abort.signal)),
+          () => actors.destroy(oldRef, abort.signal),
           (value, error) => {
             emit(DESTROY_EVENTS[label] ?? 'destroyReturned', {
               label,
@@ -312,31 +313,21 @@ async function actorDestroyHost(owner, args, required, appendEvent, writeReady) 
           emit('destroyDeadline', {}, started + DEFAULT_REQUEST_TIMEOUT_MS * 1000);
         }
       },
-      'pending-destroy'(label) {
-        emit(label === 'duplicate' ? 'ownerDuplicatePending' : 'destroyPending', {
-          label,
-          value: operations.get(label)?.pending === true
-        });
-      },
       'get-or-create'() {
         assert(!owner, 'get-or-create requires the caller');
         store.creating = true;
-        start(
-          'create',
-          () => store.observeOperation('get-or-create', getOrCreate),
-          (value, error) => {
-            store.creating = false;
-            emit(
-              'getOrCreateReturned',
-              error
-                ? { ...error, kind: 'error', generation: 'none' }
-                : {
-                    kind: value.status === 'created' ? 'Created' : 'Existing',
-                    generation: value.actor.objectGeneration
-                  }
-            );
-          }
-        );
+        start('create', getOrCreate, (value, error) => {
+          store.creating = false;
+          emit(
+            'getOrCreateReturned',
+            error
+              ? { ...error, kind: 'error', generation: 'none' }
+              : {
+                  kind: value.status === 'created' ? 'Created' : 'Existing',
+                  generation: value.actor.objectGeneration
+                }
+          );
+        });
       },
       'pending-create'() {
         emit('createPending', { value: operations.get('create')?.pending === true });

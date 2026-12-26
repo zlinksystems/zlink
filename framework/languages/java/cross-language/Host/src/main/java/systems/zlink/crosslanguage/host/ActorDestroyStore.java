@@ -22,12 +22,15 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /** Observes canonical Store records and gates only the selected provider submission. */
 final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     private static final ZLinkStoreCancellation ACTIVE = () -> false;
     private final ZLinkEtcdLocationStore store;
     private final ZLinkStoreKey actorKey;
+    private final ZLinkStoreMissingCondition isolation;
     private final boolean owner;
     private final String scenario;
     private final ActorDestroyEvents events;
@@ -35,6 +38,8 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     private final SubmissionGate closing = new SubmissionGate();
     private final AtomicBoolean createObservedClosing = new AtomicBoolean();
     private final AtomicBoolean validClosingObserved = new AtomicBoolean();
+    private final AtomicReference<ReleaseWatch> releaseWatch =
+            new AtomicReference<>(ReleaseWatch.IDLE);
     private final Set<CompletionStage<?>> leaseWrites = new HashSet<>();
     private volatile Authority original;
     private volatile Instant originalLeaseExpiry;
@@ -44,9 +49,9 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
 
     ActorDestroyStore(ZLinkEtcdLocationStore store, HostArgs args, EventSink sink) {
         this.store = store;
-        actorKey =
-                ZLinkAuthorityKeyCodec.storeKey(
-                        ZLinkAuthorityKeyCodec.actor(args.require("actor-id")));
+        String authorityKey = ZLinkAuthorityKeyCodec.actor(args.require("actor-id"));
+        actorKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
+        isolation = new ZLinkStoreMissingCondition(isolationKey(authorityKey));
         owner = args.mode().equals("actor-destroy-owner");
         scenario = args.require("actor-destroy-scenario");
         events = new ActorDestroyEvents(sink, args.require("actor-destroy-run-id"));
@@ -77,8 +82,27 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
         closing.cancel();
     }
 
+    /** Called before the Destroy whose release start scenario f observes. */
+    void expectRelease() {
+        releaseWatch.set(ReleaseWatch.ARMED);
+    }
+
+    /**
+     * A release first reads the authority again or submits the batch that deletes it. After Destroy
+     * has read the original Closing, its next request for that key starts the release.
+     */
+    private void observeReleaseStart() {
+        if (releaseWatch.compareAndSet(ReleaseWatch.CLOSING_READ, ReleaseWatch.IDLE)) {
+            events.emit("releaseStarted");
+        }
+    }
+
     void startingCreation() {
         creating = true;
+    }
+
+    void finishedCreation() {
+        creating = false;
     }
 
     void factoryStarted() {
@@ -160,6 +184,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     @Override
     public CompletionStage<ZLinkStoreReadResult> read(
             ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+        if (!owner && actorKey.equals(key)) observeReleaseStart();
         return store.read(key, cancellation)
                 .thenCompose(
                         result -> {
@@ -171,10 +196,11 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                 return CompletableFuture.completedFuture(result);
                             }
                             Authority authority = decode(found.value());
-                            if (!authority.generation().equals(previous.generation())
-                                    || !authority.closing()) {
+                            if (!originalClosing(authority, previous)) {
                                 return CompletableFuture.completedFuture(result);
                             }
+                            releaseWatch.compareAndSet(
+                                    ReleaseWatch.ARMED, ReleaseWatch.CLOSING_READ);
                             if (creating && createObservedClosing.compareAndSet(false, true)) {
                                 events.emit("createObservedClosing");
                             }
@@ -218,7 +244,8 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                                         "ownerDeleteCommitted"));
                     }
                     var previous = original;
-                    if (!owner && previous != null && conditioned(request, previous.leaseKey())) {
+                    if (!owner) observeReleaseStart();
+                    if (!owner && previous != null) {
                         return release(request, cancellation, previous);
                     }
                 }
@@ -286,15 +313,11 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                         result -> {
                             if (result instanceof ZLinkStoreWriteApplied applied) {
                                 if (event.equals("closingCommitted")) ownerClosingCommitted = true;
-                                if (event.equals("ownerDeleteCommitted")) {
+                                if (event.equals("ownerDeleteCommitted"))
                                     ownerClosingCommitted = false;
-                                    // Another process can observe Missing before the Location
-                                    // Store's reply
-                                    // reaches us.
-                                    events.emitAt(applied.storeNow(), event);
-                                } else {
-                                    events.emit(event);
-                                }
+                                // Another process can observe the commit before the Location
+                                // Store's reply reaches us.
+                                events.emitAt(applied.storeNow(), event);
                             }
                             return result;
                         });
@@ -313,48 +336,61 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                         new ZLinkMeshNodeDescriptorKey(mesh, RoutingId.fromHex(authority.ridHex())),
                         "actors",
                         "active");
-        var version =
-                request.conditions().stream()
-                        .filter(
-                                condition ->
-                                        condition instanceof ZLinkStoreVersionCondition item
-                                                && item.key().equals(actorKey))
-                        .map(
-                                condition ->
-                                        ((ZLinkStoreVersionCondition) condition).expected().value())
-                        .findFirst()
-                        .orElse("none");
-        long delta =
+        // Location Store §4.1: Add itself checks the counter, and no condition gates it.
+        var capacityMutations =
                 request.mutations().stream()
-                        .filter(
-                                mutation ->
-                                        mutation instanceof ZLinkStoreAdd
-                                                && mutation.key().equals(capacity))
+                        .filter(mutation -> mutation.key().equals(capacity))
+                        .toList();
+        long delta =
+                capacityMutations.stream()
+                        .filter(ZLinkStoreAdd.class::isInstance)
                         .mapToLong(mutation -> ((ZLinkStoreAdd) mutation).delta())
                         .sum();
-        boolean policy =
-                request.conditions().stream()
-                        .flatMap(condition -> condition.keys().stream())
-                        .anyMatch(
-                                key ->
-                                        !key.equals(actorKey)
-                                                && !key.equals(descriptor)
-                                                && !key.equals(capacity)
-                                                && !key.equals(authority.leaseKey()));
         return store.read(actorKey, cancellation)
-                .thenCombine(store.read(authority.leaseKey(), cancellation), ReleaseReads::new)
+                .thenCombine(
+                        store.read(authority.leaseKey(), cancellation),
+                        (row, lease) -> new ReleaseReads(row, lease, null))
+                .thenCombine(store.read(descriptor, cancellation), ReleaseReads::withDescriptor)
                 .thenCompose(
                         reads -> {
+                            // Only a Delete submitted while the row is still the original Closing
+                            // is a release.
+                            if (!(reads.authority() instanceof ZLinkStoreReadFound found)) {
+                                return writeBackend(request, cancellation);
+                            }
+                            var current = decode(found.value());
+                            if (!originalClosing(current, authority)) {
+                                return writeBackend(request, cancellation);
+                            }
+                            // A StoreVersion is never reused, so an applied batch required the
+                            // state read here.
+                            var authorityCondition = requireState(actorKey, found);
+                            var leaseCondition = requireState(authority.leaseKey(), reads.lease());
+                            var descriptorCondition = requireState(descriptor, reads.descriptor());
+                            var conditions = request.conditions();
+                            boolean required = conditions.contains(authorityCondition);
+                            String version = required ? current.version() : "none";
+                            String others =
+                                    conditions.stream()
+                                            .filter(
+                                                    condition ->
+                                                            !condition.equals(authorityCondition)
+                                                                    && !condition.equals(
+                                                                            leaseCondition)
+                                                                    && !condition.equals(
+                                                                            descriptorCondition)
+                                                                    && !condition.equals(isolation))
+                                            .flatMap(condition -> condition.keys().stream())
+                                            .map(key -> key.value().replace("\0", "\\0"))
+                                            .collect(Collectors.joining(","));
                             boolean invalidLease =
-                                    conditioned(request, authority.leaseKey())
+                                    conditions.contains(leaseCondition)
                                             && !leaseState(authority, reads.lease())
                                                     .equals("valid");
                             // Entry membership is carried by the exact Closing authority that is
                             // deleted.
                             boolean membership =
-                                    reads.authority() instanceof ZLinkStoreReadFound found
-                                            && found.value().version().value().equals(version)
-                                            && entryClosing(found.value(), authority);
+                                    required && current.payload().spotKind().equals("entry");
                             if (scenario.equals("f") && invalidLease)
                                 events.emit("callerObservedClosingForRelease");
                             return writeBackend(request, cancellation)
@@ -362,15 +398,11 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                             result -> {
                                                 if (result
                                                         instanceof ZLinkStoreWriteApplied applied) {
-                                                    // The Location Store applies negative Add only
-                                                    // if the active
-                                                    // count can cover it.
                                                     boolean capacityChecked =
-                                                            conditioned(request, capacity)
-                                                                    || (delta < 0
-                                                                            && applied.putVersions()
-                                                                                    .containsKey(
-                                                                                            capacity));
+                                                            capacityMutations.size() == 1
+                                                                    && delta < 0
+                                                                    && applied.putVersions()
+                                                                            .containsKey(capacity);
                                                     events.emit(
                                                             "releaseCommitted",
                                                             "version",
@@ -378,32 +410,61 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                                                             "invalidLease",
                                                             invalidLease,
                                                             "descriptorCondition",
-                                                            conditioned(request, descriptor),
+                                                            conditions.contains(
+                                                                    descriptorCondition),
                                                             "capacityCondition",
                                                             capacityChecked,
                                                             "membershipRemoved",
                                                             membership,
                                                             "capacityDelta",
                                                             delta,
-                                                            "relocationPolicyCondition",
-                                                            policy);
+                                                            "isolationCondition",
+                                                            conditions.contains(isolation),
+                                                            "otherConditions",
+                                                            others);
                                                 }
                                                 return result;
                                             });
                         });
     }
 
-    private static boolean entryClosing(ZLinkStoreValue value, Authority original) {
-        Authority current = decode(value);
-        return current.closing()
-                && current.generation().equals(original.generation())
-                && current.payload().spotKind().equals("entry");
+    private static boolean originalClosing(Authority current, Authority original) {
+        return current.closing() && current.generation().equals(original.generation());
     }
 
-    private record ReleaseReads(ZLinkStoreReadResult authority, ZLinkStoreReadResult lease) {}
+    private static ZLinkStoreKey isolationKey(String authority) {
+        try {
+            var factory =
+                    Class.forName(
+                                    "systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityIsolation")
+                            .getDeclaredMethod("markerKey", String.class);
+            factory.setAccessible(true);
+            return (ZLinkStoreKey) factory.invoke(null, authority);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("cannot create the isolation marker key", failure);
+        }
+    }
 
-    private static boolean conditioned(ZLinkStoreWriteRequest request, ZLinkStoreKey key) {
-        return request.conditions().stream().anyMatch(condition -> condition.keys().contains(key));
+    private enum ReleaseWatch {
+        IDLE,
+        ARMED,
+        CLOSING_READ
+    }
+
+    private record ReleaseReads(
+            ZLinkStoreReadResult authority,
+            ZLinkStoreReadResult lease,
+            ZLinkStoreReadResult descriptor) {
+        ReleaseReads withDescriptor(ZLinkStoreReadResult read) {
+            return new ReleaseReads(authority, lease, read);
+        }
+    }
+
+    /** The condition that holds exactly while the key keeps the state in {@code read}. */
+    private static ZLinkStoreCondition requireState(ZLinkStoreKey key, ZLinkStoreReadResult read) {
+        return read instanceof ZLinkStoreReadFound found
+                ? new ZLinkStoreVersionCondition(key, found.value().version())
+                : new ZLinkStoreMissingCondition(key);
     }
 
     private static Authority decode(ZLinkStoreValue value) {
