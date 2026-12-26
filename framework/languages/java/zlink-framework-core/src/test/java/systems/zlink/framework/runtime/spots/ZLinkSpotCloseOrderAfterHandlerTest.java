@@ -463,7 +463,8 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
         ZLinkSerialExecutionQueue spotQueue =
                 new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
         ToggleExecution availability = new ToggleExecution();
-        spotQueue.executionPolicy(availability);
+        systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.executionPolicy(
+                spotQueue, availability);
         ZLinkSpotSerialExecutor serials =
                 new ZLinkSpotSerialExecutor(
                         spotQueue, executor, executor, ZLinkUserSpotExecutionMode.PER_ACTOR, false);
