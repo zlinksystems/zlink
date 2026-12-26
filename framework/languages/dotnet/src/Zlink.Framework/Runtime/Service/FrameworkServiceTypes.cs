@@ -801,7 +801,8 @@ internal sealed class MeshReceiveBatch : IDisposable
     internal long StartedAt { get; set; }
     internal long Bytes { get; private set; }
     public int Count => _entries.Count;
-    public MeshReceiveRecord this[int index] => CollectionsMarshal.AsSpan(_entries)[index].Record;
+    public ref readonly MeshReceiveRecord this[int index] =>
+        ref CollectionsMarshal.AsSpan(_entries)[index].Record;
 
     internal int GetMessageCount(int index)
     {
@@ -1026,7 +1027,7 @@ internal struct MeshReceiveRecord
     public ulong ReplyRouteId { get; }
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
-    internal Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute =>
+    internal readonly Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute =>
         _kindData as Pb.InstanceRouteV1.Types.Case1 ?? SpotTargetAdmission?.ReadyInstanceRoute;
     public MeshRecordPayload? KindData => _kindData as MeshRecordPayload;
     internal ZLinkMultipartPayloadView? ApplicationPayloadView { get; }
@@ -1035,7 +1036,7 @@ internal struct MeshReceiveRecord
     // mailbox and dispatch pump from rediscovering envelope boundaries.
     internal ulong? ApplicationPayloadBytes { get; set; }
     internal Google.Protobuf.IMessage? ActorPacket => _kindData as Google.Protobuf.IMessage;
-    internal SpotTargetAdmission? SpotTargetAdmission => KindData as SpotTargetAdmission;
+    internal readonly SpotTargetAdmission? SpotTargetAdmission => _kindData as SpotTargetAdmission;
 
     public ActorControlRecord? ActorControl => KindData as ActorControlRecord;
     public ActorJoinCompletion? JoinCompletion => KindData as ActorJoinCompletion;
@@ -1048,7 +1049,7 @@ internal struct MeshReceiveRecord
     internal ZLinkManagedMeshNode.NativeApplicationReply? NativeApplicationReply =>
         _replyRoute as ZLinkManagedMeshNode.NativeApplicationReply;
 
-    internal Func<IReadOnlyList<Message>, SubmitResult>? CaptureReplyRoute() =>
+    internal readonly Func<IReadOnlyList<Message>, SubmitResult>? CaptureReplyRoute() =>
         _replyRoute switch
         {
             Func<IReadOnlyList<Message>, SubmitResult> callback => callback,
@@ -1056,7 +1057,8 @@ internal struct MeshReceiveRecord
             _ => null,
         };
 
-    internal Func<RequestResult, uint, SubmitResult>? CaptureTerminalReplyRoute() => _terminalReply;
+    internal readonly Func<RequestResult, uint, SubmitResult>? CaptureTerminalReplyRoute() =>
+        _terminalReply;
 
     public SubmitResult Reply(IReadOnlyList<Message> parts) =>
         _replyRoute switch
