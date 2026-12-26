@@ -79,10 +79,13 @@ import systems.zlink.stream.connector.ZLinkStreamException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -121,9 +124,12 @@ final class SessionRouteOrderGateIntegrationTest {
     private static volatile CompletableFuture<Void> onActorJoinGate;
     private static volatile CompletableFuture<Void> onActorJoinEntered;
     private static volatile CompletableFuture<Void> heldRelayed;
-    private static volatile CompletableFuture<Void> targetBoundRelaysReached;
-    private static final AtomicInteger TARGET_BOUND_RELAYS = new AtomicInteger();
-    private static final AtomicInteger TARGET_BOUND_RELAY_GOAL = new AtomicInteger();
+    private static final AtomicReference<CompletionStage<Void>> HELD_RELAY_STAGE =
+            new AtomicReference<>();
+    private static final ConcurrentHashMap<String, CompletableFuture<Void>> TARGET_ADMITTED =
+            new ConcurrentHashMap<>();
+    private static final List<String> TRACKED_TAGS =
+            List.of("M_HELD", "M_NEW_1", "M_NEW_2", "M_AFTER_44", "R_AFTER_44");
     private static volatile boolean pushInCallbacks;
     private static volatile boolean failOnJoinedActor;
     private static volatile Supplier<CompletionStage<Void>> extraJoinedWork;
@@ -152,9 +158,8 @@ final class SessionRouteOrderGateIntegrationTest {
         onActorJoinEntered = new CompletableFuture<>();
         onActorJoinGate = CompletableFuture.completedFuture(null);
         heldRelayed = new CompletableFuture<>();
-        targetBoundRelaysReached = new CompletableFuture<>();
-        TARGET_BOUND_RELAYS.set(0);
-        TARGET_BOUND_RELAY_GOAL.set(0);
+        HELD_RELAY_STAGE.set(null);
+        TARGET_ADMITTED.clear();
         pushInCallbacks = false;
         failOnJoinedActor = false;
         extraJoinedWork = null;
@@ -167,6 +172,10 @@ final class SessionRouteOrderGateIntegrationTest {
         GatewaySession.connected.clear();
     }
 
+    private static CompletableFuture<Void> targetAdmitted(String tag) {
+        return TARGET_ADMITTED.computeIfAbsent(tag, ignored -> new CompletableFuture<>());
+    }
+
     @Test
     void command44ArrivesBeforeOnJoinedActorAndMessagesWaitInOrder() throws Exception {
         resetState();
@@ -175,7 +184,6 @@ final class SessionRouteOrderGateIntegrationTest {
         joinedGate = new CompletableFuture<>();
         joinCompGate = new CompletableFuture<>();
         EXPECTED_MSGS.set(3);
-        TARGET_BOUND_RELAY_GOAL.set(3);
 
         try (var hostA = startHostA(store);
                 var bound = bindActor(hostA);
@@ -201,12 +209,16 @@ final class SessionRouteOrderGateIntegrationTest {
                 // Send held message while binding is sealed and command 44 is still gated.
                 await(bound.actor().send(new ClientMsg("M_HELD")).submit());
                 await(heldRelayed);
+                CompletionStage<Void> heldStage = HELD_RELAY_STAGE.get();
+                assertNotNull(heldStage);
+                assertFalse(
+                        heldStage.toCompletableFuture().isDone(),
+                        "M_HELD relay must remain held behind the relocation seal before 44");
                 assertFalse(
                         route44Applied.isDone(),
                         "command 44 must not have been applied while M_HELD was buffered");
-                assertEquals(
-                        0,
-                        TARGET_BOUND_RELAYS.get(),
+                assertFalse(
+                        targetAdmitted("M_HELD").isDone(),
                         "M_HELD must stay buffered at Session owner before command 44 applies");
 
                 // Command 44 must be submitted by target before OnJoinedActor finishes.
@@ -220,12 +232,15 @@ final class SessionRouteOrderGateIntegrationTest {
 
                 route44Gate.complete(null);
                 await(route44Applied);
+                await(heldStage);
                 await(joinedEntered);
 
                 // Send new messages after command 44 has been applied while OnJoinedActor is held.
                 await(bound.actor().send(new ClientMsg("M_NEW_1")).submit());
                 await(bound.actor().send(new ClientMsg("M_NEW_2")).submit());
-                await(targetBoundRelaysReached);
+                await(targetAdmitted("M_HELD"));
+                await(targetAdmitted("M_NEW_1"));
+                await(targetAdmitted("M_NEW_2"));
 
                 // Neither held nor new messages may run before OnJoinedActor exits.
                 assertFalse(
@@ -367,17 +382,15 @@ final class SessionRouteOrderGateIntegrationTest {
             await(route44Applied);
 
             // Queue a one-way message and a request after command 44 while onJoinCompleted is held,
-            // and wait until hostB actually receives both onto the Actor ingress queue.
-            TARGET_BOUND_RELAYS.set(0);
-            TARGET_BOUND_RELAY_GOAL.set(2);
-            targetBoundRelaysReached = new CompletableFuture<>();
+            // and wait until hostB actually admits both onto the Actor ingress queue.
             await(bound.actor().send(new ClientMsg("M_AFTER_44")).submit());
             var queuedRequest =
                     bound.actor()
                             .request(new PingReq("R_AFTER_44"))
                             .submit(String.class)
                             .toCompletableFuture();
-            await(targetBoundRelaysReached);
+            await(targetAdmitted("M_AFTER_44"));
+            await(targetAdmitted("R_AFTER_44"));
 
             // Fail onJoinCompleted so the Actor becomes unavailable after command 44 was applied.
             joinCompGate.completeExceptionally(
@@ -719,15 +732,60 @@ final class SessionRouteOrderGateIntegrationTest {
                                             public CompletionStage<Void> handleActor(
                                                     List<ZLinkBackendActorReceived> messages,
                                                     CompletableFuture<Void> requestAdmission) {
-                                                CompletionStage<Void> admitted =
-                                                        handler.handleActor(
-                                                                messages, requestAdmission);
-                                                int count = TARGET_BOUND_RELAYS.incrementAndGet();
-                                                int goal = TARGET_BOUND_RELAY_GOAL.get();
-                                                if (goal > 0 && count >= goal) {
-                                                    targetBoundRelaysReached.complete(null);
+                                                List<String> matchedTags = new ArrayList<>();
+                                                boolean forTargetActor =
+                                                        messages != null
+                                                                && messages.stream()
+                                                                        .anyMatch(
+                                                                                m ->
+                                                                                        m.actor()
+                                                                                                        != null
+                                                                                                && ACTOR_ID
+                                                                                                        .equals(
+                                                                                                                m.actor()
+                                                                                                                        .actorId()));
+                                                if (forTargetActor) {
+                                                    StringBuilder payloadText = new StringBuilder();
+                                                    for (ZLinkBackendActorReceived part :
+                                                            messages) {
+                                                        if (part.message() != null) {
+                                                            payloadText.append(
+                                                                    new String(
+                                                                            part.message()
+                                                                                    .toByteArray(),
+                                                                            StandardCharsets
+                                                                                    .UTF_8));
+                                                        }
+                                                    }
+                                                    String combined = payloadText.toString();
+                                                    for (String tag : TRACKED_TAGS) {
+                                                        if (combined.contains(tag)) {
+                                                            matchedTags.add(tag);
+                                                        }
+                                                    }
                                                 }
-                                                return admitted;
+                                                CompletableFuture<Void> probeAdmission =
+                                                        requestAdmission != null
+                                                                ? requestAdmission
+                                                                : new CompletableFuture<>();
+                                                if (!matchedTags.isEmpty()) {
+                                                    probeAdmission.whenComplete(
+                                                            (ignored, err) -> {
+                                                                for (String tag : matchedTags) {
+                                                                    CompletableFuture<Void> signal =
+                                                                            targetAdmitted(tag);
+                                                                    if (err == null) {
+                                                                        signal.complete(null);
+                                                                    } else {
+                                                                        signal
+                                                                                .completeExceptionally(
+                                                                                        err);
+                                                                    }
+                                                                }
+                                                            });
+                                                }
+                                                return handler.handleActor(
+                                                        messages, probeAdmission);
                                             }
                                         });
                                 return null;
@@ -924,8 +982,14 @@ final class SessionRouteOrderGateIntegrationTest {
         public CompletionStage<Void> onDispatch(
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage message) {
             if (dispatch.actor() != null) {
+                boolean isHeldProbe =
+                        "ClientMsg".equals(dispatch.packetName())
+                                && "M_HELD".equals(message.decode(ClientMsg.class).id());
                 CompletionStage<Void> relayed = dispatch.actor().relay(dispatch, message);
-                heldRelayed.complete(null);
+                if (isHeldProbe) {
+                    HELD_RELAY_STAGE.set(relayed);
+                    heldRelayed.complete(null);
+                }
                 return relayed;
             }
             return actorManager
