@@ -611,11 +611,10 @@ public sealed class JoinCallbackSendTests
                             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId)
                         )
                 );
-                var publication = Assert.IsType<ZLinkAuthorityRelocation>(
-                    authority.Snapshot.Relocation
-                );
-                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
-                Assert.True(
+                // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7: with no
+                // accepted requests, steady normalization completes before Accepted.
+                Assert.Null(authority.Snapshot.Relocation);
+                Assert.False(
                     ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(authority.Snapshot, out _)
                 );
                 Assert.Equal(target.LocalNodeRid, authority.Snapshot.Allocation.Descriptor.Rid);
@@ -629,6 +628,21 @@ public sealed class JoinCallbackSendTests
         {
             var failure = await Record.ExceptionAsync(async () =>
             {
+                var authority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                    await target
+                        .Runtime.Registration.Locations.ResolveStore()!
+                        .ReadAuthorityAsync(
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId)
+                        )
+                );
+                var publication = Assert.IsType<ZLinkAuthorityRelocation>(
+                    authority.Snapshot.Relocation
+                );
+                Assert.Equal(Pb.RelocationPhase.Committed, publication.Phase);
+                Assert.True(
+                    ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(authority.Snapshot, out _)
+                );
+                Assert.Equal(target.LocalNodeRid, authority.Snapshot.Allocation.Descriptor.Rid);
                 Assert.True(target.Runtime.TryGetActorState(actor.ActorId, out var state));
                 var actorRef = Assert.IsType<ZLinkBackendActorRef>(state.NativeActorRef);
                 await target.Runtime.LocationLifecycle!.ActorOwnership.PublishActorRefAsync(
