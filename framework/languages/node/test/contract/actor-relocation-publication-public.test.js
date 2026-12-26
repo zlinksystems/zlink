@@ -5,8 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { ZLinkFrameworkRelocationOutcome } = require('../../packages/framework/dist');
-const { connectTestRedis } = require('./helpers/test-redis');
-const { startChild, stopChild, deletePrefix } = require('./helpers/native-process-harness')(
+const { testEtcdEndpoint, prepareEtcdNamespace } = require('./helpers/etcd-fixture');
+const { startChild, stopChild } = require('./helpers/native-process-harness')(
   path.join(__dirname, 'fixtures', 'actor-direct-route-process.js')
 );
 
@@ -19,17 +19,19 @@ test(
     const runId = `${process.pid}-${Date.now()}`;
     const ownerRid = `owner-${runId}`;
     const nextRid = `next-${runId}`;
-    const keyPrefix = `zlink:test:publication:${runId}:`;
+    const namespace = `publication-${runId}`;
     const flowDirectory =
       process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR ??
       fs.mkdtempSync(path.join(os.tmpdir(), 'actor-publication-'));
     const children = [];
-    const redis = await connectTestRedis(t);
-    if (redis === undefined) {
+    const etcdEndpoint = testEtcdEndpoint();
+    if (!etcdEndpoint) {
       if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
         fs.rmSync(flowDirectory, { recursive: true, force: true });
+      t.skip('ZLINK_ETCD_TEST_ENDPOINT is required for the etcd two-process test');
       return;
     }
+    const etcd = await prepareEtcdNamespace(etcdEndpoint, namespace, { tickClock: true });
     let next;
     let relocation;
     t.after(async () => {
@@ -38,8 +40,7 @@ test(
         if (relocation !== undefined) await relocation;
       } finally {
         await Promise.all(children.map(stopChild));
-        await deletePrefix(redis, keyPrefix);
-        if (redis.isOpen) await redis.quit();
+        await etcd.dispose();
         if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
           fs.rmSync(flowDirectory, { recursive: true, force: true });
       }
@@ -48,7 +49,8 @@ test(
       signal: t.signal,
       role: 'target',
       meshName: `publication-${runId}`,
-      keyPrefix,
+      namespace,
+      etcdEndpoint,
       targetRoutingId: ownerRid,
       nextRoutingId: nextRid,
       flowDirectory,

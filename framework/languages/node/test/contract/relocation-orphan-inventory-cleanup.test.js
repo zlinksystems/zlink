@@ -5,7 +5,7 @@ const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const deferred = require('./helpers/deferred.cjs');
-const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
@@ -621,38 +621,28 @@ for (const backend of ['InMemory', 'provider repository']) {
   });
 }
 
-test('Redis-backed repository deletes only the requested orphan inventory', async (t) => {
-  const client = await connectTestRedis(t);
-  if (client === undefined) return;
-  const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
-  const keyPrefix = `orphan-inventory:${randomUUID()}`;
-  const provider = new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix });
+test('etcd-backed repository deletes only the requested orphan inventory', async (t) => {
+  const fixture = await etcdFixture(t, { namespacePrefix: 'orphan-inventory' });
+  if (fixture === undefined) return;
+  const provider = fixture.location;
   const store = new ZLinkLocationStoreRepository(provider);
-  try {
-    const source = await registerNode(store, 'source');
-    const target = await registerNode(store, 'target');
-    const spot = await createReadyUserSpot(store, spotId, source);
-    const request = aggregateRequest({ value: randomUUID() }, 1n, [spot], target);
-    const digest = await store.storeAggregateInventory(request);
-    const prepared = await store.prepareAggregate({ ...request, sealedInventoryDigest: digest });
-    assert.equal(prepared.kind, 'prepared');
-    assert.equal((await store.abortAggregate(prepared.fence)).kind, 'aborted');
-    const retained = await inventoryKeys(provider);
-    assert.equal(retained.length, 4);
+  const source = await registerNode(store, 'source');
+  const target = await registerNode(store, 'target');
+  const spot = await createReadyUserSpot(store, spotId, source);
+  const request = aggregateRequest({ value: randomUUID() }, 1n, [spot], target);
+  const digest = await store.storeAggregateInventory(request);
+  const prepared = await store.prepareAggregate({ ...request, sealedInventoryDigest: digest });
+  assert.equal(prepared.kind, 'prepared');
+  assert.equal((await store.abortAggregate(prepared.fence)).kind, 'aborted');
+  const retained = await inventoryKeys(provider);
+  assert.equal(retained.length, 4);
 
-    const orphan = { ...request, aggregateGeneration: 2n };
-    await store.storeAggregateInventory(orphan);
-    assert.equal((await inventoryKeys(provider)).length, 8);
-    await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
-    await store.deleteAggregateInventoryIfUnclaimed(orphan);
-    assert.deepEqual(await inventoryKeys(provider), []);
-  } finally {
-    await provider.dispose();
-    for await (const keys of client.scanIterator({ MATCH: `${keyPrefix}:*` })) {
-      if (keys.length !== 0) await client.del(keys);
-    }
-    await client.quit();
-  }
+  const orphan = { ...request, aggregateGeneration: 2n };
+  await store.storeAggregateInventory(orphan);
+  assert.equal((await inventoryKeys(provider)).length, 8);
+  await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
+  await store.deleteAggregateInventoryIfUnclaimed(orphan);
+  assert.deepEqual(await inventoryKeys(provider), []);
 });
 
 const authorityPrefix = AUTHORITY_PREIMAGE_PREFIX;

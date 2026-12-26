@@ -169,6 +169,6 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 
 ## 배포 순서
 
-Location server와 공유 key prefix를 설정합니다. `dist/server/field/main.js`로 fieldA를 시작해 고정 Field가 만들어지고 `READY`가 나올 때까지 기다린 뒤 fieldB를 시작합니다. 각 node의 용량은 자신의 Field ID 개수와 일치해야 합니다. Instance 두 개와 Session을 시작합니다. field와 dungeon play node 모두 Player factory와 공유 Entry를 등록합니다. Update의 Dungeon 용량은 하나이므로 새 Dungeon은 교체 node가 받아야 합니다.
+Location server와 공유 namespace를 설정합니다. `dist/server/field/main.js`로 fieldA를 시작해 고정 Field가 만들어지고 `READY`가 나올 때까지 기다린 뒤 fieldB를 시작합니다. 각 node의 용량은 자신의 Field ID 개수와 일치해야 합니다. Instance 두 개와 Session을 시작합니다. field와 dungeon play node 모두 Player factory와 공유 Entry를 등록합니다. Update의 Dungeon 용량은 하나이므로 새 Dungeon은 교체 node가 받아야 합니다.
 
 운영 시 `drain`을 stdin으로 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 순서대로 확인하고 `shutdown`을 보냅니다. 종료 코드와 `STOPPED` 결과를 확인한 뒤 원래 설정으로 교체 node를 시작합니다. Location server는 교체 중에도 유지합니다. Message Follow는 30초로 설정합니다. 안전 종료 관찰 시간에는 Message Follow와 기존 relocation 관찰 시간을 포함합니다.

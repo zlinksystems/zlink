@@ -14,8 +14,7 @@ const {
 } = require('../helpers/fixed-rid-host-clock');
 const { laterStore } = require('./helpers/later-store');
 const telemetry = require('./helpers/telemetry-log-capture');
-const { testRedisUrl } = require('./helpers/test-redis');
-const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 const {
   ZLinkAutoConnectReconciler
 } = require('../../packages/framework/dist/runtime/locations/auto-connect-reconciler');
@@ -113,15 +112,17 @@ test(
   { timeout: 120000 },
   async (t) => {
     const clock = fixedRidHostClock(t);
-    const keyPrefix = `fixed-rid-${randomUUID()}`;
+    const useEtcd = process.env.ZLINK_NODE_FIXED_RID_ETCD === '1';
+    const etcd = useEtcd
+      ? await etcdFixture(t, { namespacePrefix: 'fixed-rid', clockMs: BigInt(Date.now()) })
+      : undefined;
+    if (useEtcd && etcd === undefined) return;
     const inMemory = new framework.ZLinkInMemoryProviderLocationStore();
     let elapsedMs = 0;
     const writtenAt = new Map();
     const openStore = () =>
       laterStore(
-        process.env.ZLINK_NODE_FIXED_RID_REDIS === '1'
-          ? new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix })
-          : inMemory,
+        etcd !== undefined ? etcd.createLocation() : inMemory,
         () => elapsedMs,
         writtenAt
       );

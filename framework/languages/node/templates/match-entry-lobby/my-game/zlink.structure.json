@@ -18,13 +18,7 @@
         ".\\run-e2e.cmd -Scenario hit,wall,input,reconnect,update"
       ]
     },
-    "scenarios": [
-      "hit",
-      "wall",
-      "input",
-      "reconnect",
-      "update"
-    ]
+    "scenarios": ["hit", "wall", "input", "reconnect", "update"]
   },
   "nodes": [
     {

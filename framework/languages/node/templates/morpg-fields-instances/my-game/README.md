@@ -153,7 +153,7 @@ Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuratio
 | `update`        | Instance drain, relocation and SafeToShutdown; unchanged connections, RunId, Phase and stage; replacement accepts a distinct party run              |
 | `dungeon-leave` | Verify that the remaining player can query the same Dungeon after the first departure and that the last departure releases the slot.                |
 
-The runner checks the structure before startup, creates a unique Location server Compose project and key prefix, and binds listeners to port zero. Run-specific configurations, node stdout/stderr, message-flow records and client events are preserved under `.logs/run-<id>/`. Cleanup failures produce a nonzero exit code.
+The runner checks the structure before startup, creates a unique Location server Compose project and namespace, and binds listeners to port zero. Run-specific configurations, node stdout/stderr, message-flow records and client events are preserved under `.logs/run-<id>/`. Cleanup failures produce a nonzero exit code.
 
 Movement uses Delta and a bigint Sequence bounded by 9,007,199,254,740,991. MaxStep is 10 and MaxSpeed is 50 units/s. The first move has the full budget. Rejected inputs preserve values, sequence, and cooldown; only move-budget returns a positive RetryAfterMs. Relocation stores remaining milliseconds.
 

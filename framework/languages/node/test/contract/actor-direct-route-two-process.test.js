@@ -11,7 +11,7 @@ const fixture = path.join(__dirname, 'fixtures', 'actor-direct-route-process.js'
 const {
   ZLinkFrameworkInternalErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
-const { startIsolatedRedis } = require('./helpers/test-redis');
+const { testEtcdEndpoint, prepareEtcdNamespace } = require('./helpers/etcd-fixture');
 const { startChild, stopChild } = require('./helpers/native-process-harness')(
   fixture
 );
@@ -30,12 +30,16 @@ for (const scenario of [
     async (t) => {
       const runId = `${process.pid}-${Date.now()}-${scenario}`;
       const meshName = `actor-direct-${runId}`;
-      const keyPrefix = `zlink:test:actor-direct:${runId}:`;
+      const namespace = `actor-direct-${runId}`;
       const spotId = `user-spot-${runId}`;
       const targetRoutingId = `owner-${runId}`;
       const nextRoutingId = `next-${runId}`;
-      const redis = await startIsolatedRedis(t);
-      if (redis === undefined) return;
+      const etcdEndpoint = testEtcdEndpoint();
+      if (!etcdEndpoint) {
+        t.skip('ZLINK_ETCD_TEST_ENDPOINT is required for the etcd two-process test');
+        return;
+      }
+      const etcd = await prepareEtcdNamespace(etcdEndpoint, namespace, { tickClock: true });
       const children = [];
       const externalFlowDirectory = process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR;
       let flowDirectory = externalFlowDirectory;
@@ -43,7 +47,7 @@ for (const scenario of [
         try {
           await Promise.all(children.map(stopChild));
         } finally {
-          await redis.stop();
+          await etcd.dispose();
           if (externalFlowDirectory === undefined && flowDirectory !== undefined)
             fs.rmSync(flowDirectory, { recursive: true, force: true });
         }
@@ -52,12 +56,12 @@ for (const scenario of [
       const base = {
         signal: t.signal,
         meshName,
-        keyPrefix,
+        namespace,
         targetRoutingId,
         nextRoutingId,
         spotId,
         flowDirectory,
-        redisEndpoint: redis.endpoint,
+        etcdEndpoint,
         endpoint: 'tcp://127.0.0.1:*'
       };
       const target = startChild(children, { ...base, role: 'target', routingId: targetRoutingId });

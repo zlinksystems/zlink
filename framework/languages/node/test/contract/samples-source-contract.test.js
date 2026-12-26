@@ -2344,7 +2344,7 @@ test('node cross-language smoke covers bidirectional channel fanout route stream
     'dotnetConnectorToNodeStreamServer',
     'nodeConnectorObservesDotnetSessionClosing',
     'dotnetConnectorObservesNodeSessionClosing',
-    'nodeDotnetRedisLocationRows'
+    'nodeDotnetLocationRows'
   ];
   const missing = required.filter((text) => !smoke.includes(text));
 

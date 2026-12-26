@@ -3,8 +3,8 @@ const path = require('node:path');
 const test = require('node:test');
 
 const fixture = path.join(__dirname, 'fixtures', 'user-spot-native-process.js');
-const { connectTestRedis } = require('./helpers/test-redis');
-const { startChild, stopChild, deletePrefix } = require('./helpers/native-process-harness')(
+const { testEtcdEndpoint, prepareEtcdNamespace } = require('./helpers/etcd-fixture');
+const { startChild, stopChild } = require('./helpers/native-process-harness')(
   fixture
 );
 
@@ -14,15 +14,18 @@ test(
   async (t) => {
     const runId = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const meshName = `m6b-native-${runId}`;
-    const keyPrefix = `zlink:test:m6b-node:${runId}:`;
+    const namespace = `m6b-node-${runId}`;
     const targetRoutingId = `m6b-target-${runId}`;
     const children = [];
-    const redis = await connectTestRedis(t);
-    if (redis === undefined) return;
+    const etcdEndpoint = testEtcdEndpoint();
+    if (!etcdEndpoint) {
+      t.skip('ZLINK_ETCD_TEST_ENDPOINT is required for the etcd two-process test');
+      return;
+    }
+    const etcd = await prepareEtcdNamespace(etcdEndpoint, namespace, { tickClock: true });
     t.after(async () => {
       await Promise.all(children.map(stopChild));
-      await deletePrefix(redis, keyPrefix);
-      if (redis.isOpen) await redis.quit();
+      await etcd.dispose();
     });
 
     const target = startChild(children, {
@@ -33,7 +36,8 @@ test(
       endpoint: 'tcp://127.0.0.1:*',
       routingId: targetRoutingId,
       targetRoutingId,
-      keyPrefix,
+      namespace,
+      etcdEndpoint,
       pauseFirstClose: true
     });
     const targetReady = await target.ready;
@@ -46,7 +50,8 @@ test(
       endpoint: 'tcp://127.0.0.1:*',
       routingId: `m6b-source-${runId}`,
       targetRoutingId,
-      keyPrefix,
+      namespace,
+      etcdEndpoint,
       targetEndpoint: targetReady.endpoint
     });
     const sourceReady = await source.ready;

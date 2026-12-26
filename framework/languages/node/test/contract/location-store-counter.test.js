@@ -1,59 +1,21 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
-const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 const {
   ZLINK_PROVIDER_MAX_WRITE_KEYS,
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/internal');
-const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
-const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
-const {
-  EtcdAdminStore
-} = require('../../packages/framework-locations-etcd/dist/internal/admin-engine');
-const { EtcdClient } = require('../../packages/framework-locations-etcd/dist/internal/client');
 
 const memory = async () => {
   const store = new ZLinkInMemoryProviderLocationStore();
   return [store, store];
 };
 
-async function redis(t) {
-  const client = await connectTestRedis(t);
-  if (client === undefined) return;
-  const keyPrefix = `counter-${randomUUID()}`;
-  const stores = Array.from(
-    { length: 2 },
-    () => new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix })
-  );
-  t.after(async () => {
-    await Promise.all(stores.map((store) => store.dispose()));
-    try {
-      const rows = await client.keys(`${keyPrefix}:*`);
-      if (rows.length > 0) await client.del(rows);
-    } finally {
-      await client.quit();
-    }
-  });
-  return stores;
-}
-
 async function etcd(t) {
-  const endpoint = process.env.ZLINK_ETCD_TEST_ENDPOINT;
-  if (endpoint === undefined) {
-    t.skip('ZLINK_ETCD_TEST_ENDPOINT is not set');
-    return;
-  }
-  const options = { endpoints: [endpoint], namespace: `counter-${randomUUID()}` };
-  const client = new EtcdClient(options);
-  try {
-    await new EtcdAdminStore(client).init();
-  } finally {
-    client.close();
-  }
-  const stores = Array.from({ length: 2 }, () => new ZLinkEtcdLocationStore(options));
-  t.after(() => Promise.all(stores.map((store) => store.dispose())));
-  return stores;
+  const fixture = await etcdFixture(t, { namespacePrefix: 'counter' });
+  if (fixture === undefined) return;
+  return [fixture.location, fixture.createLocation()];
 }
 
 const key = (value) => ({ value });
@@ -68,7 +30,7 @@ async function value(store, key) {
   return [Buffer.from(read.value.bytes).toString(), read.value.version];
 }
 
-for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
+for (const [name, fixture] of Object.entries({ memory, etcd })) {
   test(`${name} counter condition uses an exact sum and observes missing keys as zero`, async (t) => {
     const stores = await fixture(t);
     if (stores === undefined) return;

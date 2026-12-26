@@ -5,7 +5,6 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { stopChildGracefully } = require('../test/support/bounded-cleanup');
-const { createClient } = require('redis');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const telemetry = require('../test/contract/helpers/telemetry-log-capture');
@@ -13,7 +12,8 @@ const telemetry = require('../test/contract/helpers/telemetry-log-capture');
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../packages/framework/dist');
 const nestjs = require('../packages/nestjs/dist');
-const { ZLinkRedisLocationStore } = require('../packages/framework-locations-redis/dist');
+const { ZLinkEtcdLocationStore } = require('../packages/framework-locations-etcd/dist');
+const { prepareEtcdNamespace, testEtcdEndpoint } = require('../test/contract/helpers/etcd-fixture');
 const repoRoot = path.resolve(__dirname, '../../../..');
 const dotnetTestHostProject = path.join(
   repoRoot,
@@ -45,7 +45,7 @@ async function main() {
       nodeConnectorObservesDotnetSessionClosing
     ],
     ['Node stream drain -> dotnet connector', dotnetConnectorObservesNodeSessionClosing],
-    ['Node/dotnet Redis rows', nodeDotnetRedisLocationRows]
+    ['Node/dotnet location rows', nodeDotnetLocationRows]
   ];
   const results = [];
   await runInTempDir(async (tempDir) => {
@@ -84,7 +84,7 @@ async function crossLanguageManifest() {
     `node-framework=${nodeFrameworkPackage.version}`,
     `node-binding=${nodeBindingPackage.version}`,
     `dotnet-framework=${dotnetVersion}`,
-    'topology=direct-channel,fanout,route-mesh,spot-route,stream,redis-store',
+    'topology=direct-channel,fanout,route-mesh,spot-route,stream,location-store',
     'payload=TestHostProfileRequest,TestHostPublishedEvent,TestHostRouteRequest,TestHostSpotRouteRequest,RawPing',
     'codec=typed-json,stream-json,opaque-store-golden',
     'store-key=per-run-zlink:cross:node:<pid>:<timestamp>'
@@ -96,32 +96,45 @@ async function createBrowserConnectorDriver() {
   return await module.createBrowserConnectorDriver();
 }
 
-async function nodeDotnetRedisLocationRows(tempDir) {
-  const endpoint = process.env.ZLINK_REDIS_TEST_ENDPOINT;
-  const redis = endpoint ? { endpoint } : await startRedisContainer();
-  const prefix = `zlink:cross:node:${process.pid}:${Date.now()}`;
+async function nodeDotnetLocationRows(tempDir) {
+  const configuredEndpoint = testEtcdEndpoint();
+  const etcd = configuredEndpoint ? { endpoint: configuredEndpoint } : await startEtcdContainer();
   try {
-    await nodeOpaqueStoreRoundTrip(redis.endpoint, `${prefix}:node`);
-    await runDotnetRedisProviderTest(
-      'FullyQualifiedName~RedisProviderSmokeTests.Dotnet_Opaque_Store_Round_Trip',
-      redis.endpoint,
-      prefix,
-      tempDir
-    );
-    return [
-      'Node Redis opaque Location Store round trip',
-      'dotnet Redis opaque Location Store round trip'
-    ];
+    const namespace = `zlink-cross-node-${process.pid}-${Date.now()}`;
+    const namespaceHandle = await prepareEtcdNamespace(etcd.endpoint, namespace, {
+      tickClock: true
+    });
+    try {
+      const redisEndpoint = process.env.ZLINK_REDIS_TEST_ENDPOINT;
+      const redis = redisEndpoint ? { endpoint: redisEndpoint } : await startRedisContainer();
+      try {
+        const prefix = `zlink:cross:node:${process.pid}:${Date.now()}`;
+        await nodeOpaqueStoreRoundTrip(etcd.endpoint, namespace);
+        await runDotnetRedisProviderTest(
+          'FullyQualifiedName~RedisProviderSmokeTests.Dotnet_Opaque_Store_Round_Trip',
+          redis.endpoint,
+          prefix,
+          tempDir
+        );
+        return [
+          'Node etcd opaque Location Store round trip',
+          'dotnet Redis opaque Location Store round trip'
+        ];
+      } finally {
+        await redis.stop?.();
+      }
+    } finally {
+      await namespaceHandle.dispose();
+    }
   } finally {
-    await removeRedisPrefix(redis.endpoint, prefix);
-    await redis.stop?.();
+    await etcd.stop?.();
   }
 }
 
-async function nodeOpaqueStoreRoundTrip(redisEndpoint, keyPrefix) {
-  const store = new ZLinkRedisLocationStore({
-    url: `redis://${redisEndpoint}`,
-    keyPrefix
+async function nodeOpaqueStoreRoundTrip(etcdEndpoint, namespace) {
+  const store = new ZLinkEtcdLocationStore({
+    endpoints: [etcdEndpoint],
+    namespace
   });
   const alpha = opaqueStoreKey('golden/node/alpha');
   const beta = opaqueStoreKey('golden/node/beta');
@@ -1191,48 +1204,85 @@ async function runInTempDir(callback) {
 
 async function startRedisContainer() {
   const name = `zlink-node-dotnet-location-${process.pid}-${Date.now()}`;
-  await runProcess(
-    'docker',
-    [
-      'run',
-      '-d',
-      '--rm',
-      '--tmpfs',
-      '/data',
-      '--name',
-      name,
-      '-p',
-      '127.0.0.1::6379',
-      'redis:7.2-alpine'
-    ],
-    { cwd: repoRoot }
-  );
   // Address the container by the name we chose. `docker run` writes the pull
   // progress to stderr when the image is not cached, so its combined output is
   // not a container id.
-  const portLine = (
-    await runProcess('docker', ['port', name, '6379/tcp'], { cwd: repoRoot, stdoutOnly: true })
-  ).trim();
-  const port = portLine.split(':').at(-1);
-  const endpoint = `127.0.0.1:${port}`;
-  await waitTcp(endpoint, 10000);
-  return {
-    endpoint,
-    async stop() {
-      await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
-    }
-  };
+  try {
+    await runProcess(
+      'docker',
+      [
+        'run',
+        '-d',
+        '--rm',
+        '--tmpfs',
+        '/data',
+        '--name',
+        name,
+        '-p',
+        '127.0.0.1::6379',
+        'redis:7.2-alpine'
+      ],
+      { cwd: repoRoot }
+    );
+    const portLine = (
+      await runProcess('docker', ['port', name, '6379/tcp'], { cwd: repoRoot, stdoutOnly: true })
+    ).trim();
+    const port = portLine.split(':').at(-1);
+    const endpoint = `127.0.0.1:${port}`;
+    await waitTcp(endpoint, 10000);
+    return {
+      endpoint,
+      async stop() {
+        await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
+      }
+    };
+  } catch (error) {
+    await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
+    throw error;
+  }
 }
 
-async function removeRedisPrefix(endpoint, prefix) {
-  const client = createClient({ url: `redis://${endpoint}` });
-  await client.connect();
+async function startEtcdContainer() {
+  const { image } = JSON.parse(
+    await fs.readFile(path.join(repoRoot, 'scripts/etcd/etcd-version.json'), 'utf8')
+  );
+  const name = `zlink-node-cross-etcd-${process.pid}-${Date.now()}`;
   try {
-    for await (const keys of client.scanIterator({ MATCH: `${prefix}:*`, COUNT: 100 })) {
-      if (keys.length > 0) await client.del(keys);
-    }
-  } finally {
-    await client.quit();
+    await runProcess(
+      'docker',
+      [
+        'run',
+        '-d',
+        '--rm',
+        '--name',
+        name,
+        '-p',
+        '127.0.0.1::2379',
+        image,
+        'etcd',
+        '--data-dir=/tmp/etcd-data',
+        '--listen-client-urls=http://0.0.0.0:2379',
+        '--advertise-client-urls=http://127.0.0.1:2379',
+        '--max-txn-ops=4096',
+        '--max-request-bytes=16777216'
+      ],
+      { cwd: repoRoot }
+    );
+    const portLine = (
+      await runProcess('docker', ['port', name, '2379/tcp'], { cwd: repoRoot, stdoutOnly: true })
+    ).trim();
+    const port = portLine.split(':').at(-1);
+    const endpoint = `http://127.0.0.1:${port}`;
+    await waitTcp(`127.0.0.1:${port}`, 10000);
+    return {
+      endpoint,
+      async stop() {
+        await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
+      }
+    };
+  } catch (error) {
+    await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
+    throw error;
   }
 }
 

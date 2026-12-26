@@ -20,12 +20,7 @@
         ".\\run-e2e.cmd -CheckDomain"
       ]
     },
-    "scenarios": [
-      "channel",
-      "dungeon",
-      "reconnect",
-      "update"
-    ]
+    "scenarios": ["channel", "dungeon", "reconnect", "update"]
   },
   "nodes": [
     {

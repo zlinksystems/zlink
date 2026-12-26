@@ -59,7 +59,7 @@ export class ZLinkLocationStoreFormat {
     private readonly signal?: AbortSignal
   ) {}
 
-  async convert(): Promise<void> {
+  async initialize(): Promise<void> {
     for (;;) {
       this.signal?.throwIfAborted();
       const marker = await this.provider.read(FORMAT_KEY, this.signal);

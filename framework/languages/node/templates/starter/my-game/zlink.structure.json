@@ -18,9 +18,7 @@
         ".\\run-e2e.cmd -Scenario connect"
       ]
     },
-    "scenarios": [
-      "connect"
-    ]
+    "scenarios": ["connect"]
   },
   "nodes": [
     {

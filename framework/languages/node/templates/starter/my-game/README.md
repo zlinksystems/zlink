@@ -1,6 +1,6 @@
 # MyGame Node.js starter
 
-This setup runs one Session node that accepts STREAM connections over WebSocket, with Location server for Location Store and relocation storage. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
+This setup runs one Session node that accepts STREAM connections over WebSocket, with Location server for object locations and leases. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
 
 ```mermaid
 flowchart LR

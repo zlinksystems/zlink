@@ -50,8 +50,6 @@ test('server package declarations collectively cover the exact interface catalog
   const declarations = [
     readTree(declarationsRoot),
     readTree(path.join(workspaceRoot, 'packages', 'nestjs', 'dist')),
-    readTree(path.join(workspaceRoot, 'packages', 'framework-locations-redis', 'dist')),
-    readTree(path.join(workspaceRoot, 'packages', 'framework-locations-postgresql', 'dist')),
     readTree(path.join(workspaceRoot, 'packages', 'framework-locations-etcd', 'dist'))
   ].join('\n');
   const missing = [];
@@ -286,9 +284,6 @@ test('channel request yield and Mesh channel roles match the exact contract', ()
 test('runtime topology and supporting exact names are declared by their production packages', () => {
   const frameworkDeclarations = readTree(declarationsRoot);
   const nestDeclarations = readTree(path.join(workspaceRoot, 'packages', 'nestjs', 'dist'));
-  const redisDeclarations = readTree(
-    path.join(workspaceRoot, 'packages', 'framework-locations-redis', 'dist')
-  );
   const exactInterfaceCatalog = readTree(interfaceSpecRoot);
   const runtimeTypes = [
     'ZLinkFrameworkRelocationOptions',
@@ -389,21 +384,6 @@ test('runtime topology and supporting exact names are declared by their producti
   assert.match(nestDeclarations, /\binterface ZLinkNestMeshChannelClientBuilder\b/);
   assert.match(nestDeclarations, /\binterface ZLinkNestMeshChannelServerBuilder\b/);
   assert.doesNotMatch(frameworkDeclarations, /\b(?:interface|type) ZLinkRelocationStore\b/);
-  assert.doesNotMatch(redisDeclarations, /\bclass ZLinkRedisRelocationStore\b/);
-  assert.doesNotMatch(redisDeclarations, /\binterface ZLinkRedisRelocationOptions\b/);
-});
-
-test('Redis Location Store does not implement removed relocation store surface', () => {
-  const declarations = readTree(
-    path.join(workspaceRoot, 'packages', 'framework-locations-redis', 'dist')
-  );
-  const locationHeader = declarations.match(
-    /export declare class ZLinkRedisLocationStore implements[\s\S]*? \{/
-  );
-
-  assert.ok(locationHeader);
-  assert.equal(locationHeader[0].includes('ZLinkRelocationStore'), false);
-  assert.equal(declarations.includes('ZLinkRedisRelocationStore'), false);
 });
 
 test('diagnostics options do not expose inert native diagnostics configuration', () => {

@@ -11,7 +11,7 @@ const {
   ZLinkSpotCreateState
 } = require('../../packages/framework/dist');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
-const { etcdFixture } = require('./helpers/redis-etcd-fixture');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 
 const meshName = 'opaque-version';
 const versionPrefix = 'e1:0123456789abcdef:';

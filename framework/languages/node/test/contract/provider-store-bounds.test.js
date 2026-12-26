@@ -5,7 +5,7 @@ const {
   ZLinkFrameworkException,
   ZLinkFrameworkErrorKind
 } = require('../../packages/framework/dist');
-const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
+const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
 
 test('in-memory Store counts key and expected version bytes in encoded batch bounds', async () => {
   const store = new internal.ZLinkInMemoryProviderLocationStore();
@@ -115,19 +115,15 @@ for (const invalid of [
   });
 }
 
-for (const provider of ['memory', 'redis']) {
+for (const provider of ['memory', 'etcd']) {
   test(`${provider} Store returns Expired for malformed bounded cursors`, async () => {
     const store =
       provider === 'memory'
         ? new internal.ZLinkInMemoryProviderLocationStore()
-        : new ZLinkRedisLocationStore({
-            keyPrefix: 'node-store-invalid-cursor',
-            client: {
-              isReady: true,
-              async sendCommand() {
-                assert.fail('Malformed cursor must not perform Redis I/O');
-              }
-            }
+        : new ZLinkEtcdLocationStore({
+            endpoints: ['http://127.0.0.1:1'],
+            namespace: 'node-store-invalid-cursor',
+            operationTimeoutMs: 500
           });
     try {
       for (const value of ['invalid', '1:not-an-offset', '-1:0']) {
@@ -139,7 +135,7 @@ for (const provider of ['memory', 'redis']) {
         await assert.rejects(store.scan({ prefix: '', limit: 1, cursor: { value } }), RangeError);
       }
     } finally {
-      if (provider === 'redis') await store.dispose();
+      if (provider === 'etcd') await store.dispose();
     }
   });
 }

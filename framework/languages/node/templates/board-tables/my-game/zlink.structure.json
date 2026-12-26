@@ -18,14 +18,7 @@
         ".\\run-e2e.cmd -Scenario match,match-cancel"
       ]
     },
-    "scenarios": [
-      "table",
-      "reconnect",
-      "match",
-      "match-cancel",
-      "update",
-      "persist"
-    ]
+    "scenarios": ["table", "reconnect", "match", "match-cancel", "update", "persist"]
   },
   "nodes": [
     {
@@ -82,10 +75,7 @@
       "name": "my-game-player-records",
       "kind": "clientServer",
       "owner": "api",
-      "clients": [
-        "tableA",
-        "tableB"
-      ]
+      "clients": ["tableA", "tableB"]
     }
   ],
   "spots": [
