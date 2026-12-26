@@ -31,11 +31,6 @@ internal sealed partial class ZLinkProviderLocationRepository(
 
     // Successful authority observations are delivered before returning to the caller.
     public Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
-    public Func<
-        ZLinkAuthorityKey,
-        ZLinkAuthoritySnapshot?,
-        ValueTask
-    >? AuthorityReadObservedAsync { get; set; }
     public Func<ZLinkAuthorityKey, ValueTask>? AuthorityInvalidatedAsync { get; set; }
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly ZLinkOwnerLeaseReleaseWait _ownerLeaseReleaseWait = new(
