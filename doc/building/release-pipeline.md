@@ -236,8 +236,7 @@ binaries built from source on the runner are not byte-identical between runs.
 Verification runs separately from releases. Most verification workflows run on request (`workflow_dispatch`);
 release workflows also call some of them. `framework-release.yml`, `release-dotnet.yml`, `bindings-pr-check.yml`,
 `build.yml`, `framework-cpp-terminators.yml`, `framework-templates.yml`, and `pr-verify.yml` run on `main` via
-`schedule` (`cron: '0 18 * * *'`, 03:00 KST daily). Unlike its header comment, `examples-smoke.yml` has no
-`schedule:` trigger in its `on:` block. `pr-verify.yml` runs only on manual dispatch (`workflow_dispatch`) and daily schedule (`schedule`).
+`schedule` (`cron: '0 18 * * *'`, 03:00 KST daily). `pr-verify.yml` runs only on manual dispatch (`workflow_dispatch`) and daily schedule (`schedule`).
 `framework-cpp-terminators.yml` runs on a PR to main that changes anything listed in its `paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
 uses only the published binding packages and Core release archives (the C++ tests and the Java tests of PR Verify build
 and use the Core and bindings of the checkout), and includes only the `cross-language` e2e. The seven

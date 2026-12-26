@@ -239,7 +239,7 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 배포와 별개로 실행되는 검증이다. 대부분의 검증은 요청할 때(`workflow_dispatch`) 실행되고, 일부는 출시 workflow도 호출한다.
 `framework-release.yml`과 `release-dotnet.yml`을 포함해 `bindings-pr-check.yml`, `build.yml`,
 `framework-cpp-terminators.yml`, `framework-templates.yml`, `pr-verify.yml`은 `cron: '0 18 * * *'`(매일 03:00 KST)로
-`main`에서 자동 실행된다. `examples-smoke.yml`은 상단 주석과 달리 실제 `on:` 블록에 `schedule:`이 없다.
+`main`에서 자동 실행된다.
 `pr-verify.yml`은 수동 실행(`workflow_dispatch`)과 일일 예약(`schedule`)으로만 실행된다. `framework-cpp-terminators.yml`은 main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 실행된다.
 실행하려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
 Core 릴리스 아카이브만 사용한다(C++ 시험과 PR Verify의 Java 시험은 checkout한 Core와 binding을 빌드해 쓴다). e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·

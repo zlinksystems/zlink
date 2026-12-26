@@ -125,19 +125,18 @@ The release order for every language is always **Core → that binding → that 
 - [ ] **Verify npm Trusted Publishing prerequisites**:
   Confirm every package listed in `NODE_PACKAGES` in `framework-release.yml` returns HTTP `200` on npm and has `framework-release.yml` registered as a Trusted Publisher. For a new package, publish the first version manually and complete a Trusted Publishing release within 2 days so the registration does not expire (this is an npm registry policy caution, not a check enforced by the local workflow; see [pipeline §4](./release-pipeline.md#4-how-each-channel-works)).
   ```bash
-  for p in \
-    stream-wire \
-    stream-connector \
-    framework \
-    framework-codec-protobuf \
-    framework-codec-msgpack \
-    framework-locations-redis \
-    framework-locations-etcd \
-    http-client \
-    nestjs; do
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
     printf "%-30s " "@zlink-systems/$p"
     curl -sSIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/$p"
-  done
+  done < <(python3 - <<'PY'
+import pathlib, re
+text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
+m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
+assert m, "NODE_PACKAGES not found"
+print("\n".join((m.group(1) or m.group(2)).split()))
+PY
+  )
   ```
 - [ ] **Check write deploy keys for all examples mirror repositories (non-publishing)**:
   ```bash
@@ -266,23 +265,30 @@ Once `RELEASE_SHA` is finalized and approved, create and push one tag at a time.
 
 ### 5.1 .NET (nuget.org and GitHub Release)
 
+Read the package list from `DOTNET_PACKAGES` and the extra `dotnet pack` projects inside the `build-framework-dotnet` job in `.github/workflows/release-dotnet.yml`, resolving each `.csproj` `<PackageId>` (falling back to the project filename) in lowercase.
+
 ```bash
-for id in \
-  zlink.stream.connector \
-  zlink.framework \
-  zlink.framework.aspnetcore \
-  zlink.framework.codecs.messagepack \
-  zlink.framework.codecs.protobuf \
-  zlink.framework.contracts \
-  zlink.framework.locations.etcd \
-  zlink.framework.locations.redis \
-  zlink.framework.provider.abstractions \
-  zlink.httpclient \
-  zlink.networksync.server \
-  zlink.networksync; do
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
   printf "%-40s " "$id"
   curl -sIL -o /dev/null -w "%{http_code}\n" "https://api.nuget.org/v3-flatcontainer/${id}/${V}/${id}.${V}.nupkg"
-done
+done < <(python3 - <<'PY'
+import pathlib, re, xml.etree.ElementTree as ET
+wf = pathlib.Path(".github/workflows/release-dotnet.yml").read_text(encoding="utf-8")
+m = re.search(r"(?m)^  DOTNET_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", wf)
+assert m, "DOTNET_PACKAGES not found"
+projs = [pathlib.Path(f"framework/languages/dotnet/src/{n}/{n}.csproj") for n in (m.group(1) or m.group(2)).split()]
+jm = re.search(r"(?ms)^  build-framework-dotnet:\n(.*?)(?=^  [a-z]|\Z)", wf)
+assert jm, "build-framework-dotnet job not found"
+for p in re.findall(r'dotnet pack\s+"?([^"\s]+\.csproj)"?', jm.group(1)):
+    if "$" not in p:
+        projs.append(pathlib.Path(p))
+for p in projs:
+    root = ET.parse(p).getroot()
+    pid = next((e.text.strip() for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "PackageId" and e.text), p.stem)
+    print(pid.lower())
+PY
+)
 gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -291,20 +297,21 @@ gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 
 ### 5.2 Node (npm and GitHub Release)
 
+Read the package list from `NODE_PACKAGES` in `.github/workflows/framework-release.yml`.
+
 ```bash
-for p in \
-  stream-wire \
-  stream-connector \
-  framework \
-  framework-codec-protobuf \
-  framework-codec-msgpack \
-  framework-locations-redis \
-  framework-locations-etcd \
-  http-client \
-  nestjs; do
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
   printf "%-32s " "@zlink-systems/$p"
   curl -sIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/${p}/-/${p}-${V}.tgz"
-done
+done < <(python3 - <<'PY'
+import pathlib, re
+text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
+m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
+assert m, "NODE_PACKAGES not found"
+print("\n".join((m.group(1) or m.group(2)).split()))
+PY
+)
 gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -313,24 +320,24 @@ gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 
 ### 5.3 Java and Kotlin (Maven Central)
 
+Read `artifact_ids` from `framework/languages/java/scripts/upload-central-bundle.sh`, which is invoked by the `publish-java` job in `.github/workflows/framework-release.yml`.
+
 ```bash
-for id in \
-  zlink-framework-binding-internal \
-  zlink-framework-codec-msgpack \
-  zlink-framework-codec-protobuf \
-  zlink-framework-core \
-  zlink-framework-json-internal \
-  zlink-framework-kotlin \
-  zlink-framework-locations-etcd \
-  zlink-framework-provider-abstractions \
-  zlink-framework-spring-boot-starter \
-  zlink-framework-testkit \
-  zlink-http-client \
-  zlink-http-client-kotlin \
-  zlink-stream-connector; do
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
   printf "%-40s " "$id"
   curl -sIL -o /dev/null -w "%{http_code}\n" "https://repo1.maven.org/maven2/systems/zlink/${id}/${V}/${id}-${V}.pom"
-done
+done < <(python3 - <<'PY'
+import pathlib, re
+text = pathlib.Path("framework/languages/java/scripts/upload-central-bundle.sh").read_text(encoding="utf-8")
+m = re.search(r"(?m)^artifact_ids=\((.*?)\)", text, re.S)
+assert m, "artifact_ids not found"
+for line in m.group(1).splitlines():
+    item = line.split("#", 1)[0].strip()
+    if item:
+        print(item)
+PY
+)
 ```
 
 - [ ] Confirm HTTP `200` for every Maven Central POM above
@@ -389,11 +396,22 @@ done
 
 ### 5.6 Template e2e verification
 
-```bash
-gh workflow run framework-templates.yml --ref main -f source=public
-```
+`framework-templates.yml -f source=public` uses the published versions pinned in each template's `TEMPLATE_VERSIONS`. Right after publishing, those files still point to the previous versions, so update the pins first following [Genre template pins](../../scripts/local-package/README.md#genre-template-pins).
 
-- [ ] Confirm templates build with the published packages and pass Docker e2e
+- [ ] **Update template pins (`TEMPLATE_VERSIONS`) and merge to `main`**:
+  - Update `ZLINK_TEMPLATE_FRAMEWORK_VERSION` in `framework/languages/{cpp,dotnet,java,node}/templates/TEMPLATE_VERSIONS` (the `java` file owns both Java and Kotlin templates) and `framework/templates/connector-examples/TEMPLATE_VERSIONS`. Also update `ZLINK_TEMPLATE_BINDING_VERSION` where pinned (`dotnet`, `java`, `node`, `connector-examples`), and `ZLINK_TEMPLATE_NETWORK_SYNC_VERSION` / `ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION` in `dotnet` when applicable. Do not edit `ZLINK_TEMPLATE_LOCATION_SERVER_VERSION` here; `framework/location-server/VERSION` owns it.
+  - Run sync and verification, then open a PR and merge it into `main`:
+    ```bash
+    scripts/local-package/build-wsl.sh --sync-versions
+    scripts/local-package/build-wsl.sh --verify-versions
+    git fetch --tags
+    python3 scripts/templates/check-template-bindings.py
+    ```
+- [ ] **Run template e2e against the published packages**:
+  ```bash
+  gh workflow run framework-templates.yml --ref main -f source=public
+  ```
+- [ ] Confirm templates build with the newly published packages and pass Docker e2e
 
 ---
 
@@ -414,6 +432,14 @@ gh workflow run framework-templates.yml --ref main -f source=public
   ```
   After the check passes, open a PR and merge it into `main`.
 - [ ] **Port release-branch fixes back to `main`**: open a PR to `main` on the release day for any code or documentation changed on `release/*`.
+- [ ] **Deploy the public documentation site (`docs.yml`)**:
+  `.github/workflows/docs.yml` is `workflow_dispatch`-only with no inputs, and both `Upload artifact` and the `deploy` job require `github.ref == 'refs/heads/main'`. Once release notes and backported doc updates are merged to `main`, run it with `--ref main`:
+  ```bash
+  gh workflow run docs.yml --ref main
+  gh run list --workflow=docs.yml --limit 3
+  gh run watch <run_id>
+  ```
+  - Confirm the `deploy` job reports `success` and that `https://docs.zlink.systems/` serves the new version's docs and release notes.
 - [ ] **Check upstream package PRs**: confirm whether `microsoft/vcpkg` and `conan-io/conan-center-index` require update PRs ([PR drafts](./pr-drafts/)).
 
 ---

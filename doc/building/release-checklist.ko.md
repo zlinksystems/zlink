@@ -125,19 +125,18 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
 - [ ] **npm Trusted Publishing 사전 확인**:
   `framework-release.yml`의 `NODE_PACKAGES` 목록에 있는 모든 패키지가 npm에 HTTP `200`으로 존재하고 `framework-release.yml`이 Trusted Publisher로 등록되어 있는지 확인한다. 신규 패키지는 첫 판을 수동으로 게시하고 Trusted Publisher를 등록한 뒤 2일 안에 릴리스 게시에 성공해야 만료되지 않는다(로컬 워크플로우가 판정하는 항목이 아닌 npm 레지스트리 정책 주의사항이다. [빌드·배포 파이프라인 §4](./release-pipeline.ko.md#4-채널별-동작-방식) 참고).
   ```bash
-  for p in \
-    stream-wire \
-    stream-connector \
-    framework \
-    framework-codec-protobuf \
-    framework-codec-msgpack \
-    framework-locations-redis \
-    framework-locations-etcd \
-    http-client \
-    nestjs; do
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
     printf "%-30s " "@zlink-systems/$p"
     curl -sSIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/$p"
-  done
+  done < <(python3 - <<'PY'
+import pathlib, re
+text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
+m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
+assert m, "NODE_PACKAGES not found"
+print("\n".join((m.group(1) or m.group(2)).split()))
+PY
+  )
   ```
 - [ ] **Examples 미러 저장소 write deploy key 사전 점검 (비게시)**:
   ```bash
@@ -266,23 +265,30 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
 
 ### 5.1 .NET (nuget.org 및 GitHub Release)
 
+`.github/workflows/release-dotnet.yml`의 `DOTNET_PACKAGES`와 `build-framework-dotnet` job의 추가 `dotnet pack` 프로젝트에서 패키지 목록을 읽고, 각 `.csproj`의 `<PackageId>`(없으면 프로젝트 파일명)를 소문자로 변환해 조회한다.
+
 ```bash
-for id in \
-  zlink.stream.connector \
-  zlink.framework \
-  zlink.framework.aspnetcore \
-  zlink.framework.codecs.messagepack \
-  zlink.framework.codecs.protobuf \
-  zlink.framework.contracts \
-  zlink.framework.locations.etcd \
-  zlink.framework.locations.redis \
-  zlink.framework.provider.abstractions \
-  zlink.httpclient \
-  zlink.networksync.server \
-  zlink.networksync; do
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
   printf "%-40s " "$id"
   curl -sIL -o /dev/null -w "%{http_code}\n" "https://api.nuget.org/v3-flatcontainer/${id}/${V}/${id}.${V}.nupkg"
-done
+done < <(python3 - <<'PY'
+import pathlib, re, xml.etree.ElementTree as ET
+wf = pathlib.Path(".github/workflows/release-dotnet.yml").read_text(encoding="utf-8")
+m = re.search(r"(?m)^  DOTNET_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", wf)
+assert m, "DOTNET_PACKAGES not found"
+projs = [pathlib.Path(f"framework/languages/dotnet/src/{n}/{n}.csproj") for n in (m.group(1) or m.group(2)).split()]
+jm = re.search(r"(?ms)^  build-framework-dotnet:\n(.*?)(?=^  [a-z]|\Z)", wf)
+assert jm, "build-framework-dotnet job not found"
+for p in re.findall(r'dotnet pack\s+"?([^"\s]+\.csproj)"?', jm.group(1)):
+    if "$" not in p:
+        projs.append(pathlib.Path(p))
+for p in projs:
+    root = ET.parse(p).getroot()
+    pid = next((e.text.strip() for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "PackageId" and e.text), p.stem)
+    print(pid.lower())
+PY
+)
 gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -291,20 +297,21 @@ gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 
 ### 5.2 Node (npm 및 GitHub Release)
 
+`.github/workflows/framework-release.yml`의 `NODE_PACKAGES`에서 패키지 목록을 읽어 조회한다.
+
 ```bash
-for p in \
-  stream-wire \
-  stream-connector \
-  framework \
-  framework-codec-protobuf \
-  framework-codec-msgpack \
-  framework-locations-redis \
-  framework-locations-etcd \
-  http-client \
-  nestjs; do
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
   printf "%-32s " "@zlink-systems/$p"
   curl -sIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/${p}/-/${p}-${V}.tgz"
-done
+done < <(python3 - <<'PY'
+import pathlib, re
+text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
+m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
+assert m, "NODE_PACKAGES not found"
+print("\n".join((m.group(1) or m.group(2)).split()))
+PY
+)
 gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -313,24 +320,24 @@ gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 
 ### 5.3 Java·Kotlin (Maven Central)
 
+`.github/workflows/framework-release.yml`의 `publish-java` job이 호출하는 `framework/languages/java/scripts/upload-central-bundle.sh`의 `artifact_ids`에서 목록을 읽어 조회한다.
+
 ```bash
-for id in \
-  zlink-framework-binding-internal \
-  zlink-framework-codec-msgpack \
-  zlink-framework-codec-protobuf \
-  zlink-framework-core \
-  zlink-framework-json-internal \
-  zlink-framework-kotlin \
-  zlink-framework-locations-etcd \
-  zlink-framework-provider-abstractions \
-  zlink-framework-spring-boot-starter \
-  zlink-framework-testkit \
-  zlink-http-client \
-  zlink-http-client-kotlin \
-  zlink-stream-connector; do
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
   printf "%-40s " "$id"
   curl -sIL -o /dev/null -w "%{http_code}\n" "https://repo1.maven.org/maven2/systems/zlink/${id}/${V}/${id}-${V}.pom"
-done
+done < <(python3 - <<'PY'
+import pathlib, re
+text = pathlib.Path("framework/languages/java/scripts/upload-central-bundle.sh").read_text(encoding="utf-8")
+m = re.search(r"(?m)^artifact_ids=\((.*?)\)", text, re.S)
+assert m, "artifact_ids not found"
+for line in m.group(1).splitlines():
+    item = line.split("#", 1)[0].strip()
+    if item:
+        print(item)
+PY
+)
 ```
 
 - [ ] 위 Maven Central POM 모두 HTTP `200` 확인
@@ -389,11 +396,22 @@ done
 
 ### 5.6 템플릿 e2e 확인
 
-```bash
-gh workflow run framework-templates.yml --ref main -f source=public
-```
+`framework-templates.yml -f source=public`은 각 템플릿의 `TEMPLATE_VERSIONS`에 적힌 공개 버전을 사용한다. 게시 직후에는 아직 이전 버전을 가리키고 있으므로 [장르 템플릿의 고정 버전](../../scripts/local-package/README.ko.md#장르-템플릿의-고정-버전) 절차에 따라 고정 버전을 먼저 갱신한다.
 
-- [ ] 템플릿이 게시된 패키지로 빌드되고 Docker e2e 통과 확인
+- [ ] **템플릿 고정 버전(`TEMPLATE_VERSIONS`) 갱신 및 `main` 병합**:
+  - `framework/languages/{cpp,dotnet,java,node}/templates/TEMPLATE_VERSIONS` (`java` 파일은 Java·Kotlin 공용) 및 `framework/templates/connector-examples/TEMPLATE_VERSIONS`에서 `ZLINK_TEMPLATE_FRAMEWORK_VERSION`(binding을 고정하는 `dotnet`·`java`·`node`·`connector-examples`는 `ZLINK_TEMPLATE_BINDING_VERSION`, `dotnet`은 필요 시 `ZLINK_TEMPLATE_NETWORK_SYNC_VERSION`·`ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION`)을 새 공개 버전으로 수정한다. `ZLINK_TEMPLATE_LOCATION_SERVER_VERSION`은 직접 수정하지 않고 `framework/location-server/VERSION`이 소유한다.
+  - 동기화 및 검증 실행 후 PR을 열어 `main`에 병합한다.
+    ```bash
+    scripts/local-package/build-wsl.sh --sync-versions
+    scripts/local-package/build-wsl.sh --verify-versions
+    git fetch --tags
+    python3 scripts/templates/check-template-bindings.py
+    ```
+- [ ] **공개 패키지 기준 템플릿 e2e 실행**:
+  ```bash
+  gh workflow run framework-templates.yml --ref main -f source=public
+  ```
+- [ ] 템플릿이 새로 게시된 패키지로 빌드되고 Docker e2e 통과 확인
 
 ---
 
@@ -414,6 +432,14 @@ gh workflow run framework-templates.yml --ref main -f source=public
   ```
   검증 통과 후 PR을 열어 `main`에 병합한다.
 - [ ] **출시 가지 수정 역병합**: `release/*` 가지에서 수정한 커밋·문서가 있으면 게시 당일 `main` PR로 제출한다.
+- [ ] **공개 문서 사이트 배포 (`docs.yml`)**:
+  `.github/workflows/docs.yml`은 입력 없는 `workflow_dispatch` 전용이며 `Upload artifact`와 `deploy` job에 `github.ref == 'refs/heads/main'` 조건이 걸려 있으므로, 릴리스 노트·역병합 문서가 `main`에 반영된 뒤 반드시 `--ref main`으로 실행한다.
+  ```bash
+  gh workflow run docs.yml --ref main
+  gh run list --workflow=docs.yml --limit 3
+  gh run watch <run_id>
+  ```
+  - `deploy` job이 `success`인지 확인하고, 공개 사이트(`https://docs.zlink.systems/`)에 새 버전 문서·릴리스 노트가 반영되었는지 확인한다.
 - [ ] **Upstream 패키지 PR 확인**: `microsoft/vcpkg` 및 `conan-io/conan-center-index`에 갱신 PR을 제출해야 하는지 확인한다([PR 초안](./pr-drafts/)).
 
 ---
