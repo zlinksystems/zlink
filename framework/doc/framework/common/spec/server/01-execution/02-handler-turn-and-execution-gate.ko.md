@@ -120,6 +120,12 @@ gate를 이미 반납했는지와 관계없이 submission·queue 변경 전에 `
 언어마다 다를 수 있지만(호출할 때 또는 기다리기 시작할 때), 재개 record는 turn 하나에 하나여야 continuation이
 어느 turn에서 재개하는지 정해지기 때문이다.
 
+<a id="yield-await-at-call"></a>
+**`Yield`를 부른 자리에서 바로 결과를 기다린다.** `Yield`는 gate를 돌려주겠다는 뜻이므로, 부른 뒤에는 같은 gate의
+다음 turn이 시작될 수 있다. 결과를 나중에 기다리거나 기다리지 않으면, 부른 다음의 코드가 그 turn과 겹쳐 실행되어 Spot과
+Actor의 상태를 함께 바꿀 수 있다. Runtime은 부른 때에 caller가 기다릴지 알 수 없으므로 이 호출을 거부하지 않는다. 결과를
+나중에 기다리거나 기다리지 않을 call에는 gate를 유지하는 일반 비동기 terminal을 쓴다.
+
 **`SpotWide` member Actor가 `Yield`하면 shared Spot gate만 반납하고 Actor queue claim은
 유지한다.**
 

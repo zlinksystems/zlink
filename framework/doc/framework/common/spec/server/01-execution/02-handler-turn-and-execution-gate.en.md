@@ -123,6 +123,13 @@ Create/get-or-create is an object-execution exception that does not widen termin
 gate. When the gate is released may differ by language (at the call or when the wait starts), but a turn must
 have exactly one resume record for the turn in which the continuation resumes to be determined.
 
+<a id="yield-await-at-call"></a>
+**Await the result where `Yield` is called.** `Yield` gives the gate back, so the next turn of the same gate can
+start once it has been called. If the result is awaited later or not at all, the code after the call can overlap
+with that turn, and both can change Spot and Actor state. The runtime cannot know at the call whether the caller
+will wait, so it does not reject the call. For a call whose result is awaited later or not at all, use the
+ordinary async terminal, which keeps the gate.
+
 **When a member Actor of a `SpotWide` User Spot calls `Yield`, only the
 shared Spot gate is returned — the Actor queue claim is held.**
 
