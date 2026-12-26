@@ -24,12 +24,44 @@
 #include <string.h>
 #ifdef ZLINK_BUILD_TESTS
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 namespace
 {
 std::atomic<zlink::zmp_passive_ready_write_drained_test_hook_fn>
   passive_ready_write_drained_test_hook (NULL);
 std::atomic<void *> passive_ready_write_drained_test_hook_userdata (NULL);
+std::mutex ready_built_test_hook_mutex;
+std::condition_variable ready_built_test_hook_cv;
+zlink::zmp_ready_built_test_hook_fn ready_built_test_hook (NULL);
+void *ready_built_test_hook_userdata (NULL);
+size_t ready_built_test_hook_active (0);
+
+struct ready_built_hook_active_guard_t
+{
+    ~ready_built_hook_active_guard_t ()
+    {
+        std::lock_guard<std::mutex> lock (ready_built_test_hook_mutex);
+        if (--ready_built_test_hook_active == 0)
+            ready_built_test_hook_cv.notify_all ();
+    }
+};
+}
+
+void zlink::test_set_zmp_ready_built_hook (
+  zmp_ready_built_test_hook_fn hook_, void *userdata_)
+{
+    std::lock_guard<std::mutex> lock (ready_built_test_hook_mutex);
+    ready_built_test_hook = hook_;
+    ready_built_test_hook_userdata = hook_ ? userdata_ : NULL;
+}
+
+void zlink::test_wait_zmp_ready_built_hook_idle ()
+{
+    std::unique_lock<std::mutex> lock (ready_built_test_hook_mutex);
+    ready_built_test_hook_cv.wait (
+      lock, [] () { return ready_built_test_hook_active == 0; });
 }
 
 void zlink::test_set_zmp_passive_ready_write_drained_hook (
@@ -728,9 +760,31 @@ void zlink::asio_zmp_engine_t::schedule_ready_reply (
     response_options.transport_lane = lane_;
     response_options.transport_lane_count =
       _negotiated_transport_lane_count;
-    response_options.peer_weight =
-      static_cast<int> (socket ()->local_peer_weight ());
+    const uint32_t local_weight =
+      std::min (socket ()->local_peer_weight (), max_peer_weight);
+    response_options.peer_weight = static_cast<int> (local_weight);
     zmp_control::build_ready_frame (response_options, _deferred_ready_send);
+    if (lane_ == transport_lane_application)
+        session ()->set_local_advertised_peer_weight (local_weight);
+#ifdef ZLINK_BUILD_TESTS
+    if (lane_ == transport_lane_application) {
+        zmp_ready_built_test_hook_fn hook = NULL;
+        void *userdata = NULL;
+        {
+            std::lock_guard<std::mutex> lock (ready_built_test_hook_mutex);
+            hook = ready_built_test_hook;
+            userdata = ready_built_test_hook_userdata;
+            if (hook)
+                ++ready_built_test_hook_active;
+        }
+        if (hook) {
+            ready_built_hook_active_guard_t guard;
+            hook (socket (), _options.transport_pair_initiator, lane_,
+                  _negotiated_transport_pair_id,
+                  _negotiated_transport_pair_generation, userdata);
+        }
+    }
+#endif
     _deferred_ready_pending = true;
     if (_outsize == 0 && prepare_deferred_handshake_output ())
         start_async_write ();

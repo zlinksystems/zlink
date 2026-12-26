@@ -22,8 +22,7 @@ final class ZLinkSessionOwnerLeaseFenceTest {
                         data.node.rid(), actor)) {
             var node = host.sessionMeshNode();
             node.setPeerAuthorityResolver(
-                    new ZLinkMeshPeerAuthorityResolver(
-                            f.store.backing, Duration.ofSeconds(1), f.runtime));
+                    new ZLinkMeshPeerAuthorityResolver(f.store.backing, f.runtime));
             node.confirmLocalOwnerFence(
                     new systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode
                             .PeerAuthorityFence(node.routingId(), 1, "owner", current));

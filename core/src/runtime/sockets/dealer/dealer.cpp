@@ -80,8 +80,7 @@ void zlink::dealer_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
     apply_recorded_peer_weight (pipe_);
     // Paired pipes remain held here and publish from the one pair-ready resync;
     // unpaired network/inproc pipes publish at their normal attach boundary.
-    if (local_peer_weight () != 100)
-        (void) send_local_peer_weight (pipe_);
+    (void) sync_local_peer_weight_if_needed (pipe_);
 }
 
 int zlink::dealer_t::xsetsockopt (int option_, const void *optval_, size_t optvallen_)
