@@ -464,6 +464,7 @@ internal static class ZLinkFrameworkServiceRegistrar
                 runtime: provider.GetRequiredService<ZLinkLocationRuntime>()
             );
             repository.AuthorityObservedAsync = resolvers.ObserveAuthorityAsync;
+            repository.AuthorityReadObservedAsync = resolvers.ObserveAuthorityReadAsync;
             repository.AuthorityInvalidatedAsync = resolvers.InvalidateAuthorityAsync;
             return resolvers;
         });

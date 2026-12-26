@@ -58,9 +58,14 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         internal bool HasObservation { get; private set; }
         internal string? StoreVersion { get; private set; }
         internal bool Invalidated { get; private set; }
+        internal bool HasReadVersion { get; private set; }
+        internal string? ReadVersion { get; private set; }
         private bool _sawMissing;
         private string? _firstNonNullVersion;
         private bool _multipleNonNullVersions;
+        private bool _hasPeerReadVersion;
+        private string? _peerReadVersion;
+        private bool _peerReadVersionMismatch;
 
         internal void Observe(string? storeVersion)
         {
@@ -83,11 +88,45 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 Invalidated = true;
         }
 
+        internal void ObservePeerRead(string? storeVersion)
+        {
+            if (HasReadVersion)
+            {
+                if (!string.Equals(ReadVersion, storeVersion, StringComparison.Ordinal))
+                    Observe(storeVersion);
+                return;
+            }
+            if (!_hasPeerReadVersion)
+            {
+                _hasPeerReadVersion = true;
+                _peerReadVersion = storeVersion;
+            }
+            else if (!string.Equals(_peerReadVersion, storeVersion, StringComparison.Ordinal))
+            {
+                _peerReadVersionMismatch = true;
+            }
+        }
+
+        internal void RecordReadVersion(string? storeVersion)
+        {
+            if (HasReadVersion)
+                return;
+            HasReadVersion = true;
+            ReadVersion = storeVersion;
+        }
+
         internal bool Matches(string? storeVersion) =>
             !Invalidated
             && (
                 !HasObservation
                 || string.Equals(StoreVersion, storeVersion, StringComparison.Ordinal)
+            );
+
+        internal bool CanCache(string? storeVersion) =>
+            !_peerReadVersionMismatch
+            && (
+                !_hasPeerReadVersion
+                || string.Equals(_peerReadVersion, storeVersion, StringComparison.Ordinal)
             );
 
         internal bool IsInvalidatedByMissing(string? storeVersion) =>
@@ -849,6 +888,35 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         );
     }
 
+    internal ValueTask ObserveAuthorityReadAsync(ZLinkAuthorityKey key, string? storeVersion = null)
+    {
+        if (ZLinkAuthorityKeyCodec.TryDecodeActor(key, out var actorId))
+        {
+            var actorKey = new ZLinkActorLocationKey(actorId);
+            return _lane.RunAsync(() =>
+                ObserveRouteReadLocked(
+                    _actorRouteReads,
+                    _actorRoutes,
+                    actorKey,
+                    sourceRead: null,
+                    storeVersion
+                )
+            );
+        }
+        if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var spotId))
+            return ValueTask.CompletedTask;
+        var spotKey = new ZLinkSpotLocationKey(spotId);
+        return _lane.RunAsync(() =>
+            ObserveRouteReadLocked(
+                _spotRouteReads,
+                _spotRoutes,
+                spotKey,
+                sourceRead: null,
+                storeVersion
+            )
+        );
+    }
+
     internal ValueTask InvalidateAuthorityAsync(ZLinkAuthorityKey key)
     {
         if (ZLinkAuthorityKeyCodec.TryDecodeActor(key, out var actorId))
@@ -936,6 +1004,32 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             routes.Remove(key);
     }
 
+    private static void ObserveRouteReadLocked<TKey, TRow>(
+        Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
+        Dictionary<TKey, CachedRoute<TRow>> routes,
+        TKey key,
+        RouteRead<TKey>? sourceRead,
+        string? storeVersion
+    )
+        where TKey : notnull
+        where TRow : class
+    {
+        if (reads.TryGetValue(key, out var activeReads))
+        {
+            foreach (var read in activeReads)
+            {
+                if (!ReferenceEquals(read, sourceRead))
+                    read.ObservePeerRead(storeVersion);
+            }
+        }
+        // StoreVersion is opaque: a different observation (including Missing) invalidates the snapshot.
+        if (
+            routes.TryGetValue(key, out var cached)
+            && !string.Equals(cached.StoreVersion, storeVersion, StringComparison.Ordinal)
+        )
+            routes.Remove(key);
+    }
+
     private ValueTask<ZLinkLocationResolutionKind?> ObserveReadVersionAsync<TKey, TRow>(
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
         Dictionary<TKey, CachedRoute<TRow>> routes,
@@ -949,7 +1043,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         {
             if (GetInvalidationKindLocked(reads, read, storeVersion, readEpoch) is { } invalidated)
                 return (ZLinkLocationResolutionKind?)invalidated;
-            ObserveRouteAuthorityLocked(reads, routes, read.Key, storeVersion);
+            read.RecordReadVersion(storeVersion);
+            ObserveRouteReadLocked(reads, routes, read.Key, read, storeVersion);
             return null;
         });
 
@@ -966,7 +1061,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         {
             if (GetInvalidationKindLocked(reads, read, storeVersion, readEpoch) is { } invalidated)
                 return (ZLinkLocationResolutionKind?)invalidated;
-            ObserveRouteAuthorityLocked(reads, routes, read.Key, storeVersion);
+            read.RecordReadVersion(storeVersion);
+            ObserveRouteReadLocked(reads, routes, read.Key, read, storeVersion);
             routes.Remove(read.Key);
             return null;
         });
@@ -1259,7 +1355,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     { } invalidated
                 )
                     return (ZLinkLocationResolutionKind?)invalidated;
-                routes[key] = route;
+                if (read.CanCache(route.StoreVersion))
+                    routes[key] = route;
                 return null;
             })
             .ConfigureAwait(false);

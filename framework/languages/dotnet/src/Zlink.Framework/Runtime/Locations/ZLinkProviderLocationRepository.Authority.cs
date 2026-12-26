@@ -153,7 +153,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 await ReadStoreNowAsync(cancellationToken).ConfigureAwait(false)
             )
             : new ZLinkAuthorityReadResult.Found(stored.Snapshot);
-        if (AuthorityObservedAsync is { } observed)
+        if (AuthorityReadObservedAsync is { } observed)
             await observed(key, stored?.Snapshot.StoreVersion).ConfigureAwait(false);
         return result;
     }

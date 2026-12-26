@@ -95,7 +95,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 );
             })
             .ConfigureAwait(false);
-        if (AuthorityObservedAsync is { } observed)
+        if (AuthorityReadObservedAsync is { } observed)
             await observed(key, (result as ZLinkAuthorityReadResult.Found)?.Snapshot.StoreVersion)
                 .ConfigureAwait(false);
         return result;
