@@ -58,11 +58,26 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         internal bool HasObservation { get; private set; }
         internal string? StoreVersion { get; private set; }
         internal bool Invalidated { get; private set; }
+        private bool _explicitlyInvalidated;
+        private bool _sawMissing;
+        private string? _firstNonNullVersion;
+        private bool _multipleNonNullVersions;
 
-        internal void Invalidate() => Invalidated = true;
+        internal void Invalidate()
+        {
+            Invalidated = true;
+            _explicitlyInvalidated = true;
+        }
 
         internal void Observe(string? storeVersion)
         {
+            if (storeVersion is null)
+                _sawMissing = true;
+            else if (_firstNonNullVersion is null)
+                _firstNonNullVersion = storeVersion;
+            else if (!string.Equals(_firstNonNullVersion, storeVersion, StringComparison.Ordinal))
+                _multipleNonNullVersions = true;
+
             if (Invalidated)
                 return;
             if (!HasObservation)
@@ -80,6 +95,16 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             && (
                 !HasObservation
                 || string.Equals(StoreVersion, storeVersion, StringComparison.Ordinal)
+            );
+
+        internal bool IsInvalidatedByMissing(string? storeVersion) =>
+            !_explicitlyInvalidated
+            && storeVersion is not null
+            && _sawMissing
+            && !_multipleNonNullVersions
+            && (
+                _firstNonNullVersion is null
+                || string.Equals(_firstNonNullVersion, storeVersion, StringComparison.Ordinal)
             );
     }
 
@@ -451,30 +476,32 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (authority is ZLinkAuthorityReadResult.Found found)
             {
                 if (
-                    !await ObserveReadVersionAsync(
+                    await ObserveReadVersionAsync(
                             _spotRouteReads,
                             _spotRoutes,
                             read,
                             found.Snapshot.StoreVersion,
                             readEpoch
                         )
-                        .ConfigureAwait(false)
+                        .ConfigureAwait(false) is
+                    { } invalidated
                 )
-                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
+                    return (null, invalidated, null);
             }
             else
             {
                 if (
-                    !await InvalidateRouteIfCurrentReadAsync(
+                    await InvalidateRouteIfCurrentReadAsync(
                             _spotRouteReads,
                             _spotRoutes,
                             read,
                             storeVersion: null,
                             readEpoch
                         )
-                        .ConfigureAwait(false)
+                        .ConfigureAwait(false) is
+                    { } invalidated
                 )
-                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
+                    return (null, invalidated, null);
                 return (null, ZLinkLocationResolutionKind.Missing, null);
             }
             var snapshot = found.Snapshot;
@@ -485,16 +512,17 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (row is null)
             {
                 if (
-                    !await InvalidateRouteIfCurrentReadAsync(
+                    await InvalidateRouteIfCurrentReadAsync(
                             _spotRouteReads,
                             _spotRoutes,
                             read,
                             snapshot.StoreVersion,
                             readEpoch
                         )
-                        .ConfigureAwait(false)
+                        .ConfigureAwait(false) is
+                    { } invalidated
                 )
-                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
+                    return (null, invalidated, null);
                 return (
                     null,
                     raw is not null ? ZLinkLocationResolutionKind.KnownUnavailable
@@ -507,16 +535,17 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (IsClosingSpot(authority))
             {
                 if (
-                    !await InvalidateRouteIfCurrentReadAsync(
+                    await InvalidateRouteIfCurrentReadAsync(
                             _spotRouteReads,
                             _spotRoutes,
                             read,
                             snapshot.StoreVersion,
                             readEpoch
                         )
-                        .ConfigureAwait(false)
+                        .ConfigureAwait(false) is
+                    { } invalidated
                 )
-                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
+                    return (null, invalidated, null);
                 var live = _leaseTracker.IsTokenLive(
                     lease!,
                     new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
@@ -530,20 +559,21 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (readyAdmission is not { } admitted)
             {
                 if (
-                    !await InvalidateRouteIfCurrentReadAsync(
+                    await InvalidateRouteIfCurrentReadAsync(
                             _spotRouteReads,
                             _spotRoutes,
                             read,
                             snapshot.StoreVersion,
                             readEpoch
                         )
-                        .ConfigureAwait(false)
+                        .ConfigureAwait(false) is
+                    { } invalidated
                 )
-                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
+                    return (null, invalidated, null);
                 return (null, ZLinkLocationResolutionKind.KnownUnavailable, snapshot);
             }
             if (
-                !await CacheReadyRouteAsync(
+                await CacheReadyRouteAsync(
                         _spotRoutes,
                         _spotRouteReads,
                         key,
@@ -552,9 +582,10 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                         read,
                         readEpoch
                     )
-                    .ConfigureAwait(false)
+                    .ConfigureAwait(false) is
+                { } cacheInvalidated
             )
-                return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
+                return (null, cacheInvalidated, null);
             return (row, ZLinkLocationResolutionKind.Ready, null);
         }
         catch (Exception error)
@@ -596,30 +627,32 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (authority is ZLinkAuthorityReadResult.Found found)
             {
                 if (
-                    !await ObserveReadVersionAsync(
+                    await ObserveReadVersionAsync(
                             _actorRouteReads,
                             _actorRoutes,
                             read,
                             found.Snapshot.StoreVersion,
                             readEpoch
                         )
-                        .ConfigureAwait(false)
+                        .ConfigureAwait(false) is
+                    { } invalidated
                 )
-                    return (null, false, ZLinkLocationResolutionKind.KnownUnavailable);
+                    return (null, false, invalidated);
             }
             else
             {
                 if (
-                    !await InvalidateRouteIfCurrentReadAsync(
+                    await InvalidateRouteIfCurrentReadAsync(
                             _actorRouteReads,
                             _actorRoutes,
                             read,
                             storeVersion: null,
                             readEpoch
                         )
-                        .ConfigureAwait(false)
+                        .ConfigureAwait(false) is
+                    { } invalidated
                 )
-                    return (null, false, ZLinkLocationResolutionKind.KnownUnavailable);
+                    return (null, false, invalidated);
             }
             (row, present, kind, admission) = await ResolveActorAuthorityAsync(
                     key,
@@ -631,34 +664,38 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 .ConfigureAwait(false);
             if (row is not null && admission is { } admitted)
             {
-                var cachedReady = await CacheReadyRouteAsync(
-                        _actorRoutes,
-                        _actorRouteReads,
-                        key,
-                        row,
-                        admitted,
-                        read,
-                        readEpoch
-                    )
-                    .ConfigureAwait(false);
-                if (!cachedReady)
-                    return (null, false, ZLinkLocationResolutionKind.KnownUnavailable);
+                if (
+                    await CacheReadyRouteAsync(
+                            _actorRoutes,
+                            _actorRouteReads,
+                            key,
+                            row,
+                            admitted,
+                            read,
+                            readEpoch
+                        )
+                        .ConfigureAwait(false) is
+                    { } invalidated
+                )
+                    return (null, false, invalidated);
             }
             else
             {
                 var snapshotVersion = (authority as ZLinkAuthorityReadResult.Found)
                     ?.Snapshot
                     .StoreVersion;
-                var currentRead = await InvalidateRouteIfCurrentReadAsync(
-                        _actorRouteReads,
-                        _actorRoutes,
-                        read,
-                        snapshotVersion,
-                        readEpoch
-                    )
-                    .ConfigureAwait(false);
-                if (!currentRead)
-                    return (null, false, ZLinkLocationResolutionKind.KnownUnavailable);
+                if (
+                    await InvalidateRouteIfCurrentReadAsync(
+                            _actorRouteReads,
+                            _actorRoutes,
+                            read,
+                            snapshotVersion,
+                            readEpoch
+                        )
+                        .ConfigureAwait(false) is
+                    { } invalidated
+                )
+                    return (null, false, invalidated);
             }
             return (row, present, kind);
         }
@@ -904,7 +941,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             routes.Remove(key);
     }
 
-    private ValueTask<bool> ObserveReadVersionAsync<TKey, TRow>(
+    private ValueTask<ZLinkLocationResolutionKind?> ObserveReadVersionAsync<TKey, TRow>(
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
         Dictionary<TKey, CachedRoute<TRow>> routes,
         RouteRead<TKey> read,
@@ -915,13 +952,13 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         where TRow : class =>
         _lane.RunAsync(() =>
         {
-            if (!IsCurrentReadLocked(reads, read, storeVersion, readEpoch))
-                return false;
+            if (GetInvalidationKindLocked(reads, read, storeVersion, readEpoch) is { } invalidated)
+                return (ZLinkLocationResolutionKind?)invalidated;
             ObserveRouteAuthorityLocked(reads, routes, read.Key, storeVersion);
-            return true;
+            return null;
         });
 
-    private ValueTask<bool> InvalidateRouteIfCurrentReadAsync<TKey, TRow>(
+    private ValueTask<ZLinkLocationResolutionKind?> InvalidateRouteIfCurrentReadAsync<TKey, TRow>(
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
         Dictionary<TKey, CachedRoute<TRow>> routes,
         RouteRead<TKey> read,
@@ -932,24 +969,33 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         where TRow : class =>
         _lane.RunAsync(() =>
         {
-            if (!IsCurrentReadLocked(reads, read, storeVersion, readEpoch))
-                return false;
+            if (GetInvalidationKindLocked(reads, read, storeVersion, readEpoch) is { } invalidated)
+                return (ZLinkLocationResolutionKind?)invalidated;
             ObserveRouteAuthorityLocked(reads, routes, read.Key, storeVersion);
             routes.Remove(read.Key);
-            return true;
+            return null;
         });
 
-    private bool IsCurrentReadLocked<TKey>(
+    private ZLinkLocationResolutionKind? GetInvalidationKindLocked<TKey>(
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
         RouteRead<TKey> read,
         string? storeVersion,
         long readEpoch
     )
-        where TKey : notnull =>
-        (_runtime is null || _runtime.ExecutionRight.CurrentStoreEpoch == readEpoch)
-        && reads.TryGetValue(read.Key, out var activeReads)
-        && activeReads.Contains(read)
-        && read.Matches(storeVersion);
+        where TKey : notnull
+    {
+        if (
+            (_runtime is not null && _runtime.ExecutionRight.CurrentStoreEpoch != readEpoch)
+            || !reads.TryGetValue(read.Key, out var activeReads)
+            || !activeReads.Contains(read)
+        )
+            return ZLinkLocationResolutionKind.KnownUnavailable;
+        if (read.Matches(storeVersion))
+            return null;
+        return read.IsInvalidatedByMissing(storeVersion)
+            ? ZLinkLocationResolutionKind.Missing
+            : ZLinkLocationResolutionKind.KnownUnavailable;
+    }
 
     internal void InvalidateActorRoute(
         ZLinkActorLocationKey key,
@@ -1178,7 +1224,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             : null;
     }
 
-    private async ValueTask<bool> CacheReadyRouteAsync<TKey, TRow>(
+    private async ValueTask<ZLinkLocationResolutionKind?> CacheReadyRouteAsync<TKey, TRow>(
         Dictionary<TKey, CachedRoute<TRow>> routes,
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
         TKey key,
@@ -1194,7 +1240,9 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         var (snapshot, ownerLeaseExpiresAt) = admission;
         if (maxAge <= TimeSpan.Zero)
             return await _lane
-                .RunAsync(() => IsCurrentReadLocked(reads, read, snapshot.StoreVersion, readEpoch))
+                .RunAsync(() =>
+                    GetInvalidationKindLocked(reads, read, snapshot.StoreVersion, readEpoch)
+                )
                 .ConfigureAwait(false);
 
         var route = new CachedRoute<TRow>(
@@ -1211,10 +1259,13 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         return await _lane
             .RunAsync(() =>
             {
-                if (!IsCurrentReadLocked(reads, read, route.StoreVersion, readEpoch))
-                    return false;
+                if (
+                    GetInvalidationKindLocked(reads, read, route.StoreVersion, readEpoch) is
+                    { } invalidated
+                )
+                    return (ZLinkLocationResolutionKind?)invalidated;
                 routes[key] = route;
-                return true;
+                return null;
             })
             .ConfigureAwait(false);
     }
