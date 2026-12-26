@@ -12,7 +12,6 @@
 #include "runtime/locations/route_cache_policy.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/store_observation.hpp"
-#include "runtime/locations/user_spot_authority_payload.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>

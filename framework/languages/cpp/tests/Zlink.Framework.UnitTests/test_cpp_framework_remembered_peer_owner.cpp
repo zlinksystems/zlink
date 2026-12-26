@@ -18,7 +18,6 @@
 #include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/locations/route_cache_policy.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/locations/user_spot_authority_payload.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
