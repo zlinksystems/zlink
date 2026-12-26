@@ -146,6 +146,7 @@
         <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
         <Compile Include="Runtime/SpotRelocationSettlementTests.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
+        <Compile Include="Runtime/UserSpotStagingIngressTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
         <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
         <Compile Include="TestCompletionPollerDriver.cs"/>
