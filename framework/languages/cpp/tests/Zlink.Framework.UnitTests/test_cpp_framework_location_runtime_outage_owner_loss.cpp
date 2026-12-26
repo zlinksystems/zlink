@@ -569,8 +569,10 @@ TEST_P (StoreOutage, LostLeaseDiscardsTheSpotItsActorAndItsTimer)
         completion.result ().value ();
     }
     scheduler->retire ();
-    context->node.reset ();
-    node->spot_contexts_by_id.clear ();
+    node->lane.run_sync ([&] {
+        context->node.reset ();
+        node->spot_contexts_by_id.clear ();
+    });
 }
 
 TEST_F (StoreOutage, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
@@ -640,8 +642,10 @@ TEST_F (StoreOutage, DiscardRequestPostsCloseBeforeFollowingLaneTurn)
     EXPECT_EQ (serial_execution_queue_t::execution_status_t::ownership_lost,
                timer_queue->execution_status ());
     scheduler->retire ();
-    context->node.reset ();
-    node->spot_contexts_by_id.clear ();
+    node->lane.run_sync ([&] {
+        context->node.reset ();
+        node->spot_contexts_by_id.clear ();
+    });
 }
 
 TEST_F (StoreOutage, DiscardRequestRejectsClosedLane)

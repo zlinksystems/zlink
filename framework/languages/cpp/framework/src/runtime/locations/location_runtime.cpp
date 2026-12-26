@@ -90,14 +90,19 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
               return accepted_t::ignored;
           runtime->require_stop ();
           auto &right = runtime->_execution->right;
-          if (renewal) {
-              right.lease_renewed (lease_attempt, token, expires_at, store_now);
-          } else {
+          const bool accepted = [&] {
+              if (renewal)
+                  return right.lease_renewed (lease_attempt, token, expires_at, store_now);
               auto claim = lease_attempt;
-              if (const auto first = std::exchange (runtime->_unanswered_claim, std::nullopt))
+              if (const auto first = runtime->_unanswered_claim)
                   claim.started_at = *first;
-              right.lease_claimed (claim, token, expires_at, store_now);
-          }
+              const bool claimed = right.lease_claimed (claim, token, expires_at, store_now);
+              if (claimed)
+                  runtime->_unanswered_claim.reset ();
+              return claimed;
+          }();
+          if (!accepted)
+              return accepted_t::ignored;
           const bool published =
             current->token && current->token->lease_generation == token.lease_generation
               ? current->published
@@ -267,9 +272,11 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
         }
         // Only the startup reports another Store as an error. Later the host joins it.
         const auto store_changed = [&] {
-            if (scheduled)
+            if (scheduled) {
+                runtime->_execution->right.store_replaced ();
                 return lease_lane (
                   attempt, [runtime, owner_id] { runtime->replace_store_on_lane (owner_id); });
+            }
             outcome.rejection = owner_lease_claim_rejection_t::store_changed;
             outcome.message = store_changed_message;
             return heartbeat_failure (attempt, store_changed_message);
@@ -407,7 +414,15 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
             co_await store_changed ();
             co_return outcome;
         }
-        runtime->identify_store ();
+        // GCC-COAWAIT-01: keep the suspension out of a conditional operand.
+        const bool same_owner = co_await lease_lane (attempt, [runtime, owner_id] {
+            if (runtime->owner_lease ()->owner_id != owner_id)
+                return false;
+            runtime->identify_store ();
+            return true;
+        });
+        if (!same_owner)
+            co_return outcome;
 
         std::string failure = "owner lease claim timed out";
         std::optional<owner_lease_claim_result_t> claim;
@@ -1454,7 +1469,8 @@ location_runtime_t::location_runtime_t (
   location_repository_t &store,
   location_options_t options,
   std::string owner_id,
-  std::function<void (authority_key_t, std::optional<std::string>)> observe_route) :
+  std::function<void (authority_key_t, std::optional<std::string>, std::optional<std::uint64_t>)>
+    observe_route) :
     _store (&store),
     _options (options),
     _execution (std::make_shared<execution_state_t> (
@@ -1501,7 +1517,8 @@ location_runtime_t::location_runtime_t (
     access->store_answered = [execution = _execution] (const store_time_t &answer) {
         execution->right.store_answered (answer);
     };
-    access->store_went_back = [this, lane = _lane, lease = _owner_lease] {
+    access->store_went_back = [this, lane = _lane, lease = _owner_lease, execution = _execution] {
+        execution->right.store_replaced ();
         const auto current = std::atomic_load_explicit (lease.get (), std::memory_order_acquire);
         lane->try_post ([this, owner_id = current->owner_id] { replace_store_on_lane (owner_id); });
     };

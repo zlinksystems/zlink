@@ -744,9 +744,9 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
     actor_send_call_t later (*second_client, actor_id_t (key.global_id), "AfterFollowNotice",
                              message_t::from (std::string ("later")));
     assert (later.async ().result ());
-    // A cached call performs only the deletion-only preflight read. A cache
-    // miss would add a second authority read and select the returned A route.
-    assert (store->authority_reads.load (std::memory_order_relaxed) - reads_before_late_call == 1);
+    // Location §7.3: a valid cached route routes directly without any Store
+    // read; a cache miss would read the Store and select the returned A route.
+    assert (store->authority_reads.load (std::memory_order_relaxed) - reads_before_late_call == 0);
     assert (collect_actor_sends (*new_target, 2s, 3) == 3);
     assert (collect_actor_sends (*old_target, 20ms) == 0);
 
@@ -773,7 +773,7 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
                                  message_t::from (std::string ("remaining")));
     assert (remaining.async ().result ());
     assert (store->authority_reads.load (std::memory_order_relaxed) - reads_before_remaining_call
-            == 2);
+            == 1);
     assert (collect_actor_sends (*old_target, 2s) == 1);
     assert (collect_actor_sends (*new_target, 20ms) == 0);
 

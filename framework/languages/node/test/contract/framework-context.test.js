@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const test = require('node:test');
 
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 const {
   FrameworkContextField
 } = require('../../packages/framework/dist/runtime/framework-context');
@@ -210,7 +211,7 @@ test('an inherited Join scope cannot reopen after its handler terminal', async (
                 discarded++;
               }
             }),
-          /open Framework actor handler scope/u
+          { kind: ZLinkFrameworkErrorKind.InvalidOperation }
         );
       });
     });

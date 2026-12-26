@@ -488,9 +488,10 @@ export class ZLinkActorTransferRuntime {
 
   private async beginSourceActorMove(
     actor: ZLinkActor,
-    state: ZLinkActorRuntimeState
+    state: ZLinkActorRuntimeState,
+    joinId?: ZLinkActorJoinOperationId
   ): Promise<void> {
-    state.beginMove();
+    state.beginMove(joinId);
     if (!this.options.actorHandoff.isActive(actor.context.actorId)) {
       this.options.actorHandoff.begin(
         actor.context.actorId,
@@ -605,7 +606,8 @@ export class ZLinkActorTransferRuntime {
     signal?: AbortSignal,
     manageMembership = true,
     relocation?: ServiceWireOperationId,
-    relocationTarget?: Pick<ZLinkMeshNodeDescriptor, 'rid' | 'lifecycleGeneration'>
+    relocationTarget?: Pick<ZLinkMeshNodeDescriptor, 'rid' | 'lifecycleGeneration'>,
+    joinId?: ZLinkActorJoinOperationId
   ): Promise<{
     readonly target?: ZLinkRemoteBoundSessionTarget;
     readonly handoffBacklog: readonly import('../actors').ZLinkActorHandoffPacket[];
@@ -643,7 +645,7 @@ export class ZLinkActorTransferRuntime {
       : undefined;
     try {
       if (manageMembership) {
-        await this.beginSourceActorMove(actor, state);
+        await this.beginSourceActorMove(actor, state, joinId);
       } else {
         state.beginMove();
         this.options.actorHandoff.begin(

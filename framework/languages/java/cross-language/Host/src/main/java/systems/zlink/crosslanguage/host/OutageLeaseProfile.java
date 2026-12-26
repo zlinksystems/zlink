@@ -29,8 +29,4 @@ public final class OutageLeaseProfile {
     public static Duration duration(String key) {
         return Duration.ofMillis(Long.parseLong(VALUES.getProperty(key)));
     }
-
-    public static long lifetimeNanos() {
-        return duration("ttlMs").plus(duration("fencingMarginMs").multipliedBy(2)).toNanos();
-    }
 }

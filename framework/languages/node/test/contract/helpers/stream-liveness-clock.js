@@ -13,6 +13,8 @@ class FakeLivenessClock {
     return id;
   };
 
+  hasTimer = (id) => this.timers.has(id);
+
   clearTimer = (id) => {
     this.timers.delete(id);
   };

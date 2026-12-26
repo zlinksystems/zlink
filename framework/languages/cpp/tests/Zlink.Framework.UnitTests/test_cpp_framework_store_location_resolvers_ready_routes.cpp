@@ -523,11 +523,13 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyRouteCacheDoesNotOutliveOwnerAd
     location_options_t options;
     options.route_cache_max_age = std::chrono::seconds (5);
     test_location_repository_t store;
-    store_location_resolvers_t resolvers (store, options);
-    const auto admission_read_at = std::chrono::steady_clock::now ();
-    const auto owner_admission_lifetime = std::chrono::milliseconds (200);
-    const auto owner_admission_deadline = admission_read_at + owner_admission_lifetime;
-    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    namespace rt = zlink::framework::runtime;
+    using access = rt::auto_connect_cache_test_access_t;
+    const auto expires_at = std::chrono::system_clock::time_point{std::chrono::seconds (100)};
+    auto confirmed = expires_at - std::chrono::milliseconds (1);
+    rt::live_location_reader_t reader (store, options);
+    reader.configure_confirmed_store_time ([&] { return std::optional{confirmed}; });
+    store_location_resolvers_t resolvers (reader, options);
 
     zlink::framework::runtime::spot_address_t address{
       "mesh-a", zlink::routing_id_t::from ("node-a"), "spot-deadline", 1};
@@ -535,11 +537,11 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyRouteCacheDoesNotOutliveOwnerAd
     address.object_generation = 1;
     address.authority_owner_generation = 1;
     address.owner = {"owner-a", 1};
-    const auto cache_expiry =
-      zlink::framework::runtime::auto_connect_cache_test_access_t::cache_expiry (
-        resolvers, "spot-deadline", std::move (address), owner_admission_deadline);
-
-    EXPECT_LE (cache_expiry, owner_admission_deadline);
+    ASSERT_TRUE (access::cache_spot (resolvers, "spot-deadline", std::move (address), expires_at));
+    ASSERT_TRUE (access::has_live_spot (resolvers, "spot-deadline"));
+    confirmed = expires_at;
+    EXPECT_FALSE (access::has_live_spot (resolvers, "spot-deadline"));
+    EXPECT_EQ (std::get<0> (access::recovery_snapshot (resolvers)), 0U);
 }
 
 TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsByKey)
@@ -711,38 +713,86 @@ TEST (ZLinkFrameworkStoreLocationResolvers, DirectReadyRouteUsesPositiveCacheOnl
 
 TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRepopulateCache)
 {
-    test_location_repository_t store;
-    (void) claim_test_owner (store, "owner-cache");
-    const auto owner = live_owner_token (store, "owner-cache");
-    auto authority = zlink::framework::authority_snapshot_t{
-      .store_version = "10",
-      .payload = user_spot_authority_payload ("spot-cache", 1),
-      .object_generation = 1,
-      .authority_owner_generation = 1,
-      .owner = owner,
-      .allocation = zlink::framework::placement_allocation_t{
-        .state = zlink::framework::placement_allocation_state_t::active,
-        .object_kind = zlink::framework::placement_object_kind_t::user_spot,
-        .stable_type = "play",
-        .target = zlink::framework::object_creation_target_t{
-          .mesh_name = "mesh-cache",
-          .node_rid = zlink::framework::node_rid_t::from_string ("node-cache"),
-          .node_lifecycle_generation = 1,
-          .owner = owner}}};
-    store.set_authority ("zla1:s:10:spot-cache", authority);
-    location_options_t options;
-    options.route_cache_max_age = std::chrono::seconds (1);
-    store_location_resolvers_t resolvers (store, options);
-
-    store.before_owner_read = [&] {
-        store.set_authority ("zla1:s:10:spot-cache", std::nullopt);
-        resolvers.invalidate_spot_address ("spot-cache");
-    };
-    const auto first = resolvers.resolve_spot_address ({}, "spot-cache").result ().value ();
-    ASSERT_TRUE (first);
-    const auto reads = store.authority_read_count.load ();
-    EXPECT_FALSE (resolvers.resolve_spot_address ({}, "spot-cache").result ().value ());
-    EXPECT_GT (store.authority_read_count.load (), reads);
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+    for (const auto kind :
+         {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot,
+          placement_object_kind_t::actor}) {
+        SCOPED_TRACE (static_cast<int> (kind));
+        struct scenario_t
+        {
+            bool recovery;
+            int cache_seconds;
+            int unrelated_invalidations;
+        };
+        for (const auto [recovery, cache_seconds, unrelated_invalidations] :
+             {scenario_t{false, 1, 0}, scenario_t{true, 1, 0}, scenario_t{true, 0, 0},
+              scenario_t{false, 1, 16383}, scenario_t{false, 1, 16384}}) {
+            SCOPED_TRACE (recovery);
+            SCOPED_TRACE (cache_seconds);
+            SCOPED_TRACE (unrelated_invalidations);
+            test_location_repository_t store;
+            const auto owner = claim_test_owner (store, "owner-cache");
+            const auto node = node_rid_t::from_string ("node-cache");
+            const bool actor = kind == placement_object_kind_t::actor;
+            const std::string id = actor ? "actor-cache" : "spot-cache";
+            const auto key = actor ? actor_authority_key (id) : spot_authority_key (id);
+            authority_snapshot_t authority{
+              .store_version = "10",
+              .object_generation = 1,
+              .authority_owner_generation = 1,
+              .owner = owner,
+              .allocation = {.state = placement_allocation_state_t::active,
+                             .object_kind = kind,
+                             .stable_type = actor ? "player" : "play",
+                             .target = {"mesh-cache", node, 1, owner}}};
+            if (actor)
+                authority.payload = encode_actor_authority_payload (
+                  zlink::framework::detail::actor_ref_access_t::make (node, "player", id, 1),
+                  "spot-cache", 1);
+            else if (kind == placement_object_kind_t::instance_spot)
+                authority.payload = encode_instance_spot_authority_payload (
+                  {instance_spot_authority_state_t::ready, "play", id, owner.owner_id,
+                   static_cast<std::uint64_t> (owner.lease_generation), "mesh-cache", node, 1});
+            else
+                authority.payload = user_spot_authority_payload (id, 1);
+            store.set_authority (key.value, authority);
+            location_options_t options;
+            options.route_cache_max_age = std::chrono::seconds (cache_seconds);
+            store_location_resolvers_t resolvers (
+              store, options, std::make_shared<actor_location_observer_t> (), "mesh-cache");
+            auto resolve = [&] {
+                return actor ? resolvers.resolve_actor_address (id).result ()
+                             : resolvers.resolve_spot_address ({}, id).result ();
+            };
+            store.before_owner_read = [&] {
+                store.set_authority (key.value, std::nullopt);
+                if (recovery)
+                    resolvers.invalidate_all_routes_after_store_recovery ();
+                else if (actor)
+                    resolvers.invalidate_actor_address (id);
+                else
+                    resolvers.invalidate_spot_address (id);
+                for (int i = 0; i < unrelated_invalidations; ++i) {
+                    const auto other = "empty-" + std::to_string (i);
+                    if (actor)
+                        resolvers.invalidate_actor_address (other);
+                    else
+                        resolvers.invalidate_spot_address (other);
+                }
+            };
+            const auto first = resolve ();
+            if (recovery) {
+                ASSERT_FALSE (first.has_value ());
+                EXPECT_EQ (framework_error_kind_t::unavailable, first.error_kind ());
+            } else {
+                ASSERT_TRUE (first.value ());
+            }
+            const auto reads = store.authority_read_count.load ();
+            EXPECT_FALSE (resolve ().value ());
+            EXPECT_GT (store.authority_read_count.load (), reads);
+        }
+    }
 }
 
 TEST (ZLinkFrameworkStoreLocationResolvers, ClosingRoutePreservesOwnerFencesWithoutPositiveCache)

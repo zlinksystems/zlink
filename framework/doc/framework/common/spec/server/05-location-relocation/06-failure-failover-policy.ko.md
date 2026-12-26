@@ -182,7 +182,7 @@ source runtime, 선택한 target runtime, Location Store가 operation이 끝날
 | Relay-ready reply가 accepted 상태가 되기 전 명시적 실패 | Target instance와 temporary queue를 폐기하고 source owner·membership과 queue를 유지한다. 다른 target을 자동 선택하지 않는다. |
 | Relay-ready reply accepted 뒤, owner 변경 commit 전 | Cutover submit 결과만으로 source를 복원하지 않는다. [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 완전성 검증과 `Preserve` fence가 authority와 source 재개를 결정한다. |
 | Store 변경 결과를 받지 못함 | 성공이나 실패를 추측하지 않고 같은 authority record를 다시 읽어 실제 owner를 확인한다. |
-| Owner 변경 commit 뒤, 같은 target process가 실행 중임 | Source로 되돌리지 않는다. 같은 target에서 lifecycle callback이나 dispatch 전환을 deadline 안에 다시 시도할 수 있다. |
+| Owner 변경 commit 뒤, 같은 target process가 실행 중임 | Source로 되돌리지 않는다. 같은 target에서 lifecycle callback이나 dispatch 전환을 deadline 안에 다시 시도할 수 있다. 다만 `OnInitializeAsync`가 예외로 끝나면 다시 호출하지 않는다([공통 relocation §4.6](04-relocation-flow.ko.md#46-target은-기존-작업부터-점진적으로-queue를-연다)). |
 | Owner 변경 commit 뒤 target process가 종료됨 | Location Store의 target owner는 유지하지만 object는 `Unavailable` 상태가 된다. 다른 runtime이 relocation을 이어받지 않는다. |
 | Source process 또는 target process가 operation 중 종료됨 | 다른 target 선택, process 재시작 뒤 relocation 재개와 source rollback을 수행하지 않는다. |
 

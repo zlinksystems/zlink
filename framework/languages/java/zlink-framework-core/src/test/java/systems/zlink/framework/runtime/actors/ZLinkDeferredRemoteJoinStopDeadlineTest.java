@@ -105,21 +105,14 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                 };
         logger.addHandler(listener);
         try (var source =
-                        ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
-                                options(SOURCE, sourceStore),
-                                sourceBackend,
-                                ZLinkHandlerActivator.reflection(),
-                                null,
-                                new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                        .locationStores(sourceStore.recordAdmissions()));
-                var target = ZLinkFrameworkRuntimeTestAccess.start(options(TARGET, locations));
-                AutoCloseable releaseGate =
-                        () -> {
-                            source.shutdown(STOP_BUDGET);
-                            sourceStore.releaseForPreserve();
-                        }) {
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                        options(SOURCE, sourceStore),
+                        sourceBackend,
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .locationStores(sourceStore.recordAdmissions()))) {
             ready(source);
-            ready(target);
             var actor =
                     assertInstanceOf(
                             ZLinkActorCreateResult.Created.class,
@@ -127,103 +120,117 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
             assertEquals(SOURCE, actor.actor().nodeRid());
             var sourceActors = ZLinkFrameworkRuntimeTestAccess.actors(source);
             evidence.sourceActor = (Player) sourceActors.localActor(ACTOR_ID).orElseThrow();
-            await(target.spotManager().getOrCreate("room", "room").submit());
-            awaitPeer(source);
-            evidence.sourceLane = await(sourceActors.actorRelocationLaneAsync(ACTOR_ID));
+            try (var target = ZLinkFrameworkRuntimeTestAccess.start(options(TARGET, locations));
+                    AutoCloseable releaseGate =
+                            () -> {
+                                source.shutdown(STOP_BUDGET);
+                                sourceStore.releaseForPreserve();
+                            }) {
+                ready(target);
+                await(target.spotManager().getOrCreate("room", "room").submit());
+                awaitPeer(source);
+                evidence.sourceLane = await(sourceActors.actorRelocationLaneAsync(ACTOR_ID));
 
-            assertEquals(
-                    "scheduled",
-                    await(
-                            source.actorClient()
-                                    .requestToActor(ACTOR_ID, new Join())
-                                    .submit(String.class)));
-            await(sourceStore.settlementRead);
-            var accepted =
-                    assertInstanceOf(
-                            ZLinkActorJoinCompletion.Accepted.class, await(evidence.target));
-            assertEquals(TARGET, accepted.actor().nodeRid());
-            assertInstanceOf(
-                    ZLinkStoreWriteApplied.class,
-                    await(
-                            locations.write(
-                                    new ZLinkStoreWriteRequest(
-                                            List.of(), List.of(new ZLinkStoreDelete(AUTHORITY))),
-                                    OPEN)));
-            assertInstanceOf(ZLinkStoreReadMissing.class, await(locations.read(AUTHORITY, OPEN)));
-            assertTrue(evidence.source.isEmpty(), "source callback before shutdown");
+                assertEquals(
+                        "scheduled",
+                        await(
+                                source.actorClient()
+                                        .requestToActor(ACTOR_ID, new Join())
+                                        .submit(String.class)));
+                await(sourceStore.settlementRead);
+                var accepted =
+                        assertInstanceOf(
+                                ZLinkActorJoinCompletion.Accepted.class, await(evidence.target));
+                assertEquals(TARGET, accepted.actor().nodeRid());
+                assertInstanceOf(
+                        ZLinkStoreWriteApplied.class,
+                        await(
+                                locations.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(),
+                                                List.of(new ZLinkStoreDelete(AUTHORITY))),
+                                        OPEN)));
+                assertInstanceOf(
+                        ZLinkStoreReadMissing.class, await(locations.read(AUTHORITY, OPEN)));
+                assertTrue(evidence.source.isEmpty(), "source callback before shutdown");
 
-            assertFalse(evidence.backlog.isDone(), "source backlog held by the relocation seal");
+                assertFalse(
+                        evidence.backlog.isDone(), "source backlog held by the relocation seal");
 
-            assertTrue(deliveryEntered.await(5, TimeUnit.SECONDS));
-            var stopping = source.shutdown(STOP_BUDGET);
-            assertTrue(source.status().deadline().isPresent());
-            long deadline = ZLinkFrameworkRuntimeTestAccess.stopDeadlineNanos(source);
-            sourceStore.releaseForPreserve();
-            await(sourceStore.drainingRead);
-            assertTrue(sourceStore.admissions.size() >= 2, "settlement and Preserve admitted");
-            assertTrue(
-                    deadline - sourceStore.admissions.get(1) > 0,
-                    "Preserve admitted before the deadline");
+                assertTrue(deliveryEntered.await(5, TimeUnit.SECONDS));
+                var stopping = source.shutdown(STOP_BUDGET);
+                assertTrue(source.status().deadline().isPresent());
+                long deadline = ZLinkFrameworkRuntimeTestAccess.stopDeadlineNanos(source);
+                sourceStore.releaseForPreserve();
+                await(sourceStore.drainingRead);
+                assertTrue(sourceStore.admissions.size() >= 2, "settlement and Preserve admitted");
+                assertTrue(
+                        deadline - sourceStore.admissions.get(1) > 0,
+                        "Preserve admitted before the deadline");
 
-            var stopped = await(stopping);
-            releaseDelivery.countDown();
-            // A later record from the live target marks when the worker has passed the source's
-            // shutdown records in the shared FIFO.
-            var fence =
-                    target.actorClient()
-                            .requestToActor(TELEMETRY_FENCE_ACTOR_ID, new Join())
-                            .submit(String.class);
-            assertThrows(ExecutionException.class, () -> await(fence));
-            await(telemetryFence);
-            assertAll(
-                    () ->
-                            assertEquals(
-                                    ZLinkFrameworkTerminationOutcome.FORCE_STOPPED,
-                                    stopped.outcome()),
-                    () ->
-                            assertEquals(
-                                    ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED,
-                                    stopped.reason()),
-                    () ->
-                            assertEquals(
-                                    0,
-                                    evidence.source.size(),
-                                    "unsettled source must not receive Join completion (membership"
-                                            + " §4 & §11)"),
-                    () -> {
-                        assertEquals(1, records.size(), "stop deadline Join diagnostics");
-                        String record = records.getFirst();
-                        assertTrue(record.contains("error_type=UNAVAILABLE"), record);
-                        assertTrue(record.contains("source_rid=" + SOURCE), record);
-                        assertTrue(
-                                record.contains("corr=") && record.contains("/attempt/"), record);
-                        assertTrue(
-                                record.contains(
-                                        "Relocation unit is unsettled at the host stop deadline"),
-                                record);
-                    },
-                    () -> {
-                        // Host relocation §14: the undecided unit's backlog neither fails nor runs.
-                        await(evidence.backlog);
-                        assertFalse(evidence.backlogRan.get(), "source backlog during shutdown");
-                    },
-                    () ->
-                            assertEquals(
-                                    List.of(),
-                                    sourceStore.admissions.stream()
-                                            .filter(at -> at - deadline >= 0)
-                                            .toList(),
-                                    "source Actor Store admissions at or after the stop deadline"),
-                    () ->
-                            assertEquals(
-                                    java.util.Collections.nCopies(
-                                            sourceStore.admissions.size(), "read"),
-                                    sourceStore.actorCalls,
-                                    "one Actor Store read per admission and no writes"),
-                    () ->
-                            assertInstanceOf(
-                                    ZLinkStoreReadMissing.class,
-                                    await(locations.read(AUTHORITY, OPEN))));
+                var stopped = await(stopping);
+                releaseDelivery.countDown();
+                // A later record from the live target marks when the worker has passed the source's
+                // shutdown records in the shared FIFO.
+                var fence =
+                        target.actorClient()
+                                .requestToActor(TELEMETRY_FENCE_ACTOR_ID, new Join())
+                                .submit(String.class);
+                assertThrows(ExecutionException.class, () -> await(fence));
+                await(telemetryFence);
+                assertAll(
+                        () ->
+                                assertEquals(
+                                        ZLinkFrameworkTerminationOutcome.FORCE_STOPPED,
+                                        stopped.outcome()),
+                        () ->
+                                assertEquals(
+                                        ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED,
+                                        stopped.reason()),
+                        () ->
+                                assertEquals(
+                                        0,
+                                        evidence.source.size(),
+                                        "unsettled source must not receive Join completion (membership"
+                                                + " §4 & §11)"),
+                        () -> {
+                            assertEquals(1, records.size(), "stop deadline Join diagnostics");
+                            String record = records.getFirst();
+                            assertTrue(record.contains("error_type=UNAVAILABLE"), record);
+                            assertTrue(record.contains("source_rid=" + SOURCE), record);
+                            assertTrue(
+                                    record.contains("corr=") && record.contains("/attempt/"),
+                                    record);
+                            assertTrue(
+                                    record.contains(
+                                            "Relocation unit is unsettled at the host stop deadline"),
+                                    record);
+                        },
+                        () -> {
+                            // Host relocation §14: the undecided unit's backlog neither fails nor
+                            // runs.
+                            await(evidence.backlog);
+                            assertFalse(
+                                    evidence.backlogRan.get(), "source backlog during shutdown");
+                        },
+                        () ->
+                                assertEquals(
+                                        List.of(),
+                                        sourceStore.admissions.stream()
+                                                .filter(at -> at - deadline >= 0)
+                                                .toList(),
+                                        "source Actor Store admissions at or after the stop deadline"),
+                        () ->
+                                assertEquals(
+                                        java.util.Collections.nCopies(
+                                                sourceStore.admissions.size(), "read"),
+                                        sourceStore.actorCalls,
+                                        "one Actor Store read per admission and no writes"),
+                        () ->
+                                assertInstanceOf(
+                                        ZLinkStoreReadMissing.class,
+                                        await(locations.read(AUTHORITY, OPEN))));
+            }
         } finally {
             releaseDelivery.countDown();
             logger.removeHandler(listener);

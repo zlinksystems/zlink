@@ -857,8 +857,10 @@ bool verify_public_local_member_defer (bool fail_first,
     serial->close ();
     scheduler->run_all ();
     scheduler->drain ();
-    node->spot_contexts_by_id.clear ();
-    spot->node.reset ();
+    node->lane.run_sync ([&] {
+        node->spot_contexts_by_id.clear ();
+        spot->node.reset ();
+    });
     std::cout << "public-local-members policy=" << static_cast<int> (policy)
               << " captured_before_first=" << captured_before_first
               << " other_handler=" << other_handler << " captured=" << captured
@@ -1021,8 +1023,10 @@ bool verify_real_join_completion_callback_owner (int policy,
     root->drain ();
     node->actor_factories.clear ();
     node->actor_instances.clear ();
-    node->spot_contexts_by_id.clear ();
-    spot->node.reset ();
+    node->lane.run_sync ([&] {
+        node->spot_contexts_by_id.clear ();
+        spot->node.reset ();
+    });
     scheduler->drain ();
     std::cout << "real-join-completion-owner policy=" << policy << " yield=" << yield_callback
               << " close_before_callback=" << close_before_callback << " entered=" << actor->entered
