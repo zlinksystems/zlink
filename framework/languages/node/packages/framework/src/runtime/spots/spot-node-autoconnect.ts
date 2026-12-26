@@ -50,6 +50,8 @@ export interface ZLinkSpotNodeAutoConnectCapability {
   readonly executor: IZLinkAutoConnectExecutor;
 }
 
+const ORIGINAL_LIST_LIVE_MESH_NODES = ZLinkLocationRuntime.prototype.listLiveMeshNodes;
+
 export function createSpotNodeLocationAutoConnectContext(
   runtime: ZLinkLocationRuntime,
   stores: ZLinkLocationRuntimeStores,
@@ -58,7 +60,15 @@ export function createSpotNodeLocationAutoConnectContext(
   observeLiveDescriptors?: ObserveLiveDescriptors,
   localOwner?: (meshName: string) => ZLinkRequestSourceFence | undefined
 ): ZLinkSpotNodeLocationAutoConnectContext {
-  const hasStoreTimeReached = (storeTime: Date) => runtime.hasStoreTimeReached(storeTime);
+  const runtimeHooks = runtime as {
+    hasStoreTimeReached?(storeTime: Date): boolean;
+    listLiveMeshNodes?(
+      meshName: string,
+      signal?: AbortSignal
+    ): Promise<readonly ZLinkMeshNodeDescriptor[]>;
+  };
+  const hasStoreTimeReached = (storeTime: Date) =>
+    runtimeHooks.hasStoreTimeReached?.(storeTime) ?? false;
   const leaseTracker = new ZLinkOwnerLeaseTracker({
     store: stores.ownerLeaseStore,
     options,
@@ -67,36 +77,52 @@ export function createSpotNodeLocationAutoConnectContext(
   // Some unit tests pass an empty stores stub when only configuring mesh publication.
   const locationStore = stores.locationStore as
     ZLinkLocationRuntimeStores['locationStore'] | undefined;
+  const ownerLeaseStore = stores.ownerLeaseStore as
+    ZLinkLocationRuntimeStores['ownerLeaseStore'] | undefined;
   let requestSources: ZLinkRequestSourceResolver | undefined;
-  requestSources = new ZLinkRequestSourceResolver({
-    listMeshNodes: async (meshName, signal) =>
-      (await listAllMeshNodeDescriptors(stores.locationStore, meshName, signal)).map((row) => ({
-        ...row,
-        endpoint: normalizeEndpoint(row.endpoint)
-      })),
-    readOwnerLease: (ownerId, signal) => stores.ownerLeaseStore.readOwnerLease(ownerId, signal),
-    ownerLeaseReadsObserved: () =>
-      requestSources !== undefined &&
-      locationStore !== undefined &&
-      locationStore === stores.ownerLeaseStore &&
-      locationStore.getPeerOwnerReadObserver?.() === requestSources &&
-      locationStore.isReadOwnerLeaseObserved?.() === true,
-    hasStoreTimeReached,
-    ...(localOwner === undefined ? {} : { localOwner })
-  });
   let detachPeerOwnerReadObserver: (() => void) | undefined;
-  if (locationStore?.setPeerOwnerReadObserver !== undefined) {
-    locationStore.setPeerOwnerReadObserver(requestSources);
-    const attached = requestSources;
-    detachPeerOwnerReadObserver = () => {
-      if (
-        locationStore.getPeerOwnerReadObserver !== undefined &&
-        locationStore.getPeerOwnerReadObserver() !== attached
-      ) {
-        return;
-      }
-      locationStore.setPeerOwnerReadObserver?.(undefined);
-    };
+  if (locationStore !== undefined && ownerLeaseStore !== undefined) {
+    requestSources = new ZLinkRequestSourceResolver({
+      listMeshNodes: async (meshName, signal) => {
+        const rows =
+          runtimeHooks.listLiveMeshNodes !== undefined &&
+          runtimeHooks.listLiveMeshNodes !== ORIGINAL_LIST_LIVE_MESH_NODES
+            ? await runtimeHooks.listLiveMeshNodes(meshName, signal)
+            : await listAllMeshNodeDescriptors(locationStore, meshName, signal);
+        return rows.map((row) => ({
+          ...row,
+          endpoint: normalizeEndpoint(row.endpoint)
+        }));
+      },
+      readOwnerLease: (ownerId, signal) => ownerLeaseStore.readOwnerLease(ownerId, signal),
+      ownerLeaseReadsObserved: () =>
+        requestSources !== undefined &&
+        locationStore === ownerLeaseStore &&
+        locationStore.getPeerOwnerReadObserver?.() === requestSources &&
+        locationStore.isReadOwnerLeaseObserved?.() === true,
+      hasStoreTimeReached,
+      ...(localOwner === undefined ? {} : { localOwner })
+    });
+    if (locationStore.setPeerOwnerReadObserver !== undefined) {
+      locationStore.setPeerOwnerReadObserver(requestSources);
+      const attached = requestSources;
+      detachPeerOwnerReadObserver = () => {
+        if (
+          locationStore.getPeerOwnerReadObserver !== undefined &&
+          locationStore.getPeerOwnerReadObserver() !== attached
+        ) {
+          return;
+        }
+        locationStore.setPeerOwnerReadObserver?.(undefined);
+      };
+    }
+  } else {
+    requestSources = new ZLinkRequestSourceResolver({
+      listLiveMeshNodes: (meshName, signal) => runtime.listLiveMeshNodes(meshName, signal),
+      remainingOwnerTokenLeaseMs: (owner, signal) =>
+        runtime.remainingOwnerTokenLeaseMs(owner, signal),
+      ...(localOwner === undefined ? {} : { localOwner })
+    });
   }
   return {
     runtime,

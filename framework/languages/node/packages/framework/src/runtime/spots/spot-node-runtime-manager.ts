@@ -262,7 +262,8 @@ export class ZLinkSpotNodeRuntimeManager {
     );
     this.locationAutoConnect = location;
     this.unsubscribePeerOwnerReadObserver = location.detachPeerOwnerReadObserver;
-    this.unsubscribeStoreReplaced = runtime.onStoreReplaced(() => {
+    const replaceable = runtime as { onStoreReplaced?(handler: () => void): () => void };
+    this.unsubscribeStoreReplaced = replaceable.onStoreReplaced?.(() => {
       location.requestSources.clear();
     });
     for (const [meshName, node] of this.meshNodes.entries()) {
