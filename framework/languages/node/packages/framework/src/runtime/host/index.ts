@@ -502,7 +502,6 @@ export class ZLinkFrameworkRuntimeHost
       requestSources: () => this.spotNodeRuntime?.locationAutoConnect?.requestSources,
       shutdownSignal: () => this.executionState?.abortController.signal,
       routed: this.routeTransport,
-      admission: this.admission,
       meshNames: () =>
         [...this.options.registration.spotNodes]
           .filter(([, node]) => hasObjectClientCapability(node.objectRole))

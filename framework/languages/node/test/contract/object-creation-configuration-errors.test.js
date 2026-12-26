@@ -33,11 +33,20 @@ const {
   ZLinkSubmitStatus
 } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
+const channelEnvelope = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { createMeshHost } = require('./fixtures/mesh-host');
 
 class RoomSpot {}
 class PlayerActor {}
 class GameEntrySpot {}
+class CartTouch {
+  constructor() {
+    this.hello = true;
+  }
+}
 
 function createObjectCreationHarness(options) {
   const registration = framework.createFrameworkRegistration(options);
@@ -675,87 +684,158 @@ test('missing Location Store rejects Instance Spot send and request with NotConf
   }
 });
 
-test('closed admission rejects missing Instance Spot send and request before Mesh configuration errors', async (t) => {
-  for (const [closeAdmission, expectedKind] of [
-    [
-      (host) => host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving),
-      ZLinkFrameworkErrorKind.Unavailable
-    ],
-    [
-      (host) =>
-        host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.RuntimeShutdown),
-      ZLinkFrameworkErrorKind.ShuttingDown
-    ],
-    [(host) => host.admission.close(), ZLinkFrameworkErrorKind.ShuttingDown]
-  ]) {
-    const provider = new framework.ZLinkInMemoryProviderLocationStore();
-    const { host } = createObjectCreationHarness({
-      locations: { storeInstance: provider },
-      spotNodes: {
-        'mesh-a': {
-          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
-          objectRole: 'client'
-        },
-        'mesh-b': {
-          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-b' },
-          objectRole: 'client'
+test('closed relocation admission does not block missing Instance Spot placement on a serving peer', async (t) => {
+  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const { host } = createObjectCreationHarness({
+    locations: { storeInstance: provider },
+    spotNodes: {
+      'mesh-a': {
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+        objectRole: 'client'
+      }
+    }
+  });
+
+  let resolveCalls = 0;
+  let placementCalls = 0;
+  const sentTargets = [];
+  const requestedTargets = [];
+  t.mock.method(host, 'createLocationSpotRouteResolver', () => ({
+    async resolve() {
+      resolveCalls += 1;
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
+        'spot missing'
+      );
+    }
+  }));
+  const meshNodeMock = {
+    instanceSpotPlacementTypes: () => ['cart'],
+    selectObjectPlacement: () => {
+      throw new Error('requestSources.selectInstancePlacement should own placement.');
+    },
+    async sendToMissingInstanceSpot(target) {
+      sentTargets.push(target.targetNodeRid);
+      return 0;
+    },
+    requestToMissingInstanceSpot(target, encoded) {
+      requestedTargets.push(target.targetNodeRid);
+      return {
+        terminalResult: 0,
+        failureCode: 0,
+        parts: channelEnvelope
+          .encodeChannelReplyParts(
+            channelEnvelope.decodeChannelEnvelope(encoded.map(ZLinkBufferMessage.from)).header,
+            { activated: true }
+          )
+          .map(ZLinkBufferMessage.from)
+      };
+    }
+  };
+  host.spotNodeRuntime = {
+    meshNode: () => meshNodeMock,
+    meshCompletionTable: () => ({
+      submit(operation) {
+        return Promise.resolve(operation());
+      }
+    }),
+    locationAutoConnect: {
+      requestSources: {
+        selectInstancePlacement: async () => {
+          placementCalls += 1;
+          return {
+            kind: 'selected',
+            descriptor: {
+              rid: 'node-peer',
+              lifecycleGeneration: 2n,
+              descriptorRevision: 3n
+            },
+            stableType: 'cart'
+          };
         }
       }
-    });
+    }
+  };
 
-    let resolveCalls = 0;
-    let placementCalls = 0;
-    t.mock.method(host, 'createLocationSpotRouteResolver', () => ({
-      async resolve() {
-        resolveCalls += 1;
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
-          'spot missing'
-        );
+  host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
+  assert.equal(host.admission.isMembershipAdmissionOpen, false);
+
+  const call = {
+    instanceSpot: true,
+    instanceSpotType: 'cart',
+    metadata: new Map()
+  };
+  assert.deepEqual(
+    await host.spotAddressTransport.sendToSpotAddress('missing-instance', new CartTouch(), call),
+    { status: ZLinkSubmitStatus.Submitted }
+  );
+  assert.deepEqual(
+    await host.spotAddressTransport.requestToSpotAddress('missing-instance', new CartTouch(), call),
+    { activated: true }
+  );
+  assert.equal(resolveCalls, 2);
+  assert.equal(placementCalls, 2);
+  assert.deepEqual(sentTargets, ['node-peer']);
+  assert.deepEqual(requestedTargets, ['node-peer']);
+
+  const multiProvider = new framework.ZLinkInMemoryProviderLocationStore();
+  const multi = createObjectCreationHarness({
+    locations: { storeInstance: multiProvider },
+    spotNodes: {
+      'mesh-a': {
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+        objectRole: 'client'
+      },
+      'mesh-b': {
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-b' },
+        objectRole: 'client'
       }
-    }));
-    const meshNodeMock = {
+    }
+  });
+  let multiPlacementCalls = 0;
+  t.mock.method(multi.host, 'createLocationSpotRouteResolver', () => ({
+    async resolve() {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
+        'spot missing'
+      );
+    }
+  }));
+  multi.host.spotNodeRuntime = {
+    meshNode: () => ({
       instanceSpotPlacementTypes: () => ['cart'],
       selectObjectPlacement: () => {
-        placementCalls += 1;
+        multiPlacementCalls += 1;
         return { kind: 'unavailable' };
       }
-    };
-    host.spotNodeRuntime = {
-      meshNode: () => meshNodeMock,
-      meshCompletionTable: () => undefined,
-      locationAutoConnect: {
-        requestSources: {
-          selectInstancePlacement: async () => {
-            placementCalls += 1;
-            return { kind: 'unavailable' };
-          }
+    }),
+    meshCompletionTable: () => undefined,
+    locationAutoConnect: {
+      requestSources: {
+        selectInstancePlacement: async () => {
+          multiPlacementCalls += 1;
+          return { kind: 'unavailable' };
         }
       }
-    };
+    }
+  };
+  multi.host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
 
-    closeAdmission(host);
-
-    const call = {
-      instanceSpot: true,
-      instanceSpotType: 'cart',
-      metadata: new Map()
-    };
-    await assertRejectedFrameworkError(
-      () => host.spotAddressTransport.sendToSpotAddress('missing-instance', { hello: true }, call),
-      expectedKind
-    );
-    assert.equal(resolveCalls, 1);
-    assert.equal(placementCalls, 0);
-
-    await assertRejectedFrameworkError(
-      () =>
-        host.spotAddressTransport.requestToSpotAddress('missing-instance', { hello: true }, call),
-      expectedKind
-    );
-    assert.equal(resolveCalls, 2);
-    assert.equal(placementCalls, 0);
-  }
+  await assertRejectedFrameworkError(
+    () =>
+      multi.host.spotAddressTransport.sendToSpotAddress('missing-instance', new CartTouch(), call),
+    ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  await assertRejectedFrameworkError(
+    () =>
+      multi.host.spotAddressTransport.requestToSpotAddress(
+        'missing-instance',
+        new CartTouch(),
+        call
+      ),
+    ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  assert.equal(multiPlacementCalls, 0);
 });
 
 test('closed admission does not block existing Ready Instance Spot send and request', async (t) => {
