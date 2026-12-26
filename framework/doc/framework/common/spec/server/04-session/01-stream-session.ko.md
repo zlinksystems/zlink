@@ -55,6 +55,9 @@ Client가 이 STREAM 모델에 접속해 packet을 주고받는 client library�
 - **Framework는 연결 이벤트를 받을 준비를 마친 뒤에 주소를 연다.** 첫 bind보다 먼저 그 socket의 monitor를 열어,
   주소가 열린 순간에 붙은 연결의 이벤트도 받는다. 순서가 반대이면 그 사이에 붙은 연결은 성립했는데도 session을
   만들지 못한다.
+- **그 monitor는 [§9](#9-수치와-제한)의 queue 예산을 지정해서 연다.** Core의 기본값에 맡기지 않는다. 값은 모든 언어가 같고 application
+  설정으로 제공하지 않는다. 예산의 뜻은 [Core 모니터링 §5](../../../../../../../core/doc/spec/core/06-monitoring.ko.md#5-monitor-queue의-byte-예산)가
+  정한다. RouteMesh와 ClientServer socket의 monitor에는 적용하지 않는다.
 
 - **Framework는 managed queue permit을 확보하기 전에는 packet pull을 시작하지 않는다.**
   Permit 없이 Core packet을 계속 drain하면 Core receive pipe HWM이 backpressure 경계로
@@ -343,8 +346,9 @@ Actor가 다른 node로 이동하는 동안 physical session이 지는 책임은
 | 항목 | 값 | 적용 범위 |
 |---|---|---|
 | [`MaxMessageSize`](../00-foundation/02-glossary.ko.md#max-message-size) | 기본 `64 KiB` | Complete inbound message(6-byte prefix를 제외한 header byte와 payload byte의 합). Client에서 server로 들어오는 message에만 적용하고, server에서 client로 보내는 message에는 적용하지 않는다. |
+| STREAM listener monitor의 queue 예산(`monitor_hwm_bytes`) | `134,217,728` bytes(128 MiB) | Stream node의 listener socket마다 여는 monitor 하나. 유한한 상한이며 미리 할당하는 크기가 아니다. |
 
-`0`은 별도 Framework 상한을 쓰지 않도록 Core에 `-1`을 전달한다. 양수는 유한한 상한이며, 음수는
+`MaxMessageSize`의 `0`은 별도 Framework 상한을 쓰지 않도록 Core에 `-1`을 전달한다. 양수는 유한한 상한이며, 음수는
 startup configuration error다.
 
 상한을 넘은 message는 session handler에 일부도 전달하지 않고 server 측에 `EMSGSIZE`를 기록한 뒤
@@ -363,6 +367,8 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
 
 - 주소가 열린 순간에 연결해 바로 request를 보낸 client도 session이 만들어지고 답을 한 번 받는다. Monitor를 여는 것을
   늦추면 주소도 그 뒤에 열린다.
+- Stream node를 시작할 때 listener의 monitor를 여는 호출이 [§9](#9-수치와-제한)의 queue 예산을 넘긴다. 공개 표면으로 볼 수 없으므로 white-box
+  불변 조건으로 확인한다.
 - Client가 보낸 packet은 slot이 없거나 현재 binding인 slot이면 packet name, metadata, payload와
   (Actor slot이 있으면) 그 bound Actor를 담은 dispatch context로 session callback에 도달한다.
 - STREAM packet pull 경로에서도 session lifecycle·packet·오류 callback의 공개 표면과
