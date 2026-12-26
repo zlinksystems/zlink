@@ -534,6 +534,8 @@ void client_server_location_runtime_t::start_server (
     transport.application_jobs = _application_jobs;
     // This runtime polls with its own timer; the transport role does not read the port's.
     transport.wake_receiver = [wake = _wake_timer] { wake->signal (); };
+    // Start fenced until startup publication opens execution right (01-location-runtime §5.1).
+    transport.initial_fenced = _locations != nullptr && !_locations->owner_lease_usable ();
     auto entry = std::make_unique<server_entry_t> ();
     entry->capability = channel.server;
     auto &server = *_servers.emplace (channel.name, std::move (entry)).first->second;
