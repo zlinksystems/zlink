@@ -590,10 +590,12 @@ struct stream_relay_dispatch_state_t
 
 thread_local std::vector<stream_relay_dispatch_state_t> stream_relay_headers;
 
-stream_header_t actor_relay_header (stream_message_kind_t kind, std::string packet_name)
+stream_header_t actor_relay_header (stream_message_kind_t kind,
+                                    std::string packet_name,
+                                    std::string_view content_type)
 {
-    return stream_header_t (kind, stream_codec_t::json, stream_header_flags_t::none, std::nullopt,
-                            std::move (packet_name));
+    return stream_header_t (kind, stream_codec_from_content_type (content_type),
+                            stream_header_flags_t::none, std::nullopt, std::move (packet_name));
 }
 
 }
@@ -827,8 +829,8 @@ bound_session_send_call_t bound_session_t::send (const message_t &payload)
                                    "bound session send requires a serializer registry")));
     }
     try {
-        const auto codec = detail::stream_codec_from_content_type (
-          _state->serializers->content_type (payload._type));
+        const auto codec =
+          detail::stream_codec_from_content_type (payload.content_type (*_state->serializers));
         std::string packet_name = "actor.push";
         auto raw_payload = detail::message_to_raw (payload, *_state->serializers, packet_name);
         return send_erased (std::move (packet_name), codec, raw_payload);
@@ -1343,7 +1345,6 @@ complete_actor_join (std::shared_ptr<detail::actor_gateway_state_t> state,
 task_t<detail::actor_join_reply_t>
 actor_context_t::join_spot_erased (spot_id_t spot_id,
                                    const zlink::message_t &request,
-                                   std::string packet_name,
                                    std::string content_type,
                                    std::chrono::milliseconds timeout)
 {
@@ -1389,8 +1390,8 @@ actor_context_t::join_spot_erased (spot_id_t spot_id,
     /* The request reference must not cross the suspension: hand the
      * dispatcher a frame-owned copy (message payloads share their buffer). */
     const zlink::message_t request_frame = request;
-    auto joined = co_await dispatcher (*actor_ref, spot_id, request_frame, std::move (packet_name),
-                                       std::move (content_type), timeout);
+    auto joined =
+      co_await dispatcher (*actor_ref, spot_id, request_frame, std::move (content_type), timeout);
     if (detail::message_flow_tracer_t (state->dispatch)
           .enabled_for (message_flow_outcome_t::reply_received)) {
         detail::message_flow_tracer_t (state->dispatch)
@@ -1443,7 +1444,8 @@ result_t<std::shared_ptr<detail::deferred_barrier_t>> actor_context_t::reserve_j
     return reserver (*actor);
 }
 
-actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message_t &request)
+actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message_t &request,
+                                                            std::string content_type)
 {
     auto context = std::shared_ptr<actor_context_t> (
       new actor_context_t (_state, *_actor_ref, _source_binding_generation, _mesh_name));
@@ -1452,10 +1454,12 @@ actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message
     // barrier turn continues from that completion instead of waiting for it.
     return actor_join_call_t (
       actor_join_call_t::async_deferred_fn_t{
-        [context, request] (std::chrono::milliseconds timeout) mutable -> task_t<void> {
+        [context, request, content_type = std::move (content_type)] (
+          std::chrono::milliseconds timeout) mutable -> task_t<void> {
             auto completed = std::make_shared<task_completion_source_t<void>> ();
             auto result = completed->task ();
-            auto joining = join_entry_spot_erased (context, request, timeout, true);
+            auto joining =
+              join_entry_spot_erased (context, request, std::move (content_type), timeout, true);
             detail::observe_task_completion (
               joining, [completed] (const result_t<detail::actor_join_reply_t> &joined) mutable {
                   if (!joined) {
@@ -1473,6 +1477,7 @@ actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message
 task_t<detail::actor_join_reply_t>
 actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> context,
                                          zlink::message_t request,
+                                         std::string content_type,
                                          std::chrono::milliseconds timeout,
                                          bool completion_requested)
 {
@@ -1487,16 +1492,9 @@ actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> contex
                                          "actor join entry spot dispatcher is not configured");
         }
         dispatcher = context->_state->join_entry_spot_dispatcher;
-        if (request.is_empty ()) {
-            const auto found = context->_state->actors_by_id.find (
-              std::string (context->_actor_ref->actor_id ().value ()));
-            if (found != context->_state->actors_by_id.end () && found->second.create_payload) {
-                request = *found->second.create_payload;
-            }
-        }
     });
-    auto joined =
-      co_await dispatcher (*context->_actor_ref, request, timeout, completion_requested);
+    auto joined = co_await dispatcher (*context->_actor_ref, request, std::move (content_type),
+                                       timeout, completion_requested);
     co_return co_await complete_actor_join (context->_state, context->_actor_ref,
                                             std::move (joined));
 }
@@ -1701,7 +1699,12 @@ task_t<void> session_actor_t::relay (const message_t &payload)
 
 task_t<void> session_actor_t::relay (std::string packet_name, const message_t &payload)
 {
-    auto header = detail::actor_relay_header (stream_message_kind_t::send, std::move (packet_name));
+    if (!_state->serializers) {
+        return task_t<void> (result_t<void>::failure (
+          framework_error_kind_t::protocol_error, "actor relay requires a serializer registry"));
+    }
+    auto header = detail::actor_relay_header (stream_message_kind_t::send, std::move (packet_name),
+                                              payload.content_type (*_state->serializers));
     auto reply_submission = detail::current_stream_reply_submission ();
     const auto sequence = reserve_relay_sequence ();
     if (!sequence) {
@@ -1848,9 +1851,15 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
 relay_request_call_t session_actor_t::relay_request (std::string packet_name,
                                                      const message_t &payload)
 {
+    if (!_state->serializers) {
+        return relay_request_call_t (
+          result_t<message_t>::failure (framework_error_kind_t::protocol_error,
+                                        "actor relay request requires a serializer registry"));
+    }
     auto reply_submission = detail::current_stream_reply_submission ();
     const detail::stream_relay_dispatch_scope_t relay_scope (
-      detail::actor_relay_header (stream_message_kind_t::request, std::move (packet_name)),
+      detail::actor_relay_header (stream_message_kind_t::request, std::move (packet_name),
+                                  payload.content_type (*_state->serializers)),
       std::move (reply_submission));
     return relay_request (payload);
 }

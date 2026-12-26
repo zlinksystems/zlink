@@ -332,6 +332,8 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _peer_weight (UINT32_MAX),
     _initial_peer_weight_connection_id (UINT64_MAX),
     _initial_peer_weight (UINT32_MAX),
+    _local_advertised_peer_weight_connection_id (UINT64_MAX),
+    _local_advertised_peer_weight (UINT32_MAX),
     _transport_disconnected_event_connection_id (0),
     _pending_peer_weight (pending_peer_weight_unset),
     _pending_peer_weight_sequence (0),
@@ -1012,6 +1014,35 @@ void zlink::pipe_t::set_initial_peer_weight (uint32_t weight_,
     _peer_weight.store (weight_, std::memory_order_release);
     _peer_weight_connection_id.store (connection_id_,
                                       std::memory_order_release);
+}
+
+bool zlink::pipe_t::local_advertised_peer_weight (uint32_t *weight_out_) const
+{
+    const uint64_t connection_id =
+      _local_advertised_peer_weight_connection_id.load (
+        std::memory_order_acquire);
+    if (connection_id == UINT64_MAX
+        || connection_id != get_transport_connection_id ())
+        return false;
+    const uint32_t weight =
+      _local_advertised_peer_weight.load (std::memory_order_acquire);
+    if (weight == UINT32_MAX)
+        return false;
+    if (weight_out_)
+        *weight_out_ = weight;
+    return true;
+}
+
+void zlink::pipe_t::set_local_advertised_peer_weight (
+  uint32_t weight_, uint64_t connection_id_)
+{
+    if (weight_ > max_peer_weight || connection_id_ == 0
+        || connection_id_ == UINT64_MAX)
+        return;
+    scoped_lock_t lock (transport_sync ());
+    _local_advertised_peer_weight.store (weight_, std::memory_order_release);
+    _local_advertised_peer_weight_connection_id.store (
+      connection_id_, std::memory_order_release);
 }
 
 uint64_t zlink::pipe_t::get_snd_pending_msgs () const
