@@ -305,6 +305,17 @@ message BingoRewardAcquiredEvent {
   string rarity = 6;
 }
 
+message GetBingoObservationReq {}
+
+message GetBingoObservationRes {
+  BingoRoomState state = 1;
+  optional BingoRewardAcquiredEvent reward = 2;
+}
+
+message BingoObservationStateNotify {
+  BingoRoomState state = 1;
+}
+
 message BingoRewardAnnouncedNotify {
   string room_id = 1;
   string actor_id = 2;
@@ -353,8 +364,9 @@ message BingoPlayerState {
 | `BingoRoomCreateReq` | API 또는 Observer Actor → Play, Room Spot create payload | 같은 reservation의 settings로 room을 만들거나 current Room Spot ref를 얻는 입력이다. |
 | `BingoRoomJoinReq/Res` | Entry Spot → Room Spot, Actor join payload·reply | Actor join과 lifecycle callback이 끝났다. |
 | `SubmitBingoCardReq/Res` | Client → bound Actor, request | Card가 검증되어 room state에 반영되었다. |
-| `ObserveBingoEventsReq/Res` | Client → bound Actor, request | Observer room이 준비되고 Observer Actor의 deferred join이 등록되었다. 이후 publish event를 `BingoRewardAnnouncedNotify`로 받는지 확인해 실제 관찰 경로를 검증한다. |
+| `ObserveBingoEventsReq/Res` | Client → bound Actor, request | Observer room이 준비되고 Observer Actor의 deferred join이 등록되었다. 응답 시점에는 join이 아직 끝나지 않았을 수 있으며, join 완료는 `BingoObservationStateNotify`로 확인한다. |
 | `StopObservingBingoEventsReq/Res` | Client → bound Actor, request | Observer Actor가 관찰 room에서 나왔다. |
+| `GetBingoObservationReq/Res` | Observer room → Game room, request | Observer가 join한 뒤 Game room의 현재 state와, 있으면 reward를 읽었다. |
 | `GetPlayerRecordReq/Res` | Room Spot → API, request | Player record를 읽었다. |
 | `ReportBingoResultReq/Res` | Room Spot → API, request | Game result가 한 번 반영되었다. |
 | `PlayerJoinedNotify` | Room Spot → 기존 player, bound push | 새 player와 record가 반영된 state를 알린다. |
@@ -362,6 +374,7 @@ message BingoPlayerState {
 | `BingoNumberDrawnNotify` | Room Spot → 두 player, bound push | 해당 `draw_seq`의 번호와 갱신된 state를 알린다. |
 | `BingoGameEndedNotify` | Room Spot → 두 player, bound push | Winner가 확정되고 room이 `Finished`가 되었음을 알린다. |
 | `BingoRewardAcquiredEvent` | Game room → local room subscriber, publish | Reward 결정을 알린다. Publish 완료는 subscriber 처리 완료가 아니다. |
+| `BingoObservationStateNotify` | Observer room → Observer, bound push | Observer의 join이 끝났음을 Game room의 현재 state와 함께 알린다. |
 | `BingoRewardAnnouncedNotify` | Observer room → Observer, bound push | Publish event와 같은 reward 정보를 Client에 전달한다. |
 
 ### 6.3 State 값과 compatibility field
@@ -405,8 +418,10 @@ Framework가 binding route를 갱신한다.
    반환된 뒤 join이 실행되므로 `MatchBingoRes`만으로 join 완료를 판정하지 않는다.
 6. Observer 요청은 Game room 상태를 먼저 확인한다. room이 이미 `Finished`이거나 존재하지 않으면
    관찰 room을 만들지 않고 `Subscribed = false`를 반환한다. 그 외에는 관찰 room과 deferred join을
-   준비한 뒤 `Subscribed = true`를 반환한다. 실제 관찰 경로는 이후 reward publish를 client push로
-   받는지 확인해 검증한다.
+   준비한 뒤 `Subscribed = true`를 반환한다. Join이 끝나면 관찰 room이 Game room의 state를 읽어
+   `BingoObservationStateNotify`를 보낸다. 그 사이에 Game room이 없어졌으면 이 알림을 보내지 않는다.
+   Client는 이 알림을 받은 뒤에 `player-2`를 시작한다. 응답만 받고 시작하면 observer가 join하기
+   전에 game이 끝나 reward를 받지 못할 수 있다.
 7. `player-2`가 같은 과정을 실행하면 Redis가 같은 reservation을 반환한다.
 8. 두 번째 Actor join이 끝나면 room은 `Running`으로 바뀌고 두 player에게
    `BingoGameStartedNotify`를 보낸다. 이 알림이 game 시작의 authoritative completion이다.
@@ -569,7 +584,9 @@ Client scenario는 다음 순서와 payload를 assertion으로 확인한다.
 
 1. 세 client가 각각 인증되고 서로 다른 `ActorId`를 받는다.
 2. `player-1`의 matching 결과가 `WaitingForPlayers`이며 유효한 `RoomId`를 가진다.
-3. Observer가 같은 `RoomId`를 구독하고 `Subscribed = true`를 받는다.
+3. Observer가 `BingoObservationStateNotify`와 `BingoRewardAnnouncedNotify`의 대기를 먼저 등록하고 같은
+   `RoomId`를 구독한다. `Subscribed = true`와 같은 `RoomId`의 `BingoObservationStateNotify`를 모두
+   받은 뒤에 다음 단계로 간다.
 4. `player-2`가 같은 `RoomId`와 `Running` state를 받는다.
 5. `player-1`만 `player-2`의 join notify를 받고, 두 player record가 state에 포함되어 있다.
 6. 두 player가 start notify를 받고 `State.Status = Running`을 확인한다.
