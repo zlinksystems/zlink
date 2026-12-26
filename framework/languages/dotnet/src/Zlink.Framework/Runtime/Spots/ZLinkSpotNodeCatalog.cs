@@ -52,6 +52,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     internal Func<ValueTask> CloseRegistrationReleasedBeforeTerminal { get; set; } =
         static () => ValueTask.CompletedTask;
     internal Action? CloseTransactionJoined { get; set; }
+    internal Action? ReadyFallbackWaitingForSource { get; set; }
     private Task? _idleEvictionTask;
     private ZLinkSpotId? _idleEvictionCursor;
     private int _idleEvictionStopped;

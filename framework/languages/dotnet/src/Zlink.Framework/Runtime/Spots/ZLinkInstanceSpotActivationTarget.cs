@@ -564,7 +564,10 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             )
                 throw;
             ValidateTarget(operation);
-            var localSource = await arrival.SourceAsync().ConfigureAwait(false);
+            var sourceWait = arrival.SourceAsync();
+            if (!sourceWait.IsCompleted)
+                catalog.ReadyFallbackWaitingForSource?.Invoke();
+            var localSource = await sourceWait.ConfigureAwait(false);
             await arrival.TakeAsync().ConfigureAwait(false);
             if (
                 readyLocal.NodeRid != node.RoutingId
