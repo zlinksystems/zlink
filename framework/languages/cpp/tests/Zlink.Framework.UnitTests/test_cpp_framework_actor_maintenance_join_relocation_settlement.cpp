@@ -4,10 +4,13 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -36,6 +39,78 @@
 namespace zlink::framework::test::actor_maintenance_join
 {
 using zlink::framework::test::begin_reserved_object;
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      AcceptedRemoteJoinReportsUnavailableDuringTargetShutdown)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    evidence->hold_join_admission = true;
+    auto store = std::make_shared<observed_location_store_t> ();
+    fw::task_completion_source_t<void> reading, resume;
+    host_t source, target;
+    release_callbacks_t release{*evidence};
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    configure (target, evidence, second_rid, store, relocations, default_follow_duration, 0, false,
+               entry_kind_t::none);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    auto spot_created = target_services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (fw::spot_id_t (local_spot), room_type)
+                          .timeout (wait_budget)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
+    ASSERT_EQ (spot_created.value ().spot.node_rid ().value (), second_rid);
+
+    configure (source, evidence, first_rid, store, relocations, default_follow_duration);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created) << (actor_created.error () ? actor_created.error ()->what () : "");
+    ASSERT_TRUE (std::holds_alternative<fw::actor_create_created_t> (actor_created.value ()));
+    ASSERT_EQ (
+      std::get<fw::actor_create_created_t> (actor_created.value ()).actor.node_rid ().value (),
+      first_rid);
+
+    auto sent = source_services.get_required<fw::actor_client_t> ()
+                  .send (fw::actor_id_t (actor_id), move_t{local_spot})
+                  .async ()
+                  .result ();
+    ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "");
+    ASSERT_TRUE (evidence->join_admission_entered.task ().result_for (wait_budget));
+
+    constexpr std::string_view prefix{"authority\0actor\0", sizeof ("authority\0actor\0") - 1};
+    store->after_next_read (std::string (prefix) + actor_id, [&] () -> fw::task_t<void> {
+        reading.complete (fw::result_t<void>::success ());
+        co_await resume.task ();
+        throw fw::framework_exception_t (fw::framework_error_kind_t::shutting_down,
+                                         "Target stopped while resolving Join");
+    });
+    evidence->release_join_admission.complete (fw::result_t<void>::success ());
+    const auto accepted = reading.task ().result_for (wait_budget);
+    auto shutdown = target.app.shutdown (wait_budget);
+    resume.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (accepted);
+    std::unique_lock lock (evidence->mutex);
+    ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                             [&] { return !evidence->completions.empty (); }));
+    ASSERT_EQ (evidence->completions.size (), 1u);
+    const auto *failure = std::get_if<fw::actor_join_failed_t> (&evidence->completions.front ());
+    ASSERT_NE (failure, nullptr);
+    EXPECT_EQ (failure->error_kind, fw::framework_error_kind_t::unavailable);
+    lock.unlock ();
+    EXPECT_TRUE (shutdown.result ());
+}
 
 TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
 {
@@ -292,8 +367,14 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     owner_lease_live (const fw::location_owner_token_t &owner,
                       zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
+        if (fail_lease_read) {
+            ++lease_reads;
+            throw std::runtime_error ("Owner lease observation failed");
+        }
         return _inner.owner_lease_live (owner, cancellation);
     }
+    bool fail_lease_read = false;
+    int lease_reads = 0;
     fw::runtime::stateful::owner_lease_observation_t
     observe_owner_lease (const fw::location_owner_token_t &owner,
                          zlink::framework::location_store_cancellation_t cancellation = {}) override
@@ -328,6 +409,9 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     bool finish_relocation (const object &target,
                             const fw::runtime::protocol::relocation_prepare_t &prepare) override
     {
+        if (fail_lease_read)
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "Target publication is unavailable");
         return _inner.finish_relocation (target, prepare);
     }
     std::optional<reference> read (kind type, const std::string &key) override
@@ -380,6 +464,37 @@ class observed_join_barrier_t final : public fw::detail::deferred_barrier_t
     std::shared_ptr<fw::detail::deferred_barrier_t> _inner;
     std::shared_ptr<fw::task_completion_source_t<fw::result_t<void>>> _result;
 };
+
+TEST (ActorMaintenanceJoin, LeaseReadExceptionAfterTargetCommitLeavesNormalizationPending)
+{
+    namespace host = fw::runtime::host;
+    namespace stateful = fw::runtime::stateful;
+    fw::runtime::in_memory_location_repository_t store;
+    fw::runtime::in_memory_relocation_store_t payloads;
+    auto authority = std::make_shared<join_settlement_authority_t> (store, nullptr);
+    authority->fail_lease_read = true;
+    const std::string rid = second_rid;
+    auto node = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      fw::test::runtime_failure_options (fw::runtime::mesh::raw_mesh_node_options_t{
+        .descriptor = {mesh_name,
+                       {rid.begin (), rid.end ()},
+                       1,
+                       1,
+                       "tcp://127.0.0.1:0",
+                       {},
+                       fw::runtime::mesh::service_node_state_t::preparing}})});
+    node->configure_relocation (
+      authority, std::make_shared<stateful::public_relocation_store_adapter_t> (
+                   std::make_shared<fw::runtime::provider_relocation_repository_t> (payloads)));
+    const stateful::object_ref_t actor{
+      stateful::object_kind_t::actor, actor_id, 1, 2, mesh_name, rid};
+    const auto finished = host::public_host_runtime_test_access_t::finish_relocation_target (
+      *node, actor, {"target", 1});
+    ASSERT_TRUE (finished);
+    EXPECT_FALSE (finished.value ());
+    EXPECT_EQ (authority->lease_reads, 1);
+    node->close ();
+}
 
 TEST (ActorMaintenanceJoin, RelayedSourceCleanupFailureDoesNotFailDeferredJoin)
 {
@@ -550,14 +665,14 @@ void settlement_after_target_destroy (bool drain)
     ASSERT_TRUE (public_result);
     ASSERT_TRUE (*public_result);
     const auto &barrier_result = public_result->value ();
-    // Cancellation and shutdown §5.1 allows force stop to end the registered wait.
+    // Cancellation and shutdown 짠5.1 allows force stop to end the registered wait.
     if (drain && !barrier_result)
         EXPECT_EQ (barrier_result.error_kind (), fw::framework_error_kind_t::shutting_down);
     else
         EXPECT_TRUE (barrier_result)
           << (barrier_result.error () ? barrier_result.error ()->what () : "");
     if (!drain) {
-        // Location runtime §10: the matching actorLeft (29) sent by target after
+        // Location runtime 짠10: the matching actorLeft (29) sent by target after
         // commit confirms the Join even when authority is already Missing.
         evidence.release_leave.complete (fw::result_t<void>::success ());
         {
@@ -635,7 +750,7 @@ void settlement_after_target_destroy (bool drain)
     EXPECT_EQ (std::ranges::count (evidence.completion_owners, second_rid), 2);
     if (drain) {
         EXPECT_EQ (source_store->authority_calls_after_deadline.load (), 0u);
-        // Host relocation §14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
+        // Host relocation 짠14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
         // leaves one diagnostic record carrying the unit and the reason.
         ASSERT_TRUE (infrastructure_failure->task ().await_ready ());
         const auto diagnostic = infrastructure_failure->task ().result_for (wait_budget);
