@@ -33,9 +33,9 @@ class live_location_reader_t final
     }
 
     task_t<std::optional<std::chrono::steady_clock::duration>>
-    owner_admission_lifetime (std::string owner_id)
+    owner_admission_lifetime (std::string owner_id, location_store_cancellation_t cancellation = {})
     {
-        const auto lease = co_await _store->read_owner_lease (std::move (owner_id));
+        const auto lease = co_await _store->read_owner_lease (std::move (owner_id), cancellation);
         const auto *found = std::get_if<owner_lease_found_t> (&lease);
         if (found == nullptr)
             co_return std::nullopt;
@@ -43,9 +43,10 @@ class live_location_reader_t final
     }
 
     task_t<std::optional<std::chrono::steady_clock::duration>>
-    owner_admission_lifetime (location_owner_token_t owner)
+    owner_admission_lifetime (location_owner_token_t owner,
+                              location_store_cancellation_t cancellation = {})
     {
-        const auto lease = co_await _store->read_owner_lease (owner.owner_id);
+        const auto lease = co_await _store->read_owner_lease (owner.owner_id, cancellation);
         const auto *found = std::get_if<owner_lease_found_t> (&lease);
         co_return admission_lifetime (owner, found);
     }
@@ -258,9 +259,10 @@ class live_location_reader_t final
         return _store->list_mesh_nodes (std::move (mesh_name), std::move (page));
     }
 
-    task_t<authority_read_result_t> read_authority (authority_key_t key)
+    task_t<authority_read_result_t> read_authority (authority_key_t key,
+                                                    location_store_cancellation_t cancellation = {})
     {
-        return _store->read_authority (std::move (key));
+        return _store->read_authority (std::move (key), std::move (cancellation));
     }
 
     task_t<bool> owner_available (location_owner_token_t owner,

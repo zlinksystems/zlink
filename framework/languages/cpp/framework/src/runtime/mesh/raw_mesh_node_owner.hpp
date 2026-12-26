@@ -163,6 +163,7 @@ class raw_mesh_node_owner_t
     // turn (wire-protocol §4 DescriptorRevision ordering).
     service_node_descriptor_t
     publish_descriptor_update (const std::function<void (service_node_descriptor_t &)> &change);
+    std::size_t cancel_unsent_operations () noexcept;
     task_t<void> publish_draining ();
     service_liveness_registry_t &liveness () noexcept;
     service_mailbox_t &mailbox () noexcept;

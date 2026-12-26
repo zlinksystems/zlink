@@ -1,17 +1,33 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/actors/actor_client.hpp"
+#include "runtime/actors/actor_ref_access.hpp"
+#include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/foundation/operation_registry.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/actor_transfer_coordinator.hpp"
-#include "manual_internal_scheduler.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime_failure_fixture.hpp"
+#include <zlink/framework/contracts/actors/actor.hpp>
+#include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -479,57 +495,578 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
     wait_terminal (seal_term);
     assert (seal_term->terminal == foundation::operation_terminal_t::shutdown);
 
+    const auto activation_admission = activation_task.result_for (2s);
+    assert (activation_admission && !*activation_admission);
+    assert (activation_admission->error_kind ()
+            == zlink::framework::framework_error_kind_t::shutting_down);
     (void) node_task.result_for (2s);
     (void) spot_task.result_for (2s);
     (void) actor_task.result_for (2s);
     (void) spot_create_task.result_for (2s);
     (void) spot_close_task.result_for (2s);
     (void) actor_create_task.result_for (2s);
-    (void) activation_task.result_for (2s);
     (void) session_bind_task.result_for (2s);
 
     assert (source.pending_operation_count () == 0u);
     source.close ();
 }
 
+void verify_channel_request_cancels_with_shutting_down ()
+{
+    mesh::raw_mesh_node_owner_t source (make_options ('c'));
+    mesh::raw_mesh_node_owner_t target (make_options ('d'));
+    source.start ();
+    target.start ();
+    connect_nodes (source, target);
+
+    source.publish_draining ().result ().value ();
+
+    const protocol::application_payload_t payload{
+      "ChannelPing", "application/json", {std::uint8_t{'{'}, std::uint8_t{'}'}}};
+    auto channel_term = std::make_shared<recorded_terminal_t> ();
+    auto channel_task = source.request_to_channel (
+      "alpha", payload, 15s, [channel_term] (foundation::operation_terminal_t terminal, auto) {
+          channel_term->record (terminal);
+      });
+    wait_terminal (channel_term);
+    assert (channel_term->terminal == foundation::operation_terminal_t::shutdown);
+    assert (channel_term->count.load (std::memory_order_acquire) == 1);
+    (void) channel_task.result_for (2s);
+    assert (!target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1, 4096));
+    assert (source.pending_operation_count () == 0u);
+    source.close ();
+    target.close ();
+}
+
+void verify_instance_spot_activation_shutting_down_both_orders ()
+{
+    const protocol::application_payload_t payload{
+      "Activate", "application/json", {std::uint8_t{'{'}, std::uint8_t{'}'}}};
+    const auto make_activation_header = [] (const mesh::service_node_descriptor_t &local,
+                                            const mesh::service_node_descriptor_t &remote,
+                                            std::uint64_t seq) {
+        return protocol::instance_spot_activation_header_t{
+          {remote.node_routing_id, remote.lifecycle_generation, "inst-race", "inst-type", 1, 1},
+          local.lifecycle_generation,
+          local.node_routing_id,
+          std::nullopt,
+          true,
+          {local.lifecycle_generation, seq},
+          0,
+          false,
+          0};
+    };
+
+    // Order A: drain wins before register_operation.
+    {
+        mesh::raw_mesh_node_owner_t source (make_options ('a'));
+        source.start ();
+        const auto local = source.topology ().local_descriptor ();
+        auto remote = make_descriptor ('b', "tcp://127.0.0.1:1");
+        remote.lifecycle_generation = 2;
+        source.expect_peer (remote);
+
+        source.publish_draining ().result ().value ();
+
+        auto term = std::make_shared<recorded_terminal_t> ();
+        auto activation_task = source.request_instance_spot_activation (
+          remote.node_routing_id, make_activation_header (local, remote, 701), std::nullopt,
+          payload, 15s,
+          foundation::completion_sink_t::with_reply (
+            [term] (foundation::operation_terminal_t terminal, foundation::completion_payload_t) {
+                term->record (terminal);
+            }));
+        const auto admission = activation_task.result_for (2s);
+        assert (admission && !*admission);
+        assert (admission->error_kind ()
+                == zlink::framework::framework_error_kind_t::shutting_down);
+        wait_terminal (term);
+        assert (term->terminal == foundation::operation_terminal_t::shutdown);
+        assert (runtime::user_spot_terminal::map_user_spot_operation_failure (
+                  term->terminal.value (), {}, true)
+                == zlink::framework::framework_error_kind_t::shutting_down);
+        assert (source.pending_operation_count () == 0u);
+        source.close ();
+    }
+
+    // Order B: drain wins after register_operation while waiting pre-submit.
+    {
+        mesh::raw_mesh_node_owner_t source (make_options ('e'));
+        source.start ();
+        const auto local = source.topology ().local_descriptor ();
+        auto remote = make_descriptor ('f', "tcp://127.0.0.1:1");
+        remote.lifecycle_generation = 2;
+        source.expect_peer (remote);
+
+        auto term = std::make_shared<recorded_terminal_t> ();
+        auto activation_task = source.request_instance_spot_activation (
+          remote.node_routing_id, make_activation_header (local, remote, 702), std::nullopt,
+          payload, 15s,
+          foundation::completion_sink_t::with_reply (
+            [term] (foundation::operation_terminal_t terminal, foundation::completion_payload_t) {
+                term->record (terminal);
+            }));
+        wait_until ([&] { return source.pending_operation_count () == 1u; }, [] {});
+
+        source.publish_draining ().result ().value ();
+
+        const auto admission = activation_task.result_for (2s);
+        assert (admission && !*admission);
+        assert (admission->error_kind ()
+                == zlink::framework::framework_error_kind_t::shutting_down);
+        wait_terminal (term);
+        assert (term->terminal == foundation::operation_terminal_t::shutdown);
+        assert (runtime::user_spot_terminal::map_user_spot_operation_failure (
+                  term->terminal.value (), {}, true)
+                == zlink::framework::framework_error_kind_t::shutting_down);
+        assert (source.pending_operation_count () == 0u);
+        source.close ();
+    }
+}
+
+void verify_host_begin_drain_cancels_unsent_before_publish ()
+{
+    const protocol::application_payload_t payload{
+      "DrainPing", "application/json", {std::uint8_t{'{'}, std::uint8_t{'}'}}};
+
+    // Case A: begin_drain cancels unsent requests across all nodes while
+    // descriptor publication is delayed, and a peer becoming ready afterwards
+    // receives zero messages.
+    {
+        auto context = std::make_shared<zlink::context_t> ();
+        auto reg0 =
+          zlink::framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+            "drain-host-mesh-0");
+        auto reg1 =
+          zlink::framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+            "drain-host-mesh-1");
+        reg0->routing_id = zlink::routing_id_t::from ("drain-host-0");
+        reg1->routing_id = zlink::routing_id_t::from ("drain-host-1");
+        reg0->core_context = context;
+        reg1->core_context = context;
+        zlink::framework::serializer_registry_t serializers;
+        runtime::mesh_node_host_service_t service (reg0->spot_state->runtime_failures (),
+                                                   {reg0, reg1}, serializers);
+        const auto node0 = service.nodes ().at (0);
+        const auto node1 = service.nodes ().at (1);
+        node0->start ().result ().value ();
+        node1->start ().result ().value ();
+
+        mesh::raw_mesh_node_owner_t target (make_options ('z'), context);
+        target.start ();
+        const auto remote = target.topology ().local_descriptor ();
+
+        auto &owner0 = node0->native_node ().transport ();
+        auto &owner1 = node1->native_node ().transport ();
+        owner0.expect_peer (remote);
+        owner1.expect_peer (remote);
+
+        auto term0 = std::make_shared<recorded_terminal_t> ();
+        auto term1 = std::make_shared<recorded_terminal_t> ();
+        auto req0 = owner0.request_to_node (
+          remote.node_routing_id, payload, 15s,
+          [term0] (foundation::operation_terminal_t terminal, auto) { term0->record (terminal); });
+        auto req1 = owner1.request_to_node (
+          remote.node_routing_id, payload, 15s,
+          [term1] (foundation::operation_terminal_t terminal, auto) { term1->record (terminal); });
+        wait_until (
+          [&] {
+              return owner0.pending_operation_count () == 1u
+                     && owner1.pending_operation_count () == 1u;
+          },
+          [] {});
+
+        std::promise<void> publish_entered;
+        std::promise<void> release_publish;
+        auto publish_released = release_publish.get_future ().share ();
+        std::atomic_bool entered_once{false};
+        owner0.topology ().set_change_handler ([&] {
+            if (!entered_once.exchange (true, std::memory_order_acq_rel)) {
+                publish_entered.set_value ();
+                publish_released.wait ();
+            }
+        });
+
+        auto publishing = std::async (std::launch::async, [&] {
+            return service.publish_descriptor_state (
+              zlink::framework::framework_runtime_state_t::draining);
+        });
+        assert (publish_entered.get_future ().wait_for (2s) == std::future_status::ready);
+
+        // Even while node0 descriptor publication is blocked, begin_drain seals
+        // and cancels unsent requests on every node immediately.
+        service.begin_drain (std::chrono::steady_clock::now () + 15s);
+        wait_terminal (term0);
+        wait_terminal (term1);
+        assert (term0->terminal == foundation::operation_terminal_t::shutdown);
+        assert (term1->terminal == foundation::operation_terminal_t::shutdown);
+        assert (owner0.pending_operation_count () == 0u);
+        assert (owner1.pending_operation_count () == 0u);
+
+        // Peer becoming ready after begin_drain must not trigger resubmission.
+        connect_nodes (owner0, target);
+        connect_nodes (owner1, target);
+        assert (
+          !target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1, 4096));
+
+        release_publish.set_value ();
+        assert (publishing.wait_for (5s) == std::future_status::ready);
+        (void) publishing.get ();
+        (void) req0.result_for (2s);
+        (void) req1.result_for (2s);
+        service.stop ();
+        target.close ();
+    }
+
+    // Case B: node0 publish_draining() exception must not prevent node1 from
+    // cancelling unsent requests or publishing draining state.
+    {
+        auto context = std::make_shared<zlink::context_t> ();
+        auto reg0 =
+          zlink::framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+            "drain-err-mesh-0");
+        auto reg1 =
+          zlink::framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+            "drain-err-mesh-1");
+        reg0->routing_id = zlink::routing_id_t::from ("drain-err-0");
+        reg1->routing_id = zlink::routing_id_t::from ("drain-err-1");
+        reg0->core_context = context;
+        reg1->core_context = context;
+        zlink::framework::serializer_registry_t serializers;
+        runtime::mesh_node_host_service_t service (reg0->spot_state->runtime_failures (),
+                                                   {reg0, reg1}, serializers);
+        const auto node0 = service.nodes ().at (0);
+        const auto node1 = service.nodes ().at (1);
+        node0->start ().result ().value ();
+        node1->start ().result ().value ();
+
+        auto &owner0 = node0->native_node ().transport ();
+        auto &owner1 = node1->native_node ().transport ();
+        auto remote = make_descriptor ('y', "tcp://127.0.0.1:1");
+        remote.lifecycle_generation = 2;
+        owner0.expect_peer (remote);
+        owner1.expect_peer (remote);
+
+        auto term0 = std::make_shared<recorded_terminal_t> ();
+        auto term1 = std::make_shared<recorded_terminal_t> ();
+        auto req0 = owner0.request_to_node (
+          remote.node_routing_id, payload, 15s,
+          [term0] (foundation::operation_terminal_t terminal, auto) { term0->record (terminal); });
+        auto req1 = owner1.request_to_node (
+          remote.node_routing_id, payload, 15s,
+          [term1] (foundation::operation_terminal_t terminal, auto) { term1->record (terminal); });
+        wait_until (
+          [&] {
+              return owner0.pending_operation_count () == 1u
+                     && owner1.pending_operation_count () == 1u;
+          },
+          [] {});
+
+        // Exhaust node0 descriptor revision so publish_draining() throws overflow_error.
+        (void) owner0.publish_descriptor_update ([] (mesh::service_node_descriptor_t &descriptor) {
+            descriptor.descriptor_revision = std::numeric_limits<std::uint64_t>::max ();
+        });
+
+        assert (!service.publish_descriptor_state (
+          zlink::framework::framework_runtime_state_t::draining));
+        wait_terminal (term0);
+        wait_terminal (term1);
+        assert (term0->terminal == foundation::operation_terminal_t::shutdown);
+        assert (term1->terminal == foundation::operation_terminal_t::shutdown);
+        assert (owner1.topology ().local_descriptor ().state
+                == mesh::service_node_state_t::draining);
+        (void) req0.result_for (2s);
+        (void) req1.result_for (2s);
+        service.stop ();
+    }
+}
+
+class held_actor_lookup_store_t final : public runtime::in_memory_location_repository_t
+{
+  public:
+    explicit held_actor_lookup_store_t (bool hold_lease) : _hold_lease (hold_lease) {}
+
+    zlink::framework::task_t<zlink::framework::authority_read_result_t>
+    read_authority_core (zlink::framework::authority_key_t key,
+                         zlink::framework::location_store_cancellation_t cancellation) override
+    {
+        if (!_hold_lease) {
+            authority_entered.fetch_add (1, std::memory_order_release);
+            return held_authority.task ();
+        }
+        return runtime::in_memory_location_repository_t::read_authority_core (
+          std::move (key), std::move (cancellation));
+    }
+
+    zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation) override
+    {
+        if (_hold_lease) {
+            lease_entered.fetch_add (1, std::memory_order_release);
+            return held_lease.task ();
+        }
+        return runtime::in_memory_location_repository_t::read_owner_lease (
+          std::move (owner_id), std::move (cancellation));
+    }
+
+    std::atomic_int authority_entered{0};
+    std::atomic_int lease_entered{0};
+    zlink::framework::task_completion_source_t<zlink::framework::authority_read_result_t>
+      held_authority;
+    zlink::framework::task_completion_source_t<zlink::framework::owner_lease_read_result_t>
+      held_lease;
+
+  private:
+    bool _hold_lease;
+};
+
+void verify_actor_client_lookup_cancelled_on_drain (bool hold_lease)
+{
+    auto context = std::make_shared<zlink::context_t> ();
+    auto reg = zlink::framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+      "actor-lookup-mesh");
+    reg->routing_id = zlink::routing_id_t::from ("actor-lookup-src");
+    reg->core_context = context;
+    zlink::framework::serializer_registry_t serializers;
+    runtime::mesh_node_host_service_t service (reg->spot_state->runtime_failures (), {reg},
+                                               serializers);
+    const auto source = service.nodes ().front ();
+    source->start ().result ().value ();
+
+    mesh::raw_mesh_node_owner_t target (make_options ('w'), context);
+    target.start ();
+    const auto remote = target.topology ().local_descriptor ();
+    const auto target_rid = zlink::routing_id_t::from (remote.node_routing_id);
+
+    held_actor_lookup_store_t store (hold_lease);
+    const auto owner = std::get<zlink::framework::owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-w", 30s).result ().value ())
+                         .token;
+    const zlink::framework::object_creation_key_t key{
+      zlink::framework::placement_object_kind_t::actor, "actor-held-lookup"};
+    const zlink::framework::object_creation_target_t placement{
+      "actor-lookup-mesh", zlink::framework::node_rid_t::from_string (target_rid.to_string ()),
+      remote.lifecycle_generation, owner};
+    const auto reserved = std::get<zlink::framework::object_reserved_t> (
+      store
+        .reserve ({.key = key,
+                   .intent = {.stable_type = "probe"},
+                   .target = placement,
+                   .capacity_bundle = {.actor_slots = 1}})
+        .result ()
+        .value ());
+    const auto payload =
+      runtime::encode_actor_authority_payload (runtime::actor_authority_payload_t{
+        .stable_type = "probe",
+        .actor_id = key.global_id,
+        .current_spot_id = "entry-w",
+        .current_spot_generation = remote.lifecycle_generation,
+        .current_spot_kind = runtime::actor_authority_spot_kind_t::entry,
+        .owner_id = owner.owner_id,
+        .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+        .mesh_name = placement.mesh_name,
+        .node_rid = placement.node_rid,
+        .node_generation = remote.lifecycle_generation});
+    assert (std::holds_alternative<zlink::framework::object_committed_t> (
+      store.commit ({key, reserved.fence, payload}).result ().value ()));
+
+    const auto saved_authority = store
+                                   .in_memory_location_repository_t::read_authority_core (
+                                     runtime::actor_authority_key (key.global_id), {})
+                                   .result ()
+                                   .value ();
+    const auto saved_lease =
+      store.in_memory_location_repository_t::read_owner_lease (owner.owner_id, {})
+        .result ()
+        .value ();
+
+    zlink::framework::location_options_t options;
+    options.owner_lease_fencing_margin = 1s;
+    options.route_cache_max_age = 10s;
+    runtime::live_location_reader_t locations (store, options);
+    auto client = runtime::make_actor_client (locations, serializers, {source}, {}, options);
+
+    zlink::framework::actor_request_call_t request (
+      *client, zlink::framework::actor_id_t (key.global_id), "Echo",
+      zlink::framework::message_t::from (std::string ("hi")));
+    auto pending = request.timeout (15s).async<std::string> ();
+
+    wait_until (
+      [&] {
+          return hold_lease ? store.lease_entered.load (std::memory_order_acquire) == 1
+                            : store.authority_entered.load (std::memory_order_acquire) == 1;
+      },
+      [] {});
+    assert (!pending.await_ready ());
+
+    service.begin_drain (std::chrono::steady_clock::now () + 15s);
+
+    // Must settle with shutting_down BEFORE the held lookup is released.
+    const auto settled = pending.result_for (2s);
+    assert (settled && !*settled);
+    assert (settled->error_kind () == zlink::framework::framework_error_kind_t::shutting_down);
+
+    // Releasing the lookup afterwards must never resubmit or send remotely.
+    if (hold_lease)
+        store.held_lease.complete (
+          zlink::framework::result_t<zlink::framework::owner_lease_read_result_t>::success (
+            saved_lease));
+    else
+        store.held_authority.complete (
+          zlink::framework::result_t<zlink::framework::authority_read_result_t>::success (
+            saved_authority));
+
+    std::this_thread::sleep_for (20ms);
+    assert (source->native_node ().transport ().pending_operation_count () == 0u);
+    assert (!target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1, 4096));
+
+    service.stop ();
+    target.close ();
+}
+
 void verify_source_reserved_cancel_preserves_queued_messages ()
 {
-    detail::actor_transfer_coordinator_t coordinator;
-    const std::string reserved_key = "actor:reserved-1";
-    const std::string inflight_key = "actor:inflight-1";
+    mesh::raw_mesh_node_owner_t source (make_options ('j'));
+    source.start ();
+    const auto local = source.topology ().local_descriptor ();
+    auto remote = make_descriptor ('k', "tcp://127.0.0.1:1");
+    remote.lifecycle_generation = 2;
+    source.expect_peer (remote);
 
-    assert (coordinator.try_reserve_source (reserved_key, "tx-reserved"));
+    auto node = zlink::framework::test::runtime_failure_fixture<detail::spot_node_builder_state_t> (
+      "join-cancel-node");
+    auto executor = std::make_shared<runtime::offload_executor_t> (1);
+    node->worker_executor = executor;
+    zlink::framework::service_collection_t services;
+    node->root_services = services.build_provider ();
+
+    auto context = std::make_shared<detail::spot_context_state_t> ();
+    context->node = node;
+    context->node_rid = zlink::framework::node_rid_t::from_string ("join-cancel-node");
+    context->spot_id = zlink::framework::spot_id_t ("join-cancel-spot");
+    context->serial_executor = executor;
+    context->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+      *executor, runtime::serial_execution_queue_options_t{},
+      runtime::serial_execution_queue_t::error_handler_t{},
+      runtime::serial_lane_policy_t::spot_wide ());
+
+    const auto actor =
+      detail::actor_ref_access_t::make (context->node_rid, "player", "reserved-1", 1);
+    const std::string reserved_key = "player:reserved-1";
+    const std::string inflight_key = "player:inflight-1";
+    auto actor_instance = std::make_shared<int> (7);
+    node->actor_instances.emplace (reserved_key, actor_instance);
+    node->actor_spot_ids.emplace (reserved_key, context->spot_id);
+    node->spot_contexts_by_id.emplace (context->spot_id,
+                                       detail::spot_context_access_t::create (context));
+    detail::spot_node_runtime_t spot_runtime (node);
+    const auto queue =
+      context->ensure_spot_serial_executor ()->actor_executor (reserved_key)->queue ();
+
+    auto &coordinator = *node->actor_transfer_coordinator;
     assert (coordinator.try_reserve_source (inflight_key, "tx-inflight"));
     assert (coordinator.try_begin_source_remote (inflight_key, "tx-inflight", 1));
-
-    zlink::framework::test::manual_internal_scheduler_t worker;
-    auto queue = std::make_shared<runtime::serial_execution_queue_t> (worker);
-    std::vector<std::string> executed;
-    auto barrier_settled = std::make_shared<std::atomic_bool> (false);
-    auto reserved_barrier = queue->reserve_deferred_barrier_next (
-      "actor-join", [&] { (void) coordinator.cancel_move (reserved_key, "tx-reserved"); },
-      [&] (detail::deferred_barrier_t::async_completion_t release) {
-          assert (!coordinator.phase (reserved_key).has_value ());
-          barrier_settled->store (true, std::memory_order_release);
-          release (zlink::framework::result_t<void>::success ());
-      });
-    assert (reserved_barrier);
-    assert (queue->try_post ("queued-msg-1", [&] { executed.push_back ("msg-1"); }));
-    assert (queue->try_post ("queued-msg-2", [&] { executed.push_back ("msg-2"); }));
-
     auto waiting = coordinator.wait_for_source_completions ();
     assert (!waiting.await_ready ());
 
+    std::mutex exec_mutex;
+    std::vector<std::string> executed;
+    auto join_outcome = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto join_started = std::make_shared<std::atomic_bool> (false);
+
+    // Run a real Actor turn that reserves the real Join barrier and registers
+    // the deferred Join with defer_current_serial_turn (no manual activate()).
+    assert (queue->try_post ("actor-join-turn", [&] {
+        auto reserved = spot_runtime.reserve_actor_join_barrier (actor);
+        assert (reserved);
+        auto barrier = reserved.value ();
+        auto registered = detail::defer_current_serial_turn (
+          [&source, local, remote, join_outcome,
+           join_started] () -> zlink::framework::task_t<void> {
+              join_started->store (true, std::memory_order_release);
+              const protocol::spot_route_fence_t spot_fence{
+                "target-spot", 1, remote.node_routing_id, remote.lifecycle_generation, 1, 1};
+              const protocol::actor_join_request_t join_request{
+                88,
+                {"reserved-1", 1, local.node_routing_id, local.lifecycle_generation, 1, 1},
+                false,
+                spot_fence};
+              auto outcome = co_await source.request_actor_join (remote.node_routing_id,
+                                                                 join_request, std::nullopt, 15s);
+              if (outcome.failure == mesh::actor_join_wire_failure_t::shutting_down) {
+                  join_outcome->complete (zlink::framework::result_t<void>::failure (
+                    zlink::framework::framework_error_kind_t::shutting_down,
+                    "Join cancelled during host drain"));
+              } else {
+                  join_outcome->complete (zlink::framework::result_t<void>::failure (
+                    zlink::framework::framework_error_kind_t::unavailable,
+                    "Unexpected Join failure"));
+              }
+              co_return;
+          },
+          [barrier] { barrier->cancel (); }, barrier);
+        assert (registered);
+
+        // Queue real follow-up messages behind the deferred Join barrier.
+        assert (queue->try_post ("queued-msg-1", [&] {
+            std::lock_guard lock (exec_mutex);
+            executed.push_back ("msg-1");
+        }));
+        assert (queue->try_post ("queued-msg-2", [&] {
+            std::lock_guard lock (exec_mutex);
+            executed.push_back ("msg-2");
+        }));
+        assert (queue->try_post ("queued-msg-3", [&] {
+            std::lock_guard lock (exec_mutex);
+            executed.push_back ("msg-3");
+        }));
+    }));
+
+    // Wait for the real queue to activate the deferred Join automatically and
+    // register its pre-submit Join request.
+    wait_until (
+      [&] {
+          return join_started->load (std::memory_order_acquire)
+                 && source.pending_operation_count () == 1u;
+      },
+      [] {});
+    assert (coordinator.phase (reserved_key) == detail::actor_move_phase_t::source_reserved);
+
+    // Cancel unsent requests and reserved source moves as host Draining does.
     const auto discarded = coordinator.cancel_reserved_sources ();
     assert (discarded.empty ());
+    source.publish_draining ().result ().value ();
+
+    // Join ends with shutting_down.
+    const auto join_result = join_outcome->task ().result_for (2s);
+    assert (join_result && !*join_result);
+    assert (join_result->error_kind () == zlink::framework::framework_error_kind_t::shutting_down);
+
+    // Wait for all follow-up messages queued behind the cancelled Join barrier
+    // to execute in FIFO order on the surviving source Actor.
+    wait_until (
+      [&] {
+          std::lock_guard lock (exec_mutex);
+          return executed.size () == 3u;
+      },
+      [] {});
+    {
+        std::lock_guard lock (exec_mutex);
+        assert ((executed == std::vector<std::string>{"msg-1", "msg-2", "msg-3"}));
+    }
+
+    // Source Actor survives and remains mapped in its Spot.
+    assert (node->actor_instances.contains (reserved_key));
+    assert (node->actor_spot_ids.contains (reserved_key));
     assert (!coordinator.phase (reserved_key).has_value ());
     assert (coordinator.phase (inflight_key) == detail::actor_move_phase_t::source_remote);
 
-    const auto late_remote = coordinator.try_begin_source_remote (reserved_key, "tx-reserved", 1);
+    const auto late_remote = coordinator.try_begin_source_remote (reserved_key, "tx-late", 1);
     assert (!late_remote);
     assert (late_remote.error ()->kind ()
             == zlink::framework::framework_error_kind_t::shutting_down);
-    const auto late_reserve = coordinator.try_reserve_source ("actor:after-drain", "tx-late");
+    const auto late_reserve = coordinator.try_reserve_source ("player:after-drain", "tx-late");
     assert (!late_reserve);
     assert (late_reserve.error ()->kind ()
             == zlink::framework::framework_error_kind_t::shutting_down);
@@ -539,26 +1076,27 @@ void verify_source_reserved_cancel_preserves_queued_messages ()
     (void) coordinator.cancel_move (inflight_key, "tx-inflight");
     assert (waiting.result_for (2s).has_value ());
 
-    // Messages queued behind the cancelled Join barrier execute in FIFO order on the source.
-    assert (reserved_barrier.value ()->activate ([] {}));
-    worker.run_all ();
-    assert (barrier_settled->load (std::memory_order_acquire));
-    assert ((executed == std::vector<std::string>{"msg-1", "msg-2"}));
-
     queue->close ();
-    worker.run_all ();
     queue->drain ();
-    worker.retire ();
+    node->lane.run ([&] { node->spot_contexts_by_id.clear (); }).get ();
+    executor->drain ();
+    source.close ();
 }
 
 } // namespace
 
 int main ()
 {
+    zlink::framework::runtime::install_host_context_hooks ();
     verify_single_owner_race_cancel_wins ();
     verify_single_owner_race_submit_wins ();
     verify_already_sent_request_completes_during_draining ();
     verify_all_preconnect_paths_cancel_with_shutting_down ();
+    verify_channel_request_cancels_with_shutting_down ();
+    verify_instance_spot_activation_shutting_down_both_orders ();
+    verify_host_begin_drain_cancels_unsent_before_publish ();
+    verify_actor_client_lookup_cancelled_on_drain (false);
+    verify_actor_client_lookup_cancelled_on_drain (true);
     verify_source_reserved_cancel_preserves_queued_messages ();
     return 0;
 }

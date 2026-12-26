@@ -161,6 +161,7 @@ class mesh_node_runtime_t
            host::public_host_runtime_t::native_spot_target_t native_spot_target = {},
            runtime::mesh::service_mailbox_t::application_dispatch_t relocation_resume = {});
     static void request_stop (const std::shared_ptr<mesh_node_runtime_t> &node);
+    void cancel_unsent_operations () noexcept;
     void stop ();
     void cancel_pending_dispatch_waits () noexcept;
     void signal_dispatch_activity ();

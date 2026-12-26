@@ -196,6 +196,21 @@ void mesh_node_host_service_t::request_stop () noexcept
         _application_jobs->stop ();
 }
 
+void mesh_node_host_service_t::begin_drain (std::chrono::steady_clock::time_point) noexcept
+{
+    for (const auto &node : _nodes) {
+        if (!node)
+            continue;
+        try {
+            node->cancel_unsent_operations ();
+        }
+        catch (...) {
+            if (_runtime_failures)
+                _runtime_failures->report (std::current_exception ());
+        }
+    }
+}
+
 void mesh_node_host_service_t::seal_application_dispatch () noexcept
 {
     {

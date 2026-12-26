@@ -33,10 +33,25 @@ using mesh_node_host_service_detail::mesh_new_claim_intent;
 bool mesh_node_host_service_t::publish_descriptor_state (framework_runtime_state_t state) noexcept
 {
     try {
+        bool published = true;
         if (state == framework_runtime_state_t::draining) {
             for (const auto &node : _nodes) {
-                detail::mesh_node_runtime_t::request_stop (node);
-                node->native_node ().transport ().publish_draining ().result ().value ();
+                if (!node)
+                    continue;
+                node->cancel_unsent_operations ();
+            }
+            for (const auto &node : _nodes) {
+                if (!node)
+                    continue;
+                try {
+                    detail::mesh_node_runtime_t::request_stop (node);
+                    node->native_node ().transport ().publish_draining ().result ().value ();
+                }
+                catch (...) {
+                    if (_runtime_failures)
+                        _runtime_failures->report (std::current_exception ());
+                    published = false;
+                }
             }
         }
         std::unique_lock lock (_descriptor_publish_mutex);
@@ -44,7 +59,7 @@ bool mesh_node_host_service_t::publish_descriptor_state (framework_runtime_state
         // must still be able to report a competing claim during the shutdown read.
         if (_published_mesh_nodes.size () != _published_mesh_descriptors.size ()) {
             lock.unlock ();
-            return write_mesh_descriptor_state (state);
+            return write_mesh_descriptor_state (state) && published;
         }
         while (_descriptor_publication) {
             auto pending = _descriptor_publication;
@@ -61,7 +76,7 @@ bool mesh_node_host_service_t::publish_descriptor_state (framework_runtime_state
         lock.unlock ();
         publication->complete (result_t<bool>::success (written));
         request_descriptor_publication ();
-        return written;
+        return written && published;
     }
     catch (...) {
         return false;

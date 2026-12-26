@@ -293,6 +293,19 @@ void mesh_node_runtime_t::request_stop (const std::shared_ptr<mesh_node_runtime_
     }
 }
 
+void mesh_node_runtime_t::cancel_unsent_operations () noexcept
+{
+    if (!_node)
+        return;
+    try {
+        (void) _node->transport ().cancel_unsent_operations ();
+    }
+    catch (...) {
+        if (_state && _state->spot_state && _state->spot_state->runtime_failures ())
+            _state->spot_state->runtime_failures ()->report (std::current_exception ());
+    }
+}
+
 void mesh_node_runtime_t::cancel_pending_dispatch_waits () noexcept
 {
     spot_node_runtime_t (_state->spot_state).cancel_dispatch_waits ();

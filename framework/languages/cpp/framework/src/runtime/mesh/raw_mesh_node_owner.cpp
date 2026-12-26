@@ -590,9 +590,17 @@ void raw_mesh_node_owner_t::start ()
 // revision change, runs in an owner turn together with its submission, so a
 // route never receives a lower revision after a higher one (wire-protocol §4
 // DescriptorRevision ordering).
+std::size_t raw_mesh_node_owner_t::cancel_unsent_operations () noexcept
+{
+    return _operations ? _operations->cancel_unsent () : 0;
+}
+
 task_t<void> raw_mesh_node_owner_t::publish_draining ()
 {
     return runtime::run_blocking_step<void> ([this] () -> task_t<void> {
+        // Close admission for unsent requests before touching the descriptor
+        // lane or sending updates so a lane/send failure cannot leave them open.
+        (void) cancel_unsent_operations ();
         std::vector<std::function<void ()>> notifications;
         try {
             _lane
@@ -604,7 +612,6 @@ task_t<void> raw_mesh_node_owner_t::publish_draining ()
                                                   std::get<1> (publication));
               })
               .get ();
-            (void) _operations->cancel_unsent ();
         }
         catch (...) {
             std::rethrow_exception (
@@ -2560,7 +2567,7 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
         if (_operations->is_draining () && sink) {
             sink (foundation::operation_terminal_t::shutdown,
                   result_t<zlink::message_t>::success ({}));
-            co_return true;
+            co_return co_await await_request_admission (admitted->task ());
         }
         co_return false;
     }

@@ -70,6 +70,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     task_t<zlink::submit_result_t>
     submit_local_node_send (std::shared_ptr<detail::mesh_node_runtime_t> node,
                             std::vector<zlink::message_t> parts);
+    void begin_drain (std::chrono::steady_clock::time_point deadline) noexcept override;
     void seal_application_dispatch () noexcept override;
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override;

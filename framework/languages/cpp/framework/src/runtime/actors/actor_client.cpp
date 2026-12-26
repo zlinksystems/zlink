@@ -26,6 +26,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -333,10 +334,41 @@ class actor_client_impl_t final : public actor_client_t,
                                                  admitted);
         try {
             const auto actor_id_value = std::string (actor_id.value ());
-            auto actor = co_await await_result (resolve_actor (actor_id_value));
+            auto lookup_stop = std::make_shared<std::stop_source> ();
+            auto lookup = resolve_actor (actor_id_value, lookup_stop->get_token ());
+            auto ended_task = operation.completion->task ();
+            auto winner = std::make_shared<task_completion_source_t<bool>> ();
+            {
+                detail::ambient_context_scope_t scope (nullptr, nullptr, {}, false, true);
+                detail::observe_task_terminal (
+                  lookup, [weak_winner = std::weak_ptr{winner}] (const auto &) {
+                      if (const auto settled = weak_winner.lock ())
+                          settled->complete (result_t<bool>::success (true));
+                  });
+                detail::observe_task_terminal (
+                  ended_task, [weak_winner = std::weak_ptr{winner},
+                               weak_stop = std::weak_ptr{lookup_stop}] (const auto &) {
+                      if (const auto stop = weak_stop.lock ())
+                          stop->request_stop ();
+                      if (const auto settled = weak_winner.lock ())
+                          settled->complete (result_t<bool>::success (false));
+                  });
+            }
+            const bool lookup_won = co_await winner->task ();
+            if (!lookup_won) {
+                lookup_stop->request_stop ();
+                const auto ended = co_await await_result (ended_task);
+                co_return detail::propagate_failure<message_t> (
+                  ended, "Actor request ended during lookup");
+            }
+            auto actor = co_await await_result (lookup);
             const auto deadline = operation.registry->deadline (operation.id);
-            if (!deadline || *deadline <= std::chrono::steady_clock::now ()) {
-                const auto ended = co_await await_result (operation.completion->task ());
+            if (!deadline || *deadline <= std::chrono::steady_clock::now ()
+                || operation.registry->is_draining ()) {
+                if (deadline && operation.registry->is_draining ())
+                    operation.registry->fail (operation.id,
+                                              runtime::foundation::operation_terminal_t::shutdown);
+                const auto ended = co_await await_result (ended_task);
                 co_return detail::propagate_failure<message_t> (
                   ended, "Actor request ended during lookup");
             }
@@ -400,8 +432,9 @@ class actor_client_impl_t final : public actor_client_t,
         location_owner_token_t owner;
     };
 
-    task_t<resolved_actor_t> resolve_actor (std::string actor_id)
+    task_t<resolved_actor_t> resolve_actor (std::string actor_id, std::stop_token cancellation = {})
     {
+        const auto lifetime = shared_from_this ();
         const auto runtime = first_mesh_node ();
         if (!runtime) {
             co_return result_t<resolved_actor_t>::failure (
@@ -417,7 +450,8 @@ class actor_client_impl_t final : public actor_client_t,
                 _route_cache.erase (cached);
             }
         }
-        auto read = co_await await_result (_store->read_authority (actor_authority_key (actor_id)));
+        auto read = co_await await_result (
+          _store->read_authority (actor_authority_key (actor_id), cancellation));
         if (!read) {
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "actor authority lookup failed");
@@ -446,8 +480,10 @@ class actor_client_impl_t final : public actor_client_t,
                            snapshot->authority_owner_generation,
                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
                            snapshot->owner};
-        const auto lease_lifetime = co_await _store->owner_admission_lifetime (snapshot->owner);
-        if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()
+        const auto lease_lifetime =
+          co_await _store->owner_admission_lifetime (snapshot->owner, cancellation);
+        if (!cancellation.stop_requested ()
+            && _location_options.route_cache_max_age > std::chrono::milliseconds::zero ()
             && lease_lifetime) {
             const auto lifetime =
               std::min (std::chrono::duration_cast<std::chrono::steady_clock::duration> (
