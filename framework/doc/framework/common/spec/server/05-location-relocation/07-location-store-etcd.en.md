@@ -481,6 +481,10 @@ calculated and confirmed by the §12 tests.
 | `--auto-compaction-mode`·`--auto-compaction-retention` | `periodic`, `10m` | Keeps revisions longer than the 5-minute snapshot validity. A periodic value without a unit is read as hours, so the unit is written. |
 | `--quota-backend-bytes` | Sized to the operating data | When space runs out (`NOSPACE`), writes return errors (§10). |
 
+`--grpc-keepalive-min-time` isn't set above 10 seconds. The provider sends PINGs at least 10 seconds
+apart to find connections that don't respond ([§10.1](#101-etcd-call-rules)), and etcd closes the
+connection when PINGs keep arriving more often than this value.
+
 etcd notes that large requests can increase the latency of other requests. The §12 tests confirm
 that owner lease renewals still finish within the renew timeout (3 s by default) while the largest
 batch is processed.
@@ -523,6 +527,20 @@ the four languages. The four languages use the same proto copy kept once in the 
   it waits for the next attempt (`TRANSIENT_FAILURE`) fail immediately. Left as is, owner lease
   renewal could keep failing after the Location server came back, until the next connection attempt.
   A failed RPC isn't sent again just because the connection recovered.
+- **A connection that doesn't respond is discarded.** When a call is in progress and nothing has been
+  received on its connection for 10 seconds, the provider sends an HTTP/2 PING. If no answer arrives
+  within 3 seconds, it closes the connection and connects again. When a server disappears without
+  signaling a disconnect, or a device in between drops packets, a client without this check keeps
+  sending calls on the old connection, which is still open. Every call fails at its deadline, and the
+  client doesn't make another connection until the operating system gives up on the TCP connection.
+  - No PING is sent while no call is in progress. etcd counts a PING on a connection without calls, and
+    a PING more frequent than `--grpc-keepalive-min-time` (5 seconds by default), as a violation, and
+    closes the connection when violations accumulate.
+  - Calls that end because the connection was closed also follow the rules above. A write whose result
+    wasn't received isn't sent again on the new connection.
+- **One TCP connection attempt has a limit of 3 seconds.** When the limit passes, the provider ends the
+  attempt and tries again at the interval above. If a gRPC library doesn't offer this limit as a
+  setting, the provider enforces it itself.
 - **Errors are classified by the gRPC status code together with the status description,** because
   etcd uses the same code for different errors. This table owns the error classification, and §6, §7,
   and §10 use its results.
@@ -604,6 +622,9 @@ provider.
 - If the leader is stopped before the result is received, the operation ends with commit status unknown, and whether it applied can be decided with a direct read and the version.
 - If the provider reaches only a member separated from the majority, read and commit return a Store failure and don't return an old value as success.
 - A provider instance that uses a single endpoint keeps sending reads while that endpoint refuses connections for 60 seconds. Within 2 seconds of the endpoint accepting connections and being able to serve reads again, a read that the instance keeps sending succeeds.
+- A provider instance that uses a single endpoint keeps sending reads while all data in both directions on the established connection is dropped without closing it, and new connections are served normally. Within 15 seconds of the last data received on that connection, a read that the instance keeps sending succeeds.
+- A provider instance that uses a single endpoint keeps sending reads while, for 60 seconds, all data on the established connection is dropped and new connection attempts get no response. The old connection is never revived. Within 6 seconds of the endpoint accepting new connections and being able to serve reads, a read that the instance keeps sending succeeds.
+- In the two situations above, a write whose result wasn't received isn't sent again on the new connection.
 - In a cluster whose quota is full, a write ends as a Store failure and isn't returned as `Conflict` or `Applied`.
 
 **Snapshot and cleanup**
