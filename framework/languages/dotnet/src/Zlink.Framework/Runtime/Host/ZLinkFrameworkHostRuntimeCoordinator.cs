@@ -122,6 +122,7 @@ internal sealed class ZLinkFrameworkHostRuntimeCoordinator(
         using var lease = runtime.TelemetrySubmission.Current;
         maintenance.MarkError();
         runtime.ClearStreamLinger();
+        runtime.ClearMeshLinger();
         try
         {
             if (cancellationToken.IsCancellationRequested)

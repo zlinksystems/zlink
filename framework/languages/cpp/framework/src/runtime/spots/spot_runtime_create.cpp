@@ -168,7 +168,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
   std::uint64_t authority_owner_generation,
   std::shared_ptr<runtime::serial_execution_queue_t> retained_queue,
   std::function<task_t<void> (bool)> *preparation_terminal,
-  std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation)
+  std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation,
+  std::string content_type)
 {
     auto context_state = std::make_shared<spot_context_state_t> ();
     const auto id_value = std::string (spot_id);
@@ -275,12 +276,13 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         spot_lifecycle_callbacks_t lifecycle;
         zlink::message_t request;
         std::function<task_t<void> (void *)> staged_restore;
+        std::string content_type;
         spot_create_response_t response = spot_create_response_t::accept ();
         std::optional<message_t> create_reply;
         std::shared_ptr<runtime::host::spot_t> staged_native;
     };
-    const auto turn = std::make_shared<creation_turn_t> (
-      creation_turn_t{plan.lifecycle, std::move (request), staged_restore});
+    const auto turn = std::make_shared<creation_turn_t> (creation_turn_t{
+      plan.lifecycle, std::move (request), staged_restore, std::move (content_type)});
 
     const auto preparation = inherited_operation
                                ? inherited_operation
@@ -355,7 +357,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                             if (!context_state->is_instance_spot () && plan.lifecycle.on_create)
                                 response = co_await plan.lifecycle.on_create (
                                   context_state->spot_instance.get (), request,
-                                  *context_state->channel_runtime->serializers);
+                                  *context_state->channel_runtime->serializers, turn->content_type);
                         }
                         if (!response.accepted)
                             co_return;
@@ -401,9 +403,20 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
             const auto native = staged_native ? staged_native : context_state->native_spot.lock ();
             const auto published = co_await _state->lane.run_task ([&] {
                 const auto previous = _state->spot_contexts_by_id.find (id_value);
-                if ((previous != _state->spot_contexts_by_id.end ()
+                const bool replacing_closed_instance =
+                  previous != _state->spot_contexts_by_id.end () && previous->second._state
+                  && previous->second._state->is_instance_spot () && previous->second._state->closed
+                  && object_generation != 0
+                  && previous->second._state->object_generation != object_generation
+                  && (previous->second._state->closed == spot_close_reason_t::host_shutdown
+                      || (previous->second._state->serial_queue
+                          && (previous->second._state->serial_queue->closed ()
+                              || previous->second._state->serial_queue->execution_status ()
+                                   == runtime::serial_execution_queue_t::execution_status_t::
+                                     ownership_lost)));
+                if ((previous != _state->spot_contexts_by_id.end () && !replacing_closed_instance
                      && (!retained_queue || !previous->second._state->closed))
-                    || (_state->native_spots_by_id.contains (id_value)
+                    || (!replacing_closed_instance && _state->native_spots_by_id.contains (id_value)
                         && _state->native_spots_by_id.at (id_value) != native)) {
                     return false;
                 }
@@ -513,7 +526,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
   std::uint64_t object_generation,
   std::string mesh_name,
   std::uint64_t authority_owner_generation,
-  std::function<task_t<void> (bool)> *preparation_terminal)
+  std::function<task_t<void> (bool)> *preparation_terminal,
+  std::string content_type)
 {
     const auto state = _state;
     spot_node_runtime_t owner (state);
@@ -523,6 +537,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         std::shared_ptr<local_spot_create_result_t> existing;
         std::shared_ptr<task_completion_source_t<void>> pending;
         std::shared_ptr<task_completion_source_t<void>> completion;
+        std::shared_ptr<service::spot_t> stale_native;
         std::uint64_t reservation = 0;
     };
     const auto qualify_generation = [&] (std::uint64_t generation) {
@@ -547,17 +562,31 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         creation_admission_t result;
         if (const auto existing = state->spot_contexts_by_id.find (id_value);
             existing != state->spot_contexts_by_id.end ()) {
-            qualify_generation (existing->second._state->object_generation);
-            const auto existing_name = state->spot_names_by_id.find (id_value);
-            if (existing_name != state->spot_names_by_id.end ()
-                && !same_spot_type (existing_name->second)) {
-                throw framework_exception_t (framework_error_kind_t::type_mismatch,
-                                             "spot id is already bound to a different spot type");
+            const auto &existing_state = existing->second._state;
+            const bool stale_closed_instance =
+              existing_state && existing_state->is_instance_spot () && existing_state->closed
+              && object_generation != 0 && existing_state->object_generation != object_generation
+              && (existing_state->closed == spot_close_reason_t::host_shutdown
+                  || (existing_state->serial_queue
+                      && (existing_state->serial_queue->closed ()
+                          || existing_state->serial_queue->execution_status ()
+                               == runtime::serial_execution_queue_t::execution_status_t::
+                                 ownership_lost)));
+            if (!stale_closed_instance) {
+                qualify_generation (existing_state->object_generation);
+                const auto existing_name = state->spot_names_by_id.find (id_value);
+                if (existing_name != state->spot_names_by_id.end ()
+                    && !same_spot_type (existing_name->second)) {
+                    throw framework_exception_t (
+                      framework_error_kind_t::type_mismatch,
+                      "spot id is already bound to a different spot type");
+                }
+                result.existing = std::make_shared<local_spot_create_result_t> (
+                  local_spot_create_result_t{spot_id, spot_create_state_t::existing, std::nullopt,
+                                             spot_context_t (existing_state)});
+                return result;
             }
-            result.existing = std::make_shared<local_spot_create_result_t> (
-              local_spot_create_result_t{spot_id, spot_create_state_t::existing, std::nullopt,
-                                         spot_context_t (existing->second._state)});
-            return result;
+            result.stale_native = existing_state->native_spot.lock ();
         }
         if (const auto pending = state->pending_spot_creations_by_id.find (id_value);
             pending != state->pending_spot_creations_by_id.end ()) {
@@ -603,12 +632,16 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         });
     }
 
+    if (admission.stale_native)
+        (void) admission.stale_native->close ();
+
     std::exception_ptr failure;
     std::shared_ptr<local_spot_create_result_t> creation;
     try {
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
-          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal);
+          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {},
+          std::move (content_type));
     }
     catch (...) {
         failure = std::current_exception ();

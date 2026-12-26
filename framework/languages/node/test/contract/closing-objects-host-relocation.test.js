@@ -7,6 +7,7 @@ const {
   ZLinkFrameworkRelocationOutcome,
   ZLinkFrameworkRelocationReason,
   ZLinkFrameworkRuntimeState,
+  ZLinkObjectRole,
   ZLinkSpotCloseReason,
   ZLinkSpotKind,
   ZLinkUserSpotExecutionMode
@@ -15,13 +16,18 @@ const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException
 } = require('../../packages/framework/dist/contracts');
+const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
 const {
-  ZLinkFrameworkRuntimeHost,
-  ZLinkHostServiceRelocationRuntime
-} = require('../../packages/framework/dist/internal');
+  ZLinkRuntimeTaskErrorSink,
+  ZLinkRuntimeTaskRunner
+} = require('../../packages/framework/dist/runtime/execution');
+const { createFakeRelocationHost } = require('./helpers/fake-relocation-host');
 const {
   ZLinkActorRuntimeState
 } = require('../../packages/framework/dist/runtime/actors/actor-runtime-state');
+const {
+  MeshPeerRuntimeState
+} = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const {
   encodeActorAuthorityIdentity
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
@@ -36,9 +42,6 @@ const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runti
 const {
   ZLinkSpotActivation
 } = require('../../packages/framework/dist/runtime/spots/spot-activation-state');
-const {
-  ZLinkSpotActivationRegistry
-} = require('../../packages/framework/dist/runtime/spots/spot-activation-registry');
 const {
   ZLinkSpotSerialTurnExecutor
 } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
@@ -58,13 +61,59 @@ const MESH = 'mesh-closing';
 const SOURCE_RID = 'node-source';
 const TARGET_RID = 'node-target';
 const OWNER_ID = 'owner-1';
+class TestSpot {}
 
 function targetDescriptor() {
   return {
+    meshName: MESH,
     rid: TARGET_RID,
     lifecycleGeneration: 1n,
+    descriptorRevision: 1n,
+    endpoint: 'tcp://target',
     applicationVersion: 1n,
-    entrySpotId: TARGET_RID
+    entrySpotId: TARGET_RID,
+    objectRole: ZLinkObjectRole.Server,
+    placementWeight: 100,
+    state: ZLinkFrameworkRuntimeState.Serving,
+    ownerId: OWNER_ID,
+    leaseGeneration: 1n,
+    securityIdentity: TARGET_RID,
+    updatedAt: new Date(),
+    activationConcurrency: { active: 0, limit: 0 },
+    populationCapacity: {
+      actors: { active: 0, reserved: 0, limit: 0 },
+      spots: { active: 0, reserved: 0, limit: 0 },
+      spotTypes: [
+        { objectKind: 'user_spot', stableType: 'Room', active: 0, reserved: 0, limit: 0 },
+        { objectKind: 'instance_spot', stableType: 'Room', active: 0, reserved: 0, limit: 0 }
+      ]
+    },
+    objectCapabilities: [
+      {
+        objectKind: 'actor',
+        stableType: 'Worker',
+        policy: 'recreate',
+        hasSnapshotAdapter: false,
+        limit: 0,
+        entryAccepted: true
+      },
+      {
+        objectKind: 'user_spot',
+        stableType: 'Room',
+        policy: 'recreate',
+        hasSnapshotAdapter: false,
+        limit: 0,
+        entryAccepted: false
+      },
+      {
+        objectKind: 'instance_spot',
+        stableType: 'Room',
+        policy: 'recreate',
+        hasSnapshotAdapter: false,
+        limit: 0,
+        entryAccepted: false
+      }
+    ]
   };
 }
 
@@ -171,6 +220,8 @@ function createRuntimeHarness({
 }) {
   const actorMap = new Map(actorStates.map((state) => [state.actorId, state]));
   const events = [];
+  let storeRevision = 0;
+  const writtenRelocations = new Map();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     registration: {
       spotNodes: new Map([
@@ -178,14 +229,50 @@ function createRuntimeHarness({
           MESH,
           {
             actorFactoryRegistrations: { Worker: { relocation: { kind: 'recreate' } } },
-            spotFactoryRegistrations: { Room: { relocation: { kind: 'recreate' } } },
-            instanceSpotFactoryRegistrations: { Room: { relocation: { kind: 'recreate' } } }
+            spotFactoryRegistrations: {
+              Room: { implementation: TestSpot, relocation: { kind: 'recreate' } }
+            },
+            instanceSpotFactoryRegistrations: {
+              Room: { implementation: TestSpot, relocation: { kind: 'recreate' } }
+            }
           }
         ]
       ])
     },
+    currentOwner: () => ({ ownerId: OWNER_ID, leaseGeneration: 1n }),
     locationStore: () => ({
-      readAuthority: storeRead
+      readAuthority: async (key, signal) => {
+        const snapshot = await storeRead(key, signal);
+        const saved = writtenRelocations.get(key.value);
+        if (snapshot?.kind === 'snapshot' && saved !== undefined) {
+          return {
+            ...snapshot,
+            storeVersion: saved.storeVersion,
+            relocation: saved.relocation
+          };
+        }
+        return snapshot;
+      },
+      storeAggregateInventory: async () => '0'.repeat(64)
+    }),
+    writeAuthority: async (key, _expected, mutation) => {
+      storeRevision += 1;
+      const storeVersion = { value: `v-${storeRevision}` };
+      writtenRelocations.set(key.value, { storeVersion, relocation: mutation.relocation });
+      return {
+        kind: 'stored',
+        snapshot: {
+          key,
+          storeVersion,
+          relocation: mutation.relocation
+        }
+      };
+    },
+    liveDescriptors: async () => [targetDescriptor()],
+    localDescriptor: () => ({
+      rid: SOURCE_RID,
+      lifecycleGeneration: 1n,
+      applicationVersion: 1n
     }),
     actorManager: () => ({
       getState: (id) => actorMap.get(id),
@@ -216,6 +303,9 @@ function createRuntimeHarness({
     },
     meshNode: () => ({
       status: () => ({ routingId: SOURCE_RID, lifecycleGeneration: 1n }),
+      peers: () => [
+        { routingId: TARGET_RID, lifecycleGeneration: 1n, state: MeshPeerRuntimeState.Serving }
+      ],
       freezeSpotRelocationIngress: async () => [],
       sealSpotMessageFollowIngress: (spot) => {
         events.push('spot:follow-seal');
@@ -225,49 +315,7 @@ function createRuntimeHarness({
       commitSpotMessageFollowIngress: async () => {}
     })
   });
-  runtime.selectTarget = async () => targetDescriptor();
   runtime.waitForRelocationBudgetHeadroom = async () => {};
-  runtime.sourceCaptureOwner = () => ({
-    captureStandaloneActor: async (_id, _gen, unit) => {
-      await unit.seal();
-      return {
-        envelope: {},
-        commitSource: async () => {},
-        abortSource: async () => {
-          await unit.abortSeal();
-        },
-        discardSource: async () => {}
-      };
-    },
-    captureUserSpotAggregate: async (_id, _gen, spotUnit, actorUnits) => {
-      try {
-        await spotUnit.seal();
-        for (const unit of actorUnits) await unit.seal();
-      } catch (error) {
-        await spotUnit.abortSeal();
-        throw error;
-      }
-      return {
-        envelope: {},
-        commitSource: async () => {},
-        abortSource: async () => {
-          await spotUnit.abortSeal();
-        },
-        discardSource: async () => {}
-      };
-    },
-    captureInstanceSpotAggregate: async (_id, _gen, spotUnit) => {
-      await spotUnit.seal();
-      return {
-        envelope: {},
-        commitSource: async () => {},
-        abortSource: async () => {
-          await spotUnit.abortSeal();
-        },
-        discardSource: async () => {}
-      };
-    }
-  });
   runtime.runCoordinator = async (_mesh, _target, authority, captured) => {
     events.push(`coordinate:${authority.allocation.objectKind}`);
     await onRunCoordinator(authority, captured);
@@ -280,6 +328,7 @@ function createSpotActivationFixture(spotId, executionMode, onCapture) {
     spotId,
     meshName: MESH,
     executionMode,
+    spotType: TestSpot,
     domain: { kind: executionMode === undefined ? 'instance' : 'user' },
     serial: new ZLinkSpotSerialTurnExecutor(),
     captureRelocation: async () => {
@@ -361,7 +410,6 @@ test('PerActor Spot member Actor destroyed during shell batch is skipped before 
       }
     }
   });
-  runtime.spotKind = () => 'user_spot';
 
   await runtime.relocateMesh(MESH);
 
@@ -379,7 +427,6 @@ for (const kind of ['user_spot', 'instance_spot']) {
       spotActivations: [activation],
       storeRead: async () => spotSnapshot(kind, `spot-${kind}`, 'closing')
     });
-    runtime.spotKind = () => kind;
 
     await runtime.relocateMesh(MESH);
 
@@ -405,7 +452,6 @@ test('SpotWide User Spot that enters Closing after member session prep rolls bac
       spotClosing = true;
     }
   });
-  runtime.spotKind = () => 'user_spot';
 
   await runtime.relocateMesh(MESH);
 
@@ -544,47 +590,20 @@ for (const mode of ['explicit', 'application_signaled']) {
       const onClosingRelease = deferred();
       const events = [];
 
-      const serial = new ZLinkSpotSerialTurnExecutor();
-      const activation = {
+      const activation = createRealSpotFixture({
         spotId: 'spot-real',
-        meshName: MESH,
-        executionMode: ZLinkUserSpotExecutionMode.SpotWide,
-        objectGeneration: 1n,
-        domain: { kind: 'instance', objectGeneration: 1n },
-        serial,
-        spot: {},
-        executionBarrier: {
-          isSealed: false,
-          isCloseSealed: false,
-          waitForStartedTurns: async () => {}
-        },
-        canClose: () => true,
-        markClosed: () => {},
-        sealExecution: () => ({ kind: 'close' }),
-        commitExecutionSeal: () => true,
-        captureRelocation: async () => {
+        kind: 'instance_spot',
+        mode: undefined,
+        onCapture: async () => {
           events.push('execution:seal');
-          return { timers: [] };
         },
-        abortRelocation: () => true,
-        commitActorDeparture: () => {},
-        memberActorIds: () => [].values()
-      };
+        onClosing: async () => {
+          onClosingEntered.resolve();
+          await onClosingRelease.promise;
+        }
+      });
 
-      const manager = Object.create(DefaultZLinkSpotManager.prototype);
-      manager.closeOperations = new Map();
-      manager.activations = {
-        resolve: (mesh, id) => (mesh === MESH && id === 'spot-real' ? activation : undefined),
-        activationForClose: (mesh, id) =>
-          mesh === MESH && id === 'spot-real' ? activation : undefined,
-        finishClose: () => {}
-      };
-      manager.options = {
-        defaultRequestTimeoutMs: 10_000,
-        statefulExecution: {
-          hostState: () => ZLinkFrameworkRuntimeState.Relocating,
-          admissionOpen: () => false
-        },
+      const manager = createRealSpotManager([activation], {
         beginInstanceClosingAuthority: async (_mesh, _spotId, onCommitted) => {
           casEntered.resolve();
           await casRelease.promise;
@@ -592,25 +611,11 @@ for (const mode of ['explicit', 'application_signaled']) {
           onCommitted();
           return { release: async () => {} };
         }
-      };
-      manager.activationLifecycle = {
-        sealForClose: async () => {},
-        cleanupClosedActivation: async () => {
-          onClosingEntered.resolve();
-          await onClosingRelease.promise;
-          return undefined;
-        }
-      };
-      manager.relocationActivations = () => [activation];
+      });
 
       const closePromise =
         mode === 'explicit'
-          ? manager.closeWithReason(
-              MESH,
-              'spot-real',
-              undefined,
-              ZLinkSpotCloseReason.ExplicitClose
-            )
+          ? manager.close(MESH, 'spot-real')
           : manager.closeFromContext(activation, 1n);
 
       await casEntered.promise;
@@ -628,7 +633,6 @@ for (const mode of ['explicit', 'application_signaled']) {
         },
         storeRead: async () => spotSnapshot('instance_spot', 'spot-real')
       });
-      runtime.spotKind = () => 'instance_spot';
 
       let relocationSettled = false;
       const relocation = runtime
@@ -659,7 +663,7 @@ for (const mode of ['explicit', 'application_signaled']) {
   }
 }
 
-test('Host finishes with Relocated/None when all objects are already Closing without waiting for peer or cleanup', async () => {
+test('Host finishes with Relocated/None when all objects are already Closing without waiting for peer or cleanup', async (t) => {
   const closingActor = createActorState('actor-closing');
   const accepted = deferred();
   const terminal = deferred();
@@ -676,47 +680,52 @@ test('Host finishes with Relocated/None when all objects are already Closing wit
     ZLinkUserSpotExecutionMode.SpotWide
   );
 
-  const host = Object.create(ZLinkFrameworkRuntimeHost.prototype);
-  Object.defineProperty(host, 'isStarted', { value: true });
-  host.options = { registration: { spotNodes: new Map([[MESH, {}]]) } };
-  Object.defineProperty(host, 'spotManager', {
-    value: {
-      relocationActivations: () => [closingSpot],
-      isSpotClosing: () => true
-    }
+  const { host } = await createFakeRelocationHost({
+    spotNodes: {
+      [MESH]: {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: SOURCE_RID }
+      }
+    },
+    nodeRid: SOURCE_RID,
+    pollingIntervalMs: 50
   });
-  Object.defineProperty(host, 'actorManager', {
-    value: {
-      snapshotStates: () => [closingActor]
-    }
+  t.after(() => {
+    terminal.resolve();
+    return host.stop();
   });
-  host.executionState = { abortController: new AbortController() };
-  host.serviceRelocation = {
-    hasUnfinishedRelocation: async () => false
-  };
-  host.spotNodeRuntime = { waitForRuntimeWeightPublication: async () => {} };
-  host.routeMeshCoordinator = {
-    prepareHostRetire: async () => 'prepared',
-    relocateHost: async () => ({ kind: 'drained' })
-  };
-  host.setRuntimeState = () => {};
-  host.publishHostRelocated = async () => {};
-  host.resetBlockedRelocation = (result) => result;
-  host.completeRelocation = (result) => result;
 
-  assert.equal(host.hasLocalStatefulRelocationWork(), false);
-  const result = await host.runRelocation(
-    ZLinkFrameworkRelocationMode.PlannedMaintenance,
-    1n,
-    1000,
-    new AbortController().signal
-  );
+  host.setSpotManager({
+    relocationActivations: () => [closingSpot],
+    isSpotClosing: () => true,
+    formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
+  });
+  host.setActorManager({
+    snapshotStates: () => [closingActor]
+  });
+  let peerChecks = 0;
+  host.locationOwner.currentRuntime.listLiveMeshNodes = async () => {
+    peerChecks += 1;
+    return [];
+  };
+  host.serviceRelocation.hasUnfinishedRelocation = async () => false;
+  host.routeMeshCoordinator.prepareHostRetire = async () => 'prepared';
+  host.routeMeshCoordinator.rollbackHostRetire = async () => {};
+  host.routeMeshCoordinator.clearHostRetiringPrepared = () => {};
+  host.routeMeshCoordinator.relocateHost = async () => ({ kind: 'drained' });
+  host.publishHostRelocated = async () => {};
+
+  const result = await host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 1_000
+  });
+  assert.equal(peerChecks, 0);
   assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
   assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
   terminal.resolve();
 });
 
-test('Host preflight stops waiting for a peer once the last object confirms Closing', async () => {
+test('Host preflight stops waiting for a peer once the last object confirms Closing', async (t) => {
   const actor = createActorState('actor-closing-during-preflight');
   const accepted = deferred();
   const terminal = deferred();
@@ -726,39 +735,53 @@ test('Host preflight stops waiting for a peer once the last object confirms Clos
     callerTurns: new Set()
   }));
 
-  const host = Object.create(ZLinkFrameworkRuntimeHost.prototype);
-  host.options = {
-    registration: {
-      spotNodes: new Map([[MESH, { router: {} }]]),
-      locations: { options: { pollingIntervalMs: 1 } }
-    }
-  };
-  host.locationOwner = { currentRuntime: {} };
-  Object.defineProperty(host, 'spotManager', {
-    value: {
-      relocationActivations: () => [],
-      isSpotClosing: () => false
-    }
+  const { host } = await createFakeRelocationHost({
+    spotNodes: {
+      [MESH]: {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: SOURCE_RID }
+      }
+    },
+    nodeRid: SOURCE_RID,
+    pollingIntervalMs: 1
   });
-  Object.defineProperty(host, 'actorManager', {
-    value: {
-      snapshotStates: () => [actor]
-    }
+  t.after(() => {
+    terminal.resolve();
+    return host.stop();
+  });
+
+  host.setSpotManager({
+    relocationActivations: () => [],
+    isSpotClosing: () => false,
+    formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
+  });
+  host.setActorManager({
+    snapshotStates: () => [actor]
   });
   let peerChecks = 0;
-  host.hasExactAutomaticPeerReadiness = async () => {
+  host.locationOwner.currentRuntime.listLiveMeshNodes = async () => {
     peerChecks += 1;
     accepted.resolve();
     await actor.awaitClosingDecision();
-    return false;
+    return [];
   };
+  host.serviceRelocation.hasUnfinishedRelocation = async () => false;
+  host.routeMeshCoordinator.prepareHostRetire = async () => 'prepared';
+  host.routeMeshCoordinator.rollbackHostRetire = async () => {};
+  host.routeMeshCoordinator.clearHostRetiringPrepared = () => {};
+  host.routeMeshCoordinator.relocateHost = async () => ({ kind: 'drained' });
+  host.publishHostRelocated = async () => {};
 
   let now = 100;
   const originalNow = performance.now;
   performance.now = () => now;
   try {
-    const blocker = await host.preflightAutomaticPeerReadiness(now + 10, 1n);
-    assert.equal(blocker, undefined);
+    const result = await host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 10
+    });
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
     assert.equal(peerChecks, 1);
     assert.equal(now, 100);
   } finally {
@@ -849,51 +872,13 @@ for (const spotCase of [
       let closeAuthorityEntered = false;
       let sealed = false;
 
-      const serial = new ZLinkSpotSerialTurnExecutor();
-      const activation = {
+      const activation = createRealSpotFixture({
         spotId,
-        meshName: MESH,
-        executionMode: spotCase.mode,
-        objectGeneration: 1n,
-        domain:
-          spotCase.kind === 'instance_spot'
-            ? { kind: 'instance', objectGeneration: 1n }
-            : { kind: 'user', objectGeneration: 1n },
-        serial,
-        spot: {},
-        executionBarrier: {
-          get isSealed() {
-            return sealed;
-          },
-          isCloseSealed: false,
-          waitForStartedTurns: async () => {}
-        },
-        canClose: () => true,
-        markClosed: () => {},
-        sealExecution: () => ({ kind: 'close' }),
-        commitExecutionSeal: () => true,
-        captureRelocation: async () => {
-          sealed = true;
-          return { timers: [] };
-        },
-        abortRelocation: () => true,
-        commitActorDeparture: () => {},
-        memberActorIds: () => [].values()
-      };
+        kind: spotCase.kind,
+        mode: spotCase.mode
+      });
 
-      const manager = Object.create(DefaultZLinkSpotManager.prototype);
-      manager.closeOperations = new Map();
-      manager.activations = {
-        resolve: (mesh, id) => (mesh === MESH && id === spotId ? activation : undefined),
-        activationForClose: (mesh, id) => (mesh === MESH && id === spotId ? activation : undefined),
-        finishClose: () => {}
-      };
-      manager.options = {
-        defaultRequestTimeoutMs: 10_000,
-        statefulExecution: {
-          hostState: () => ZLinkFrameworkRuntimeState.Relocating,
-          admissionOpen: () => false
-        },
+      const manager = createRealSpotManager([activation], {
         beginInstanceClosingAuthority: async (_mesh, _spotId, onCommitted) => {
           closeAuthorityEntered = true;
           onCommitted();
@@ -904,12 +889,7 @@ for (const spotCase of [
           onCommitted();
           return { release: async () => {} };
         }
-      };
-      manager.activationLifecycle = {
-        sealForClose: async () => {},
-        cleanupClosedActivation: async () => undefined
-      };
-      manager.relocationActivations = () => [activation];
+      });
 
       const { runtime, events } = createRuntimeHarness({
         spotActivations: [activation],
@@ -921,9 +901,8 @@ for (const spotCase of [
           return spotSnapshot(spotCase.kind, spotId);
         }
       });
-      runtime.spotKind = () => spotCase.kind;
 
-      const captureRelocation = activation.captureRelocation;
+      const captureRelocation = activation.captureRelocation.bind(activation);
       activation.captureRelocation = async () => {
         events.push('execution:seal');
         return captureRelocation();
@@ -945,8 +924,12 @@ for (const spotCase of [
       // Enqueue Close while relocation already owns the serial lifecycle slot.
       const closePromise =
         spotCase.kind === 'instance_spot'
-          ? manager.closeWithReason(MESH, spotId, undefined, ZLinkSpotCloseReason.ExplicitClose)
-          : manager.closeFromContext(activation, 1n);
+          ? manager.close(MESH, spotId)
+          : manager.closeUserWithAuthority(MESH, spotId, (onCommitted) => {
+              closeAuthorityEntered = true;
+              onCommitted();
+              return Promise.resolve({ release: async () => {} });
+            });
 
       assert.equal(manager.pendingSpotCloseDecision(MESH, spotId), undefined);
       assert.equal(closeAuthorityEntered, false);
@@ -989,7 +972,7 @@ test('Spot close decision waits stop promptly when the abort signal fires', asyn
   stalledDecision.resolve();
 });
 
-test('Host completes with Relocated/None when the last object confirms Closing during the final preflight wait', async () => {
+test('Host completes with Relocated/None when the last object confirms Closing during the final preflight wait', async (t) => {
   const actor = createActorState('actor-closing-during-final-wait');
   const accepted = deferred();
   const terminal = deferred();
@@ -999,69 +982,68 @@ test('Host completes with Relocated/None when the last object confirms Closing d
     callerTurns: new Set()
   }));
 
-  const host = Object.create(ZLinkFrameworkRuntimeHost.prototype);
-  Object.defineProperty(host, 'isStarted', { value: true });
-  host.options = {
-    registration: {
-      spotNodes: new Map([[MESH, { router: {} }]]),
-      locations: { options: { pollingIntervalMs: 10 } }
-    }
-  };
-  host.locationOwner = { currentRuntime: {} };
-  Object.defineProperty(host, 'spotManager', {
-    value: {
-      relocationActivations: () => [],
-      isSpotClosing: () => false
-    }
+  const { host } = await createFakeRelocationHost({
+    spotNodes: {
+      [MESH]: {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: SOURCE_RID }
+      }
+    },
+    nodeRid: SOURCE_RID,
+    pollingIntervalMs: 10
   });
-  Object.defineProperty(host, 'actorManager', {
-    value: {
-      snapshotStates: () => [actor]
-    }
+  t.after(() => {
+    terminal.resolve();
+    return host.stop();
   });
-  host.executionState = { abortController: new AbortController() };
-  host.serviceRelocation = {
-    hasUnfinishedRelocation: async () => false
-  };
-  host.spotNodeRuntime = { waitForRuntimeWeightPublication: async () => {} };
-  host.routeMeshCoordinator = {
-    prepareHostRetire: async () => 'prepared',
-    relocateHost: async () => ({ kind: 'drained' })
-  };
-  host.setRuntimeState = () => {};
+
+  host.setSpotManager({
+    relocationActivations: () => [],
+    isSpotClosing: () => false,
+    formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
+  });
+  host.setActorManager({
+    snapshotStates: () => [actor]
+  });
+  host.serviceRelocation.hasUnfinishedRelocation = async () => false;
+  host.routeMeshCoordinator.prepareHostRetire = async () => 'prepared';
+  host.routeMeshCoordinator.rollbackHostRetire = async () => {};
+  host.routeMeshCoordinator.clearHostRetiringPrepared = () => {};
+  host.routeMeshCoordinator.relocateHost = async () => ({ kind: 'drained' });
   host.publishHostRelocated = async () => {};
-  host.resetBlockedRelocation = (result) => result;
-  host.completeRelocation = (result) => result;
 
   let peerChecks = 0;
-  host.hasExactAutomaticPeerReadiness = async () => {
+  host.locationOwner.currentRuntime.listLiveMeshNodes = async () => {
     peerChecks += 1;
     // Closing is still unconfirmed when the readiness check finishes.
     assert.equal(actor.isClosingConfirmed, false);
-    return false;
+    return [];
   };
 
   let now = 100;
+  let fired = false;
   const originalNow = performance.now;
   const originalSetTimeout = globalThis.setTimeout;
   performance.now = () => now;
-  globalThis.setTimeout = (callback, _delay, ...args) => {
-    void (async () => {
-      accepted.resolve();
-      await actor.awaitClosingDecision();
-      // Advance past deadlineAt before the final wait completes so the loop exits.
-      now = 110;
-      callback(...args);
-    })();
-    return 0;
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (!fired && delay === 10) {
+      fired = true;
+      void (async () => {
+        accepted.resolve();
+        await actor.awaitClosingDecision();
+        // Advance past deadlineAt before the final wait completes so the loop exits.
+        now = 110;
+        callback(...args);
+      })();
+      return 0;
+    }
+    return originalSetTimeout(callback, delay, ...args);
   };
   try {
-    const result = await host.runRelocation(
-      ZLinkFrameworkRelocationMode.PlannedMaintenance,
-      1n,
-      10,
-      new AbortController().signal
-    );
+    const result = await host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 10
+    });
     assert.equal(peerChecks, 1);
     assert.equal(actor.isClosingConfirmed, true);
     assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
@@ -1073,7 +1055,7 @@ test('Host completes with Relocated/None when the last object confirms Closing d
   }
 });
 
-function createRealSpotFixture({ spotId, kind, mode }) {
+function createRealSpotFixture({ spotId, kind, mode, onClosing, onCapture }) {
   const domain =
     kind === 'instance_spot'
       ? { kind: 'instance', objectGeneration: 1n }
@@ -1088,31 +1070,37 @@ function createRealSpotFixture({ spotId, kind, mode }) {
     meshName: MESH,
     spotId,
     domain,
-    spotType: class TestSpot {},
-    spot: {},
+    spotType: TestSpot,
+    spot: onClosing === undefined ? {} : { onClosing },
     serial,
     timers: {
       setExecutionBarrier() {},
       captureRelocation: async () => [],
       abortRelocation() {},
       commitRelocation: async () => {},
+      dispose: async () => {},
       hasActiveTimers: false
     },
     actorHandlers: {},
     handlers: {}
   });
+  if (onCapture !== undefined) {
+    const capture = activation.captureRelocation.bind(activation);
+    activation.captureRelocation = async () => {
+      await onCapture();
+      return capture();
+    };
+  }
   return activation;
 }
 
-function createRealSpotManager(activations) {
-  const registry = new ZLinkSpotActivationRegistry();
-  for (const activation of activations) {
-    registry.register(activation);
-  }
-  const manager = Object.create(DefaultZLinkSpotManager.prototype);
-  manager.closeOperations = new Map();
-  manager.activations = registry;
-  manager.options = {
+function createRealSpotManager(activations, overrides = {}) {
+  const manager = new DefaultZLinkSpotManager({
+    detachedTaskRunner: new ZLinkRuntimeTaskRunner(
+      new ZLinkRuntimeTaskErrorSink(),
+      new AbortController().signal
+    ),
+    spotFactories: [],
     defaultRequestTimeoutMs: 10_000,
     statefulExecution: {
       hostState: () => ZLinkFrameworkRuntimeState.Relocating,
@@ -1125,12 +1113,12 @@ function createRealSpotManager(activations) {
     beginUserClosingAuthority: async (_mesh, _spotId, _gen, onCommitted) => {
       onCommitted();
       return { release: async () => {} };
-    }
-  };
-  manager.activationLifecycle = {
-    sealForClose: async () => {},
-    cleanupClosedActivation: async () => undefined
-  };
+    },
+    ...overrides
+  });
+  for (const activation of activations) {
+    manager.activations.register(activation);
+  }
   return manager;
 }
 
@@ -1198,13 +1186,11 @@ for (const spotCase of [
           try {
             const closed =
               spotCase.kind === 'instance_spot'
-                ? await manager.closeWithReason(
-                    MESH,
-                    spotId,
-                    undefined,
-                    ZLinkSpotCloseReason.ExplicitClose
-                  )
-                : await manager.closeFromContext(targetActivation, 1n);
+                ? await manager.close(MESH, spotId)
+                : await manager.closeUserWithAuthority(MESH, spotId, (onCommitted) => {
+                    onCommitted();
+                    return Promise.resolve({ release: async () => {} });
+                  });
             assert.equal(closed, true);
             // Let releaseCloseOperation clear the close record before the unit starts.
             await new Promise((resolve) => setImmediate(resolve));
@@ -1212,7 +1198,7 @@ for (const spotCase of [
             assert.equal(manager.resolveRelocationActivation(MESH, spotId), undefined);
             assert.equal(targetActivation.isClosed, true);
             assert.equal(targetActivation.executionBarrier.isCloseSealed, true);
-            assert.equal(targetActivation.serial.scheduler.admissionClosed, true);
+            assert.notEqual(targetActivation.serial.applicationAdmissionRefusal(false), undefined);
           } finally {
             siblingDone.resolve();
           }
@@ -1225,7 +1211,6 @@ for (const spotCase of [
       ...originalSpotManager(),
       resolveRelocationActivation: (mesh, id) => manager.resolveRelocationActivation(mesh, id)
     });
-    runtime.spotKind = () => spotCase.kind;
 
     if (spotCase.siblingKind === 'shell') {
       const realShell = runtime.relocatePerActorSpotShell.bind(runtime);
@@ -1264,7 +1249,6 @@ test('Spot activation removed without closing is not skipped by relocation', asy
     ...originalSpotManager(),
     resolveRelocationActivation: (mesh, id) => manager.resolveRelocationActivation(mesh, id)
   });
-  runtime.spotKind = () => 'instance_spot';
 
   // Simulate execution-right discard: barrier gets a close seal, registry removes activation,
   // but runCloseOperation never marked the activation closed.
@@ -1316,7 +1300,6 @@ test('SpotWide Spot aggregate skips a departed member that was destroyed before 
     ...originalSpotManager(),
     resolveRelocationActivation: (mesh, id) => manager.resolveRelocationActivation(mesh, id)
   });
-  runtime.spotKind = () => 'user_spot';
 
   await runtime.relocateMesh(MESH);
 

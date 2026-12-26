@@ -7,12 +7,14 @@ import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
@@ -197,7 +199,8 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                 admission == null ? new CompletableFuture<>() : admission;
         accepted.whenComplete(
                 (ignored, failure) -> {
-                    if (failure != null) received.close();
+                    if (failure != null && !ZLinkRelocatedOwnerFailure.matches(failure))
+                        received.close();
                 });
         long routeBytes =
                 ZLinkReceiveBatchBudget.bytesOf(
@@ -490,7 +493,8 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     CompletionStage<ZLinkSpotActorJoinResult> admitCanonicalActorJoin(
             ZLinkActorSpotRoutePackets.TransferRequest request,
             ServiceWireV1.ActorJoin canonicalJoin,
-            byte[] payload) {
+            byte[] payload,
+            ZLinkActivationAdmission.Permit admissionPermit) {
         return admitActorJoin(
                 () ->
                         host.actorAdmissions()
@@ -517,7 +521,8 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                                                 actorId,
                                                                                                                 joinMessage(
                                                                                                                         canonicalJoin,
-                                                                                                                        payload))))));
+                                                                                                                        payload)))),
+                                        admissionPermit));
     }
 
     private ZLinkMessage joinMessage(ServiceWireV1.ActorJoin canonicalJoin, byte[] payload) {
@@ -560,7 +565,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
         return context.runClosing(callback);
     }
 
-    private CompletionStage<Void> closeResourcesAsync() {
+    CompletionStage<Void> closeResourcesAsync() {
         closePendingActorMessage();
         closeActiveRouteReceives();
         return context.closeResourcesAsync();

@@ -188,6 +188,19 @@ inline const object_ref_t &relocation_primary (const std::vector<object_ref_t> &
     return *primary;
 }
 
+enum class owner_lease_state_t
+{
+    unknown,
+    expired,
+    live
+};
+
+struct owner_lease_observation_t
+{
+    owner_lease_state_t state = owner_lease_state_t::unknown;
+    std::chrono::steady_clock::time_point expires_at{};
+};
+
 class authority_relocation_port_t
 {
   public:
@@ -215,6 +228,19 @@ class authority_relocation_port_t
                                                   location_store_cancellation_t = {})
     {
         return std::nullopt;
+    }
+    /* Returns the owner lease state and, when live, the local monotonic
+     * expiry deadline derived from the read's (lease_expires_at - store_now). */
+    virtual owner_lease_observation_t
+    observe_owner_lease (const location_owner_token_t &owner,
+                         location_store_cancellation_t cancellation = {})
+    {
+        const auto live = owner_lease_live (owner, std::move (cancellation));
+        if (!live)
+            return {};
+        return {*live ? owner_lease_state_t::live : owner_lease_state_t::expired,
+                *live ? std::chrono::steady_clock::time_point::max ()
+                      : std::chrono::steady_clock::time_point::min ()};
     }
     /* Enumerates every live authority row (the repository scans the
      * "authority\0…" preimage prefix). The target reconstructs the
@@ -380,6 +406,11 @@ struct eligible_relocation_unit_t
         /* The unit Restore absolute deadline, owned by the source: from it the
          * source settles authority with its Preserve fence (01 §10). */
         std::chrono::steady_clock::time_point restore_deadline{};
+        /* Returns the monotonic arrival time of a matching actorLeft (29)
+         * notice for an Actor Join relocation when authority is Missing
+         * (Location runtime §10). Empty for non-Join relocations. */
+        std::function<task_t<std::optional<std::chrono::steady_clock::time_point>> ()>
+          observe_target_actor_leave;
         // Core selected generation and admission readiness, observed by MeshNode.
         std::function<std::pair<std::uint64_t, bool> ()> target_route;
         // This is valid only after an exact target failure and before a

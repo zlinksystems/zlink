@@ -83,7 +83,10 @@ final class ZLinkActorJoinPrewarmIngressTest {
 
     @Test
     void missingPrewarmDoesNotCaptureTheAcceptedJournal() throws Exception {
-        try (Harness harness = Harness.start(request -> CompletableFuture.completedFuture(null));
+        try (Harness harness =
+                        Harness.start(
+                                (request, cancellation) ->
+                                        CompletableFuture.completedFuture(null));
                 Message payload = Message.from("missing")) {
             var captures = new java.util.concurrent.atomic.AtomicInteger();
             assertFalse(
@@ -123,7 +126,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
 
     @Test
     void arrivalBetweenAcceptedAndPrepareIsDeliveredAfterRelocationCompletes() throws Exception {
-        try (Harness harness = Harness.start(request -> CompletableFuture.completedFuture(null))) {
+        try (Harness harness =
+                Harness.start((request, cancellation) -> CompletableFuture.completedFuture(null))) {
             harness.admit();
 
             //  Step 2: a message for this exact Actor arrives at the
@@ -203,7 +207,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         var normalizeRelease = new CompletableFuture<Void>();
         try (Harness harness =
                 Harness.start(
-                        request -> {
+                        (request, cancellation) -> {
                             normalizeEntered.complete(null);
                             return normalizeRelease;
                         })) {
@@ -254,7 +258,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
     @Test
     void repeatedOrSmallerSessionSequenceThatWaitedForTheJoinDoesNotRun() throws Exception {
         try (Harness harness =
-                new Harness(request -> CompletableFuture.completedFuture(null), true)) {
+                new Harness(
+                        (request, cancellation) -> CompletableFuture.completedFuture(null), true)) {
             harness.admit();
             var parked = harness.arriveBound(11, "PARKED");
             harness.stageAndCommit();
@@ -291,6 +296,172 @@ final class ZLinkActorJoinPrewarmIngressTest {
         }
     }
 
+    @Test
+    void directJoinReplayAndPublishHiddenFailuresDeliverFailedOnceUnlessClosing() throws Exception {
+        for (boolean failReplay : new boolean[] {true, false}) {
+            for (boolean closing : new boolean[] {false, true}) {
+                PlayerActor.completions.clear();
+                try (Harness harness =
+                        new Harness(
+                                (request, cancellation) -> CompletableFuture.completedFuture(null),
+                                false)) {
+                    harness.admit();
+                    harness.stageAndCommit();
+                    if (failReplay) {
+                        harness.arrive(
+                                harness.sourceFence(), "REPLAY_FAIL", new AtomicReference<>());
+                        harness.recordingBackend.failReplay =
+                                new IllegalStateException("injected replay failure");
+                    } else {
+                        harness.recordingBackend.failPublish =
+                                new IllegalStateException("injected publish failure");
+                    }
+                    if (closing) {
+                        harness.targetSpots.beginClose();
+                    }
+                    var completions =
+                            harness.endpoint.prepareCompletions(
+                                    harness.request, List.of(), Runnable::run);
+                    var failed =
+                            org.junit.jupiter.api.Assertions.assertThrows(
+                                    java.util.concurrent.ExecutionException.class,
+                                    () ->
+                                            harness.endpoint
+                                                    .publish(harness.request, completions)
+                                                    .toCompletableFuture()
+                                                    .get(5, TimeUnit.SECONDS));
+                    assertInstanceOf(IllegalStateException.class, failed.getCause());
+                    if (closing) {
+                        assertEquals(
+                                0,
+                                PlayerActor.completions.size(),
+                                "closing target must not deliver Failed callback (failReplay="
+                                        + failReplay
+                                        + ")");
+                    } else {
+                        assertEquals(
+                                1,
+                                PlayerActor.completions.size(),
+                                "live target must deliver Failed once (failReplay="
+                                        + failReplay
+                                        + ")");
+                        assertInstanceOf(
+                                systems.zlink.framework.actors.ZLinkActorJoinCompletion.Failed
+                                        .class,
+                                PlayerActor.completions.getFirst());
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void directJoinPostCommitFailureBeforeReplayDeliversFailedOnceUnlessClosing() throws Exception {
+        for (boolean failRead : new boolean[] {true, false}) {
+            for (boolean closing : new boolean[] {false, true}) {
+                PlayerActor.completions.clear();
+                try (Harness harness =
+                        new Harness(
+                                (request, cancellation) -> CompletableFuture.completedFuture(null),
+                                false)) {
+                    harness.admit();
+                    harness.stageAndCommit();
+                    if (failRead) {
+                        harness.authority.failReadProgress =
+                                new IllegalStateException("injected non-retryable read failure");
+                    } else {
+                        harness.arrive(
+                                harness.sourceFence(), "REPLAY_SYNC", new AtomicReference<>());
+                        harness.recordingBackend.failReplaySync =
+                                new IllegalStateException("injected sync replay failure");
+                    }
+                    if (closing) {
+                        harness.targetSpots.beginClose();
+                    }
+                    var completions =
+                            harness.endpoint.prepareCompletions(
+                                    harness.request, List.of(), Runnable::run);
+                    var failed =
+                            org.junit.jupiter.api.Assertions.assertThrows(
+                                    java.util.concurrent.ExecutionException.class,
+                                    () ->
+                                            harness.endpoint
+                                                    .publish(harness.request, completions)
+                                                    .toCompletableFuture()
+                                                    .get(5, TimeUnit.SECONDS));
+                    assertInstanceOf(IllegalStateException.class, failed.getCause());
+                    if (closing) {
+                        assertEquals(
+                                0,
+                                PlayerActor.completions.size(),
+                                "closing target must not deliver Failed callback (failRead="
+                                        + failRead
+                                        + ")");
+                    } else {
+                        assertEquals(
+                                1,
+                                PlayerActor.completions.size(),
+                                "live target must deliver Failed once (failRead=" + failRead + ")");
+                        assertInstanceOf(
+                                systems.zlink.framework.actors.ZLinkActorJoinCompletion.Failed
+                                        .class,
+                                PlayerActor.completions.getFirst());
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void directJoinNonRetryableNormalizationFailureDeliversFailedOnceUnlessClosing()
+            throws Exception {
+        for (boolean closing : new boolean[] {false, true}) {
+            PlayerActor.completions.clear();
+            var normalized = new java.util.concurrent.atomic.AtomicInteger();
+            var spotsRef = new AtomicReference<ZLinkSpotRuntime>();
+            try (Harness harness =
+                    new Harness(
+                            (request, cancellation) -> {
+                                normalized.incrementAndGet();
+                                if (closing) {
+                                    spotsRef.get().beginClose();
+                                }
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkAggregateRelocationCoordinator
+                                                .RelocationDataLostException(
+                                                "injected non-retryable normalization failure"));
+                            },
+                            false)) {
+                spotsRef.set(harness.targetSpots);
+                harness.admit();
+                harness.stageAndCommit();
+                var completions =
+                        harness.endpoint.prepareCompletions(
+                                harness.request, List.of(), Runnable::run);
+                var failed =
+                        org.junit.jupiter.api.Assertions.assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () ->
+                                        harness.endpoint
+                                                .publish(harness.request, completions)
+                                                .toCompletableFuture()
+                                                .get(5, TimeUnit.SECONDS));
+                assertInstanceOf(
+                        ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class,
+                        failed.getCause());
+                assertEquals(1, normalized.get());
+                if (closing) {
+                    assertEquals(0, PlayerActor.completions.size());
+                } else {
+                    assertEquals(1, PlayerActor.completions.size());
+                    assertInstanceOf(
+                            systems.zlink.framework.actors.ZLinkActorJoinCompletion.Failed.class,
+                            PlayerActor.completions.getFirst());
+                }
+            }
+        }
+    }
+
     /**
      * One relocation of one Actor driven through the production target endpoint: admission (spec 15
      * §4.2 step 2), PREPARE + target-only CAS (steps 4/6) and publish (step 7) each run for real;
@@ -305,6 +476,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         final java.util.concurrent.atomic.AtomicBoolean joinedCalled =
                 new java.util.concurrent.atomic.AtomicBoolean();
         final ZLinkFrameworkRuntime targetHost;
+        final ZLinkSpotRuntime targetSpots;
         final AuthorityState authority = new AuthorityState();
         final ZLinkAggregateRelocationCoordinator coordinator;
         final RecordingActorBackend recordingBackend;
@@ -320,9 +492,10 @@ final class ZLinkActorJoinPrewarmIngressTest {
             targetHost =
                     ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
                             ZLinkFrameworkRuntimeTestAccess.start(options));
-            ZLinkSpotRuntime targetSpots =
+            this.targetSpots =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
                             targetHost);
+            ZLinkSpotRuntime targetSpots = this.targetSpots;
             ZLinkActorRuntime targetActors =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.actors(
                             targetHost);
@@ -348,7 +521,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     "lobby",
                     3);
             ZLinkLocationRepository authorityStore = authority.proxy();
-            coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore);
+            coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore, ignored -> true);
 
             //  Production creation and lifecycle calls
             //  (prepare/openAdmission/publish/discard) run for real
@@ -380,7 +553,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             new ZLinkSessionRelocationPeerClient(sessionOwner()),
                             Duration.ofSeconds(1),
                             normalizer,
-                            null,
+                            targetSpots,
                             null,
                             authorityStore,
                             actorStaging,
@@ -746,6 +919,12 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                 CompletableFuture<Void>,
                                 java.util.function.Supplier<CompletionStage<Void>>>
                         replay) {
+            if (failReplaySync != null) {
+                throw failReplaySync;
+            }
+            if (failReplay != null) {
+                return CompletableFuture.failedFuture(failReplay);
+            }
             return spots.admitActorRelocationPrefix(
                     actors,
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
@@ -760,6 +939,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
         private final ZLinkRelocationAdapterRegistry adapters;
         private final ZLinkSpotRuntime spots;
         final List<String> replayed = new CopyOnWriteArrayList<>();
+        volatile RuntimeException failReplaySync;
+        volatile RuntimeException failReplay;
+        volatile RuntimeException failPublish;
         ZLinkBoundSessionSequence installedSequence;
 
         RecordingActorBackend(
@@ -827,6 +1009,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 long targetOwnerGeneration) {
+            if (failPublish != null) {
+                throw failPublish;
+            }
             actors.publishRelocatedActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
                     request.targetSpotId(),
@@ -843,6 +1028,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
 
     private static final class AuthorityState {
         private final Map<String, ZLinkAuthoritySnapshot> rows = new ConcurrentHashMap<>();
+        volatile RuntimeException failReadProgress;
         private ZLinkAggregatePrepareRequest prepared;
         private boolean progress;
         private String progressStoreVersion;
@@ -918,8 +1104,11 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                                                         Instant.now())
                                                                 : rows.get((String) arguments[0]));
                                         case "readAggregateProgress" ->
-                                                readAggregateProgress(
-                                                        (ZLinkAggregateFence) arguments[0]);
+                                                failReadProgress != null
+                                                        ? CompletableFuture.failedFuture(
+                                                                failReadProgress)
+                                                        : readAggregateProgress(
+                                                                (ZLinkAggregateFence) arguments[0]);
                                         case "removeAggregateProgress" ->
                                                 removeAggregateProgress(
                                                         (ZLinkAggregateFence) arguments[0],
@@ -1028,6 +1217,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
     }
 
     public static final class PlayerActor implements ZLinkActor {
+        static final List<systems.zlink.framework.actors.ZLinkActorJoinCompletion> completions =
+                new CopyOnWriteArrayList<>();
         private final systems.zlink.framework.actors.ZLinkActorContext context;
 
         public PlayerActor(systems.zlink.framework.actors.ZLinkActorContext context) {
@@ -1042,6 +1233,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         @Override
         public CompletionStage<Void> onJoinCompleted(
                 systems.zlink.framework.actors.ZLinkActorJoinCompletion completion) {
+            completions.add(completion);
             return CompletableFuture.completedFuture(null);
         }
     }

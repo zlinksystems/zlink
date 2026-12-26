@@ -44,7 +44,6 @@ class channel_host_service_t final : public hosted_service_t, public hosted_serv
     ~channel_host_service_t () override;
 
     task_t<void> start (service_provider_t &services) override;
-    void begin_drain (std::chrono::steady_clock::time_point deadline) noexcept override;
     void seal_application_dispatch () noexcept override;
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept override;
     bool wait_for_accepted_callbacks_until (

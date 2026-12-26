@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -57,6 +58,12 @@ final class ZLinkSpotRetireControl {
             return null;
         }
 
+        default boolean isTargetClosing() {
+            return false;
+        }
+
+        default void bindStopDeadline(BooleanSupplier stopDeadlineReached) {}
+
         /** Reports whether PREPARE took ownership of an Actor Join preparation. */
         default CompletionStage<Boolean> beginPrepare(
                 UUID relocationId,
@@ -68,6 +75,14 @@ final class ZLinkSpotRetireControl {
 
         default CompletionStage<Void> endPrepare(
                 UUID relocationId, CompletionStage<Void> terminal) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        /**
+         * Discards an unpublished target stage and returns its restore permit if publication failed
+         * after the target commit. Already-published stages are left untouched.
+         */
+        default CompletionStage<Void> releaseUnpublishedTarget(Fence fence) {
             return CompletableFuture.completedFuture(null);
         }
 

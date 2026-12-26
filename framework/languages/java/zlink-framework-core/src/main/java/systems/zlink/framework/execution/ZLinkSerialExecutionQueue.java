@@ -190,6 +190,10 @@ public final class ZLinkSerialExecutionQueue {
                         return ZLinkSerialExecutionQueue.currentHandlerTurn();
                     }
 
+                    public <T> CompletionStage<T> manageOneWayInTurn(CompletionStage<T> stage) {
+                        return ZLinkSerialExecutionQueue.manageOneWayInTurn(stage);
+                    }
+
                     public CompletionStage<Void> enqueueApplication(
                             ZLinkSerialExecutionQueue queue,
                             Supplier<CompletionStage<Void>> operation,
@@ -3108,6 +3112,15 @@ public final class ZLinkSerialExecutionQueue {
                         && !(stage instanceof ZLinkServiceOperationRegistry.Operation<?>)
                 ? ZLinkServiceCompletionDispatcher.deliver(stage)
                 : managed;
+    }
+
+    static <T> CompletionStage<T> manageOneWayInTurn(CompletionStage<T> stage) {
+        Objects.requireNonNull(stage, "stage");
+        SerialTurn turn = currentTurn();
+        if (turn != null && turn.queue.lanePolicy.releasesGateOnIncompleteStage()) {
+            return stage;
+        }
+        return manageCurrentInTurn(stage);
     }
 
     /**

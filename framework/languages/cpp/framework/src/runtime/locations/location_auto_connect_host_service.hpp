@@ -28,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stop_token>
 #include <string>
@@ -168,8 +169,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         const auto locations = services.get<location_runtime_t> ();
         _runtime = locations ? &locations->get () : nullptr;
         if (_runtime) {
-            co_await _runtime->set_descriptor_publisher (
-              std::exchange (_republish_after_store_recovery, {}), _stop_requested.get_token ());
+            co_await register_descriptor_publisher (_stop_requested.get_token (),
+                                                    has_channel_descriptor_publishers ());
             _store = &services.get_required<location_repository_t> ();
             _live_store = &services.get_required<live_location_reader_t> ();
             if (auto route_cache = services.get<store_location_resolvers_t> ())
@@ -205,6 +206,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                   _fanout_publisher_advertise_hosts, _listener_statuses);
             _fanout->start ();
         }
+        co_await register_descriptor_publisher (_stop_requested.get_token ());
 
         std::set<std::string> configured_meshes;
         for (const auto &route_channel_id : manager.route_channel_ids ()) {
@@ -661,6 +663,127 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     }
 
 
+    struct descriptor_publisher_state_t
+    {
+        std::mutex mutex;
+        std::function<task_t<bool> (
+          location_write_intent_t, std::stop_token, std::chrono::steady_clock::time_point)>
+          mesh;
+        std::weak_ptr<client_server::client_server_location_runtime_t> client_server;
+        bool client_server_started = false;
+        std::weak_ptr<fanout::fanout_location_runtime_t> fanout;
+        bool has_fanout = false;
+        bool registered = false;
+    };
+
+    bool has_channel_descriptor_publishers () const noexcept
+    {
+        return std::any_of (_channels.begin (), _channels.end (), [] (const auto &channel) {
+            return channel.server.enabled
+                   || (channel.publisher.enabled && channel.publisher.discovery);
+        });
+    }
+
+    task_t<void> register_descriptor_publisher (std::stop_token owner_cancellation,
+                                                bool force_register = false)
+    {
+        if (!_runtime)
+            co_return;
+        bool should_register = false;
+        {
+            std::lock_guard lock (_descriptor_publisher_state->mutex);
+            if (_republish_after_store_recovery)
+                _descriptor_publisher_state->mesh =
+                  std::exchange (_republish_after_store_recovery, {});
+            _descriptor_publisher_state->client_server = _client_server;
+            _descriptor_publisher_state->client_server_started = _client_server_started;
+            _descriptor_publisher_state->fanout = _fanout;
+            _descriptor_publisher_state->has_fanout = static_cast<bool> (_fanout);
+            const bool has_publishers = force_register
+                                        || static_cast<bool> (_descriptor_publisher_state->mesh)
+                                        || _descriptor_publisher_state->client_server_started
+                                        || _descriptor_publisher_state->has_fanout;
+            if (has_publishers && !_descriptor_publisher_state->registered) {
+                _descriptor_publisher_state->registered = true;
+                should_register = true;
+            }
+        }
+        if (!should_register)
+            co_return;
+        auto state = _descriptor_publisher_state;
+        try {
+            co_await _runtime->set_descriptor_publisher (
+              [state, owner_cancellation] (location_write_intent_t intent,
+                                           std::stop_token cancellation,
+                                           std::chrono::steady_clock::time_point deadline) {
+                  return publish_descriptor_chain (state, owner_cancellation, intent, cancellation,
+                                                   deadline);
+              },
+              owner_cancellation);
+        }
+        catch (...) {
+            std::lock_guard lock (state->mutex);
+            state->registered = false;
+            throw;
+        }
+    }
+
+    static task_t<bool>
+    publish_descriptor_chain (std::shared_ptr<descriptor_publisher_state_t> state,
+                              std::stop_token owner_cancellation,
+                              location_write_intent_t intent,
+                              std::stop_token cancellation,
+                              std::chrono::steady_clock::time_point deadline)
+    {
+        if (owner_cancellation.stop_requested () || cancellation.stop_requested ())
+            co_return false;
+        std::function<task_t<bool> (location_write_intent_t, std::stop_token,
+                                    std::chrono::steady_clock::time_point)>
+          mesh;
+        std::shared_ptr<client_server::client_server_location_runtime_t> client_server;
+        bool client_server_started = false;
+        std::shared_ptr<fanout::fanout_location_runtime_t> fanout;
+        bool has_fanout = false;
+        {
+            std::lock_guard lock (state->mutex);
+            mesh = state->mesh;
+            client_server_started = state->client_server_started;
+            if (client_server_started)
+                client_server = state->client_server.lock ();
+            has_fanout = state->has_fanout;
+            if (has_fanout)
+                fanout = state->fanout.lock ();
+        }
+        if (mesh) {
+            const bool mesh_published = co_await mesh (intent, cancellation, deadline);
+            if (!mesh_published || owner_cancellation.stop_requested ()
+                || cancellation.stop_requested ())
+                co_return false;
+        }
+        if (client_server_started) {
+            if (!client_server)
+                co_return false;
+            const auto result = co_await observe_until (
+              client_server->republish_after_store_recovery (intent), deadline, cancellation);
+            if (!result || !result.value () || owner_cancellation.stop_requested ()
+                || cancellation.stop_requested ())
+                co_return false;
+        }
+        if (has_fanout) {
+            if (!fanout)
+                co_return false;
+            // The domain stop token cancels the whole publication chain.
+            // Coordinator-only cancellation would release a periodic successor
+            // before request_stop() reaches the domain's stop source.
+            const bool fanout_published =
+              co_await fanout->republish_after_store_recovery (intent, deadline);
+            if (!fanout_published || owner_cancellation.stop_requested ()
+                || cancellation.stop_requested ())
+                co_return false;
+        }
+        co_return true;
+    }
+
     task_t<bool> republish_after_store_recovery (location_write_intent_t intent)
     {
         try {
@@ -668,28 +791,11 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             // The host opens only after this publication, so it does not ask whether it is open.
             if (stopped.stop_requested () || !_runtime->descriptor_publication_owner ())
                 co_return false;
-            co_await _runtime->set_descriptor_publisher (
-              std::exchange (_republish_after_store_recovery, {}), stopped);
+            co_await register_descriptor_publisher (stopped);
             const auto deadline =
               std::chrono::steady_clock::now () + _runtime->options ().owner_lease_renew_timeout;
-            bool published = co_await _runtime->republish_descriptors (intent, stopped, deadline);
-            if (stopped.stop_requested ())
-                co_return false;
-            if (_client_server && _client_server_started) {
-                const auto result = co_await observe_until (
-                  _client_server->republish_after_store_recovery (intent), deadline, stopped);
-                published = result && result.value () && published;
-            }
-            if (stopped.stop_requested ())
-                co_return false;
-            if (_fanout) {
-                // The domain stop token cancels the whole publication chain.
-                // Coordinator-only cancellation would release a periodic successor
-                // before request_stop() reaches the domain's stop source.
-                const auto result =
-                  co_await _fanout->republish_after_store_recovery (intent, deadline);
-                published = result && published;
-            }
+            const bool published =
+              co_await _runtime->republish_descriptors (intent, stopped, deadline);
             if (published && !stopped.stop_requested ())
                 _startup_publication.complete (result_t<bool>::success (true));
             co_return published;
@@ -946,6 +1052,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     std::function<task_t<bool> (
       location_write_intent_t, std::stop_token, std::chrono::steady_clock::time_point)>
       _republish_after_store_recovery;
+    std::shared_ptr<descriptor_publisher_state_t> _descriptor_publisher_state =
+      std::make_shared<descriptor_publisher_state_t> ();
 };
 
 } // namespace zlink::framework::runtime

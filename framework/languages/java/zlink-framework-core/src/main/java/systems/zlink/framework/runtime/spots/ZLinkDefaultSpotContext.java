@@ -1046,7 +1046,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             Supplier<WireRecord> record,
             Supplier<CompletionStage<Void>> operation,
             Runnable release) {
-        return serials.tryEnqueueSpotLazyRecord(record, operation, release);
+        return serials.tryEnqueueSpotLazyRecord(
+                record,
+                () -> runApplicationExecution(null, serials.usesSharedExecutionGate(), operation),
+                release);
     }
 
     CompletionStage<Map<String, ZLinkSerialExecutionQueue>> relocationLanesAsync(
@@ -1416,7 +1419,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     private static ZLinkFrameworkException invalidRelocationReady(String message) {
-        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NOT_CONFIGURED, message);
+        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.INVALID_OPERATION, message);
     }
 
     private static void rejectAfterRelocationReady(String operation) {

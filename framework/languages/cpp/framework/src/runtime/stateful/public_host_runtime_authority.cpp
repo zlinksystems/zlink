@@ -245,6 +245,9 @@ public_host_runtime_t::accepted_record_authority (
             throw detail_make_boundary_exception (detail::boundary_error_t::stale_generation,
                                                   "accepted target fence is stale");
         }
+        if (sources && (!owner || owner->owner_id.empty () || owner->lease_generation <= 0))
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Location admission is closed");
         const auto finish =
           [owner = std::move (owner)] (stateful::accepted_record_authority_query_t query) {
               authority_t accepted;
@@ -253,6 +256,9 @@ public_host_runtime_t::accepted_record_authority (
                   protocol::request_source_fence_t source;
                   if (const auto *reference =
                         std::get_if<mesh::local_request_source_t> (&*query.source_original)) {
+                      if (!reference->lease)
+                          return task_t<authority_t> (
+                            result_t<authority_t>::success (std::move (accepted)));
                       source = {reference->lease->owner_id,
                                 static_cast<std::uint64_t> (reference->lease->lease_generation),
                                 query.source_node_routing_id, query.source_node_generation};

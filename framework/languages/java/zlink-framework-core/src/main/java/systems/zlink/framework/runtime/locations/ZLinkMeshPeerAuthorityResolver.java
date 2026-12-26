@@ -2,101 +2,558 @@ package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPageRequest;
-import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAuthorityFence;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAuthorityResolver;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
+import systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.ReadIdentity;
 
-import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.LongSupplier;
+import java.util.concurrent.Executor;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
-/** Resolves one authenticated peer lifecycle to its durable owner fence. */
+/**
+ * Remembers verified owner values ({@code OwnerId}, {@code LeaseGeneration}, {@code ExpiresAt}) for
+ * connected peers (Location runtime §4.1).
+ *
+ * <p>Each Store epoch pairs its epoch number with its peer map in one immutable {@link StoreState}
+ * snapshot. Every read and request captures that snapshot once and applies answers only while the
+ * entry remains active and the read started after the last applied answer of the same kind.
+ */
 public final class ZLinkMeshPeerAuthorityResolver
-        implements ZLinkInternalMeshNode.PeerAuthorityResolver {
+        implements PeerAuthorityResolver, ZLinkLocationRepository.PeerOwnerReadObserver {
     private static final int PAGE_SIZE = 128;
 
     private final ZLinkLocationRuntime localRuntime;
     private final ZLinkLocationRepository store;
-    private final ZLinkOwnerLeaseTracker leases;
-    private final long cacheNanos;
-    private final LongSupplier nanoTime;
-    private final Map<Key, CachedDescriptor> descriptors = new ConcurrentHashMap<>();
+    private final Predicate<Instant> storeTimeReached;
+    private final Executor completionExecutor;
+    private volatile StoreState state = new StoreState(0L);
 
-    public ZLinkMeshPeerAuthorityResolver(ZLinkLocationRepository store, Duration pollingInterval) {
-        this(store, pollingInterval, System::nanoTime);
+    public ZLinkMeshPeerAuthorityResolver(ZLinkLocationRepository store) {
+        this(store, expiresAt -> false, null, ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     public ZLinkMeshPeerAuthorityResolver(
-            ZLinkLocationRepository store,
-            Duration pollingInterval,
-            ZLinkLocationRuntime localRuntime) {
-        this(store, pollingInterval, System::nanoTime, localRuntime);
+            ZLinkLocationRepository store, ZLinkLocationRuntime localRuntime) {
+        this(
+                store,
+                localRuntime == null ? expiresAt -> false : localRuntime::hasStoreTimeReached,
+                localRuntime,
+                ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     ZLinkMeshPeerAuthorityResolver(
-            ZLinkLocationRepository store, Duration pollingInterval, LongSupplier nanoTime) {
-        this(store, pollingInterval, nanoTime, null);
+            ZLinkLocationRepository store, Predicate<Instant> storeTimeReached) {
+        this(store, storeTimeReached, null, ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     ZLinkMeshPeerAuthorityResolver(
             ZLinkLocationRepository store,
-            Duration pollingInterval,
-            LongSupplier nanoTime,
-            ZLinkLocationRuntime localRuntime) {
+            Predicate<Instant> storeTimeReached,
+            Executor completionExecutor) {
+        this(store, storeTimeReached, null, completionExecutor);
+    }
+
+    private ZLinkMeshPeerAuthorityResolver(
+            ZLinkLocationRepository store,
+            Predicate<Instant> storeTimeReached,
+            ZLinkLocationRuntime localRuntime,
+            Executor completionExecutor) {
         this.localRuntime = localRuntime;
         this.store = Objects.requireNonNull(store, "store");
-        if (pollingInterval == null || pollingInterval.isZero() || pollingInterval.isNegative()) {
-            throw new IllegalArgumentException("pollingInterval must be positive");
-        }
-        this.leases = new ZLinkOwnerLeaseTracker(store, pollingInterval, nanoTime);
-        this.cacheNanos = pollingInterval.toNanos();
-        this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
+        this.storeTimeReached = Objects.requireNonNull(storeTimeReached, "storeTimeReached");
+        this.completionExecutor = Objects.requireNonNull(completionExecutor, "completionExecutor");
     }
 
     @Override
     public boolean acceptsSessionOwnerLease(
-            ZLinkInternalMeshNode.PeerAuthorityFence current, String ownerId, long generation) {
+            PeerAuthorityFence current, String ownerId, long generation) {
         return localRuntime == null
-                ? ZLinkInternalMeshNode.PeerAuthorityResolver.super.acceptsSessionOwnerLease(
-                        current, ownerId, generation)
+                ? PeerAuthorityResolver.super.acceptsSessionOwnerLease(current, ownerId, generation)
                 : localRuntime.acceptsSessionOwnerLease(
                         ownerId, current.ownerLeaseGeneration(), generation);
     }
 
     @Override
-    public CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> resolve(
+    public boolean managesLocalOwner() {
+        return localRuntime != null;
+    }
+
+    @Override
+    public Optional<PeerAuthorityFence> resolveSelf(RoutingId nodeRid, long nodeGeneration) {
+        if (localRuntime == null || nodeRid == null || nodeGeneration == 0) {
+            return Optional.empty();
+        }
+        return localRuntime
+                .heldOwnerToken()
+                .map(
+                        token ->
+                                new PeerAuthorityFence(
+                                        nodeRid,
+                                        nodeGeneration,
+                                        token.ownerId(),
+                                        token.leaseGeneration()));
+    }
+
+    @Override
+    public void prefetch(String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration) {
+        if (meshName != null && sourceNodeRid != null && sourceNodeGeneration != 0) {
+            resolve(meshName, sourceNodeRid, sourceNodeGeneration);
+        }
+    }
+
+    /** Current Store epoch, captured before starting a Store read. */
+    @Override
+    public long storeEpoch() {
+        return state.epoch();
+    }
+
+    /**
+     * Replaces the epoch and peer map atomically, marks old entries removed, and completes waiting
+     * requests with empty results off the caller lane (§5.1).
+     */
+    public void storeReplaced() {
+        StoreState replaced;
+        synchronized (this) {
+            replaced = state;
+            state = new StoreState(replaced.epoch() + 1L);
+        }
+        List<CompletableFuture<Optional<PeerAuthorityFence>>> waiters = new ArrayList<>();
+        for (PeerEntry entry : replaced.peers().values()) {
+            synchronized (entry) {
+                entry.removed = true;
+                if (entry.inFlight != null) {
+                    waiters.add(entry.inFlight);
+                    entry.inFlight = null;
+                }
+            }
+        }
+        if (!waiters.isEmpty()) {
+            completionExecutor.execute(
+                    () -> {
+                        for (var waiter : waiters) {
+                            waiter.complete(Optional.empty());
+                        }
+                    });
+        }
+    }
+
+    /**
+     * Applies descriptors from a discovery list read. Connected listed peers gain an entry without
+     * extra reads; absent entries are pruned only when disconnected, without a usable value,
+     * without a newer descriptor or lease update, and without a waiting request.
+     */
+    public void observeDescriptors(
+            String meshName,
+            ReadIdentity readIdentity,
+            List<ZLinkMeshNodeDescriptor> descriptors,
+            BiPredicate<RoutingId, Long> isConnected) {
+        StoreState currentState = state;
+        if (meshName == null
+                || readIdentity == null
+                || descriptors == null
+                || isConnected == null
+                || readIdentity.storeEpoch() != currentState.epoch()) {
+            return;
+        }
+        Set<Key> seen = new HashSet<>(descriptors.size());
+        for (ZLinkMeshNodeDescriptor descriptor : descriptors) {
+            Key key = new Key(meshName, descriptor.rid(), descriptor.lifecycleGeneration());
+            seen.add(key);
+            PeerEntry entry =
+                    isConnected.test(key.rid(), key.generation())
+                            ? currentState.peers().computeIfAbsent(key, ignored -> new PeerEntry())
+                            : currentState.peers().get(key);
+            if (entry == null) continue;
+            synchronized (entry) {
+                if (isCurrentEntry(currentState, entry))
+                    applyDescriptor(currentState, key, entry, readIdentity.sequence(), descriptor);
+            }
+        }
+        pruneAbsentEntries(currentState, meshName, readIdentity, seen, isConnected);
+    }
+
+    /** Applies descriptors read from any Store path to already-tracked entries only (§4.1). */
+    @Override
+    public void onMeshNodesRead(
+            ReadIdentity readIdentity, List<ZLinkMeshNodeDescriptor> descriptors) {
+        StoreState currentState = state;
+        if (readIdentity == null
+                || descriptors == null
+                || readIdentity.storeEpoch() != currentState.epoch()) {
+            return;
+        }
+        for (ZLinkMeshNodeDescriptor descriptor : descriptors) {
+            Key key =
+                    new Key(
+                            descriptor.meshName(),
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration());
+            PeerEntry entry = currentState.peers().get(key);
+            if (entry == null) continue;
+            synchronized (entry) {
+                if (isCurrentEntry(currentState, entry))
+                    applyDescriptor(currentState, key, entry, readIdentity.sequence(), descriptor);
+            }
+        }
+    }
+
+    /**
+     * Applies one owner's lease answer directly to already-tracked peers indexed under that owner,
+     * without scanning unrelated peers (§4.1).
+     */
+    @Override
+    public void onOwnerLeaseRead(
+            String ownerId, ReadIdentity readIdentity, ZLinkOwnerLeaseReadResult result) {
+        StoreState currentState = state;
+        if (ownerId == null
+                || readIdentity == null
+                || result == null
+                || readIdentity.storeEpoch() != currentState.epoch()) {
+            return;
+        }
+        Set<Key> keys = currentState.peersByOwner().get(ownerId);
+        if (keys == null || keys.isEmpty()) return;
+        List<Runnable> completions = null;
+        for (Key key : keys) {
+            PeerEntry entry = currentState.peers().get(key);
+            if (entry == null) continue;
+            CompletableFuture<Optional<PeerAuthorityFence>> waiter = null;
+            VerifiedOwner updated = null;
+            synchronized (entry) {
+                if (!isCurrentEntry(currentState, entry)
+                        || entry.descriptor == null
+                        || !ownerId.equals(entry.descriptor.ownerId())) {
+                    continue;
+                }
+                updated =
+                        applyLease(
+                                entry, readIdentity.sequence(), tokenOf(entry.descriptor), result);
+                if (updated != null && entry.inFlight != null) {
+                    waiter = entry.inFlight;
+                }
+            }
+            if (waiter != null) {
+                var expectedWaiter = waiter;
+                var expectedVerified = updated;
+                if (completions == null) completions = new ArrayList<>(1);
+                completions.add(
+                        () ->
+                                completeIfStillCurrent(
+                                        currentState,
+                                        key,
+                                        entry,
+                                        expectedWaiter,
+                                        expectedVerified));
+            }
+        }
+        if (completions != null) {
+            List<Runnable> batch = completions;
+            completionExecutor.execute(
+                    () -> {
+                        for (var complete : batch) complete.run();
+                    });
+        }
+    }
+
+    private void completeIfStillCurrent(
+            StoreState expectedState,
+            Key key,
+            PeerEntry entry,
+            CompletableFuture<Optional<PeerAuthorityFence>> expectedWaiter,
+            VerifiedOwner expectedVerified) {
+        Optional<PeerAuthorityFence> value = null;
+        synchronized (entry) {
+            if (isCurrentEntry(expectedState, entry)
+                    && entry.inFlight == expectedWaiter
+                    && entry.descriptor != null
+                    && expectedVerified.token().equals(tokenOf(entry.descriptor))) {
+                VerifiedOwner current = usableVerified(entry);
+                if (current != null && current.token().equals(expectedVerified.token())) {
+                    entry.inFlight = null;
+                    value = Optional.of(current.toFence(key));
+                }
+            }
+        }
+        if (value != null) {
+            expectedWaiter.complete(value);
+        }
+    }
+
+    private boolean isCurrentEntry(StoreState expectedState, PeerEntry entry) {
+        return state == expectedState && !entry.removed;
+    }
+
+    @Override
+    public CompletionStage<Optional<PeerAuthorityFence>> resolve(
             String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration) {
         Objects.requireNonNull(meshName, "meshName");
         Objects.requireNonNull(sourceNodeRid, "sourceNodeRid");
-        if (sourceNodeGeneration == 0) {
-            return CompletableFuture.completedFuture(Optional.empty());
-        }
+        if (sourceNodeGeneration == 0) return CompletableFuture.completedFuture(Optional.empty());
         Key key = new Key(meshName, sourceNodeRid, sourceNodeGeneration);
-        CachedDescriptor cached = descriptors.get(key);
-        long now = nanoTime.getAsLong();
-        if (cached != null && now < cached.expiresAtNanos()) {
-            return validateLease(key, cached.descriptor());
+        while (true) {
+            StoreState currentState = state;
+            PeerEntry entry = currentState.peers().computeIfAbsent(key, ignored -> new PeerEntry());
+            VerifiedOwner fast = entry.verified;
+            if (fast != null
+                    && !entry.removed
+                    && state == currentState
+                    && !storeTimeReached.test(fast.expiresAt())) {
+                return CompletableFuture.completedFuture(Optional.of(fast.toFence(key)));
+            }
+            CompletableFuture<Optional<PeerAuthorityFence>> existing;
+            CompletableFuture<Optional<PeerAuthorityFence>> created = null;
+            ZLinkMeshNodeDescriptor descriptor;
+            synchronized (entry) {
+                if (!isCurrentEntry(currentState, entry)) continue;
+                VerifiedOwner current = usableVerified(entry);
+                if (current != null) {
+                    return CompletableFuture.completedFuture(Optional.of(current.toFence(key)));
+                }
+                if (entry.inFlight != null) {
+                    existing = entry.inFlight;
+                    descriptor = null;
+                } else {
+                    created = new CompletableFuture<>();
+                    entry.inFlight = created;
+                    existing = created;
+                    descriptor = entry.descriptor;
+                }
+            }
+            if (created == null) return existing;
+            if (descriptor != null) {
+                verifyLease(key, currentState, entry, descriptor, created, true);
+            } else {
+                findAndVerify(key, currentState, entry, created, true);
+            }
+            return created;
         }
-        descriptors.remove(key, cached);
-        return find(key, null)
-                .thenCompose(
-                        found -> {
-                            if (found.isEmpty()) {
-                                return CompletableFuture.completedFuture(Optional.empty());
-                            }
-                            ZLinkMeshNodeDescriptor descriptor = found.orElseThrow();
-                            descriptors.put(
+    }
+
+    private void findAndVerify(
+            Key key,
+            StoreState currentState,
+            PeerEntry entry,
+            CompletableFuture<Optional<PeerAuthorityFence>> target,
+            boolean allowRereadOnMismatch) {
+        ReadIdentity descIdentity = ZLinkOwnerLeaseReadOrder.begin(currentState.epoch());
+        CompletionStage<Optional<ZLinkMeshNodeDescriptor>> foundStage;
+        try {
+            foundStage = find(key, null);
+        } catch (Throwable failure) {
+            finishValidation(currentState, key, entry, target, failure);
+            return;
+        }
+        foundStage.whenComplete(
+                (found, failure) -> {
+                    if (failure != null || found.isEmpty()) {
+                        finishValidation(currentState, key, entry, target, failure);
+                        return;
+                    }
+                    ZLinkMeshNodeDescriptor nextDescriptor = null;
+                    boolean current;
+                    synchronized (entry) {
+                        current = isCurrentEntry(currentState, entry);
+                        if (current) {
+                            applyDescriptor(
+                                    currentState,
                                     key,
-                                    new CachedDescriptor(
-                                            descriptor,
-                                            Math.addExact(nanoTime.getAsLong(), cacheNanos)));
-                            return validateLease(key, descriptor);
-                        });
+                                    entry,
+                                    descIdentity.sequence(),
+                                    found.orElseThrow());
+                            if (usableVerified(entry) == null) nextDescriptor = entry.descriptor;
+                        }
+                    }
+                    if (!current || nextDescriptor == null) {
+                        finishValidation(currentState, key, entry, target, null);
+                        return;
+                    }
+                    verifyLease(
+                            key,
+                            currentState,
+                            entry,
+                            nextDescriptor,
+                            target,
+                            allowRereadOnMismatch);
+                });
+    }
+
+    private void verifyLease(
+            Key key,
+            StoreState currentState,
+            PeerEntry entry,
+            ZLinkMeshNodeDescriptor descriptor,
+            CompletableFuture<Optional<PeerAuthorityFence>> target,
+            boolean allowRereadOnMismatch) {
+        OwnerToken expectedToken = tokenOf(descriptor);
+        ReadIdentity leaseIdentity = ZLinkOwnerLeaseReadOrder.begin(currentState.epoch());
+        CompletionStage<ZLinkOwnerLeaseReadResult> leaseStage;
+        try {
+            leaseStage = store.readOwnerLease(descriptor.ownerId(), () -> false);
+        } catch (Throwable failure) {
+            finishValidation(currentState, key, entry, target, failure);
+            return;
+        }
+        leaseStage.whenComplete(
+                (result, failure) -> {
+                    if (failure != null) {
+                        finishValidation(currentState, key, entry, target, failure);
+                        return;
+                    }
+                    boolean rereadDescriptor = false;
+                    ZLinkMeshNodeDescriptor updatedDescriptor = null;
+                    synchronized (entry) {
+                        if (isCurrentEntry(currentState, entry)) {
+                            applyLease(entry, leaseIdentity.sequence(), expectedToken, result);
+                            if (usableVerified(entry) == null && allowRereadOnMismatch) {
+                                boolean descriptorTokenChanged =
+                                        entry.descriptor != null
+                                                && !tokenOf(entry.descriptor).equals(expectedToken);
+                                boolean leaseTokenMismatch =
+                                        result instanceof ZLinkOwnerLeaseFound found
+                                                && !expectedToken.matches(found.token());
+                                if (descriptorTokenChanged) {
+                                    // A newer descriptor was already observed; verify it directly
+                                    // instead of overwriting it with another find().
+                                    updatedDescriptor = entry.descriptor;
+                                } else if (leaseTokenMismatch) {
+                                    rereadDescriptor = true;
+                                }
+                            }
+                        }
+                    }
+                    if (updatedDescriptor != null) {
+                        verifyLease(key, currentState, entry, updatedDescriptor, target, false);
+                    } else if (rereadDescriptor) {
+                        findAndVerify(key, currentState, entry, target, false);
+                    } else {
+                        finishValidation(currentState, key, entry, target, null);
+                    }
+                });
+    }
+
+    private void applyDescriptor(
+            StoreState currentState,
+            Key key,
+            PeerEntry entry,
+            long sequence,
+            ZLinkMeshNodeDescriptor descriptor) {
+        if (!ZLinkOwnerLeaseReadOrder.shouldApply(entry.appliedDescriptorSeq, sequence)) return;
+        ZLinkMeshNodeDescriptor previous = entry.descriptor;
+        entry.appliedDescriptorSeq = sequence;
+        entry.descriptor = descriptor;
+        if (previous == null || !previous.ownerId().equals(descriptor.ownerId())) {
+            if (previous != null) unindexOwner(currentState, previous.ownerId(), key);
+            indexOwner(currentState, descriptor.ownerId(), key);
+        }
+        VerifiedOwner current = usableVerified(entry);
+        if (current != null && !current.token().equals(tokenOf(descriptor))) entry.verified = null;
+    }
+
+    private VerifiedOwner applyLease(
+            PeerEntry entry,
+            long sequence,
+            OwnerToken expectedToken,
+            ZLinkOwnerLeaseReadResult result) {
+        if (entry.descriptor == null
+                || !tokenOf(entry.descriptor).equals(expectedToken)
+                || !ZLinkOwnerLeaseReadOrder.shouldApply(entry.appliedLeaseSeq, sequence)) {
+            return null;
+        }
+        entry.appliedLeaseSeq = sequence;
+        if (result instanceof ZLinkOwnerLeaseFound found
+                && expectedToken.matches(found.token())
+                && found.leaseExpiresAt().isAfter(found.storeNow())
+                && !storeTimeReached.test(found.leaseExpiresAt())) {
+            VerifiedOwner next = new VerifiedOwner(expectedToken, found.leaseExpiresAt());
+            entry.verified = next;
+            return next;
+        }
+        entry.verified = null;
+        return null;
+    }
+
+    private void finishValidation(
+            StoreState currentState,
+            Key key,
+            PeerEntry entry,
+            CompletableFuture<Optional<PeerAuthorityFence>> target,
+            Throwable failure) {
+        Optional<PeerAuthorityFence> value = Optional.empty();
+        Throwable toFail = null;
+        synchronized (entry) {
+            if (entry.inFlight == target) entry.inFlight = null;
+            if (isCurrentEntry(currentState, entry)) {
+                VerifiedOwner current = usableVerified(entry);
+                if (current != null) value = Optional.of(current.toFence(key));
+                else if (failure != null) toFail = failure;
+            }
+        }
+        if (toFail != null) target.completeExceptionally(toFail);
+        else target.complete(value);
+    }
+
+    private void pruneAbsentEntries(
+            StoreState currentState,
+            String meshName,
+            ReadIdentity readIdentity,
+            Set<Key> seen,
+            BiPredicate<RoutingId, Long> isConnected) {
+        for (Map.Entry<Key, PeerEntry> item : currentState.peers().entrySet()) {
+            Key key = item.getKey();
+            if (!key.meshName().equals(meshName)
+                    || seen.contains(key)
+                    || isConnected.test(key.rid(), key.generation())) {
+                continue;
+            }
+            PeerEntry candidate = item.getValue();
+            currentState
+                    .peers()
+                    .computeIfPresent(
+                            key,
+                            (ignored, existing) -> {
+                                if (existing != candidate) return existing;
+                                synchronized (existing) {
+                                    if (existing.appliedDescriptorSeq > readIdentity.sequence()
+                                            || existing.appliedLeaseSeq > readIdentity.sequence()
+                                            || usableVerified(existing) != null
+                                            || existing.inFlight != null) {
+                                        return existing;
+                                    }
+                                    if (existing.descriptor != null) {
+                                        unindexOwner(
+                                                currentState, existing.descriptor.ownerId(), key);
+                                    }
+                                    existing.removed = true;
+                                    return null;
+                                }
+                            });
+        }
+    }
+
+    private VerifiedOwner usableVerified(PeerEntry entry) {
+        VerifiedOwner current = entry.verified;
+        if (current != null && storeTimeReached.test(current.expiresAt())) {
+            entry.verified = null;
+            return null;
+        }
+        return current;
     }
 
     private CompletionStage<Optional<ZLinkMeshNodeDescriptor>> find(Key key, String continuation) {
@@ -106,43 +563,74 @@ public final class ZLinkMeshPeerAuthorityResolver
                             Optional<ZLinkMeshNodeDescriptor> exact =
                                     page.items().stream()
                                             .filter(
-                                                    candidate ->
-                                                            candidate
-                                                                            .rid()
-                                                                            .equals(
-                                                                                    key
-                                                                                            .sourceNodeRid())
-                                                                    && candidate
-                                                                                    .lifecycleGeneration()
-                                                                            == key
-                                                                                    .sourceNodeGeneration())
+                                                    d ->
+                                                            d.rid().equals(key.rid())
+                                                                    && d.lifecycleGeneration()
+                                                                            == key.generation())
                                             .findFirst();
-                            if (exact.isPresent() || page.continuationToken() == null) {
-                                return CompletableFuture.completedFuture(exact);
-                            }
-                            return find(key, page.continuationToken());
+                            return exact.isPresent() || page.continuationToken() == null
+                                    ? CompletableFuture.completedFuture(exact)
+                                    : find(key, page.continuationToken());
                         });
     }
 
-    private CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> validateLease(
-            Key key, ZLinkMeshNodeDescriptor descriptor) {
-        return leases.remainingAdmissionLifetime(descriptor.ownerId(), descriptor.leaseGeneration())
-                .thenApply(
-                        remaining -> {
-                            if (remaining == null) {
-                                descriptors.remove(key);
-                                return Optional.empty();
-                            }
-                            return Optional.of(
-                                    new ZLinkInternalMeshNode.PeerAuthorityFence(
-                                            key.sourceNodeRid(),
-                                            key.sourceNodeGeneration(),
-                                            descriptor.ownerId(),
-                                            descriptor.leaseGeneration()));
+    private static OwnerToken tokenOf(ZLinkMeshNodeDescriptor descriptor) {
+        return new OwnerToken(descriptor.ownerId(), descriptor.leaseGeneration());
+    }
+
+    private static void indexOwner(StoreState currentState, String ownerId, Key key) {
+        currentState
+                .peersByOwner()
+                .compute(
+                        ownerId,
+                        (ignored, keys) -> {
+                            Set<Key> next = keys == null ? ConcurrentHashMap.newKeySet() : keys;
+                            next.add(key);
+                            return next;
                         });
     }
 
-    private record Key(String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration) {}
+    private static void unindexOwner(StoreState currentState, String ownerId, Key key) {
+        currentState
+                .peersByOwner()
+                .computeIfPresent(
+                        ownerId,
+                        (ignored, keys) -> {
+                            keys.remove(key);
+                            return keys.isEmpty() ? null : keys;
+                        });
+    }
 
-    private record CachedDescriptor(ZLinkMeshNodeDescriptor descriptor, long expiresAtNanos) {}
+    private record StoreState(
+            long epoch,
+            ConcurrentHashMap<Key, PeerEntry> peers,
+            ConcurrentHashMap<String, Set<Key>> peersByOwner) {
+        StoreState(long epoch) {
+            this(epoch, new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
+        }
+    }
+
+    private record Key(String meshName, RoutingId rid, long generation) {}
+
+    private record OwnerToken(String ownerId, long leaseGeneration) {
+        private boolean matches(ZLinkLocationOwnerToken found) {
+            return ownerId.equals(found.ownerId()) && leaseGeneration == found.leaseGeneration();
+        }
+    }
+
+    private record VerifiedOwner(OwnerToken token, Instant expiresAt) {
+        private PeerAuthorityFence toFence(Key key) {
+            return new PeerAuthorityFence(
+                    key.rid(), key.generation(), token.ownerId(), token.leaseGeneration());
+        }
+    }
+
+    private static final class PeerEntry {
+        private volatile ZLinkMeshNodeDescriptor descriptor;
+        private long appliedDescriptorSeq;
+        private volatile VerifiedOwner verified;
+        private long appliedLeaseSeq;
+        private CompletableFuture<Optional<PeerAuthorityFence>> inFlight;
+        private volatile boolean removed;
+    }
 }

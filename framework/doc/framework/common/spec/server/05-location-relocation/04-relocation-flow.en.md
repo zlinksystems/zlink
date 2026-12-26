@@ -44,7 +44,7 @@ process terminates. The full scope of failure and automatic reselection is defin
 |---|---|
 | Application | Requests host relocation or registers an Actor Join. Provides a relocation adapter for the object kind when application state must be preserved. |
 | Source runtime | Finishes the current application turn and stops new dispatch. Sends the captured application state, not-yet-executed existing work, and timers directly to the target, and keeps the whole payload in memory until the authority settlement under [§4.4](#44-ordered-relay-and-one-way-cutover). Keeps relaying messages arriving at the old address to the target. Doesn't change the Location Store owner. |
-| Target runtime | Prepares the temporary queue first, then creates and restores the object. Only after verifying the pre-boundary relay batch and cutover (§4.4), runs the Location Store CAS and opens the target queue only on success. For a bound Actor, then tells the Session owner to apply the target route and release the seal. |
+| Target runtime | Prepares the temporary queue first, then creates and restores the object. Only after verifying the pre-boundary relay batch and cutover (§4.4), runs the Location Store CAS. Only on success, puts the work into the real queue and switches to the regular route. For a bound Actor, it then tells the Session owner to apply the target route and release the seal. After that, it finishes lifecycle and opens dispatch ([§4.6](#46-target-opens-the-queue-progressively-starting-with-existing-work)). |
 | Session owner | Keeps the bound Actor's physical Session. The role this handoff asks of it is defined in §7; the actual handling is owned by [Session and Actor Binding "8. The Session's Responsibility During Actor Relocation"](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation). |
 | Location Store | Stores current owner, object generation, and membership. Applies the target's requested values in one step only when the expected source values still match. |
 | Transport | Validates authenticated peer, node run generation, and frame shape. Preserves the order of relay and the cutover boundary sent on the same TCP connection. |
@@ -368,8 +368,8 @@ Once CAS succeeds, the target fixes the ordered durable backlog in this order.
 2. Work the source relayed before the cutover boundary
 3. Work the temporary queue accepted after that
 
-It then switches the temporary route to the regular dispatch route and finishes the
-required lifecycle callbacks.
+It then switches the temporary route to the regular dispatch route. For a bound Actor it sends the
+route update to the Session owner, finishes the required lifecycle callbacks, and opens dispatch.
 
 **The backlog secures the queue order of handler turns before ordinary ingress, and this
 guarantee is not implemented by running callbacks while holding exclusive access.** That
@@ -391,7 +391,8 @@ when its callback turn becomes runnable.
 The target sends no separate completion reply to the source after finishing owner
 change, queue merge, and application dispatch opening. For a bound Actor, the target
 runtime notifies the Session owner with a one-way control to apply the target binding
-route, submit held messages, and release the seal (§7).
+route, submit held messages, and release the seal (§7). It sends this control right after the
+regular-route switch and doesn't wait for lifecycle callbacks or the dispatch opening.
 
 ```mermaid
 sequenceDiagram
@@ -439,7 +440,7 @@ sequenceDiagram
     end
     alt target confirmed as owner
         B->>B: [local] merge saved work, pre-boundary relay, then remaining temporary work in order
-        B->>B: [local] switch regular route · finish lifecycle · open dispatch
+        B->>B: [local] switch regular route · dispatch closed
         opt Actor is bound to a Session
             B->>S: [send] apply target route · submit held · release seal
             alt that update processed within SessionRelocationSealTimeout(default 3,000ms)
@@ -448,6 +449,7 @@ sequenceDiagram
                 S->>S: [local] close physical Session and clean binding/held/seal
             end
         end
+        B->>B: [local] finish lifecycle · open dispatch
         alt target handles a send
             B->>B: [local] run send handler · no response
         else target handles a request

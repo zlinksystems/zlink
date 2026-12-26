@@ -6,6 +6,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/opaque_store_creation_fixture.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -71,6 +72,7 @@ class startup_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        write_calls.fetch_add (1, std::memory_order_relaxed);
         // A hook may replace itself, so the running copy belongs to this call.
         if (const auto hook = before_write)
             co_await hook (request);
@@ -130,25 +132,6 @@ class startup_store_t final : public location_store_t
         (void) store.write (std::move (remove)).result ().value ();
     }
 
-    static bool puts (const store_write_request_t &request, const store_key_t &key)
-    {
-        return std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
-            const auto *put = std::get_if<store_put_t> (&mutation);
-            return put && put->key.value == key.value;
-        });
-    }
-
-    std::map<std::string, std::vector<std::byte>> rows ()
-    {
-        std::map<std::string, std::vector<std::byte>> result;
-        const auto scanned = store.scan ({"", std::nullopt}).result ().value ();
-        const auto &page = std::get<store_scan_page_t> (scanned);
-        EXPECT_FALSE (page.next_cursor);
-        for (const auto &item : page.items)
-            result.emplace (item.key.value, item.value.bytes);
-        return result;
-    }
-
     void seed (std::string key, std::string_view value)
     {
         EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
@@ -191,6 +174,7 @@ class startup_store_t final : public location_store_t
     std::barrier<> *first_marker_reads = nullptr;
     int startup_count = 0;
     std::atomic<unsigned> marker_reads{0};
+    std::atomic<unsigned> write_calls{0};
     std::atomic<unsigned> writes_before_conversion{0};
 };
 
@@ -612,7 +596,7 @@ TEST (LocationStoreId, EveryFormatBatchStopsInAChangedStore)
 TEST (LocationStoreId, StartupInAChangedStoreIsRejectedByName)
 {
     for (const bool prepared : {false, true}) {
-        SCOPED_TRACE (prepared ? "claim" : "format");
+        SCOPED_TRACE (prepared ? "format" : "claim");
         startup_store_t store;
         provider_location_repository_t repository (store);
         if (prepared)
@@ -632,6 +616,62 @@ TEST (LocationStoreId, StartupInAChangedStoreIsRejectedByName)
         }
         EXPECT_TRUE (store.rows ().empty ());
     }
+}
+
+TEST (LocationStoreId, ClaimStopsAtCounterReadWhenStoreWentBack)
+{
+    for (const bool forget_on_read : {false, true}) {
+        SCOPED_TRACE (forget_on_read ? "forget-on-read" : "counter-missing");
+        startup_store_t store;
+        provider_location_repository_t repository (store);
+        (void) claim (repository, "earlier");
+        store.empty ();
+        bool isolation_read = false;
+        const auto writes_before = store.write_calls.load (std::memory_order_relaxed);
+        store.on_read = [&] (const store_key_t &key) {
+            if (forget_on_read && key.value == "zlink:v11:owner-counter")
+                repository.forget_store ();
+            if (key.value == "authority-isolation-revision")
+                isolation_read = true;
+        };
+        EXPECT_TRUE (claim_finds_changed_store (repository, "host"));
+        EXPECT_FALSE (isolation_read);
+        EXPECT_EQ (store.write_calls.load (std::memory_order_relaxed), writes_before);
+        EXPECT_TRUE (store.rows ().empty ());
+        if (forget_on_read)
+            EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    }
+}
+
+TEST (LocationStoreId, BoundWriteDoesNotRecreateStoreIdAfterForgetStore)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    (void) claim (repository, "earlier");
+    const auto remembered = repository.remembered_store_id ();
+    ASSERT_TRUE (remembered);
+    store.empty ();
+
+    auto attempt = zlink::framework::runtime::provider_location_repository_test_access_t::
+      begin_isolation_attempt (repository, *remembered);
+    repository.forget_store ();
+
+    const auto writes_before = store.write_calls.load (std::memory_order_relaxed);
+    const store_key_t owner_key{std::string ("owner-lease") + '\0' + "stale"};
+    store_write_request_t request{
+      {store_missing_condition_t{owner_key},
+       store_value_condition_t{store_id_key,
+                               {remembered->bytes.begin (), remembered->bytes.end ()}}},
+      {store_put_t{owner_key, bytes ("{}"), std::chrono::seconds (30)}}};
+    const auto written =
+      zlink::framework::runtime::provider_location_repository_test_access_t::write_as (
+        repository, std::move (request), std::move (attempt))
+        .result ();
+    ASSERT_FALSE (written);
+    EXPECT_EQ (written.error_kind (), framework_error_kind_t::deadline_exceeded);
+    EXPECT_EQ (store.write_calls.load (std::memory_order_relaxed), writes_before);
+    EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    EXPECT_TRUE (store.rows ().empty ());
 }
 
 void expect_startup_refused (startup_store_t &store, const std::string &message)
@@ -755,7 +795,8 @@ TEST (LocationStoreFormat, HostStartedWithoutTheStoreWritesOnlyAfterTheFormatIsJ
         store.unreachable = false;
 
         const auto damaged =
-          repository.read_authority (zlink::framework::runtime::actor_authority_key ("damaged"))
+          repository
+            .read_authority_core (zlink::framework::runtime::actor_authority_key ("damaged"))
             .result ();
         ASSERT_FALSE (damaged);
         EXPECT_EQ (damaged.error_kind (), framework_error_kind_t::data_lost);
@@ -778,6 +819,31 @@ TEST (LocationStoreFormat, ClaimInAnOldStoreWritesNothing)
     ASSERT_FALSE (claimed);
     EXPECT_EQ (claimed.error_kind (), framework_error_kind_t::protocol_error);
     EXPECT_EQ (store.rows (), before);
+}
+
+// A fresh repository renewing in an old or unknown Store validates the marker before creating a
+// Store ID (Location runtime §5.1).
+TEST (LocationStoreFormat, RenewInAnOldOrUnknownStoreWritesNothing)
+{
+    for (const char *name : {"earlierVersion", "unknownFormat"}) {
+        SCOPED_TRACE (name);
+        startup_store_t store;
+        store.seed_case (name);
+        const auto before = store.rows ();
+        std::size_t writes = 0;
+        store.before_write = [&] (const store_write_request_t &) -> task_t<void> {
+            ++writes;
+            co_return;
+        };
+        provider_location_repository_t repository (store);
+        const auto renewed =
+          repository.renew_owner_lease ({"host", 1}, std::chrono::seconds (30)).result ();
+        ASSERT_FALSE (renewed);
+        EXPECT_EQ (renewed.error_kind (), framework_error_kind_t::protocol_error);
+        EXPECT_EQ (writes, 0u);
+        EXPECT_EQ (store.value (store_id_key), std::nullopt);
+        EXPECT_EQ (store.rows (), before);
+    }
 }
 
 // put_missing propagates unavailable without retrying when the key is still missing, reconciles a

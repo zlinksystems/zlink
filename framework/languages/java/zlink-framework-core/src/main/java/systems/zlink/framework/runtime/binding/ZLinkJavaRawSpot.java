@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscription;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
@@ -218,7 +219,17 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
 
     @Override
     public void onDispatchEvent(ZLinkBackendSpotDispatchHandler handler) {
-        dispatchHandler = handler;
+        boolean hasRoutes;
+        boolean hasTopics;
+        synchronized (this) {
+            ZLinkBackendSpotDispatchHandler previous = dispatchHandler;
+            dispatchHandler = handler;
+            boolean initial = previous == null && handler != null;
+            hasRoutes = initial && !routes.isEmpty();
+            hasTopics = initial && !subscriptions.isEmpty();
+        }
+        if (hasRoutes) raise(handler, ZLinkBackendSpotDispatchEvent.ROUTED_READABLE, List.of());
+        if (hasTopics) raise(handler, ZLinkBackendSpotDispatchEvent.SUBSCRIBE_READABLE, List.of());
     }
 
     @Override
@@ -241,18 +252,38 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             ZLinkBackendReceived received, CompletableFuture<Void> admission) {
         ZLinkBackendSpotDispatchHandler handler = dispatchHandler;
         if (handler instanceof ZLinkInternalAsyncSpotDispatchHandler async) {
-            CompletionStage<Void> direct = async.handleRoute(received, admission);
+            CompletionStage<Void> direct;
+            try {
+                direct = async.handleRoute(received, admission);
+            } catch (RuntimeException | Error failure) {
+                if (!ZLinkRelocatedOwnerFailure.matches(failure)) {
+                    received.close();
+                }
+                if (admission != null) {
+                    admission.completeExceptionally(failure);
+                }
+                return CompletableFuture.failedFuture(failure);
+            }
             if (direct != null) {
                 return direct;
             }
         }
         IllegalStateException detached = null;
+        ZLinkBackendSpotDispatchHandler targetHandler;
         synchronized (this) {
             if (owner.localSpot(spotId) != this) {
-                received.close();
-                detached = new IllegalStateException("target Spot is closed");
+                if (owner.hasCommittedSpotForward(spotId, lifecycleGeneration)) {
+                    detached =
+                            new systems.zlink.framework.execution.ZLinkSerialExecutionQueue
+                                    .RelocatedOwnerException();
+                } else {
+                    received.close();
+                    detached = new IllegalStateException("target Spot is closed");
+                }
+                targetHandler = null;
             } else {
                 routes.add(received);
+                targetHandler = dispatchHandler;
             }
         }
         if (detached != null) {
@@ -260,7 +291,9 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             return CompletableFuture.failedFuture(detached);
         }
         if (admission != null) admission.complete(null);
-        return raise(ZLinkBackendSpotDispatchEvent.ROUTED_READABLE);
+        return targetHandler != null
+                ? raise(targetHandler, ZLinkBackendSpotDispatchEvent.ROUTED_READABLE, List.of())
+                : CompletableFuture.completedFuture(null);
     }
 
     boolean holdPublishForRelocation(ZLinkBackendTopicMessage message) {
@@ -275,14 +308,18 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
                 return direct;
             }
         }
+        ZLinkBackendSpotDispatchHandler targetHandler;
         synchronized (this) {
             if (owner.localSpot(spotId) != this) {
                 message.parts().forEach(Message::close);
                 return false;
             }
             subscriptions.add(message);
+            targetHandler = dispatchHandler;
         }
-        raise(ZLinkBackendSpotDispatchEvent.SUBSCRIBE_READABLE);
+        if (targetHandler != null) {
+            raise(targetHandler, ZLinkBackendSpotDispatchEvent.SUBSCRIBE_READABLE, List.of());
+        }
         return true;
     }
 
@@ -306,13 +343,15 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
         return raise(ZLinkBackendSpotDispatchEvent.ACTOR_READABLE, messages);
     }
 
-    private CompletionStage<Void> raise(ZLinkBackendSpotDispatchEvent event) {
-        return raise(event, List.of());
+    private CompletionStage<Void> raise(
+            ZLinkBackendSpotDispatchEvent event, List<ZLinkBackendActorReceived> actorMessages) {
+        return raise(dispatchHandler, event, actorMessages);
     }
 
     private CompletionStage<Void> raise(
-            ZLinkBackendSpotDispatchEvent event, List<ZLinkBackendActorReceived> actorMessages) {
-        ZLinkBackendSpotDispatchHandler handler = dispatchHandler;
+            ZLinkBackendSpotDispatchHandler handler,
+            ZLinkBackendSpotDispatchEvent event,
+            List<ZLinkBackendActorReceived> actorMessages) {
         if (handler == null) {
             actorMessages.forEach(ZLinkBackendActorReceived::close);
             return CompletableFuture.completedFuture(null);

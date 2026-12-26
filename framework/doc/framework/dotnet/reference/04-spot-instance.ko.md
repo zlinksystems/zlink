@@ -315,6 +315,12 @@ manager의 `CloseAsync(spotRef)`와 같은 종료 결과를 반환하며, 결과
 `DestroyActorAsync`(`IZLinkEntrySpotContext` 전용)는 Actor를 완전히
 파기한다 — `LeaveActorAsync`와 달리 membership 해제가 아니라 Actor 자체를 없앤다.
 
+**`LeaveActorAsync`는 부른 자리에서 바로 기다린다.** `SpotWide` Spot에서는 기다리는 동안 이 Spot의 다른 handler와 timer callback이 실행될 수
+있으므로, 결과를 받은 뒤 Spot과 다른 Actor의 상태를 다시 읽는다. 기다리지 않고 handler를 이어 가면 다음 handler와 겹쳐 실행될 수
+있다.
+Actor가 bound session의 요청을 처리하는 동안 자기 자신을 내보내면, 호출은 요청을 받은 때에 끝나고 Actor는 그 처리가 끝난 뒤에 돌아간다
+([실행 계약 §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#leave-actor-gate)).
+
 **`CloseAsync`는 handler 안에서 기다리지 않는다.** Spot의 종료는 이미 시작한 handler와 timer callback이 끝나야 진행한다. 자기 Spot의
 handler나 timer callback 안에서 결과를 기다리면 서로를 기다려 끝나지 않으므로, 요청만 하고 handler를 끝낸다
 ([Spot 주소 메시징 §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.ko.md#self-close-wait)).
@@ -325,7 +331,7 @@ handler나 timer callback 안에서 결과를 기다리면 서로를 기다려 �
 `InvalidOperation`으로 바로 실패한다
 ([Actor 모델 §6.8](../../common/spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)).
 
-**선택 기준.** Member Actor를 다른 곳으로 옮기지 않고 이 Spot에서만 빼려면 `LeaveActorAsync`를,
+**선택 기준.** Member Actor를 이 User Spot에서 Entry Spot으로 돌려보내려면 `LeaveActorAsync`를,
 Spot 자신을 스스로 종료하려면 `CloseAsync`를, Entry Spot에서 더 이상 필요 없는 Actor를 완전히
 없애려면 `DestroyActorAsync`를 사용한다.
 

@@ -500,4 +500,47 @@ TEST (ZLinkFrameworkLocationRuntime, HostShutdownDiscardsLateHeartbeatStoreCompl
     EXPECT_NO_THROW (store.complete_renew (owner_lease_stale_t{}));
     EXPECT_EQ (renewed_at, location.owner_lease_renewed_at ());
 }
+
+TEST (ZLinkFrameworkLocationRuntime, ManualRenewAfterStaleDoesNotReclaimLease)
+{
+    using namespace zlink::framework;
+    class stale_renew_repository_t final : public in_memory_location_repository_t
+    {
+      public:
+        task_t<owner_lease_claim_result_t>
+        claim_owner_lease (std::string owner_id, std::chrono::milliseconds ttl) override
+        {
+            ++claim_calls;
+            return in_memory_location_repository_t::claim_owner_lease (std::move (owner_id), ttl);
+        }
+
+        task_t<owner_lease_renew_result_t>
+        renew_owner_lease (location_owner_token_t owner, std::chrono::milliseconds ttl) override
+        {
+            ++renew_calls;
+            if (fail_renew_stale)
+                co_return owner_lease_stale_t{};
+            co_return co_await in_memory_location_repository_t::renew_owner_lease (
+              std::move (owner), ttl);
+        }
+
+        std::atomic<int> claim_calls{0};
+        std::atomic<int> renew_calls{0};
+        std::atomic<bool> fail_renew_stale{false};
+    } store;
+
+    location_runtime_t runtime (store, {}, "owner-manual-stale");
+    const auto initial = runtime.renew_owner_lease_once ();
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (initial));
+    ASSERT_EQ (1, store.claim_calls.load ());
+    ASSERT_TRUE (runtime.current_owner_token ().has_value ());
+
+    store.fail_renew_stale = true;
+    const auto stale = runtime.renew_owner_lease_once ();
+    EXPECT_TRUE (std::holds_alternative<owner_lease_stale_t> (stale));
+    EXPECT_EQ (1, store.renew_calls.load ());
+    EXPECT_EQ (1, store.claim_calls.load ());
+    EXPECT_FALSE (runtime.current_owner_token ().has_value ());
+    EXPECT_FALSE (runtime.owner_lease_usable ());
+}
 } // namespace

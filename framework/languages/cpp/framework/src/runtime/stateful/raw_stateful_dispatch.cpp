@@ -150,6 +150,20 @@ void reply_failure_then_release_claim (mesh::raw_mesh_node_owner_t &transport,
     }
 }
 
+void invoke_relocated_failure_then_release_claim (
+  const raw_stateful_dispatch_t::relocated_failure_t &failure_callback,
+  std::uint32_t terminal_result,
+  std::uint32_t failure_code,
+  accepted_mailbox_reservation_t claim)
+{
+    mailbox_claim_release_guard_t release (std::move (claim));
+    try {
+        (void) failure_callback (terminal_result, failure_code);
+    }
+    catch (...) {
+    }
+}
+
 bool nonzero (const protocol::wire_operation_id_t &value) noexcept
 {
     return value.high != 0 || value.low != 0;
@@ -313,7 +327,8 @@ accepted_record_authority_resolver_t make_store_authority_resolver (location_rep
                   target_lease};
             }
             catch (const framework_exception_t &error) {
-                if (error.kind () == framework_error_kind_t::data_lost)
+                if (error.kind () == framework_error_kind_t::data_lost
+                    || error.kind () == framework_error_kind_t::shutting_down)
                     throw;
             }
             catch (...) {
@@ -1134,7 +1149,8 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
   ingress_original_t original,
   std::optional<mesh::service_mailbox_record_t> &taken,
   std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
-  const committed_target_ingress_t *committed_target)
+  const committed_target_ingress_t *committed_target,
+  relocated_failure_t failure_terminal)
 {
     if (!application_record || !application_record->payload ()
         || !application_record->payload ()->application_record)
@@ -1176,8 +1192,14 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
     ingress_admission_t admission;
     const auto accepted = co_await commit_accepted_ingress (
       owner, std::move (turn),
-      pending_delivery_t{owner, std::move (frozen), {}, request, std::move (terminal), {}}, take,
-      stateful_error_t::conflict, admission, committed_target);
+      pending_delivery_t{owner,
+                         std::move (frozen),
+                         {},
+                         request,
+                         std::move (terminal),
+                         std::move (failure_terminal),
+                         {}},
+      take, stateful_error_t::conflict, admission, committed_target);
     // An owner that refused before the take leaves the original for its caller's reply.
     if (accepted != stateful_error_t::none && !taken) {
         if (slot)
@@ -1462,6 +1484,7 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
   const std::optional<protocol::application_payload_t> &reply)
 {
     std::function<bool (const std::optional<protocol::application_payload_t> &)> relocated_terminal;
+    relocated_failure_t relocated_failure;
     std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_source;
     delivery_key_t pending_key{owner.kind, owner.key, sequence};
     {
@@ -1486,12 +1509,16 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
             co_return false;
         pending_key = found->first;
         relocated_terminal = found->second.relocated_terminal;
+        relocated_failure = found->second.relocated_failure;
         reply_source = found->second.transport.reply_source ();
         found->second.relocated_completing = true;
     }
     bool delivered = false;
     try {
-        if (relocated_terminal)
+        if (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK && relocated_failure)
+            delivered = relocated_failure (relay.terminal_result,
+                                           static_cast<std::uint32_t> (relay.failure_code));
+        else if (relocated_terminal)
             delivered = relocated_terminal (
               relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK ? reply
                                                                                 : std::nullopt);
@@ -1580,6 +1607,7 @@ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_re
         std::uint64_t sequence;
         accepted_mailbox_reservation_t claim;
         std::optional<mesh::service_mailbox_record_t> request;
+        relocated_failure_t relocated_failure;
     };
     std::vector<cleanup_t> cleanup;
     {
@@ -1610,13 +1638,23 @@ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_re
             cleanup.push_back ({entry->first.sequence, std::move (entry->second.mailbox_claim),
                                 reply_unavailable && entry->second.request
                                   ? std::make_optional (std::move (entry->second.transport))
-                                  : std::nullopt});
+                                  : std::nullopt,
+                                reply_unavailable && entry->second.request
+                                  ? std::move (entry->second.relocated_failure)
+                                  : relocated_failure_t{}});
             entry = _pending.erase (entry);
         }
     }
     for (auto &item : cleanup) {
         (void) _objects->discard_application (owner, item.sequence);
-        if (item.request) {
+        if (item.relocated_failure) {
+            const auto failure = messaging::request_failure_mapper_t{}
+                                   .target_failure_reply (framework_error_kind_t::unavailable)
+                                   .value ();
+            invoke_relocated_failure_then_release_claim (
+              item.relocated_failure, failure.terminal_result, failure.failure_code,
+              std::move (item.claim));
+        } else if (item.request) {
             const auto failure = messaging::request_failure_mapper_t{}
                                    .target_failure_reply (framework_error_kind_t::unavailable)
                                    .value ();

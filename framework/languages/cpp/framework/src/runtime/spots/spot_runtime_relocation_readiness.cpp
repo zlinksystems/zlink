@@ -131,6 +131,7 @@ task_t<void> close_discarded_objects (std::shared_ptr<spot_node_builder_state_t>
     for (auto &spot : *spots) {
         for (auto &completion : spot.completions)
             co_await completion;
+        const auto native = spot.spot->native_spot.lock ();
         const auto closed = co_await runtime::await_result (
           runtime::run_blocking_step<bool> ([target = spot.spot, status = spot.status] {
               auto completion = std::make_shared<task_completion_source_t<bool>> ();
@@ -142,6 +143,8 @@ task_t<void> close_discarded_objects (std::shared_ptr<spot_node_builder_state_t>
                 std::chrono::system_clock::time_point::max (), {}, discard_disposal (status));
               return result;
           }));
+        if (native)
+            (void) native->close ();
         if (!closed)
             report_spot_close_diagnostic (state, std::string (spot.spot->spot_id),
                                           "location_discard_failed", closed.exception ());
@@ -243,7 +246,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 if (isolated.contains (id))
                     result.unfinished.insert (id);
             for (const auto &[id, pending] : state.pending_spot_creations_by_id) {
-                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                if (state.stopping.load (std::memory_order_acquire)) {
                     result.unfinished = isolated;
                     return result;
                 }
@@ -272,7 +275,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 cleanup->ids.push_back (std::move (id));
             };
             for (const auto &[_, context] : state.spot_contexts_by_id) {
-                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                if (state.stopping.load (std::memory_order_acquire)) {
                     result.unfinished = isolated;
                     return result;
                 }
@@ -333,7 +336,7 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                 cleanup->spots->push_back ({spot, {}, status_t::ownership_lost});
             }
             for (const auto &[id, type] : state.actor_types_by_id) {
-                if (state.stopping.load (std::memory_order_acquire) || !attempt.active ()) {
+                if (state.stopping.load (std::memory_order_acquire)) {
                     result.unfinished = isolated;
                     return result;
                 }
@@ -363,10 +366,9 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                     continue;
                 }
                 const auto generation_it = state.actor_generations.find (key);
-                if (generation_it == state.actor_generations.end ()) {
-                    result.unfinished.insert (std::move (authority));
-                    continue;
-                }
+                if (generation_it == state.actor_generations.end ())
+                    throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                                 "Isolated actor generation is missing");
                 const auto generation = generation_it->second;
                 const auto cleanup =
                   result.cleanups.emplace_back (std::make_shared<isolated_cleanup_t> ());
@@ -468,6 +470,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
         {
             for (auto &completion : discarded.completions)
                 co_await completion;
+            const auto native = discarded.spot->native_spot.lock ();
             const auto closed = co_await runtime::await_result (
               runtime::run_blocking_step<bool> ([spot = discarded.spot, status = discarded.status] {
                   auto completion = std::make_shared<task_completion_source_t<bool>> ();
@@ -481,6 +484,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                     std::chrono::system_clock::time_point::max (), {}, discard_disposal (status));
                   return result;
               }));
+            if (native)
+                (void) native->close ();
             if (!closed)
                 std::rethrow_exception (closed.exception ());
         }

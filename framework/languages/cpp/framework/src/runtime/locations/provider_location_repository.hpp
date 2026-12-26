@@ -84,9 +84,11 @@ class provider_location_repository_t final : public location_repository_t
         // write_as, which first makes sure that the format of this Store has been judged.
         task_t<store_write_result_t> write (store_write_request_t request) override;
 
-        task_t<store_write_result_t> write_as (store_write_request_t request,
-                                               const char *operation,
-                                               location_store_cancellation_t cancellation = {});
+        task_t<store_write_result_t>
+        write_as (store_write_request_t request,
+                  const char *operation,
+                  location_store_cancellation_t cancellation = {},
+                  std::optional<isolation_attempt_t> attempt = std::nullopt);
 
         task_t<store_scan_result_t> scan (store_scan_request_t request) override;
         task_t<store_scan_result_t> scan (store_scan_request_t request,
@@ -160,6 +162,12 @@ class provider_location_repository_t final : public location_repository_t
     remove_mesh_node (mesh_node_descriptor_key_t key,
                       location_owner_token_t owner,
                       std::chrono::steady_clock::time_point deadline) override;
+
+    void configure_access (std::shared_ptr<const access_t> access) override
+    {
+        _latest_renewal_number->store (0, std::memory_order_release);
+        location_repository_t::configure_access (std::move (access));
+    }
 
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override;
@@ -359,8 +367,17 @@ class provider_location_repository_t final : public location_repository_t
 
   private:
     class store_format_t;
+    struct joined_store_t
+    {
+        store_id_t store_id{};
+        std::uint64_t generation_floor = 0;
+    };
+
+    std::optional<joined_store_t> current_joined_store () const;
+    task_t<store_format_result_t> ensure_store_format (std::stop_token cancellation,
+                                                       std::optional<store_id_t> expected_store_id);
     // Remembers the Store ID of this process; the first call reads it or creates it.
-    task_t<store_id_t> join_store ();
+    task_t<store_id_t> join_store (std::stop_token cancellation = {});
 
     using json_t = nlohmann::json;
     static constexpr std::string_view prefix = "zlink:v11:";
@@ -887,13 +904,14 @@ class provider_location_repository_t final : public location_repository_t
     task_t<void> confirm_capacity (const std::string &scope,
                                    location_store_cancellation_t cancellation = {});
 
-    std::atomic<std::uint64_t> _generation_floor{0};
+    task_t<void> validate_existing_format (std::stop_token cancellation = {});
+
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     capacity_metrics_t _capacity_metrics;
     store_observation_t _observation{&classify_counter};
     provider_boundary_t _store;
     mutable std::mutex _store_id_mutex;
-    std::optional<store_id_t> _store_id;
+    std::optional<joined_store_t> _joined_store;
     std::shared_ptr<std::atomic<std::uint64_t>> _store_join_generation =
       std::make_shared<std::atomic<std::uint64_t>> (0);
     std::shared_ptr<std::atomic<std::uint64_t>> _latest_renewal_number =

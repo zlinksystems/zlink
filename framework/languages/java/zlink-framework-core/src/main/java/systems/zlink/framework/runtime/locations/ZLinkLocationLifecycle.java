@@ -94,7 +94,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
     }
 
     public boolean isOwnerLeaseValid(ZLinkLocationOwnerToken owner) {
-        return runtime.admittedOwnerToken().filter(owner::equals).isPresent();
+        return runtime.holdsOwnerLease(owner);
     }
 
     public void ensureOwnerAdmissionOpen() {

@@ -264,7 +264,8 @@ also isn't provided.
 Once state and queue are restored on the target and owner/membership are
 committed, queue merge, regular-route switch, and lifecycle finish before
 target Actor processing starts. If this Actor is bound to a Session, target
-runtime sends command 44 `sessionRelocationRoute` commit one-way to update
+runtime sends command 44 `sessionRelocationRoute` commit one-way after the
+regular-route switch, without waiting for lifecycle, to update
 the binding route — that Actor's current delivery path stored by the session
 owner — to the target owner. Along with the route switch, the current Actor
 location snapshot the bound-session accessor returns is also updated to the
@@ -407,9 +408,10 @@ application put there (an event replay, say) makes the target reach Ready in a
 different state from the source.
 
 If a member Actor is bound to a Session, once the Spot and Actor are restored
-on the target and aggregate owner is committed, queue merge, regular-route
-switch, lifecycle, and dispatch opening finish before target runtime sends
-each Session owner command 44 `sessionRelocationRoute` commit one-way. The
+on the target and aggregate owner is committed, and queue merge and the
+regular-route switch are done, target runtime sends each Session owner command
+44 `sessionRelocationRoute` commit one-way without waiting for lifecycle
+callbacks or the dispatch opening. The
 Session owner updates each Actor in the aggregate's
 [binding route](../00-foundation/02-glossary.en.md#binding-route) to the target owner.
 Along with the route switch, the current Actor location snapshot each
@@ -439,7 +441,8 @@ changes. Infrastructure relocation doesn't call `OnActorJoinAsync`,
 the last Actor and every already-accepted Spot work on the source are
 cleaned up, `RelocationOut` is delivered to the source shell and it
 terminates. If each Actor is bound to a Session, the target runtime sends
-command 44 `sessionRelocationRoute` commit one-way to update its binding
+command 44 `sessionRelocationRoute` commit one-way right after the
+regular-route switch of that Actor to update its binding
 route and bound-session current Actor location snapshot to the target owner
 and target MeshName/NodeRid, keeping the same ActorId/ObjectGeneration. There
 is no application reply or retransmission journal, and target Actor

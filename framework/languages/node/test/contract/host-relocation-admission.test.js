@@ -21,6 +21,7 @@ const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
+const { createFakeRelocationHost } = require('./helpers/fake-relocation-host');
 
 class Join {
   constructor(spotId) {
@@ -32,6 +33,7 @@ class LeaveActor {
     this.actorId = actorId;
   }
 }
+class Who {}
 
 function deferred() {
   let resolve;
@@ -888,3 +890,713 @@ test(
     }
   }
 );
+
+async function createPreflightLoopHost(
+  t,
+  {
+    initialWork = false,
+    initialTargetReady = false,
+    initialUnfinished = false,
+    spotNodes,
+    pollingIntervalMs = 5
+  } = {}
+) {
+  const servingDescriptor = (rid, lifecycleGeneration = 1n) => ({
+    rid,
+    lifecycleGeneration,
+    applicationVersion: 1n,
+    state: ZLinkFrameworkRuntimeState.Serving,
+    objectRole: framework.ZLinkObjectRole.Server,
+    placementWeight: 100
+  });
+  const { host } = await createFakeRelocationHost({
+    spotNodes: spotNodes ?? {
+      'mesh-a': {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'source' }
+      }
+    },
+    pollingIntervalMs,
+    peersForMesh: () => [{ routingId: 'target', lifecycleGeneration: 1n, state: 3 }]
+  });
+  t.after(() => host.stop());
+
+  const admission = host.admission;
+  const events = [];
+  let hasCommittedWork = initialWork;
+  let targetReady = initialTargetReady;
+  let unfinished = initialUnfinished;
+  let unfinishedCalls = 0;
+  let peerChecks = 0;
+  let prepareCalls = 0;
+  let rollbackCalls = 0;
+  let relocateCalls = 0;
+  const hooks = {
+    onPrepare: undefined,
+    onRollback: undefined,
+    onPeerCheck: undefined,
+    onUnfinishedCheck: undefined,
+    onStateChange: undefined
+  };
+
+  host.setSpotManager({
+    relocationActivations: () => (hasCommittedWork ? [{ spotId: 'room-1' }] : []),
+    isSpotClosing: () => false,
+    formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
+  });
+  host.setActorManager({
+    snapshotStates: () => []
+  });
+  host.serviceRelocation.hasUnfinishedRelocation = async () => {
+    unfinishedCalls += 1;
+    events.push(`unfinished:${unfinishedCalls}:${admission.isMembershipAdmissionOpen}`);
+    if (hooks.onUnfinishedCheck !== undefined) {
+      return await hooks.onUnfinishedCheck(unfinishedCalls, unfinished);
+    }
+    return unfinished;
+  };
+  const locationRuntime = host.locationOwner.currentRuntime;
+  locationRuntime.listLiveMeshNodes = async () => {
+    peerChecks += 1;
+    events.push(`peer:${peerChecks}:${admission.isMembershipAdmissionOpen}`);
+    const ready =
+      hooks.onPeerCheck !== undefined
+        ? await hooks.onPeerCheck(peerChecks, targetReady)
+        : targetReady;
+    return ready
+      ? [servingDescriptor('source', 1n), servingDescriptor('target', 1n)]
+      : [servingDescriptor('source', 1n)];
+  };
+  host.routeMeshCoordinator.prepareHostRetire = async () => {
+    prepareCalls += 1;
+    events.push(`prepare:${prepareCalls}`);
+    await hooks.onPrepare?.(prepareCalls);
+    return 'prepared';
+  };
+  host.routeMeshCoordinator.rollbackHostRetire = async () => {
+    rollbackCalls += 1;
+    events.push(`rollback:${rollbackCalls}:${admission.isMembershipAdmissionOpen}`);
+    await hooks.onRollback?.(rollbackCalls);
+  };
+  host.routeMeshCoordinator.clearHostRetiringPrepared = () => {};
+  host.routeMeshCoordinator.relocateHost = async () => {
+    relocateCalls += 1;
+    events.push(`relocate:${relocateCalls}:${admission.isMembershipAdmissionOpen}`);
+    return { kind: 'drained' };
+  };
+  host.publishHostRelocated = async () => {};
+
+  return {
+    host,
+    admission,
+    events,
+    hooks,
+    setCommittedWork: (value) => {
+      hasCommittedWork = value;
+    },
+    setTargetReady: (value) => {
+      targetReady = value;
+    },
+    setUnfinished: (value) => {
+      unfinished = value;
+    },
+    get state() {
+      return host.status.state;
+    },
+    get unfinishedCalls() {
+      return unfinishedCalls;
+    },
+    get peerChecks() {
+      return peerChecks;
+    },
+    get prepareCalls() {
+      return prepareCalls;
+    },
+    get rollbackCalls() {
+      return rollbackCalls;
+    },
+    get relocateCalls() {
+      return relocateCalls;
+    }
+  };
+}
+
+test(
+  'target wait keeps admission open for create, Join, LeaveActor, and new stream sessions until target joins',
+  { timeout: 60_000 },
+  async (t) => {
+    const connector = require('../../packages/stream-connector/dist');
+    const nonce = randomUUID().slice(0, 8);
+    const mesh = `reloc-target-wait-${nonce}`;
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const relocationStore = new MemoryRelocationStore();
+    const apps = [];
+    const clients = [];
+    const leaveCalls = [];
+    const joinCompletions = [];
+    const actorRefs = new Map();
+    let streamSessionsCreated = 0;
+
+    t.after(async () => {
+      for (const client of clients.reverse()) await client.close().catch(() => {});
+      for (const app of apps.reverse()) await app.close();
+    });
+
+    async function start(label) {
+      class Player {
+        constructor(context) {
+          this.context = context;
+          actorRefs.set(context.actorId, this);
+        }
+        onJoinCompleted(c) {
+          joinCompletions.push({
+            host: label,
+            actorId: this.context.actorId,
+            status: c.status
+          });
+        }
+      }
+      class PlayerFactory {
+        create(context) {
+          return new Player(context);
+        }
+      }
+      class Entry {
+        onCreateActor() {
+          return { accepted: true };
+        }
+        onJoinedActor() {}
+        onLeaveActor(actor) {
+          leaveCalls.push({ host: label, spot: 'entry', actorId: actor.context.actorId });
+        }
+      }
+      class Room {
+        onCreate() {
+          return { accepted: true };
+        }
+        onActorJoin() {
+          return { accepted: true };
+        }
+        onJoinedActor() {}
+        onLeaveActor(actor) {
+          leaveCalls.push({ host: label, spot: 'room', actorId: actor.context.actorId });
+        }
+      }
+      class JoinHandler {
+        handle(_spot, actor, _ctx, req) {
+          actor.context
+            .joinSpot(req.spotId, ZLinkMessage.from({ from: label }))
+            .timeout(5_000)
+            .defer();
+          return { started: true };
+        }
+      }
+      class LeaveHandler {
+        async handle(spot, req) {
+          const actor = actorRefs.get(req.actorId);
+          assert.ok(actor, `actor ${req.actorId} must exist`);
+          await spot.context.leaveActor(actor);
+          return { left: true };
+        }
+      }
+      class WhoHandler {
+        handle(spot) {
+          return { host: label, spotId: String(spot.context.spotId) };
+        }
+      }
+      class PingSessionFactory {
+        create(context) {
+          streamSessionsCreated += 1;
+          return {
+            context,
+            async onDispatch(dispatch) {
+              if (dispatch.packetName === 'Ping') {
+                await context.client.reply({ pong: true }).submit();
+              }
+            }
+          };
+        }
+      }
+      const providers =
+        label === 'source'
+          ? [PlayerFactory, Entry, Room, JoinHandler, LeaveHandler, WhoHandler, PingSessionFactory]
+          : [PlayerFactory, Entry, Room, JoinHandler, LeaveHandler, WhoHandler];
+      for (const type of providers) Injectable()(type);
+      nest.zlinkEntrySpotActorRequestHandler({
+        entrySpot: () => Entry,
+        actor: () => Player,
+        packetName: 'Join'
+      })(JoinHandler);
+      nest.zlinkSpotActorRequestHandler({
+        spot: () => Room,
+        actor: () => Player,
+        packetName: 'Join'
+      })(JoinHandler);
+      nest.zlinkEntrySpotActorRequestHandler({
+        entrySpot: () => Entry,
+        actor: () => Player,
+        packetName: 'Who'
+      })(WhoHandler);
+      nest.zlinkSpotActorRequestHandler({
+        spot: () => Room,
+        actor: () => Player,
+        packetName: 'Who'
+      })(WhoHandler);
+      nest.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'LeaveActor' })(LeaveHandler);
+
+      const builder = nest
+        .zlinkFramework()
+        .addLocationStore(provider)
+        .addRelocationStore(relocationStore);
+      builder
+        .configureLocations()
+        .pollingIntervalMs(20)
+        .ownerLeaseRenewIntervalMs(100)
+        .ownerLeaseTtlMs(5000)
+        .ownerLeaseFencingMarginMs(1_100)
+        .ownerLeaseRenewTimeoutMs(500);
+      const route = builder
+        .addRouteMesh(mesh)
+        .listen('tcp://127.0.0.1:0')
+        .setRoutingIdPrefix(label.toLowerCase());
+      route.channel(mesh).server();
+      route
+        .objects()
+        .server()
+        .addEntrySpot(Entry, 'player')
+        .addActorFactory('player', PlayerFactory, (factory) => factory.recreateOnRelocation())
+        .addSpotFactory('room', Room, (factory) => factory.recreateOnRelocation());
+      if (label === 'source') {
+        builder
+          .addStreamNode('clients')
+          .bind('ws://127.0.0.1:0')
+          .registerSession(PingSessionFactory);
+      }
+
+      class App {}
+      Module({
+        imports: [nest.ZLinkModule.forRoot(builder.build())],
+        providers
+      })(App);
+      const app = await NestFactory.createApplicationContext(App, {
+        logger: false,
+        abortOnError: false
+      });
+      apps.push(app);
+      const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+      const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
+      const descriptor = await until(async () =>
+        (await query.listMeshNodeDescriptors(mesh)).items.find(
+          (item) => item.state === 1 && String(item.rid).toLowerCase().includes(label.toLowerCase())
+        )
+      );
+      return { app, host, descriptor, rid: String(descriptor.rid) };
+    }
+
+    const source = await start('source');
+    const room1 = `room1-${nonce}`;
+    const room2 = `room2-${nonce}`;
+    const actorA = `actorA-${nonce}`;
+    const actorB = `actorB-${nonce}`;
+    const spots = source.app.get(nest.ZLINK_SPOT_MANAGER);
+    const actors = source.app.get(nest.ZLINK_ACTOR_MANAGER);
+
+    await spots.getOrCreate(room1, 'room').inMesh(mesh).submit();
+    await actors.getOrCreate(actorA, 'player').inMesh(mesh).submit();
+    await source.app
+      .get(nest.ZLINK_ACTOR_CLIENT)
+      .requestToActor(actorA, new Join(room1))
+      .timeout(5_000)
+      .submit();
+    await until(() => joinCompletions.some((c) => c.actorId === actorA && c.status === 'accepted'));
+    leaveCalls.length = 0;
+
+    // Start relocation with no target present yet.
+    const relocating = source.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 20_000
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(source.host.status.state, ZLinkFrameworkRuntimeState.Serving);
+    assert.equal(source.host.admission.isMembershipAdmissionOpen, true);
+    assert.equal(source.host.admission.acceptsNewWork, true);
+    assert.equal(source.host.admission.accepts(mesh), true);
+
+    // While waiting for a target, create, Join, LeaveActor, and new stream sessions remain open.
+    const streamClient = connector.zlinkStreamConnectorFactory.create({
+      endpoint: source.host.getListenerStatus('stream', 'clients').endpoint,
+      dispatchMode: connector.ZlinkStreamDispatchMode.Immediate,
+      codec: connector.zlinkStreamJsonCodec
+    });
+    clients.push(streamClient);
+    await streamClient.connect();
+    assert.deepEqual(await streamClient.request({ probe: true }).packetName('Ping').submit(), {
+      pong: true
+    });
+    assert.equal(streamSessionsCreated, 1);
+
+    await spots.getOrCreate(room2, 'room').inMesh(mesh).submit();
+    await actors.getOrCreate(actorB, 'player').inMesh(mesh).submit();
+    await source.app
+      .get(nest.ZLINK_ACTOR_CLIENT)
+      .requestToActor(actorB, new Join(room2))
+      .timeout(5_000)
+      .submit();
+    await until(() => joinCompletions.some((c) => c.actorId === actorB && c.status === 'accepted'));
+    await source.app
+      .get(nest.ZLINK_SPOT_OUTBOUND)
+      .requestToSpot(room1, new LeaveActor(actorA))
+      .timeout(5_000)
+      .submit();
+    assert.ok(
+      leaveCalls.some((c) => c.host === 'source' && c.spot === 'room' && c.actorId === actorA)
+    );
+
+    await start('target');
+    const moved = await relocating;
+    assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+    assert.equal(moved.reason, ZLinkFrameworkRelocationReason.None);
+
+    const target = apps[1];
+    const whoA = await target
+      .get(nest.ZLINK_ACTOR_CLIENT)
+      .requestToActor(actorA, new Who())
+      .timeout(5_000)
+      .submit();
+    const whoB = await target
+      .get(nest.ZLINK_ACTOR_CLIENT)
+      .requestToActor(actorB, new Who())
+      .timeout(5_000)
+      .submit();
+    assert.equal(whoA.host, 'target');
+    assert.notEqual(whoA.spotId, room1);
+    assert.equal(whoB.host, 'target');
+    assert.equal(whoB.spotId, room2);
+  }
+);
+
+test('target wait includes active in-flight membership operations when no objects are committed yet', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: false,
+    initialTargetReady: false
+  });
+  const release = harness.admission.claimMembershipOperation('User Spot create');
+  assert.equal(harness.admission.hasActiveMembershipOperations, true);
+
+  const relocating = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+
+  await until(
+    () => harness.peerChecks >= 2,
+    'Expected target wait polling for in-flight operation'
+  );
+  assert.equal(harness.admission.isMembershipAdmissionOpen, true);
+  assert.equal(harness.prepareCalls, 0);
+  assert.equal(harness.state, ZLinkFrameworkRuntimeState.Serving);
+
+  // Target becomes ready while in-flight operation is still active.
+  harness.setTargetReady(true);
+  await until(
+    () => !harness.admission.isMembershipAdmissionOpen,
+    'Expected admission to close in step 2'
+  );
+  assert.equal(harness.prepareCalls, 1);
+  assert.equal(harness.relocateCalls, 0);
+  assert.equal(harness.state, ZLinkFrameworkRuntimeState.Serving);
+
+  // Operation commits a stateful object right before releasing its claim.
+  harness.setCommittedWork(true);
+  const peerChecksBeforeRelease = harness.peerChecks;
+  release();
+
+  const result = await relocating;
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
+  assert.ok(harness.peerChecks > peerChecksBeforeRelease, 'Expected post-drain target recheck');
+  assert.equal(harness.relocateCalls, 1);
+});
+
+test('in-flight operation finishing with zero committed objects completes after target disappears in step 2', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: false,
+    initialTargetReady: true
+  });
+  const release = harness.admission.claimMembershipOperation('Remote Actor join');
+
+  const relocating = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+
+  await until(() => !harness.admission.isMembershipAdmissionOpen, 'Expected step 2 close');
+  // Target disappears while the in-flight operation finishes with zero committed objects.
+  harness.setTargetReady(false);
+  harness.setCommittedWork(false);
+  release();
+
+  const result = await relocating;
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
+  assert.equal(harness.rollbackCalls, 0);
+  assert.equal(harness.relocateCalls, 1);
+});
+
+test('target disappearing after step 2 drain reopens admission and loops back until target returns', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: true,
+    initialTargetReady: true
+  });
+  const firstRelease = harness.admission.claimMembershipOperation('Accepted Join');
+
+  const relocating = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+
+  await until(() => !harness.admission.isMembershipAdmissionOpen, 'Expected step 2 close');
+  harness.setTargetReady(false);
+  firstRelease();
+
+  await until(() => harness.rollbackCalls === 1, 'Expected retiring rollback after step 3 recheck');
+  assert.equal(harness.admission.isMembershipAdmissionOpen, true);
+  assert.equal(harness.state, ZLinkFrameworkRuntimeState.Serving);
+  assert.equal(harness.relocateCalls, 0);
+
+  // Admission accepts new membership work while waiting for a target again.
+  const duringRetryRelease = harness.admission.claimMembershipOperation('Retry Window Create');
+  duringRetryRelease();
+
+  harness.setTargetReady(true);
+  const result = await relocating;
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
+  assert.equal(harness.prepareCalls, 2);
+  assert.equal(harness.rollbackCalls, 1);
+  assert.equal(harness.relocateCalls, 1);
+});
+
+test('repeated step 3 target unavailability waits one poll interval between attempts', async (t) => {
+  const pollIntervalMs = 40;
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: true,
+    initialTargetReady: true,
+    pollingIntervalMs: pollIntervalMs
+  });
+  let checkInIteration = 0;
+  harness.hooks.onPeerCheck = async () => {
+    checkInIteration += 1;
+    // Step 1 observes a ready target; step 3 observes it absent.
+    return checkInIteration % 2 === 1;
+  };
+
+  const result = await harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 130
+  });
+
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.TargetUnavailable);
+  assert.equal(harness.admission.isMembershipAdmissionOpen, true);
+  assert.equal(harness.state, ZLinkFrameworkRuntimeState.Serving);
+  assert.equal(harness.relocateCalls, 0);
+  assert.equal(harness.rollbackCalls, harness.prepareCalls);
+  assert.ok(
+    harness.prepareCalls >= 1 && harness.prepareCalls <= 5,
+    `Expected poll-paced retries within deadline, got ${harness.prepareCalls} prepare calls`
+  );
+});
+
+test('last object closing during post-rollback poll wait completes at deadline with Relocated', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: true,
+    initialTargetReady: true,
+    pollingIntervalMs: 500
+  });
+  const release = harness.admission.claimMembershipOperation('Accepted Create');
+
+  let now = 1_000;
+  let armedForPollWait = false;
+  let observedPollWait = false;
+  const originalNow = performance.now;
+  const originalSetTimeout = globalThis.setTimeout;
+  performance.now = () => now;
+  harness.hooks.onRollback = async () => {
+    armedForPollWait = true;
+  };
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (armedForPollWait && delay === 200) {
+      armedForPollWait = false;
+      observedPollWait = true;
+      harness.setCommittedWork(false);
+      now = 1_200;
+      queueMicrotask(() => callback(...args));
+      return 0;
+    }
+    return originalSetTimeout(callback, delay, ...args);
+  };
+  try {
+    const relocating = harness.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 200
+    });
+
+    await until(() => !harness.admission.isMembershipAdmissionOpen, 'Expected step 2 close');
+    harness.setTargetReady(false);
+    release();
+
+    const result = await relocating;
+    assert.equal(observedPollWait, true);
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
+    assert.equal(harness.rollbackCalls, 1);
+    assert.equal(harness.prepareCalls, 2);
+    assert.equal(harness.relocateCalls, 1);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    performance.now = originalNow;
+  }
+});
+
+test('target disappearing after step 2 drain past deadline reopens admission and returns TargetUnavailable', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: true,
+    initialTargetReady: true
+  });
+  const release = harness.admission.claimMembershipOperation('Accepted Create');
+
+  let now = 1_000;
+  const originalNow = performance.now;
+  performance.now = () => now;
+  try {
+    const relocating = harness.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 500
+    });
+
+    await until(() => !harness.admission.isMembershipAdmissionOpen, 'Expected step 2 close');
+    harness.setTargetReady(false);
+    now = 1_500;
+    release();
+
+    const result = await relocating;
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.TargetUnavailable);
+    assert.equal(harness.rollbackCalls, 1);
+    assert.equal(harness.admission.isMembershipAdmissionOpen, true);
+    assert.equal(harness.state, ZLinkFrameworkRuntimeState.Serving);
+    assert.equal(harness.relocateCalls, 0);
+  } finally {
+    performance.now = originalNow;
+  }
+});
+
+test('unfinished relocation detected after step 2 drain rolls back retiring and reopens admission', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: true,
+    initialTargetReady: true,
+    initialUnfinished: false
+  });
+  const release = harness.admission.claimMembershipOperation('Accepted LeaveActor');
+
+  const relocating = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+
+  await until(() => !harness.admission.isMembershipAdmissionOpen, 'Expected step 2 close');
+  assert.equal(harness.unfinishedCalls, 1);
+  harness.setUnfinished(true);
+  release();
+
+  const result = await relocating;
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.OperationInProgress);
+  assert.equal(harness.unfinishedCalls, 2);
+  assert.equal(harness.rollbackCalls, 1);
+  assert.equal(harness.admission.isMembershipAdmissionOpen, true);
+  assert.equal(harness.state, ZLinkFrameworkRuntimeState.Serving);
+  assert.equal(harness.relocateCalls, 0);
+});
+
+test('automatic peer readiness checks every object-hosting mesh and skips non-object meshes', async (t) => {
+  const queried = [];
+  const servingPeer = (rid, gen) => ({
+    rid,
+    lifecycleGeneration: gen,
+    state: ZLinkFrameworkRuntimeState.Serving,
+    applicationVersion: 1n,
+    objectRole: framework.ZLinkObjectRole.Server
+  });
+  const readyPeer = (rid, gen) => ({
+    routingId: rid,
+    lifecycleGeneration: gen,
+    state: 3
+  });
+  const peersByMesh = new Map();
+  const { host } = await createFakeRelocationHost({
+    spotNodes: {
+      'channel-only': {
+        objectRole: 'none',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'source' }
+      },
+      'object-a': {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'source' }
+      },
+      'object-b': {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'source' }
+      }
+    },
+    pollingIntervalMs: 50,
+    peersForMesh: (meshName) => peersByMesh.get(meshName)?.peers ?? []
+  });
+  t.after(() => host.stop());
+
+  host.serviceRelocation.hasUnfinishedRelocation = async () => false;
+  host.routeMeshCoordinator.prepareHostRetire = async () => 'prepared';
+  host.routeMeshCoordinator.rollbackHostRetire = async () => {};
+  host.routeMeshCoordinator.clearHostRetiringPrepared = () => {};
+  host.routeMeshCoordinator.relocateHost = async () => ({ kind: 'drained' });
+  host.publishHostRelocated = async () => {};
+  host.setSpotManager({
+    relocationActivations: () => [{ spotId: 'room-1' }],
+    isSpotClosing: () => false,
+    formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
+  });
+  host.setActorManager({ snapshotStates: () => [] });
+  host.locationOwner.currentRuntime.listLiveMeshNodes = async (meshName) => {
+    queried.push(meshName);
+    return peersByMesh.get(meshName)?.descriptors ?? [];
+  };
+
+  peersByMesh.set('object-a', {
+    descriptors: [servingPeer('source', 1n), servingPeer('target-a', 2n)],
+    peers: [readyPeer('target-a', 2n)]
+  });
+  peersByMesh.set('object-b', {
+    descriptors: [servingPeer('source', 1n), servingPeer('target-b', 3n)],
+    peers: [readyPeer('target-b', 2n)]
+  });
+  const blocked = await host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 25
+  });
+  assert.equal(blocked.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(blocked.reason, ZLinkFrameworkRelocationReason.TargetUnavailable);
+  assert.deepEqual([...new Set(queried)], ['object-a', 'object-b']);
+
+  queried.length = 0;
+  peersByMesh.set('object-b', {
+    descriptors: [servingPeer('source', 1n), servingPeer('target-b', 3n)],
+    peers: [readyPeer('target-b', 3n)]
+  });
+  const moved = await host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 1_000
+  });
+  assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.deepEqual([...new Set(queried)], ['object-a', 'object-b']);
+});

@@ -1,12 +1,12 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocatedOwnerException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -142,10 +142,16 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         return context.nodeRid().equals(route.targetNodeRid())
                 && context.spotId().equals(route.targetSpotId())
                 && context.objectGeneration() == route.objectGeneration()
-                && authorityFenceMatches(
-                        route.ownerId(), route.leaseGeneration(), route.authorityOwnerGeneration())
-                && hasExpectedNodeGeneration()
-                && expectedNodeGeneration() == route.targetNodeGeneration();
+                && inStateLane(
+                        () ->
+                                authorityFence != null
+                                        && authorityFence.targetNodeGeneration()
+                                                == route.targetNodeGeneration()
+                                        && authorityFence.ownerId().equals(route.ownerId())
+                                        && authorityFence.leaseGeneration()
+                                                == route.leaseGeneration()
+                                        && authorityFence.authorityOwnerGeneration()
+                                                == route.authorityOwnerGeneration());
     }
 
     void markSealedStoreVersion(String storeVersion) {
@@ -296,7 +302,15 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                             received.parts(),
                             received.applicationMetadataSize(),
                             received.acceptedJournalRecordSize()));
-            CompletionStage<Void> dispatched = admitRoute(received);
+            CompletionStage<Void> dispatched =
+                    admitRoute(received)
+                            .whenComplete(
+                                    (ignored, failure) -> {
+                                        if (failure != null
+                                                && ZLinkRelocatedOwnerFailure.matches(failure)) {
+                                            received.close();
+                                        }
+                                    });
             tail = tail.thenCombine(dispatched, (ignored, done) -> null);
         }
         return tail;
@@ -318,8 +332,11 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                 admission == null ? new CompletableFuture<>() : admission;
         accepted.whenComplete(
                 (ignored, failure) -> {
-                    if (failure != null) received.close();
-                    else received.requestProgress().peerAdmitted();
+                    if (failure != null) {
+                        if (!ZLinkRelocatedOwnerFailure.matches(failure)) received.close();
+                    } else {
+                        received.requestProgress().peerAdmitted();
+                    }
                 });
         long routeBytes =
                 ZLinkReceiveBatchBudget.bytesOf(
@@ -489,7 +506,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                 .exceptionallyCompose(
                         failure -> {
                             Throwable cause = unwrapCompletion(failure);
-                            return cause instanceof RelocatedOwnerException
+                            return ZLinkRelocatedOwnerFailure.matches(cause)
                                     ? CompletableFuture.failedFuture(
                                             systems.zlink.framework.runtime.messaging
                                                     .ZLinkFrameworkErrorOrigin.framework(

@@ -1283,6 +1283,12 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 | 보관 기한 | 최초 deadline에서 5분 뒤까지다. Provider가 반환한 Store 시각을 사용한다. |
 | 재응답 | 같은 요청만 읽을 수 있다. 현재 connection의 correlation과 reply route로 응답을 새로 만든다. |
 
+**Application reply를 encode하지 못하거나 reply를 넣은 최종 결과가 이 크기를 넘으면 target은 그 생성을 실패로 끝낸다.**
+Encode와 크기 확인은 결과를 제출하기 전에 한다. 어느 쪽이든 위의 callback exception과 같이 `Creating`을 삭제하고 공간을
+반환하며 typed `Failed`를 기록하고, 만든 object를 버린다. 호출은 `InternalFailure`로 끝난다. Callback이 승인했을 때와
+거절했을 때, Actor와 User Spot, local 생성과 remote 생성이 모두 같다. Reply만 빼고 `Created`를 기록하면
+답을 잃은 source가 다른 결과를 읽게 된다.
+
 **최종 결과는 target만 쓴다.** Target은 `Ready` 변경이나 `Creating` 삭제와 같은 batch에서, 같은 operation의 최종
 결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은
 authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 순서를 바꾸면 두 읽기 사이에 반영된 결과를 놓친다.
@@ -1926,9 +1932,12 @@ route update 적용은 target application message 처리를 막지 않는다. �
 target runtime이 이 후속 작업을 각자 계속한다.
 
 Owner 변경이 commit되면 resolver는 target을 그 object의 route로 반환한다. 위 `Ready` 조건을
-아직 다 만족하지 않은 target은 그 route로 온 message를 거절(`NotFound` 등)하지 않고 이 절 첫
-문단의 temporary queue에 받아, application dispatch를 열 때 순서대로 실행한다. 그래서 caller는
-commit과 dispatch 개방 사이에 보낸 첫 요청도 실패 없이 처리받는다. Target dispatch 전환 뒤 이전
+아직 다 만족하지 않은 target은 그 route로 온 message를 거절(`NotFound` 등)하지 않는다. Regular route로
+전환하기 전에는 이 절 첫 문단의 temporary queue에, 전환한 뒤에는 실제 execution queue의 이미 넣은 작업
+뒤에 받아 application dispatch를 열 때 순서대로 실행한다. 그래서 dispatch가 정상으로 열리면 caller는
+commit과 dispatch 개방 사이에 보낸 첫 요청도 실패 없이 처리받는다. Lifecycle이나 Join completion이 계속 실패해
+dispatch를 열지 못하면 [Spot과 Actor membership §4](../03-spot-actor/05-spot-actor-membership.ko.md#4-actor-join과-commit-순서)의
+규칙으로 끝낸다. Target dispatch 전환 뒤 이전
 owner를 통한 reply 전달(§9.3 row)은 `Ready`와 `Completed`를 막지 않는다. (#5576)
 
 `PerActor` User Spot의 target shell은 Spot authority CAS, source Spot queue relay와 target
@@ -2297,6 +2306,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 생성이 끝나면 `Ready`, 수용 공간과 최종 결과를 한 번에 기록하거나, record 삭제와 공간
   반환과 실패 결과를 한 번에 기록한다.
 - 같은 요청은 최초 deadline에서 5분 동안 저장한 최종 결과를 다시 읽을 수 있다.
+- Actor와 User Spot에서 승인과 거절의 application reply를 encode하지 못하거나 그 reply 때문에 최종 결과가
+  1,048,576 bytes를 넘으면 `Failed`가 한 번 기록되고 호출은 `InternalFailure`로 끝난다. Object와 pending
+  공간이 남지 않고, 같은 ID의 다음 `GetOrCreate`가 새로 만든다.
 - 한 언어의 source가 보낸 command 47·49로 다른 언어의 target이 예약하고 끝내며, 그 사이 Store에는 authority record와
   최종 결과 record 외의 생성 record가 생기지 않는다.
 - 여러 source가 한 target에 동시에 만들 때 그 target의 수용 공간을 확보하는 batch는 모두 그 target이 제출한다.

@@ -157,6 +157,8 @@ class provider_location_repository_t::store_format_t
 
     bool store_changed () const noexcept { return _store_changed; }
 
+    static void validate_marker (const std::vector<std::byte> &bytes);
+
     task_t<std::uint64_t> convert ()
     {
         auto completed = co_await read_completed_floor ();
@@ -239,16 +241,6 @@ class provider_location_repository_t::store_format_t
     {
         const auto *found = std::get_if<store_found_t> (&row);
         return found ? migration_generation (found->value.bytes) : 1;
-    }
-
-    static void validate_marker (const std::vector<std::byte> &bytes)
-    {
-        const auto value = to_string (bytes);
-        if (value == before_single_store)
-            invalid_format ("The Location Store was used by Framework 0.36 or earlier. Stop every "
-                            "server, empty the store, and start again.");
-        if (value != single_store)
-            invalid_format ("The Location Store format is unrecognized");
     }
 
     task_t<std::optional<std::uint64_t>> read_completed_floor ()
@@ -1520,23 +1512,75 @@ class provider_location_repository_t::store_format_t
     std::map<std::string, descriptor_rids_t> _descriptor_rids;
 };
 
+void provider_location_repository_t::store_format_t::validate_marker (
+  const std::vector<std::byte> &bytes)
+{
+    const auto value = to_string (bytes);
+    if (value == before_single_store)
+        invalid_format ("The Location Store was used by Framework 0.36 or earlier. Stop every "
+                        "server, empty the store, and start again.");
+    if (value != single_store)
+        invalid_format ("The Location Store format is unrecognized");
+}
+
+task_t<void> provider_location_repository_t::validate_existing_format (std::stop_token cancellation)
+{
+    if (cancellation.stop_requested ())
+        std::rethrow_exception (
+          detail::make_cancellation_exception ("Location Store conversion was cancelled"));
+    const auto marker = co_await _store.read ({"zlink:v12:format"}, cancellation);
+    if (const auto *found = std::get_if<store_found_t> (&marker))
+        store_format_t::validate_marker (found->value.bytes);
+}
+
 task_t<store_format_result_t>
 provider_location_repository_t::ensure_store_format (std::stop_token cancellation)
 {
-    if (_generation_floor.load (std::memory_order_relaxed) != 0)
-        co_return store_format_result_t::ready;
-    store_format_t format (_store, co_await join_store (), cancellation);
+    return ensure_store_format (cancellation, std::nullopt);
+}
+
+task_t<store_format_result_t>
+provider_location_repository_t::ensure_store_format (std::stop_token cancellation,
+                                                     std::optional<store_id_t> expected_store_id)
+{
+    store_id_t store_id;
+    if (expected_store_id) {
+        const auto joined = current_joined_store ();
+        if (!joined || joined->store_id != *expected_store_id)
+            co_return store_format_result_t::store_changed;
+        if (joined->generation_floor != 0)
+            co_return store_format_result_t::ready;
+        store_id = joined->store_id;
+    } else {
+        if (const auto joined = current_joined_store (); joined && joined->generation_floor != 0)
+            co_return store_format_result_t::ready;
+        store_id = co_await join_store (cancellation);
+    }
+    store_format_t format (_store, store_id, cancellation);
     const auto floor = co_await await_result (format.convert ());
     if (format.store_changed ())
         co_return store_format_result_t::store_changed;
-    _generation_floor.store (floor.value (), std::memory_order_relaxed);
+    const auto resolved_floor = floor.value ();
+    {
+        const std::lock_guard lock (_store_id_mutex);
+        if (!_joined_store || _joined_store->store_id != store_id)
+            co_return store_format_result_t::store_changed;
+        _joined_store->generation_floor = resolved_floor;
+    }
     co_return store_format_result_t::ready;
+}
+
+std::optional<provider_location_repository_t::joined_store_t>
+provider_location_repository_t::current_joined_store () const
+{
+    const std::lock_guard lock (_store_id_mutex);
+    return _joined_store;
 }
 
 std::optional<store_id_t> provider_location_repository_t::remembered_store_id () const
 {
-    const std::lock_guard lock (_store_id_mutex);
-    return _store_id;
+    const auto joined = current_joined_store ();
+    return joined ? std::optional<store_id_t>{joined->store_id} : std::nullopt;
 }
 
 task_t<std::optional<store_id_t>>
@@ -1545,32 +1589,32 @@ provider_location_repository_t::read_store_id (location_store_cancellation_t can
     co_return decode_store_id (co_await _store.read (store_id_key, cancellation));
 }
 
-task_t<store_id_t> provider_location_repository_t::join_store ()
+task_t<store_id_t> provider_location_repository_t::join_store (std::stop_token cancellation)
 {
-    if (const auto remembered = remembered_store_id ())
-        co_return *remembered;
+    if (const auto joined = current_joined_store ())
+        co_return joined->store_id;
+    co_await validate_existing_format (cancellation);
     const auto joined = co_await read_or_create_store_id (_store);
     const std::lock_guard lock (_store_id_mutex);
     // A concurrent first use may have joined already; its conditions decide which Store is current.
-    if (!_store_id) {
-        _store_id = joined;
+    if (!_joined_store) {
+        _joined_store = joined_store_t{joined, 0};
         _store_join_generation->fetch_add (1, std::memory_order_acq_rel);
         _observation.identified (joined);
     }
-    co_return *_store_id;
+    co_return _joined_store->store_id;
 }
 
 void provider_location_repository_t::forget_store ()
 {
     {
         const std::lock_guard lock (_store_id_mutex);
-        _store_id.reset ();
+        _joined_store.reset ();
         _store_join_generation->fetch_add (1, std::memory_order_acq_rel);
         _isolation_attempt_sequence->fetch_add (1, std::memory_order_acq_rel);
         _latest_renewal_number->store (0, std::memory_order_release);
         _observation.forget ();
     }
-    _generation_floor.store (0, std::memory_order_relaxed);
     forget_isolation_waits ();
     location_repository_t::forget_store ();
 }

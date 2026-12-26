@@ -152,8 +152,7 @@ void zlink::router_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
         apply_recorded_peer_weight (pipe_);
     finish_route_adoption (pipe_, &adoption_actions);
     if (scheduler_registered) {
-        if (local_peer_weight () != 100)
-            (void) send_local_peer_weight (pipe_);
+        (void) sync_local_peer_weight_if_needed (pipe_);
         (void) emit_transport_pair_ready (pipe_);
     }
 }
@@ -208,8 +207,7 @@ void zlink::router_t::xread_activated (pipe_t *pipe_)
         apply_recorded_peer_weight (pipe_);
     finish_route_adoption (pipe_, &adoption_actions);
     if (route_adopted) {
-        if (local_peer_weight () != 100)
-            (void) send_local_peer_weight (pipe_);
+        (void) sync_local_peer_weight_if_needed (pipe_);
         (void) emit_transport_pair_ready (pipe_);
     }
 }

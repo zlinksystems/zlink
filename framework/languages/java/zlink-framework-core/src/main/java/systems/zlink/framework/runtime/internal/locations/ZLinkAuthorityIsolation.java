@@ -197,7 +197,7 @@ final class ZLinkAuthorityIsolation {
     /**
      * Read the revision before opening the scan. A concurrent change invalidates the whole result.
      */
-    private CompletionStage<Snapshot> snapshot(ZLinkStoreCancellation cancellation) {
+    CompletionStage<Snapshot> snapshot(ZLinkStoreCancellation cancellation) {
         var prior = Set.copyOf(holders.keySet());
         return revision(cancellation)
                 .thenCompose(
@@ -226,7 +226,7 @@ final class ZLinkAuthorityIsolation {
                         });
     }
 
-    private record Snapshot(Revision revision, List<Marker> markers) {
+    record Snapshot(Revision revision, List<Marker> markers) {
         Set<String> keys() {
             return markers.stream()
                     .map(Marker::authority)
@@ -455,6 +455,15 @@ final class ZLinkAuthorityIsolation {
         var keys = dependencies(request);
         authorities.forEach(keys::add);
         return guardAuthorities(request, keys, cancellation);
+    }
+
+    ZLinkStoreWriteRequest guard(ZLinkStoreWriteRequest request, Snapshot snapshot) {
+        var keys = dependencies(request);
+        for (var marker : snapshot.markers()) {
+            if (keys.contains(marker.authority()))
+                throw ZLinkAuthoritySnapshot.unreadable(marker.authority(), null);
+        }
+        return snapshot.guard(request, request.mutations());
     }
 
     private CompletionStage<ZLinkStoreWriteRequest> guardAuthorities(

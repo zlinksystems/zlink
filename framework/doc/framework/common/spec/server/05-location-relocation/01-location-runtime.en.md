@@ -1531,6 +1531,13 @@ request identifier.
 | Retention | Up to 5 minutes after the original deadline. Uses the Store time the provider returned. |
 | Re-response | Only the same request can be read. The response is freshly built with the current connection's correlation and reply route. |
 
+**When the application reply can't be encoded, or the final result with the reply exceeds this size, the target ends the
+creation as a failure.** It encodes the reply and checks the size before it submits the result. In either case it does the
+same as for a callback exception above: it deletes `Creating`, returns the space, records a typed `Failed`, and discards the
+object it made. The call ends with `InternalFailure`. This is the same whether the callback approved or declined, for
+an Actor and a User Spot, and for a local and a remote creation. If `Created` were recorded without the reply, a source that
+lost the answer would read a different result.
+
 **Only the target writes the final result.** The target writes it in the same batch as the `Ready` change or the deletion of
 `Creating`, on the condition that the final result of the same operation is `Missing`. The source only reads it. When this
 batch is a `Conflict` or its response isn't received, the target reads the authority again and **after that** the final
@@ -2250,9 +2257,12 @@ work independently.
 
 Once the owner change commits, the resolver returns the target as the object's route. A target that
 hasn't yet met all the `Ready` conditions above doesn't reject a message arriving on that route
-(with `NotFound` or otherwise); it accepts it into the temporary queue from this section's first
-paragraph and runs it in order when it opens application dispatch. A caller's first request sent
-between the commit and the dispatch opening is therefore handled without failing. Reply delivery through the
+(with `NotFound` or otherwise). Before the regular-route switch it accepts the message into the temporary
+queue from this section's first paragraph, and after the switch into the real execution queue, behind the
+work already there. It runs them in order when it opens application dispatch. When dispatch opens normally,
+a caller's first request sent between the commit and the dispatch opening is therefore handled without
+failing. If lifecycle or the Join completion keeps failing and dispatch can't open, the rules of
+[Spot and Actor membership §4](../03-spot-actor/05-spot-actor-membership.en.md#4-actor-join-and-commit-order) apply. Reply delivery through the
 previous owner after target dispatch switchover (the §9.3 rows) doesn't block `Ready` or `Completed`. (#5576)
 
 A `PerActor` User Spot's target shell becomes Ready for `ToSpot`, Create, and Join once
@@ -2709,6 +2719,9 @@ store record golden fixture. Each item maps to one test.
   record deletion, space return, and a failure result together.
 - The same request can re-read the stored final result for 5 minutes from the original
   deadline.
+- When the application reply of an approval or a decline can't be encoded or makes the final result exceed 1,048,576 bytes,
+  for an Actor and for a User Spot, `Failed` is recorded once and the call ends with `InternalFailure`. No object
+  and no pending space remain, and the next `GetOrCreate` of the same ID creates a new one.
 - A target in one language reserves and finishes a creation that a source in another language sent with command 47 or 49,
   and no creation record other than the authority record and the final-result record appears in the Store meanwhile.
 - When several sources create on one target at the same time, every batch that secures that target's capacity is submitted

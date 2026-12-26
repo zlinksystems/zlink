@@ -117,7 +117,8 @@ public final class Table implements ZLinkSpot<Player> {
     CompletionStage<Void> withdraw(WithdrawRoom message) {
         if (!uncommitted(message.assignmentId())) return CompletableFuture.completedFuture(null);
         state.matchMembers = Map.of();
-        return context.close().thenAccept(closed -> {});
+        context.close();
+        return CompletableFuture.completedFuture(null);
     }
 
     private boolean uncommitted(String assignmentId) {

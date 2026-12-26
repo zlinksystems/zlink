@@ -1437,7 +1437,8 @@ void serial_execution_queue_t::mutate_fifo_locked (lane_state_t &lane,
 #endif
 }
 
-std::shared_ptr<application_job_queue_t> serial_execution_queue_t::prepare_application_head_owned ()
+std::shared_ptr<application_job_queue_t>
+serial_execution_queue_t::prepare_application_head_owned (runtime::handler_entry_t *detached)
 {
     const auto [next, ready] = next_application_locked ();
     if (!ready)
@@ -1445,17 +1446,22 @@ std::shared_ptr<application_job_queue_t> serial_execution_queue_t::prepare_appli
     // Actor tickets advertise pending payload without a permit. Only the
     // shared gate's idle head selection prepares their payload.
     if (next->actor_mailbox)
-        return next->actor_mailbox->prepare_application_head_owned ();
+        return next->actor_mailbox->prepare_application_head_owned (detached);
     const auto record = next->application_record;
     if (!record || record->admission.ready ())
         return {};
+    runtime::handler_entry_t local_initial;
     if (!record->admission.durable ()) {
         // Taking over a waiting head raises the tail decision producers read.
-        std::unique_lock producer (_mutex, std::defer_lock);
-        if (shared_spot_gate ())
-            producer.lock ();
-        record->admission.take_over ();
-        refresh_application_tail ();
+        {
+            std::unique_lock producer (_mutex, std::defer_lock);
+            if (shared_spot_gate ())
+                producer.lock ();
+            record->admission.take_over (detached ? detached : &local_initial);
+            refresh_application_tail ();
+        }
+        if (local_initial)
+            local_initial ();
         if (record->admission.ready ())
             return {};
     }
@@ -1487,8 +1493,6 @@ task_t<bool> serial_execution_queue_t::accept_application_ready (
         if (owns_shared_gate ())
             import_publications ();
         std::unique_lock lock (_mutex, std::defer_lock);
-        if (!owns_shared_gate ())
-            lock.lock ();
         const auto claim_allowed = [this] {
             constexpr auto allowed = execution_status_t::allowed;
             return _closed.load (std::memory_order_acquire) == allowed
@@ -1499,17 +1503,14 @@ task_t<bool> serial_execution_queue_t::accept_application_ready (
             auto item = take ();
             if (!item)
                 return true;
-            if (owns_shared_gate ())
-                lock.lock ();
+            lock.lock ();
             const bool accepted =
               claim_allowed ()
               && enqueue_locked (lock, std::move (item->name), std::move (item->work),
                                  std::move (item->options), 0, item->cancel);
-            if (lock.owns_lock () && owns_shared_gate ())
+            if (lock.owns_lock ())
                 lock.unlock ();
             if (!accepted) {
-                if (lock.owns_lock ())
-                    lock.unlock ();
                 if (item->cancel)
                     item->cancel ();
                 return false;
@@ -1530,8 +1531,6 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
         if (owns_shared_gate ())
             import_publications ();
         std::unique_lock lock (_mutex, std::defer_lock);
-        if (!owns_shared_gate ())
-            lock.lock ();
         if (_closed.load (std::memory_order_acquire) != execution_status_t::allowed)
             return false;
         auto prefix = take ();
@@ -1570,6 +1569,8 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
                     lock.unlock ();
                     import_publications ();
                 }
+            } else if (!owns_shared_gate ()) {
+                lock.lock ();
             }
             if ((_closed.load (std::memory_order_acquire) == execution_status_t::allowed)) {
                 releases.reserve (2 * _application.queue.size () + 3 * prefix.size ());
@@ -3075,31 +3076,33 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                            std::move (options.retained_message),
                            std::move (options.application_record)};
         bind_completion (item, std::move (options.completion));
+        const auto accept_here = (shared_spot_gate () || !owns_shared_gate ())
+                                 && item.lane == serial_work_lane_t::application;
+        const auto record = accept_here ? item.application_record : nullptr;
+        const auto restore = [&] {
+            if (!record)
+                return;
+            if (released.first)
+                record->admission.retain_initial (std::move (released.first));
+            if (released.second)
+                record->transferred = std::move (released.second);
+            released.first = runtime::handler_entry_t{};
+            released.second = nullptr;
+        };
         if (owns_shared_gate ()) {
             // Both lanes cross to the gate owner only as publication nodes.
             assert (!shared_spot_gate () || producer.owns_lock ());
+            // Allocate before detaching record callbacks so bad_alloc leaves record intact.
+            auto node = std::make_unique<publication_node_t> ();
             // A shared Actor accepts an application record here, against the tail it
             // published last; the gate owner never revisits that decision.
-            const auto record = shared_spot_gate () && item.lane == serial_work_lane_t::application
-                                  ? item.application_record
-                                  : nullptr;
             if (record)
                 released = accept_application_locked (item, application_tail_blocks ());
             const bool blocks =
               record && (record->admission.durable () || !record->admission.ready ());
-            auto node = std::make_unique<publication_node_t> ();
             node->item.emplace (std::move (item));
             ++lane.messages;
             lane.bytes += bytes;
-            const auto restore = [&] {
-                if (!record)
-                    return;
-                if (released.first)
-                    record->admission.retain_initial (std::move (released.first));
-                record->transferred = std::move (released.second);
-                released.first = runtime::handler_entry_t{};
-                released.second = nullptr;
-            };
             try {
                 accepted =
                   publish_locked (std::move (node), shared_spot_gate () ? &continuation : nullptr,
@@ -3126,16 +3129,19 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                   lane.queue.push_back (std::move (item));
                   ++lane.messages;
                   lane.bytes += bytes;
-                  auto settled = accept_application_locked (lane.queue.back (), tail_blocks);
-                  if (settled.first)
-                      settled.first ();
-                  if (settled.second)
-                      settled.second ();
+                  released = accept_application_locked (lane.queue.back (), tail_blocks);
               },
               nullptr, &item);
             const auto rollback = [&] {
-                mutate_fifo_locked (lane, [&] { lane.queue.pop_back (); }, &lane.queue.back ());
+                mutate_fifo_locked (
+                  lane,
+                  [&] {
+                      item = std::move (lane.queue.back ());
+                      lane.queue.pop_back ();
+                  },
+                  &lane.queue.back ());
                 retire_work_locked (lane, 1, bytes);
+                restore ();
             };
             try {
                 accepted = schedule_drain_locked (on_wake_rejected);
@@ -3151,12 +3157,13 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
             ++_next_submission_id;
     }
     catch (...) {
-        if (owns_shared_gate () && producer.owns_lock ())
+        if (producer.owns_lock ())
             producer.unlock ();
         throw;
     }
-    if (shared_spot_gate ()) {
+    if (producer.owns_lock ())
         producer.unlock ();
+    if (released.first || released.second || continuation) {
         std::exception_ptr primary;
         const auto &settlement_name = admitted_turn->_name;
         settle_application_owned (settlement_name, primary,
@@ -3564,6 +3571,8 @@ void serial_execution_queue_t::drain_loop ()
 {
     work_item_t item;
     std::shared_ptr<application_job_queue_t> counted;
+    runtime::handler_entry_t detached;
+    bool run_item = false;
     {
         std::lock_guard<std::mutex> lock (_mutex);
         _drain_scheduled = false;
@@ -3572,24 +3581,28 @@ void serial_execution_queue_t::drain_loop ()
             _draining = true;
             return;
         }
-        counted = prepare_application_head_owned ();
+        counted = prepare_application_head_owned (&detached);
         if (!has_ready_locked ()) {
             _draining = false;
             _claim_started_at.reset ();
             if (_active == 0)
                 _empty.notify_all ();
-            return;
+        } else {
+            _draining = true;
+            item = take_next_locked ();
+            ++_active;
+            _active_lane = item.lane;
+            _active_bytes = item.byte_cost;
+            run_item = true;
         }
-        _draining = true;
-        item = take_next_locked ();
-        ++_active;
-        _active_lane = item.lane;
-        _active_bytes = item.byte_cost;
     }
 
+    if (detached)
+        detached ();
     if (counted)
         counted->publish_pressure ();
-    execute_item (std::move (item));
+    if (run_item)
+        execute_item (std::move (item));
 }
 
 void serial_execution_queue_t::execute_item (work_item_t item)
@@ -3790,6 +3803,7 @@ void serial_execution_queue_t::complete_one (std::string name,
     work_item_t next_item;
     bool execute_next = false;
     std::shared_ptr<application_job_queue_t> counted;
+    runtime::handler_entry_t detached;
     {
         if (!claim.mutex ())
             claim = std::unique_lock<std::mutex> (_mutex, std::defer_lock);
@@ -3805,7 +3819,7 @@ void serial_execution_queue_t::complete_one (std::string name,
         _active_lane.reset ();
         _active_bytes = 0;
         --_active;
-        counted = prepare_application_head_owned ();
+        counted = prepare_application_head_owned (&detached);
         const bool claim_expired =
           _options.owner_time_budget.count () != 0 && _claim_started_at
           && std::chrono::steady_clock::now () - *_claim_started_at >= _options.owner_time_budget;
@@ -3832,6 +3846,8 @@ void serial_execution_queue_t::complete_one (std::string name,
     }
     if (claim.owns_lock ())
         claim.unlock ();
+    if (detached)
+        detached ();
     if (counted)
         counted->publish_pressure ();
     if (execute_next)

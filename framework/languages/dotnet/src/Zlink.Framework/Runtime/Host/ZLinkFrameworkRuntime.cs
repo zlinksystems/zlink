@@ -182,6 +182,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             meshName => IsStarted ? GetMeshNodeRuntime(meshName).Node : null,
             registration,
             () => ShutdownToken,
+            getShutdownStartedToken: () => _drainAdmission.ShutdownStartedToken,
             loggerFactory: loggerFactory,
             telemetrySubmission: TelemetrySubmission,
             flow: Flow
@@ -736,8 +737,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         );
     }
 
-    internal ValueTask<ZLinkRelocationAdmissionFence?> TryBeginRelocationAdmissionFenceAsync(
-        ZLinkRuntimeOperationAdmissionSnapshot operationBaseline,
+    internal ValueTask<ZLinkRelocationAdmissionFence?> TryCommitRelocationAdmissionFenceAsync(
         ZLinkActorAdmissionSnapshot actorBaseline,
         ZLinkActorHandoffDrainSnapshot handoffBaseline,
         CancellationToken cancellationToken
@@ -745,27 +745,24 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         cancellationToken.ThrowIfCancellationRequested();
         ZLinkRelocationAdmissionFence? fence = null;
-        var committed = _drainAdmission.TryBeginRelocationFence(actorSnapshot =>
+        var committed = _drainAdmission.TryCommitRelocationAdmission(actorSnapshot =>
         {
             return AwaitStateLane(
                 _stateLane.RunAsync(() =>
                 {
-                    var currentOperation = new ZLinkRuntimeOperationAdmissionSnapshot(
-                        Volatile.Read(ref _operationEpoch),
-                        Volatile.Read(ref _activeOperations)
-                    );
                     var currentHandoff = AwaitStateLane(
                         _actorHandoffAdmissions.SnapshotDrainAsync()
                     );
                     if (
-                        currentOperation != operationBaseline
+                        actorSnapshot.ActiveCount != 0
                         || actorSnapshot != actorBaseline
                         || currentHandoff != handoffBaseline
                         || !currentHandoff.IsSafe
                     )
                         return false;
 
-                    _drainAdmission.Seal();
+                    if (!_drainAdmission.TrySealRelocationFence())
+                        return false;
                     var generation = checked(++_nextRelocationFenceGeneration);
                     _relocationFenceGeneration = generation;
                     fence = new ZLinkRelocationAdmissionFence(generation);
@@ -776,13 +773,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (!committed)
             return ValueTask.FromResult<ZLinkRelocationAdmissionFence?>(null);
 
-        //  Relocation admission is now sealed, so no new host operation can
-        //  enter. Existing application turns must be drained by their owning
-        //  Spot, where the accepted-turn boundary and any relocation-ready
-        //  callback are known. Waiting for the host-wide count here would
-        //  block the marker publication that those turns may be waiting for.
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"relocation_admission_fence_committed active_operations={operationBaseline.ActiveCount} active_actor_admissions={actorBaseline.ActiveCount}"
+            $"relocation_admission_fence_committed active_actor_admissions={actorBaseline.ActiveCount}"
         );
         return ValueTask.FromResult(fence);
     }
@@ -1747,6 +1739,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             catch (Exception startFailure)
             {
                 ClearStreamLinger(_state);
+                ClearMeshLinger(_state);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
@@ -1779,7 +1772,17 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             stream.Socket.LimitLinger(TimeSpan.Zero);
     }
 
+    internal static void ClearMeshLinger(ZLinkFrameworkComponentState? state)
+    {
+        if (state is null)
+            return;
+        foreach (var spotNode in state.SpotNodes.Values)
+            spotNode.Node.DisableShutdownLinger();
+    }
+
     internal void ClearStreamLinger() => ClearStreamLinger(_state);
+
+    internal void ClearMeshLinger() => ClearMeshLinger(_state);
 
     public ValueTask StopAsync(
         CancellationToken cancellationToken,
@@ -1883,6 +1886,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             try
             {
                 SealApplicationAdmissionsForDrain(cancellationToken, MonotonicNow);
+                ClearMeshLinger(stateToDispose);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 stateToDispose?.FenceOperations();
                 stateToDispose?.CancelActiveSpotOperations();

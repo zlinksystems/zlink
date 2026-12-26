@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -160,7 +161,8 @@ final class ZLinkActorJoinPrewarmRegistryTest {
     @Test
     void discardReleasesAnAdmissionThatHasNoAcceptedTargetOwner() {
         List<UUID> released = new ArrayList<>();
-        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var registry =
+                new ZLinkActorJoinPrewarmRegistry(attempt -> released.add(attempt.relocationId()));
         UUID id = UUID.randomUUID();
         registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         registry.discard(id).toCompletableFuture().join();
@@ -222,7 +224,9 @@ final class ZLinkActorJoinPrewarmRegistryTest {
     @Test
     void supersededRestoreKeepsItsClaimedAdmissionUntilTheTargetTerminal() {
         var resources = new java.util.concurrent.ConcurrentHashMap<UUID, UUID>();
-        var registry = new ZLinkActorJoinPrewarmRegistry(resources::remove);
+        var registry =
+                new ZLinkActorJoinPrewarmRegistry(
+                        attempt -> resources.remove(attempt.relocationId()));
         UUID old = UUID.randomUUID();
         UUID replacement = UUID.randomUUID();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
@@ -270,7 +274,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                                 .toCompletableFuture()
                                 .join());
         registry.releaseAsync(id, late).toCompletableFuture().join();
-        registry.expire(id).toCompletableFuture().join();
+        registry.expire(reservation).toCompletableFuture().join();
         assertSame(reservation, registry.find(id).orElseThrow());
         registry.releaseAsync(id, owner).toCompletableFuture().join();
         assertTrue(registry.find(id).isEmpty());
@@ -291,10 +295,11 @@ final class ZLinkActorJoinPrewarmRegistryTest {
     @Test
     void preparationExpiryReleasesUnstartedResources() {
         List<UUID> released = new ArrayList<>();
-        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var registry =
+                new ZLinkActorJoinPrewarmRegistry(attempt -> released.add(attempt.relocationId()));
         UUID id = UUID.randomUUID();
-        registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
-        registry.expire(id).toCompletableFuture().join();
+        var attempt = registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+        registry.expire(attempt).toCompletableFuture().join();
         assertTrue(registry.isEmpty());
         assertEquals(List.of(id), released);
     }
@@ -302,14 +307,15 @@ final class ZLinkActorJoinPrewarmRegistryTest {
     @Test
     void acceptedPrepareOwnsResourcesUntilItsTerminalEvenBeforeRestore() {
         List<UUID> released = new ArrayList<>();
-        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var registry =
+                new ZLinkActorJoinPrewarmRegistry(attempt -> released.add(attempt.relocationId()));
         UUID id = UUID.randomUUID();
-        registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+        var attempt = registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
         registry.begin(id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
-        registry.expire(id).toCompletableFuture().join();
+        registry.expire(attempt).toCompletableFuture().join();
         assertTrue(registry.find(id).isPresent());
         assertTrue(released.isEmpty());
         registry.releaseAsync(id, terminal).toCompletableFuture().join();
@@ -321,16 +327,17 @@ final class ZLinkActorJoinPrewarmRegistryTest {
     @Test
     void failedRestoreTerminalReleasesResourcesOnce() {
         List<UUID> released = new ArrayList<>();
-        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var registry =
+                new ZLinkActorJoinPrewarmRegistry(attempt -> released.add(attempt.relocationId()));
         UUID id = UUID.randomUUID();
-        registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+        var attempt = registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
         registry.begin(id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         registry.releaseAsync(id, terminal).toCompletableFuture().join();
         terminal.completeExceptionally(new IllegalStateException("restore failed"));
-        registry.expire(id).toCompletableFuture().join();
+        registry.expire(attempt).toCompletableFuture().join();
         assertTrue(registry.isEmpty());
         assertEquals(List.of(id), released);
     }
@@ -338,7 +345,8 @@ final class ZLinkActorJoinPrewarmRegistryTest {
     @Test
     void newerIdentityReplacesActivePrepareAndOldTerminalPreservesReplacement() {
         List<UUID> released = new ArrayList<>();
-        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var registry =
+                new ZLinkActorJoinPrewarmRegistry(attempt -> released.add(attempt.relocationId()));
         UUID old = UUID.randomUUID();
         UUID replacement = UUID.randomUUID();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
@@ -396,12 +404,13 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                                 opaqueJournal(new byte[] {1}), null, null));
 
         //  A retried admission round trip (or the PREPARE-time lookup)
-        //  for the exact same RelocationId must observe the same
-        //  instance — not a fresh, empty attempt.
+        //  for the exact same RelocationId must not replace the existing
+        //  instance — it returns null and keeps the first attempt.
         ZLinkActorJoinPrewarmRegistry.Attempt second =
                 registry.register(relocationId, ACTOR_ID, OBJECT_GENERATION, evictions::add);
 
-        assertSame(first, second);
+        assertNull(second);
+        assertSame(first, registry.find(relocationId).orElseThrow());
         assertTrue(evictions.isEmpty());
 
         //  The parked arrival from before the reuse is still in order,
@@ -598,5 +607,146 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                 () ->
                         registry.completeMigration(
                                 oldRelocationId, parked -> {}, () -> {}, () -> {}));
+    }
+
+    @Test
+    void attemptExpiryAndReleaseAffectOnlyTheRegisteredAttemptIdentity() {
+        List<ZLinkActorJoinPrewarmRegistry.Attempt> released = new ArrayList<>();
+        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var admission = new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(4);
+        UUID id = UUID.randomUUID();
+        var terminal1 = new CompletableFuture<Void>();
+        var permit1 = admission.acquire("attempt-1");
+        var attempt1 =
+                registry.register(
+                        id, ACTOR_ID, OBJECT_GENERATION, () -> {}, permit1, null, ignored -> {});
+        registry.begin(id, Instant.EPOCH, () -> Instant.MAX, terminal1, () -> {})
+                .toCompletableFuture()
+                .join();
+
+        var displacer =
+                registry.register(UUID.randomUUID(), ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+        terminal1.complete(null);
+        assertEquals(List.of(attempt1), released);
+        assertFalse(permit1.isHeld());
+
+        var permit2 = admission.acquire("attempt-2");
+        var attempt2 =
+                registry.register(
+                        id, ACTOR_ID, OBJECT_GENERATION, () -> {}, permit2, null, ignored -> {});
+        assertTrue(registry.hasAdmissionPermit(id));
+
+        registry.releaseAsync(id, terminal1).toCompletableFuture().join();
+        registry.expire(attempt1).toCompletableFuture().join();
+
+        assertSame(attempt2, registry.find(id).orElseThrow());
+        assertTrue(permit2.isHeld());
+        assertEquals(1, admission.snapshot().active());
+        assertEquals(List.of(attempt1, displacer), released);
+
+        registry.expire(attempt2).toCompletableFuture().join();
+        assertTrue(registry.find(id).isEmpty());
+        assertFalse(permit2.isHeld());
+        assertEquals(0, admission.snapshot().active());
+        assertEquals(List.of(attempt1, displacer, attempt2), released);
+    }
+
+    @Test
+    void attemptRegisteredWithoutPermitDoesNotSatisfyAdmissionPermitCheck() {
+        var registry = new ZLinkActorJoinPrewarmRegistry();
+        UUID id = UUID.randomUUID();
+        registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+        assertFalse(registry.hasAdmissionPermit(id));
+    }
+
+    @Test
+    void registerRejectsClosedPermitWithoutDisplacingExistingAttempt() {
+        var released = new ArrayList<ZLinkActorJoinPrewarmRegistry.Attempt>();
+        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var admission = new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(2);
+        UUID firstId = UUID.randomUUID();
+        var firstPermit = admission.acquire("first");
+        var first =
+                registry.register(
+                        firstId,
+                        ACTOR_ID,
+                        OBJECT_GENERATION,
+                        () -> {},
+                        firstPermit,
+                        new Object(),
+                        ignored -> {});
+
+        UUID secondId = UUID.randomUUID();
+        var closedPermit = admission.acquire("second");
+        closedPermit.close();
+        assertThrows(
+                IllegalStateException.class,
+                () ->
+                        registry.register(
+                                secondId,
+                                ACTOR_ID,
+                                OBJECT_GENERATION,
+                                () -> {},
+                                closedPermit,
+                                new Object(),
+                                ignored -> {}));
+
+        assertSame(first, registry.find(firstId).orElseThrow());
+        assertTrue(registry.find(secondId).isEmpty());
+        assertTrue(released.isEmpty());
+        assertTrue(firstPermit.isHeld());
+        assertEquals(1, admission.snapshot().active());
+
+        registry.discardUnclaimedForShutdown().toCompletableFuture().join();
+        assertTrue(registry.isEmpty());
+        assertFalse(firstPermit.isHeld());
+        assertEquals(0, admission.snapshot().active());
+        assertEquals(List.of(first), released);
+    }
+
+    @Test
+    void claimedAttemptReleasesWhenBeginFollowsEarlyReleaseAsync() throws Exception {
+        var released =
+                new java.util.concurrent.CopyOnWriteArrayList<
+                        ZLinkActorJoinPrewarmRegistry.Attempt>();
+        var releasedSignal = new CompletableFuture<Void>();
+        var registry =
+                new ZLinkActorJoinPrewarmRegistry(
+                        attempt -> {
+                            released.add(attempt);
+                            releasedSignal.complete(null);
+                        });
+        var admission = new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(1);
+        UUID id = UUID.randomUUID();
+        var permit = admission.acquire("early-release");
+        var attempt =
+                registry.register(
+                        id,
+                        ACTOR_ID,
+                        OBJECT_GENERATION,
+                        () -> {},
+                        permit,
+                        new Object(),
+                        ignored -> {});
+        var terminal = new CompletableFuture<Void>();
+
+        registry.releaseAsync(id, terminal).toCompletableFuture().join();
+        assertTrue(
+                registry.begin(id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                        .toCompletableFuture()
+                        .join());
+        assertTrue(registry.find(id).isPresent());
+        assertTrue(permit.isHeld());
+
+        terminal.complete(null);
+        releasedSignal.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (permit.isHeld() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertTrue(registry.isEmpty());
+        assertFalse(permit.isHeld());
+        assertEquals(0, admission.snapshot().active());
+        assertEquals(List.of(attempt), released);
     }
 }

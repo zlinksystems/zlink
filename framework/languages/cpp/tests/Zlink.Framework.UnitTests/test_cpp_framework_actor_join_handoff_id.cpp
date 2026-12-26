@@ -13,13 +13,18 @@ int main (int, char **)
         return 1;
     }
     const auto zero_byte_payload =
-      zlink::framework::detail::canonical_actor_join_application_payload (
-        "ZeroByteJoin", "application/x-test", zlink::message_t{});
+      zlink::framework::detail::canonical_actor_join_application_payload ("application/x-test",
+                                                                          zlink::message_t{});
     if (!zero_byte_payload || !zero_byte_payload->payload_bytes ().empty ()
-        || zero_byte_payload->packet_name () != "ZeroByteJoin"
+        || zero_byte_payload->packet_name () != "ZLinkFrameworkActorJoinRequest"
         || zero_byte_payload->content_type () != "application/x-test") {
         std::cerr << "typed zero-byte actor Join payload was omitted\n";
         return 2;
+    }
+    if (zlink::framework::detail::canonical_actor_join_application_payload ({},
+                                                                            zlink::message_t{})) {
+        std::cerr << "actor Join without a request carried a payload\n";
+        return 3;
     }
     return 0;
 }

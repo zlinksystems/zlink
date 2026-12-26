@@ -97,8 +97,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::fail_remote_actor_join (
         runtime::invalidate_stale_spot_route (*s.route_resolver, s.target.spot_id, failed.error ());
     if (!s.completion_requested)
         co_return failed;
-    const auto delivered = co_await deliver_actor_join (s.actor, s.completion_operation_id_high,
-                                                        s.completion_operation_id_low, failed);
+    const auto delivered = co_await deliver_actor_join (
+      s.actor, s.completion_operation_id_high, s.completion_operation_id_low, failed, std::nullopt);
     co_return delivered ? failed
                         : detail::propagate_failure<actor_join_reply_t> (
                             delivered, "remote Actor Join failure completion callback failed");
@@ -157,8 +157,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
                                                    "source Spot generation is unavailable");
     }
     s->source_spot_generation = *source_spot_generation;
-    auto reserved = spot.reserved_actor_transfer_id (s->actor);
-    s->transfer_id = reserved ? std::move (*reserved) : spot.next_actor_transfer_id ();
     const auto source = co_await _node->resolve_actor_async (s->actor);
     if (!source || source->authority_owner_generation == 0) {
         const auto failed = result_t<actor_join_reply_t>::failure (
@@ -175,6 +173,12 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         co_return co_await fail_remote_actor_join (
           *s, failed, "source Actor Join authority fence is unavailable");
     }
+    const auto correlation = (s->completion_operation_id_low << 1) | 1ULL;
+    // Recovery encodes the transfer ID as a UUID, so use the same canonical handoff ID as the
+    // wire Join path instead of the non-UUID reservation counter string.
+    s->transfer_id = canonical_actor_join_handoff_id (
+      source_status.routing_id ().to_bytes (), s->actor.actor_id ().value (),
+      s->actor.object_generation (), source_status.lifecycle_generation (), correlation);
     s->source_actor = *source;
     s->actor_authority_owner_generation = source->authority_owner_generation;
     if (const auto ready = co_await runtime::await_result (await_actor_join_capture (*s)); !ready)
@@ -197,7 +201,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
       s->completion_operation_id_low,
       *s->source_spot,
       s->target.spot_id,
-      s->request.to_bytes ()};
+      s->request.to_bytes (),
+      s->target.object_generation,
+      s->target.authority_owner_generation};
     const auto header =
       codec.create_envelope (runtime::messaging::message_kind_t::request, "spot",
                              spot_actor_admission_route_request_t::packet_name, remaining);
@@ -211,18 +217,24 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
           *s,
           detail::propagate_failure<actor_join_reply_t> (reply, "remote Actor admission failed"),
           "remote Actor admission failed");
+    // Older peers omit hasReply, so fall back to non-empty bytes for them.
+    const bool has_reply = reply.value ().has_reply.value_or (!reply.value ().payload.empty ());
     if (!reply.value ().accepted) {
         const auto rejected = result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, s->actor, zlink::message_t::from (reply.value ().payload)});
         if (!s->completion_requested)
             co_return rejected;
         const auto delivered = co_await deliver_actor_join (
-          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
+          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
+          has_reply ? std::make_optional (rejected.value ().reply) : std::nullopt);
         co_return delivered ? rejected
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join rejected completion callback failed");
     }
-    s->admission_payload = reply.value ().payload;
+    s->admission_payload = has_reply ? reply.value ().payload : std::vector<std::uint8_t>{};
+    s->admission_reply_content_type =
+      has_reply ? std::string (runtime::protocol::framework_multipart_content_type_text ())
+                : std::string{};
     co_return co_await seal_remote_application_actor_join (std::move (s));
 }
 
@@ -415,8 +427,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         s->target.spot_id, s->target.object_generation, s->target.node_rid.to_bytes (),
         observed.target_node_generation, observed.authority_owner_generation,
         observed.owner_lease_generation}};
-    const auto payload = canonical_actor_join_application_payload (
-      s->application_packet_name, s->application_content_type, s->request);
+    const auto payload =
+      canonical_actor_join_application_payload (s->application_content_type, s->request);
     auto outcome = co_await _node->transport ().request_actor_join (
       s->target.node_rid.to_bytes (), wire_request, payload, remaining);
     if (!outcome.reply) {
@@ -494,16 +506,14 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         // direct-transfer chunks for the admission this reply approved.
         record_negotiated_receive_chunk_limit (s->actor, tail.receive_chunk_limit_bytes);
     }
-    auto application_reply = outcome.application_reply
-                               ? zlink::message_t::from (application_reply_payload)
-                               : zlink::message_t{};
     if (tail.join_result == runtime::protocol::actor_join_result_t::rejected) {
         const auto rejected = result_t<actor_join_reply_t>::success (
-          actor_join_reply_t{1, s->actor, application_reply});
+          actor_join_reply_t{1, s->actor, zlink::message_t::from (application_reply_payload)});
         if (!s->completion_requested)
             co_return rejected;
         const auto delivered = co_await deliver_actor_join (
-          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
+          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
+          outcome.application_reply ? std::make_optional (rejected.value ().reply) : std::nullopt);
         co_return delivered ? rejected
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join completion callback failed");
@@ -876,6 +886,14 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
           co_return co_await _node->cutover_relocation_remote (s->target.node_rid, cutover);
       },
       .restore_deadline = s->deadline,
+      .observe_target_actor_leave =
+        [this, s] () -> task_t<std::optional<std::chrono::steady_clock::time_point>> {
+          spot_node_runtime_t spot (_state->spot_state);
+          co_return co_await spot.observe_target_actor_leave (
+            s->actor, s->transfer_id, *s->source_spot, s->source_spot_generation,
+            s->actor_authority_owner_generation, s->target.node_rid.to_bytes (),
+            s->target.node_generation, s->source_node_generation);
+      },
       .target_route =
         [this, s] {
             return _node->transport ().peer_route (s->target.node_rid.to_bytes (),

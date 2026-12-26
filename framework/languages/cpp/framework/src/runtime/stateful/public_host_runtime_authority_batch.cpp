@@ -86,10 +86,11 @@ record_user_spot_creation_terminal (
 task_t<user_spot_materialize_result_t> materialize_user_spot (user_spot_materializer_t materializer,
                                                               stateful::object_ref_t object,
                                                               std::string stable_type,
-                                                              std::vector<std::byte> payload)
+                                                              std::vector<std::byte> payload,
+                                                              std::string content_type)
 {
     // The callback can settle after its caller has timed out. Keep its inputs alive.
-    co_return co_await materializer (object, stable_type, payload);
+    co_return co_await materializer (object, stable_type, payload, content_type);
 }
 
 bool user_spot_operation_replay_expired (std::uint64_t deadline_unix_ms,
@@ -1287,8 +1288,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 auto preparing = co_await await_result (
                   _objects.begin_reserved_object_async (exact_ref, request.stable_type, [&] {
                       std::vector<std::uint8_t> bytes;
-                      bytes.reserve (creation_payload->size ());
-                      for (const auto value : *creation_payload)
+                      bytes.reserve (creation_payload->body.size ());
+                      for (const auto value : creation_payload->body)
                           bytes.push_back (std::to_integer<std::uint8_t> (value));
                       return bytes;
                   }()));
@@ -1325,7 +1326,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 auto materialization = co_await observe_until (
                   materialize_user_spot (materializer, exact_ref, request.stable_type,
-                                         *creation_payload),
+                                         creation_payload->body, creation_payload->content_type),
                   messaging::request_deadline_from_unix_ms (request.deadline_unix_ms),
                   attempt.stop (), std::chrono::steady_clock::now,
                   [] (const user_spot_materialize_result_t &late) {
@@ -1405,8 +1406,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 auto local_commit = co_await _objects.commit_create_async (local.attempt);
                 if (local_commit != stateful::stateful_error_t::none) {
                     std::vector<std::uint8_t> creation_bytes;
-                    creation_bytes.reserve (creation_payload->size ());
-                    for (const auto value : *creation_payload)
+                    creation_bytes.reserve (creation_payload->body.size ());
+                    for (const auto value : creation_payload->body)
                         creation_bytes.push_back (std::to_integer<std::uint8_t> (value));
                     const auto reconciled = co_await _objects.begin_reserved_object_async (
                       exact_ref, request.stable_type, std::move (creation_bytes));

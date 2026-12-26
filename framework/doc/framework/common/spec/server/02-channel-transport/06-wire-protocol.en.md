@@ -824,8 +824,8 @@ After CAS succeeds, the target opens queue and lifecycle in this order.
 1. Put saved existing work and timers into the target execution queue.
 2. Put work relayed before cutover behind it.
 3. Add further work from the temporary queue and switch the dispatch route.
-4. Finish required lifecycle callbacks and open application dispatch.
-5. Send command 44 route update from the target runtime to the Session owner.
+4. Send command 44 route update from the target runtime to the Session owner, without waiting for step 5.
+5. Finish required lifecycle callbacks and open application dispatch.
 
 There's no global ordering promise between messages arriving over different TCP
 connections. Only order accepted into the target queue is preserved. After the

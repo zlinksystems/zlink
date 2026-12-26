@@ -411,6 +411,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile ZLinkInternalMeshNode.CanonicalRelocationControlHandler
             canonicalRelocationControlHandler;
     private volatile ZLinkInternalMeshNode.ActorLeftHandler actorLeftHandler;
+    volatile java.util.function.IntConsumer instanceSpotFollowHopObserver;
     private volatile ZLinkInternalMeshNode.MessageFollowHandler messageFollowHandler;
     private volatile Function<String, Optional<ZLinkStreamCodec>> applicationStreamCodecResolver =
             ZLinkJavaRawMeshNode::defaultApplicationStreamCodec;
@@ -904,6 +905,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (resolver == null || descriptor == null || routingId == null) {
             return CompletableFuture.failedFuture(
                     new IllegalStateException("local MeshNode authority resolver is unavailable"));
+        }
+        if (resolver.managesLocalOwner()) {
+            Optional<ZLinkInternalMeshNode.PeerAuthorityFence> self =
+                    resolver.resolveSelf(routingId, descriptor.lifecycleGeneration());
+            if (self.isEmpty()) {
+                return CompletableFuture.failedFuture(
+                        new IllegalStateException(
+                                "local MeshNode authority descriptor is not live"));
+            }
+            confirmLocalOwnerFence(self.orElseThrow());
+            return CompletableFuture.completedFuture(null);
         }
         return resolver.resolve(meshName, routingId, descriptor.lifecycleGeneration())
                 .thenAccept(
@@ -3375,58 +3387,77 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return port.send(requireStarted(), actor.nodeRid(), frames);
     }
 
-    boolean forwardRelocationSpot(
+    ZLinkFrameworkErrorKind forwardRelocationSpot(
             ZLinkServiceM6BWireCodec.SpotMessage stale,
             ZLinkServiceM6BWireCodec.SpotRouteFence target,
             MetadataFrame metadata,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
+        return forwardRelocationSpot(stale, target, metadata, parts, reply, failure, null, null);
+    }
+
+    ZLinkFrameworkErrorKind forwardRelocationSpot(
+            ZLinkServiceM6BWireCodec.SpotMessage stale,
+            ZLinkServiceM6BWireCodec.SpotRouteFence target,
+            MetadataFrame metadata,
+            List<Message> parts,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            Runnable sent,
+            CompletableFuture<Void> requestAdmission) {
         Objects.requireNonNull(stale, "stale");
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(parts, "parts");
         Consumer<Throwable> onFailure = failure == null ? ignored -> {} : failure;
-        if (spotForwardRejection(stale.messageFollowHopCount(), target) != null) {
-            return false;
+        try {
+            ZLinkFrameworkErrorKind rejection =
+                    spotForwardRejection(stale.messageFollowHopCount(), target);
+            if (rejection != null) {
+                return rejection;
+            }
+            var header =
+                    new ZLinkServiceM6BWireCodec.SpotMessage(
+                            stale.request(),
+                            stale.correlation(),
+                            stale.operationHigh(),
+                            stale.operationLow(),
+                            stale.messageFollowHopCount() + 1,
+                            stale.sourceSpotId(),
+                            target);
+            List<byte[]> frames =
+                    ZLinkRouteMeshApplicationWire.channelBytes(
+                            ZLinkRouteMeshApplicationWire.spot(header), metadata, parts);
+            if (stale.request()) {
+                port.request(
+                                requireStarted(),
+                                target.targetNodeRid(),
+                                frames,
+                                Duration.ofSeconds(30),
+                                requestAdmission)
+                        .whenComplete(
+                                (replyFrames, requestFailure) ->
+                                        forwardRelocationReply(
+                                                stale.correlation(),
+                                                requestTerminal(requestFailure),
+                                                replyFrames == null ? List.of() : replyFrames,
+                                                reply,
+                                                onFailure));
+            } else {
+                port.send(requireStarted(), target.targetNodeRid(), frames)
+                        .whenComplete(
+                                (ignored, sendFailure) -> {
+                                    if (sendFailure != null) {
+                                        onFailure.accept(unwrap(sendFailure));
+                                    } else if (sent != null) {
+                                        sent.run();
+                                    }
+                                });
+            }
+            return null;
+        } finally {
+            parts.forEach(Message::close);
         }
-        var header =
-                new ZLinkServiceM6BWireCodec.SpotMessage(
-                        stale.request(),
-                        stale.correlation(),
-                        stale.operationHigh(),
-                        stale.operationLow(),
-                        stale.messageFollowHopCount() + 1,
-                        stale.sourceSpotId(),
-                        target);
-        List<byte[]> frames =
-                ZLinkRouteMeshApplicationWire.channelBytes(
-                        ZLinkRouteMeshApplicationWire.spot(header), metadata, parts);
-        if (stale.request()) {
-            port.request(
-                            requireStarted(),
-                            target.targetNodeRid(),
-                            frames,
-                            Duration.ofSeconds(30),
-                            null)
-                    .whenComplete(
-                            (replyFrames, requestFailure) ->
-                                    forwardRelocationReply(
-                                            stale.correlation(),
-                                            requestTerminal(requestFailure),
-                                            replyFrames == null ? List.of() : replyFrames,
-                                            reply,
-                                            onFailure));
-        } else {
-            port.send(requireStarted(), target.targetNodeRid(), frames)
-                    .whenComplete(
-                            (ignored, sendFailure) -> {
-                                if (sendFailure != null) {
-                                    onFailure.accept(unwrap(sendFailure));
-                                }
-                            });
-        }
-        parts.forEach(Message::close);
-        return true;
     }
 
     CompletionStage<List<Message>> forwardMessageFollowActor(
@@ -4200,6 +4231,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletionStage<CompletionStage<List<Message>>> acceptedSubmission =
                     CompletableFuture.completedFuture(
                             request ? completion : CompletableFuture.completedFuture(List.of()));
+            if (forwardCommittedInstanceFollow(header, ownedMetadata, messages, activationFlow)) {
+                return acceptedSubmission;
+            }
             boolean accepted;
             try {
                 accepted =
@@ -7801,6 +7835,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             long sourceLifecycle) {
         boolean followed = record.hasInstanceSpotFollow();
         var followBody = record.getInstanceSpotFollow();
+        if (followed) {
+            var hopObserver = instanceSpotFollowHopObserver;
+            if (hopObserver != null) {
+                hopObserver.accept(followBody.getMessageFollowHopCount());
+            }
+        }
         var instanceBody = record.getInstanceSpot();
         var descriptor =
                 followed ? followBody.getPayloadDescriptor() : instanceBody.getPayloadDescriptor();
@@ -7824,19 +7864,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE);
                 return;
             }
-            if (!header.request()
-                    && header.route()
-                            instanceof ZLinkServiceM6BWireCodec.InstanceRouteFence ready) {
-                forwardTarget = spotNode.committedSpotForward(ready);
-                if (forwardTarget != null) {
-                    follow =
-                            new ZLinkServiceM6BWireCodec.InstanceSpotFollow(
-                                    header.sourceNodeGeneration(),
-                                    header.sourceNodeRid(),
-                                    header.sourceSpotId(),
-                                    0,
-                                    ready.spotFence());
-                }
+            var followPlan = committedInstanceFollow(header);
+            if (followPlan != null) {
+                follow = followPlan.follow();
+                forwardTarget = followPlan.target();
             }
         }
         var metadata = followed ? followBody.getMetadata() : instanceBody.getMetadata();
@@ -7969,6 +8000,61 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return nodeRid.equals(routingId)
                 && local != null
                 && nodeGeneration == local.lifecycleGeneration();
+    }
+
+    private record InstanceFollowPlan(
+            ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
+            ZLinkServiceM6BWireCodec.SpotRouteFence target) {}
+
+    boolean forwardCommittedInstanceFollow(
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
+            MetadataFrame metadata,
+            List<Message> parts,
+            ZLinkFlowContext.State activationFlow) {
+        InstanceFollowPlan followPlan;
+        try {
+            followPlan = committedInstanceFollow(header);
+        } catch (RuntimeException | Error failure) {
+            Message.closeAll(parts);
+            throw failure;
+        }
+        if (followPlan == null) {
+            return false;
+        }
+        byte[] encodedPayload;
+        try {
+            encodedPayload = ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts);
+        } finally {
+            Message.closeAll(parts);
+        }
+        forwardInstanceSpot(
+                followPlan.follow(),
+                followPlan.target(),
+                metadata == null ? MetadataFrame.getDefaultInstance() : metadata,
+                ZLinkServiceM6AWireCodec.multipartDescriptor(),
+                ByteBuffer.wrap(encodedPayload),
+                activationFlow);
+        return true;
+    }
+
+    private InstanceFollowPlan committedInstanceFollow(
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header) {
+        if (header.request()
+                || !(header.route() instanceof ZLinkServiceM6BWireCodec.InstanceRouteFence ready)) {
+            return null;
+        }
+        var target = spotNode.committedSpotForward(ready);
+        if (target == null) {
+            return null;
+        }
+        return new InstanceFollowPlan(
+                new ZLinkServiceM6BWireCodec.InstanceSpotFollow(
+                        header.sourceNodeGeneration(),
+                        header.sourceNodeRid(),
+                        header.sourceSpotId(),
+                        header.followHop(),
+                        ready.spotFence()),
+                target);
     }
 
     private void forwardInstanceSpot(
@@ -8882,7 +8968,29 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (resolver == null) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
+        ZLinkServiceNodeDescriptor descriptor = localDescriptor;
+        if (descriptor != null
+                && routingId != null
+                && routingId.equals(source)
+                && descriptor.lifecycleGeneration() == sourceLifecycle) {
+            return CompletableFuture.completedFuture(resolveSelfOwner(resolver, descriptor));
+        }
         return resolver.resolve(meshName, source, sourceLifecycle);
+    }
+
+    private Optional<ZLinkInternalMeshNode.PeerAuthorityFence> resolveSelfOwner(
+            ZLinkInternalMeshNode.PeerAuthorityResolver resolver,
+            ZLinkServiceNodeDescriptor descriptor) {
+        if (resolver.managesLocalOwner()) {
+            return resolver.resolveSelf(routingId, descriptor.lifecycleGeneration());
+        }
+        ZLinkInternalMeshNode.PeerAuthorityFence fence = localAuthorityFence;
+        if (fence != null
+                && fence.sourceNodeRid().equals(routingId)
+                && fence.sourceNodeGeneration() == descriptor.lifecycleGeneration()) {
+            return Optional.of(fence);
+        }
+        return Optional.empty();
     }
 
     private CompletableFuture<Optional<AcceptedAuthorities>> readAcceptedAuthorities(
@@ -8902,6 +9010,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         ZLinkServiceNodeDescriptor descriptor = localDescriptor;
         if (resolver == null || descriptor == null || routingId == null) {
             return CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (resolver.managesLocalOwner() || resolveSelfOwner(resolver, descriptor).isPresent()) {
+            return source.thenApply(
+                    resolvedSource ->
+                            resolvedSource.flatMap(
+                                    value ->
+                                            resolveSelfOwner(resolver, descriptor)
+                                                    .map(
+                                                            target ->
+                                                                    new AcceptedAuthorities(
+                                                                            value, target))));
         }
         return source.thenCombine(
                 resolver.resolve(meshName, routingId, descriptor.lifecycleGeneration()),
@@ -9277,6 +9396,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return () -> {
             finishSelectedRouteObservation(routeChanges);
             if (command == CommandCase.ADMIT) {
+                ZLinkInternalMeshNode.PeerAuthorityResolver resolver = peerAuthorityResolver;
+                if (resolver != null) {
+                    resolver.prefetch(meshName, sourceRid, descriptor.lifecycleGeneration());
+                }
                 if (!previouslyReady) {
                     ZLinkTelemetryOwner.log(
                             telemetryHost,

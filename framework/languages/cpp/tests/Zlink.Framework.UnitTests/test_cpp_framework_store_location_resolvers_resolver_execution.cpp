@@ -264,6 +264,11 @@ class yielding_user_spot_client_t final : public zlink::framework::hosted_servic
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
     {
         namespace fw = zlink::framework;
+        const auto &locations = services.get_required<fw::runtime::location_runtime_t> ();
+        const auto ready_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+        while (!locations.owner_lease_usable ()
+               && std::chrono::steady_clock::now () < ready_deadline)
+            std::this_thread::yield ();
         auto &manager = services.get_required<fw::spot_manager_t> ();
         fw::runtime::install_host_context_hooks ();
         std::promise<void> probe;

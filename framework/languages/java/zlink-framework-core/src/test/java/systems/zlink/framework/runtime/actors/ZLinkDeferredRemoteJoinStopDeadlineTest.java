@@ -8,7 +8,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -185,21 +184,12 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                             assertEquals(
                                     ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED,
                                     stopped.reason()),
-                    () -> assertEquals(1, evidence.source.size(), "source Join completion count"),
-                    () -> {
-                        var callback = evidence.source.stream().findFirst().orElse(null);
-                        assertNotNull(callback, "source Join completion");
-                        var failure =
-                                assertInstanceOf(
-                                        ZLinkActorJoinCompletion.Failed.class,
-                                        callback.completion());
-                        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
-                        assertEquals(accepted.operationId(), failure.operationId());
-                        assertTrue(
-                                callback.atNanos() - deadline >= 0,
-                                "source callback before deadline");
-                        assertFalse(callback.backlogFailed(), "source backlog at settlement");
-                    },
+                    () ->
+                            assertEquals(
+                                    0,
+                                    evidence.source.size(),
+                                    "unsettled source must not receive Join completion (membership"
+                                            + " §4 & §11)"),
                     () -> {
                         assertEquals(1, records.size(), "stop deadline Join diagnostics");
                         String record = records.getFirst();

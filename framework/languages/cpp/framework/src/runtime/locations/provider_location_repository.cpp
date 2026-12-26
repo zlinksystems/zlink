@@ -296,12 +296,33 @@ provider_location_repository_t::provider_boundary_t::write (store_write_request_
 }
 
 task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::write_as (
-  store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
+  store_write_request_t request,
+  const char *operation,
+  location_store_cancellation_t cancellation,
+  std::optional<isolation_attempt_t> attempt)
 {
     // Location Store §8.1: nothing is written to a Store before its format is judged. A host that
     // started without the Store gets here before its heartbeat has prepared the format.
-    if (_repository._generation_floor.load (std::memory_order_relaxed) == 0)
-        co_await _repository.ensure_store_format (cancellation.token);
+    const auto joined = _repository.current_joined_store ();
+    if (attempt) {
+        if (!attempt->active ()
+            || (attempt->expected_store_id
+                && (!joined || joined->store_id != *attempt->expected_store_id)))
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "owner lease isolation attempt is no longer active");
+        if (!joined || joined->generation_floor == 0) {
+            const auto prepared = co_await _repository.ensure_store_format (
+              cancellation.token, attempt->expected_store_id);
+            if (prepared == store_format_result_t::store_changed || !attempt->active ())
+                throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                             "owner lease isolation attempt is no longer active");
+        }
+    } else if (!joined || joined->generation_floor == 0) {
+        const auto prepared = co_await _repository.ensure_store_format (cancellation.token);
+        if (prepared == store_format_result_t::store_changed)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "The Location Store changed during its preparation");
+    }
     co_return co_await submit (std::move (request), operation, cancellation);
 }
 
@@ -469,19 +490,34 @@ task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_l
     const auto expected_owner = access && access->owner ? access->owner () : std::nullopt;
     const auto owner_key = key_owner (owner_id);
     const auto store_id = co_await join_store ();
+    const auto parent_is_current = parent_attempt.is_current;
+    const auto parent_deadline = parent_attempt.deadline;
+    const auto parent_store_changed = [&] {
+        return std::chrono::steady_clock::now () < parent_deadline
+               && (!parent_is_current || parent_is_current ())
+               && remembered_store_id () != store_id;
+    };
     auto attempt = begin_isolation_attempt (std::move (parent_attempt), expected_owner, store_id);
-    if (!attempt.active ())
+    if (!attempt.active ()) {
+        if (parent_store_changed ())
+            co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "owner lease claim is no longer active");
+    }
     for (;;) {
-        if (!attempt.active ())
+        if (!attempt.active ()) {
+            if (parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease claim is no longer active");
+        }
         auto owner = co_await _store.read (owner_key);
         if (std::holds_alternative<store_found_t> (owner))
             co_return owner_lease_claim_result_t{owner_lease_conflict_t{}};
 
         auto counter = co_await _store.read (counter_key);
+        if (_observation.left (store_id))
+            co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
         std::int64_t generation = 1;
         if (const auto *found = std::get_if<store_found_t> (&counter))
             generation = parse_i64 (found->value.bytes);
@@ -498,15 +534,27 @@ task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_l
           store_put_t{counter_key, to_bytes (std::to_string (generation + 1)), std::nullopt});
         const location_owner_token_t token{owner_id, generation};
         auto scan = co_await acknowledge_isolation (token, request, attempt);
-        if (!scan || !attempt.active ())
+        if (!scan || !attempt.active ()) {
+            if (parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease claim is no longer active");
-        auto written =
-          co_await write_async (std::move (request), nullptr, {}, "compare_exchange",
-                                std::chrono::steady_clock::time_point::max (), {}, attempt);
+        }
+        store_write_result_t written;
+        try {
+            written =
+              co_await write_async (std::move (request), nullptr, {}, "compare_exchange",
+                                    std::chrono::steady_clock::time_point::max (), {}, attempt);
+        }
+        catch (const framework_exception_t &error) {
+            if (error.kind () == framework_error_kind_t::deadline_exceeded
+                && parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
+            throw;
+        }
         if (std::holds_alternative<store_write_conflict_t> (written)) {
             const auto current = co_await read_store_id ();
-            if (current != store_id)
+            if (current != store_id || _observation.left (store_id))
                 co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
             continue;
         }
@@ -1317,7 +1365,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     fence.target = creation_target;
     fence.capacity_bundle = request.capacity_bundle;
     authority_snapshot_t creating{aggregate_status::pending,
-                                  request.creating_payload,
+                                  std::move (creating_payload),
                                   *object_generation,
                                   *owner_generation,
                                   creation_target.owner,
@@ -2523,7 +2571,11 @@ provider_location_repository_t::apply_write_async (const store_write_request_t &
     if (attempt && !attempt->active ())
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "owner lease isolation attempt is no longer active");
-    auto result = co_await await_result (_store.write_as (request, operation, cancellation));
+    auto result =
+      co_await await_result (_store.write_as (request, operation, cancellation, attempt));
+    if (!result && attempt && !attempt->active ()
+        && detail::failure_kind (result) == framework_error_kind_t::deadline_exceeded)
+        (void) result.value ();
     // A renewed token has identical bytes. A read cannot prove that this scan extended its deadline.
     if (!result && std::string_view (operation) != "lease_renew") {
         if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
@@ -2535,7 +2587,8 @@ provider_location_repository_t::apply_write_async (const store_write_request_t &
             if (attempt && !attempt->active ())
                 throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                              "owner lease isolation attempt is no longer active");
-            result = co_await await_result (_store.write_as (request, operation, cancellation));
+            result =
+              co_await await_result (_store.write_as (request, operation, cancellation, attempt));
             if (!result)
                 if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
                     co_return store_write_result_t{std::move (*applied)};
@@ -2758,7 +2811,7 @@ isolation_attempt_t provider_location_repository_t::begin_isolation_attempt (
     std::uint64_t expected_join_generation = 0;
     {
         const std::lock_guard lock (_store_id_mutex);
-        if (!_store_id || *_store_id != store_id)
+        if (!_joined_store || _joined_store->store_id != store_id)
             return inactive_attempt ();
         expected_join_generation = _store_join_generation->load (std::memory_order_acquire);
     }
@@ -3483,9 +3536,8 @@ std ::uint64_t provider_location_repository_t::read_counter (const std::vector<s
 
 task_t<std ::uint64_t> provider_location_repository_t::generation_floor ()
 {
-    const auto cached = _generation_floor.load (std::memory_order_relaxed);
-    if (cached != 0)
-        co_return cached;
+    if (const auto joined = current_joined_store (); joined && joined->generation_floor != 0)
+        co_return joined->generation_floor;
     const auto row = co_await _store.read (generation_floor_key);
     const auto *found = std::get_if<store_found_t> (&row);
     co_return found ? read_counter (found->value.bytes, true) : std::uint64_t{1};

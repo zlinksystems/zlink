@@ -1287,7 +1287,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             WakeHeartbeat();
         if (confirmation is not null)
             SignalProbeConfirmation?.Invoke();
-        ScheduleDeadlineTimer(judgment.ValidUntil);
+        ScheduleDeadlineTimer();
         if (notifyAdmission)
             OwnerAdmissionChanged?.Invoke(judgment.IsOpen);
         if (opened)
@@ -1368,11 +1368,15 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         catch (ObjectDisposedException) { }
     }
 
-    private void ScheduleDeadlineTimer(ZLinkElapsedPoint? validUntil)
+    private void ScheduleDeadlineTimer()
     {
         _ = _lane.RunAsync(() =>
         {
-            if (Volatile.Read(ref _disposeState) != 0 || _timerStopped || validUntil is not { } due)
+            if (
+                Volatile.Read(ref _disposeState) != 0
+                || _timerStopped
+                || _executionRight.Snapshot().Judgment.ValidUntil is not { } due
+            )
             {
                 _ownerDeadlineTimer?.Dispose();
                 _ownerDeadlineTimer = null;
@@ -1389,10 +1393,10 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                         {
                             if (Volatile.Read(ref _disposeState) != 0)
                                 return;
-                            var judgment = _executionRight.Current;
+                            _ = _executionRight.Current;
                             if (_executionRight.PendingConfirmation is { RenewalNeeded: true })
                                 WakeHeartbeat();
-                            ScheduleDeadlineTimer(judgment.ValidUntil);
+                            ScheduleDeadlineTimer();
                         },
                         null,
                         Timeout.InfiniteTimeSpan,

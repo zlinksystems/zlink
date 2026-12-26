@@ -224,6 +224,7 @@ import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
 import { MeshRouterResolver } from './mesh-router-resolver';
 import {
   type ZLinkDrainForceReason,
+  type ZLinkMeshDrainOutcome,
   ZLinkDrainingStatePublishError,
   ZLinkRetiringRollbackError,
   ZLinkRouteMeshRuntimeCoordinator
@@ -305,6 +306,7 @@ export class ZLinkFrameworkRuntimeHost
   private relocationOperationKey?: string;
   private relocationOperationStartedAt?: number;
   private shutdownOperation?: Promise<ZLinkFrameworkTerminationResult>;
+  private shutdownForced = false;
   private teardown = new RuntimeDisposal();
   private readonly ownedStores: ReturnType<typeof registeredRuntimeStores>;
   private shutdownOperationStartedAt?: number;
@@ -566,12 +568,14 @@ export class ZLinkFrameworkRuntimeHost
       },
       relay: (actor, header, payload, binding) =>
         this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload, binding),
-      notifyDisconnected: (actor, signal, binding, authorityFence) =>
+      shutdownSignal: () => this.shutdownRequested.signal,
+      notifyDisconnected: (actor, signal, binding, authorityFence, shutdownSignal) =>
         this.boundSessionRelay.actorPackets.notifyBoundActorDisconnected(
           actor,
           signal,
           binding,
-          authorityFence
+          authorityFence,
+          shutdownSignal
         )
     });
     this.actorHandoff = new ZLinkActorHandoffCoordinator({
@@ -1167,99 +1171,220 @@ export class ZLinkFrameworkRuntimeHost
     }
     const deadlineAtMs = performance.now() + deadlineMs;
     const remainingDeadlineMs = () => Math.max(1, deadlineAtMs - performance.now());
+    const admission = this.admission as ZLinkRuntimeAdmissionGate | undefined;
     try {
-      // Runtime weight changes publish a newer descriptor asynchronously. A
-      // maintenance operation must observe that publication before it writes
-      // Retiring/Draining, otherwise two descriptor revisions can race and
-      // make a valid drain look like a Store failure.
-      if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            ZLinkFrameworkRelocationReason.OperationInProgress
-          )
-        );
-      }
-      await this.spotNodeRuntime?.waitForRuntimeWeightPublication();
-      const blocker = await this.preflightAutomaticPeerReadiness(
-        deadlineAtMs,
-        effectiveTargetApplicationVersion
-      );
-      if (blocker !== undefined) {
-        return this.resetBlockedRelocation(
-          blockedRelocation(mode, effectiveTargetApplicationVersion, blocker)
-        );
-      }
-      const descriptorPreparation =
-        await this.routeMeshCoordinator.prepareHostRetire(remainingDeadlineMs());
-      if (descriptorPreparation !== 'prepared') {
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            descriptorPreparation === 'deadline_exceeded'
-              ? ZLinkFrameworkRelocationReason.DeadlineExceeded
-              : ZLinkFrameworkRelocationReason.StoreUnavailable
-          )
-        );
-      }
-      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
-        this.clearRetiringPrepared();
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            ZLinkFrameworkRelocationReason.ShutdownRequested
-          )
-        );
-      }
-      // Host relocation §7: close new create, Join, and LeaveActor admissions
-      // before waiting for already-accepted ones to settle, then fix inventory
-      // and transition to Relocating.
-      const admission = this.admission as ZLinkRuntimeAdmissionGate | undefined;
-      admission?.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
-      const drainController = new AbortController();
-      const onStopRequested = () =>
-        drainController.abort(stopStartingSignal.reason ?? new Error('Shutdown requested.'));
-      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
-        onStopRequested();
-      } else {
-        stopStartingSignal.addEventListener('abort', onStopRequested, { once: true });
-      }
-      const drainTimer = scheduleDeadline(
-        () =>
-          drainController.abort(
-            createDeadlineExceededError(
-              'Deadline exceeded waiting for accepted membership operations before relocation.'
+      for (;;) {
+        // Step 1 (admission OPEN): check unfinished relocation and target availability.
+        // In-flight membership operations count as stateful work needing a target.
+        // Runtime weight changes publish a newer descriptor asynchronously. A
+        // maintenance operation must observe that publication before it writes
+        // Retiring/Draining, otherwise two descriptor revisions can race and
+        // make a valid drain look like a Store failure.
+        if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.OperationInProgress
             )
-          ),
-        remainingDeadlineMs()
-      );
-      try {
-        await awaitWithDrainSignal(
-          admission?.awaitMembershipDrain(drainController.signal),
-          drainController.signal
+          );
+        }
+        await this.spotNodeRuntime?.waitForRuntimeWeightPublication();
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        const blocker = await this.preflightAutomaticPeerReadiness(
+          deadlineAtMs,
+          effectiveTargetApplicationVersion,
+          stopStartingSignal
         );
-      } finally {
-        drainTimer.cancel();
-        stopStartingSignal.removeEventListener('abort', onStopRequested);
-      }
-      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
-        this.clearRetiringPrepared();
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            ZLinkFrameworkRelocationReason.ShutdownRequested
-          )
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        if (blocker !== undefined) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(mode, effectiveTargetApplicationVersion, blocker)
+          );
+        }
+
+        // Step 2 (close & wait): publish Retiring descriptor, close membership admission,
+        // and wait for already-accepted create, Join, and LeaveActor operations to settle.
+        const descriptorPreparation =
+          await this.routeMeshCoordinator.prepareHostRetire(remainingDeadlineMs());
+        if (descriptorPreparation !== 'prepared') {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              descriptorPreparation === 'deadline_exceeded'
+                ? ZLinkFrameworkRelocationReason.DeadlineExceeded
+                : ZLinkFrameworkRelocationReason.StoreUnavailable
+            )
+          );
+        }
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          this.clearRetiringPrepared();
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        // Host relocation §7: close new create, Join, and LeaveActor admissions
+        // before waiting for already-accepted ones to settle, then recheck before
+        // fixing inventory and transitioning to Relocating.
+        admission?.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
+        const drainController = new AbortController();
+        const onStopRequested = () =>
+          drainController.abort(stopStartingSignal.reason ?? new Error('Shutdown requested.'));
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          onStopRequested();
+        } else {
+          stopStartingSignal.addEventListener('abort', onStopRequested, { once: true });
+        }
+        const drainTimer = scheduleDeadline(
+          () =>
+            drainController.abort(
+              createDeadlineExceededError(
+                'Deadline exceeded waiting for accepted membership operations before relocation.'
+              )
+            ),
+          remainingDeadlineMs()
         );
+        try {
+          await awaitWithDrainSignal(
+            admission?.awaitMembershipDrain(drainController.signal),
+            drainController.signal
+          );
+        } finally {
+          drainTimer.cancel();
+          stopStartingSignal.removeEventListener('abort', onStopRequested);
+        }
+
+        // Step 3 (closed recheck & commit): recheck shutdown, unfinished relocation,
+        // and target readiness using settled committed inventory before Relocating.
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          this.clearRetiringPrepared();
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
+          if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+            this.clearRetiringPrepared();
+            return this.resetBlockedRelocation(
+              blockedRelocation(
+                mode,
+                effectiveTargetApplicationVersion,
+                ZLinkFrameworkRelocationReason.ShutdownRequested
+              )
+            );
+          }
+          await this.rollbackRetiring(deadlineMs);
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.OperationInProgress
+            )
+          );
+        }
+        const recheckBlocker = await this.recheckAutomaticPeerReadinessOnce(
+          effectiveTargetApplicationVersion
+        );
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          this.clearRetiringPrepared();
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        if (recheckBlocker !== undefined) {
+          await this.rollbackRetiring(deadlineMs);
+          if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(
+                mode,
+                effectiveTargetApplicationVersion,
+                ZLinkFrameworkRelocationReason.ShutdownRequested
+              )
+            );
+          }
+          admission?.openMembershipAdmission();
+          if (!this.hasLocalStatefulRelocationWork()) {
+            continue;
+          }
+          if (performance.now() >= deadlineAtMs) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
+            );
+          }
+          const pollIntervalMs =
+            this.options.registration.locations.options.pollingIntervalMs ??
+            zlinkDefaultLocationOptions.pollingIntervalMs;
+          await waitForPreflightPoll(
+            Math.min(pollIntervalMs, Math.max(1, deadlineAtMs - performance.now())),
+            stopStartingSignal
+          );
+          if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(
+                mode,
+                effectiveTargetApplicationVersion,
+                ZLinkFrameworkRelocationReason.ShutdownRequested
+              )
+            );
+          }
+          if (performance.now() >= deadlineAtMs && this.hasLocalStatefulRelocationWork()) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
+            );
+          }
+          continue;
+        }
+        break;
       }
       this.setRuntimeState(ZLinkFrameworkRuntimeState.Relocating);
       const drained = await this.routeMeshCoordinator.relocateHost(
         remainingDeadlineMs(),
         stopStartingSignal
       );
+      // Host relocation flow §14: once shutdown starts, committed units stay on
+      // the target, the host remains Draining, and relocate reports ShutdownRequested.
+      if (
+        this.isRelocationShutdownRequested(stopStartingSignal) ||
+        this.shutdownOperation !== undefined
+      ) {
+        this.clearRetiringPrepared();
+        return this.resetBlockedRelocation(
+          blockedRelocation(
+            mode,
+            effectiveTargetApplicationVersion,
+            ZLinkFrameworkRelocationReason.ShutdownRequested
+          )
+        );
+      }
       if (drained.kind === 'forceStopped') {
         // Settled authority on both sides or an expired source owner lease
         // ends the host in Error (spec 30 §13).
@@ -1276,11 +1401,9 @@ export class ZLinkFrameworkRuntimeHost
           blockedRelocation(
             mode,
             effectiveTargetApplicationVersion,
-            this.isRelocationShutdownRequested(stopStartingSignal)
-              ? ZLinkFrameworkRelocationReason.ShutdownRequested
-              : drained.error instanceof ZLinkRelocationStateIncompatibleError
-                ? ZLinkFrameworkRelocationReason.StateIncompatible
-                : relocationReason(drained.reason)
+            drained.error instanceof ZLinkRelocationStateIncompatibleError
+              ? ZLinkFrameworkRelocationReason.StateIncompatible
+              : relocationReason(drained.reason)
           )
         );
       }
@@ -1382,11 +1505,14 @@ export class ZLinkFrameworkRuntimeHost
                 this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
               );
               await unscopedStreamDrain;
-              if (drain.kind === 'forceStopped' && drain.error !== undefined) {
-                this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
-                  'host shutdown',
-                  drain.error
-                );
+              if (drain.kind === 'forceStopped') {
+                this.shutdownForced = true;
+                if (drain.error !== undefined) {
+                  this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
+                    'host shutdown',
+                    drain.error
+                  );
+                }
               }
             }
           } finally {
@@ -1729,6 +1855,7 @@ export class ZLinkFrameworkRuntimeHost
     );
     this.teardown = new RuntimeDisposal();
     this.shutdownOperation = undefined;
+    this.shutdownForced = false;
     this.shutdownOperationStartedAt = undefined;
     this.shutdownRequested = new AbortController();
     messageFlowDelivery();
@@ -2033,7 +2160,16 @@ export class ZLinkFrameworkRuntimeHost
         wallTime: this.runtimeDeadline!,
         signal: this.shutdownDeadline!.controller.signal
       },
-      listenerLingerDeadline: this.streamLingerDeadline(),
+      listenerLingerDeadline: this.shutdownForced ? undefined : this.streamLingerDeadline(),
+      routerLingerDeadline:
+        this.shutdownOperation !== undefined &&
+        !this.shutdownForced &&
+        !this.shutdownDeadline!.controller.signal.aborted
+          ? {
+              wallTime: this.runtimeDeadline!,
+              signal: this.shutdownDeadline!.controller.signal
+            }
+          : undefined,
       shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,
@@ -2335,8 +2471,8 @@ export class ZLinkFrameworkRuntimeHost
     meshName: string,
     signal: AbortSignal,
     stopStartingSignal?: AbortSignal
-  ): Promise<void> {
-    await this.serviceRelocation.relocateMesh(
+  ): Promise<ZLinkMeshDrainOutcome> {
+    return this.serviceRelocation.relocateMesh(
       meshName,
       this.relocationTargetApplicationVersion,
       signal,
@@ -2422,11 +2558,15 @@ export class ZLinkFrameworkRuntimeHost
 
   async preflightAutomaticPeerReadiness(
     deadlineAt: number,
-    targetApplicationVersion: bigint
+    targetApplicationVersion: bigint,
+    stopStartingSignal?: AbortSignal
   ): Promise<ZLinkFrameworkRelocationReason | undefined> {
-    // A host with no local stateful workload has nothing to move. The public
-    // Relocate contract completes that case without requiring a replacement
-    // target; the host drain still publishes its retiring state below.
+    if (isAbortRequested(stopStartingSignal)) {
+      return ZLinkFrameworkRelocationReason.ShutdownRequested;
+    }
+    // A host with no local stateful workload (and no in-flight membership operation)
+    // has nothing to move. The public Relocate contract completes that case without
+    // requiring a replacement target; the host drain still publishes its retiring state below.
     if (!this.hasLocalStatefulRelocationWork()) return undefined;
     if (this.options.registration.spotNodes.size === 0) return undefined;
     const location = this.locationOwner.currentRuntime;
@@ -2434,6 +2574,9 @@ export class ZLinkFrameworkRuntimeHost
 
     let storeUnavailable = false;
     while (performance.now() < deadlineAt) {
+      if (isAbortRequested(stopStartingSignal)) {
+        return ZLinkFrameworkRelocationReason.ShutdownRequested;
+      }
       if (!this.hasLocalStatefulRelocationWork()) return undefined;
       try {
         if (await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion))
@@ -2442,17 +2585,21 @@ export class ZLinkFrameworkRuntimeHost
       } catch {
         storeUnavailable = true;
       }
+      if (isAbortRequested(stopStartingSignal)) {
+        return ZLinkFrameworkRelocationReason.ShutdownRequested;
+      }
       if (!this.hasLocalStatefulRelocationWork()) return undefined;
-      await new Promise<void>((resolve) =>
-        scheduleDeadline(
-          resolve,
-          Math.min(
-            this.options.registration.locations.options.pollingIntervalMs ??
-              zlinkDefaultLocationOptions.pollingIntervalMs,
-            Math.max(1, deadlineAt - performance.now())
-          )
-        )
+      await waitForPreflightPoll(
+        Math.min(
+          this.options.registration.locations.options.pollingIntervalMs ??
+            zlinkDefaultLocationOptions.pollingIntervalMs,
+          Math.max(1, deadlineAt - performance.now())
+        ),
+        stopStartingSignal
       );
+    }
+    if (isAbortRequested(stopStartingSignal)) {
+      return ZLinkFrameworkRelocationReason.ShutdownRequested;
     }
     if (!this.hasLocalStatefulRelocationWork()) return undefined;
     return storeUnavailable
@@ -2460,7 +2607,25 @@ export class ZLinkFrameworkRuntimeHost
       : ZLinkFrameworkRelocationReason.TargetUnavailable;
   }
 
+  private async recheckAutomaticPeerReadinessOnce(
+    targetApplicationVersion: bigint
+  ): Promise<ZLinkFrameworkRelocationReason | undefined> {
+    if (!this.hasLocalStatefulRelocationWork()) return undefined;
+    if (this.options.registration.spotNodes.size === 0) return undefined;
+    const location = this.locationOwner.currentRuntime;
+    if (location === undefined) return ZLinkFrameworkRelocationReason.StoreUnavailable;
+    try {
+      return (await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion))
+        ? undefined
+        : ZLinkFrameworkRelocationReason.TargetUnavailable;
+    } catch {
+      return ZLinkFrameworkRelocationReason.StoreUnavailable;
+    }
+  }
+
   private hasLocalStatefulRelocationWork(): boolean {
+    const admission = this.admission as ZLinkRuntimeAdmissionGate | undefined;
+    if (admission?.hasActiveMembershipOperations === true) return true;
     const spotManager = this.spotManager;
     if (spotManager !== undefined) {
       for (const meshName of this.options.registration.spotNodes.keys()) {
@@ -2488,6 +2653,9 @@ export class ZLinkFrameworkRuntimeHost
         (registration.router?.manualConnections?.length ?? 0) > 0 ||
         (registration.router?.manualPeerConnections?.length ?? 0) > 0
       ) {
+        continue;
+      }
+      if (!isObjectHostingSpotNode(registration)) {
         continue;
       }
       const node = this.spotNodeRuntime?.meshNode(meshName);
@@ -2669,29 +2837,30 @@ export class ZLinkFrameworkRuntimeHost
           },
           signal
         )) ?? false,
-      placementCreate: async (actorId, actorType, createOnly, call, signal) => {
-        const placement = this.actorPlacement;
-        if (placement === undefined) {
-          throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
-        }
-        const requestPayload = encodeOutboundCreationPayload(
-          call.request,
-          this.options.registration.messageSerializers,
-          this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
-          ZLinkDispatchErrorSurface.SpotActor,
-          actorId,
-          call.meshName
-        );
-        return await placement.create(
-          actorId,
-          actorType,
-          createOnly,
-          call.meshName,
-          requestPayload,
-          call.timeoutMs,
-          signal
-        );
-      }
+      placementCreate: async (actorId, actorType, createOnly, call, signal) =>
+        await this.admission.runMembershipOperation('Actor create', async () => {
+          const placement = this.actorPlacement;
+          if (placement === undefined) {
+            throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
+          }
+          const requestPayload = encodeOutboundCreationPayload(
+            call.request,
+            this.options.registration.messageSerializers,
+            this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
+            ZLinkDispatchErrorSurface.SpotActor,
+            actorId,
+            call.meshName
+          );
+          return await placement.create(
+            actorId,
+            actorType,
+            createOnly,
+            call.meshName,
+            requestPayload,
+            call.timeoutMs,
+            signal
+          );
+        })
     };
   }
 
@@ -3000,90 +3169,100 @@ export class ZLinkFrameworkRuntimeHost
         const node = runtime.meshNode(meshName);
         if (node === undefined) continue;
         node.registerUserSpotOperationHandler({
-          create: (record, signal) =>
-            this.admission.runMembershipOperation('User Spot create', async () => {
-              const coordinated = await coordinator.handleRemoteCreate(
-                { ...record, meshName },
-                async (requestPayload, authority, createSignal) => {
-                  const selected = factories.get(meshName)?.get(record.stableType);
-                  if (selected === undefined) {
-                    throw creationPreparationError(
-                      new ZLinkConfigurationException(
-                        `User Spot factory '${record.stableType}' is not registered on RouteMesh '${meshName}'.`
-                      )
+          create: async (record, signal) => {
+            const attempt = await this.admission.runMembershipOperationIfOpen(
+              'User Spot create',
+              async () =>
+                await coordinator.handleRemoteCreate(
+                  { ...record, meshName },
+                  async (requestPayload, authority, createSignal) => {
+                    const selected = factories.get(meshName)?.get(record.stableType);
+                    if (selected === undefined) {
+                      throw creationPreparationError(
+                        new ZLinkConfigurationException(
+                          `User Spot factory '${record.stableType}' is not registered on RouteMesh '${meshName}'.`
+                        )
+                      );
+                    }
+                    const request = readFrameworkCreationPayload(
+                      requestPayload,
+                      this.options.registration.messageSerializers
                     );
-                  }
-                  const request = readFrameworkCreationPayload(
-                    requestPayload,
-                    this.options.registration.messageSerializers
-                  );
-                  local.beginUserSpotPublication(meshName, record.spotId as never);
-                  try {
-                    const result = await local.getOrCreateWithAuthority(
-                      meshName,
-                      selected.implementation as never,
-                      record.spotId as never,
-                      request,
-                      {
-                        stableType: record.stableType,
-                        objectGeneration: authority.objectGeneration,
-                        authorityOwnerGeneration: authority.authorityOwnerGeneration
-                      },
-                      createSignal
-                    );
-                    return {
-                      ...result,
-                      publication: {
-                        publish: () => local.publishUserSpot(meshName, record.spotId as never),
-                        abort: () =>
-                          local.abortUserSpotPublication(meshName, record.spotId as never)
-                      }
-                    };
-                  } catch (error) {
-                    await local.abortUserSpotPublication(
-                      meshName,
-                      record.spotId as never,
-                      createSignal
-                    );
-                    throw error;
-                  }
-                },
-                async (cleanupSignal) => {
-                  await local.close(meshName, record.spotId as never, cleanupSignal);
-                },
-                signal
-              );
-              const reply = coordinated.result.reply;
-              const bytes =
-                coordinated.encodedReply ??
-                (reply !== undefined && coordinated.result.state !== ZLinkSpotCreateState.Existing
-                  ? encodeUserSpotCreationReply(reply)
-                  : undefined);
-              const payload =
-                bytes === undefined
-                  ? undefined
-                  : {
-                      packetName: 'ZLinkFrameworkUserSpotReply',
-                      contentType: ZlinkStreamContentType.Raw,
-                      payload: Buffer.from(bytes)
-                    };
-              return {
-                terminalResult: RequestResult.Ok,
-                failureCode: ServiceWireFrameworkErrorCode.none,
-                tail: {
-                  kind: 'userSpotCreate' as const,
-                  createResult:
-                    coordinated.result.state === ZLinkSpotCreateState.Existing
-                      ? ('existing' as const)
-                      : coordinated.result.state === ZLinkSpotCreateState.Created
-                        ? ('created' as const)
-                        : ('rejected' as const),
-                  spotId: String(coordinated.spot.spotId),
-                  objectGeneration: coordinated.spot.objectGeneration
-                },
-                ...(payload === undefined ? {} : { payload })
-              };
-            }),
+                    local.beginUserSpotPublication(meshName, record.spotId as never);
+                    try {
+                      const result = await local.getOrCreateWithAuthority(
+                        meshName,
+                        selected.implementation as never,
+                        record.spotId as never,
+                        request,
+                        {
+                          stableType: record.stableType,
+                          objectGeneration: authority.objectGeneration,
+                          authorityOwnerGeneration: authority.authorityOwnerGeneration
+                        },
+                        createSignal
+                      );
+                      return {
+                        ...result,
+                        publication: {
+                          publish: () => local.publishUserSpot(meshName, record.spotId as never),
+                          abort: () =>
+                            local.abortUserSpotPublication(meshName, record.spotId as never)
+                        }
+                      };
+                    } catch (error) {
+                      await local.abortUserSpotPublication(
+                        meshName,
+                        record.spotId as never,
+                        createSignal
+                      );
+                      throw error;
+                    }
+                  },
+                  async (cleanupSignal) => {
+                    await local.close(meshName, record.spotId as never, cleanupSignal);
+                  },
+                  signal
+                )
+            );
+            const coordinated = attempt.admitted
+              ? attempt.value
+              : await coordinator.handleNonServingRemoteCreate(
+                  { ...record, meshName },
+                  signal,
+                  attempt.refusalKind
+                );
+            const reply = coordinated.result.reply;
+            const bytes =
+              coordinated.encodedReply ??
+              (reply !== undefined && coordinated.result.state !== ZLinkSpotCreateState.Existing
+                ? encodeUserSpotCreationReply(reply)
+                : undefined);
+            const payload =
+              bytes === undefined
+                ? undefined
+                : {
+                    packetName: 'ZLinkFrameworkUserSpotReply',
+                    contentType: ZlinkStreamContentType.Raw,
+                    payload: Buffer.from(bytes)
+                  };
+            return {
+              terminalResult: RequestResult.Ok,
+              failureCode: ServiceWireFrameworkErrorCode.none,
+              tail: {
+                kind: 'userSpotCreate' as const,
+                createResult:
+                  coordinated.result.state === ZLinkSpotCreateState.Existing
+                    ? ('existing' as const)
+                    : coordinated.result.state === ZLinkSpotCreateState.Created
+                      ? ('created' as const)
+                      : ('rejected' as const),
+                spotId: String(coordinated.spot.spotId),
+                objectGeneration: coordinated.spot.objectGeneration
+              },
+              ...(payload === undefined ? {} : { payload })
+            };
+          },
           destroyActor: (fence) => {
             const actors = this.actorManager;
             const completions = runtime.meshCompletionTable(meshName);
@@ -3093,90 +3272,118 @@ export class ZLinkFrameworkRuntimeHost
               );
             }
           },
-          createActor: (record, signal) =>
-            this.admission.runMembershipOperation('Actor create', async () => {
-              const actorPlacement = this.actorPlacement;
-              const actors = this.actorManager;
-              if (actorPlacement === undefined || actors === undefined) {
-                throw new ZLinkConfigurationException(
-                  'Actor placement target runtime is not initialized.'
-                );
-              }
-              return await actorPlacement.handleRemoteCreate(
-                record,
-                async (requestPayload, authority, createSignal) => {
-                  const registration = this.options.registration.spotNodes.get(meshName);
-                  if (
-                    registration === undefined ||
-                    !registrationAcceptsNewActor(registration, record.stableType)
-                  ) {
-                    // Framework failure before the callback (Actor model §6.3): the reservation is
-                    // cancelled and the requester excludes this host run.
-                    throw createInternalFrameworkException(
-                      ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-                      `RouteMesh '${meshName}' registers no Entry Spot type that accepts Actor type '${record.stableType}'.`
-                    );
-                  }
-                  let request: ZLinkMessage;
-                  try {
-                    request = readFrameworkCreationPayload(
-                      requestPayload,
-                      this.options.registration.messageSerializers
-                    );
-                  } catch (error) {
-                    return {
-                      result: 'failed' as const,
-                      error: createInternalFrameworkException(
-                        ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-                        'Actor creation request could not be decoded.',
-                        false,
-                        error
-                      )
-                    };
-                  }
-                  const entrySpotId =
-                    this.spotNodeRuntime?.meshNodeDescriptor(meshName)?.entrySpotId;
-                  if (entrySpotId === undefined) {
-                    throw new ZLinkConfigurationException(
-                      `Remote Actor creation requires the '${meshName}' MeshNode Entry Spot descriptor.`
-                    );
-                  }
-                  const entrySpot = node.entrySpot().status();
-                  const local = await actors.createReservedActorResult(
-                    record.actorId,
-                    record.stableType,
-                    request,
-                    createSignal,
-                    () => {
-                      const nativeActorRef = node.restoreActorAuthority?.(
-                        record.actorId,
-                        record.stableType,
-                        authority.objectGeneration,
-                        authority.authorityOwnerGeneration,
-                        String(entrySpot.routingId),
-                        entrySpot.lifecycleGeneration,
-                        1n
+          createActor: async (record, signal) => {
+            const actorPlacement = this.actorPlacement;
+            const actors = this.actorManager;
+            if (actorPlacement === undefined || actors === undefined) {
+              throw new ZLinkConfigurationException(
+                'Actor placement target runtime is not initialized.'
+              );
+            }
+            const attempt = await this.admission.runMembershipOperationIfOpen(
+              'Actor create',
+              async () =>
+                await actorPlacement.handleRemoteCreate(
+                  record,
+                  async (requestPayload, authority, createSignal) => {
+                    const registration = this.options.registration.spotNodes.get(meshName);
+                    if (
+                      registration === undefined ||
+                      !registrationAcceptsNewActor(registration, record.stableType)
+                    ) {
+                      // Framework failure before the callback (Actor model §6.3): the reservation is
+                      // cancelled and the requester excludes this host run.
+                      throw createInternalFrameworkException(
+                        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+                        `RouteMesh '${meshName}' registers no Entry Spot type that accepts Actor type '${record.stableType}'.`
                       );
-                      if (nativeActorRef === undefined) {
-                        throw new ZLinkConfigurationException(
-                          'Remote Actor creation requires native authority restoration support.'
-                        );
-                      }
-                      return nativeActorRef;
                     }
-                  );
-                  if (local.status === 'failed') {
-                    return {
-                      result: 'failed' as const,
-                      error: createInternalFrameworkException(
+                    let request: ZLinkMessage;
+                    try {
+                      request = readFrameworkCreationPayload(
+                        requestPayload,
+                        this.options.registration.messageSerializers
+                      );
+                    } catch (error) {
+                      return {
+                        result: 'failed' as const,
+                        error: createInternalFrameworkException(
+                          ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                          'Actor creation request could not be decoded.',
+                          false,
+                          error
+                        )
+                      };
+                    }
+                    const entrySpotId =
+                      this.spotNodeRuntime?.meshNodeDescriptor(meshName)?.entrySpotId;
+                    if (entrySpotId === undefined) {
+                      throw new ZLinkConfigurationException(
+                        `Remote Actor creation requires the '${meshName}' MeshNode Entry Spot descriptor.`
+                      );
+                    }
+                    const entrySpot = node.entrySpot().status();
+                    const local = await actors.createReservedActorResult(
+                      record.actorId,
+                      record.stableType,
+                      request,
+                      createSignal,
+                      () => {
+                        const nativeActorRef = node.restoreActorAuthority?.(
+                          record.actorId,
+                          record.stableType,
+                          authority.objectGeneration,
+                          authority.authorityOwnerGeneration,
+                          String(entrySpot.routingId),
+                          entrySpot.lifecycleGeneration,
+                          1n
+                        );
+                        if (nativeActorRef === undefined) {
+                          throw new ZLinkConfigurationException(
+                            'Remote Actor creation requires native authority restoration support.'
+                          );
+                        }
+                        return nativeActorRef;
+                      }
+                    );
+                    if (local.status === 'failed') {
+                      return {
+                        result: 'failed' as const,
+                        error: createInternalFrameworkException(
+                          ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                          'Actor creation callback failed.',
+                          false,
+                          local.error
+                        )
+                      };
+                    }
+                    if (local.status === 'rejected') {
+                      let reply: Buffer | undefined;
+                      if (local.reply !== undefined) {
+                        const encoded = encodeFrameworkPayloadMessage(
+                          local.reply,
+                          this.options.registration.messageSerializers
+                        );
+                        try {
+                          reply = Buffer.from(encoded.data());
+                        } finally {
+                          encoded.close();
+                        }
+                      }
+                      return {
+                        result: 'rejected' as const,
+                        ...(reply === undefined ? {} : { reply })
+                      };
+                    }
+                    if (
+                      local.actorRef.objectGeneration !== authority.objectGeneration ||
+                      !routingIdsEqual(local.actorRef.nodeRid, record.reservation.targetNodeRid)
+                    ) {
+                      throw createInternalFrameworkException(
                         ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-                        'Actor creation callback failed.',
-                        false,
-                        local.error
-                      )
-                    };
-                  }
-                  if (local.status === 'rejected') {
+                        `Actor '${record.actorId}' native authority does not match its placement reservation.`
+                      );
+                    }
                     let reply: Buffer | undefined;
                     if (local.reply !== undefined) {
                       const encoded = encodeFrameworkPayloadMessage(
@@ -3190,46 +3397,28 @@ export class ZLinkFrameworkRuntimeHost
                       }
                     }
                     return {
-                      result: 'rejected' as const,
-                      ...(reply === undefined ? {} : { reply })
+                      result: 'created' as const,
+                      actor: {
+                        ...local.actorRef,
+                        meshName
+                      },
+                      entrySpotId,
+                      entrySpotGeneration: entrySpot.lifecycleGeneration,
+                      ...(reply === undefined ? {} : { reply }),
+                      onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready)
                     };
-                  }
-                  if (
-                    local.actorRef.objectGeneration !== authority.objectGeneration ||
-                    !routingIdsEqual(local.actorRef.nodeRid, record.reservation.targetNodeRid)
-                  ) {
-                    throw createInternalFrameworkException(
-                      ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-                      `Actor '${record.actorId}' native authority does not match its placement reservation.`
-                    );
-                  }
-                  let reply: Buffer | undefined;
-                  if (local.reply !== undefined) {
-                    const encoded = encodeFrameworkPayloadMessage(
-                      local.reply,
-                      this.options.registration.messageSerializers
-                    );
-                    try {
-                      reply = Buffer.from(encoded.data());
-                    } finally {
-                      encoded.close();
-                    }
-                  }
-                  return {
-                    result: 'created' as const,
-                    actor: {
-                      ...local.actorRef,
-                      meshName
-                    },
-                    entrySpotId,
-                    entrySpotGeneration: entrySpot.lifecycleGeneration,
-                    ...(reply === undefined ? {} : { reply }),
-                    onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready)
-                  };
-                },
-                signal
-              );
-            }),
+                  },
+                  signal
+                )
+            );
+            return attempt.admitted
+              ? attempt.value
+              : await actorPlacement.handleNonServingRemoteCreate(
+                  record,
+                  signal,
+                  attempt.refusalKind
+                );
+          },
           close: async (record, signal) => {
             return {
               terminalResult: RequestResult.Ok,
@@ -4278,6 +4467,39 @@ export {
   type ZLinkUserSpotCreationRequest,
   type ZLinkUserSpotCreationResult
 } from './user-spot-creation-coordinator';
+
+function isObjectHostingSpotNode(
+  registration: ZLinkFrameworkRegistration['spotNodes'] extends ReadonlyMap<string, infer T>
+    ? T
+    : never
+): boolean {
+  if (resolveSpotNodeObjectRole(registration) === 'server') return true;
+  if (registration.objectRole !== undefined) return false;
+  return (
+    Object.keys(registration.spotFactoryRegistrations ?? {}).length > 0 ||
+    Object.keys(registration.instanceSpotFactoryRegistrations ?? {}).length > 0 ||
+    Object.keys(registration.actorFactoryRegistrations ?? {}).length > 0
+  );
+}
+
+function isAbortRequested(signal?: AbortSignal): boolean {
+  return signal?.aborted === true;
+}
+
+async function waitForPreflightPoll(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted === true) return;
+  await new Promise<void>((resolve) => {
+    const timer = scheduleDeadline(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      timer.cancel();
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 async function waitForForcedSessionNotification(
   operation: Promise<void> | undefined

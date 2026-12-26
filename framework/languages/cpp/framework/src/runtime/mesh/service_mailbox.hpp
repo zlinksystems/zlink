@@ -27,6 +27,7 @@
 #include "runtime/dispatch/application_record.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/messaging/request_receipt.hpp"
 
 namespace zlink::framework
 {
@@ -253,6 +254,8 @@ struct service_mailbox_record_t
                  std::chrono::system_clock::time_point,
                  std::chrono::steady_clock::time_point>
       received_at;
+    // Set for ClientServer requests, whose deadline is measured from the receipt.
+    messaging::request_receipt_t receipt;
 
     // UTC receive time for application handlers; now() when the record has none.
     [[nodiscard]] std::chrono::system_clock::time_point application_received_at () const

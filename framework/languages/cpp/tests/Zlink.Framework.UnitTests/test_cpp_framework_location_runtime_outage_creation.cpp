@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -206,8 +207,13 @@ class reply_holding_store_t final : public fw::location_store_t
 
     void watch (const fw::authority_key_t &key, bool hold_next)
     {
+        const auto decoded = rt::authority_key_codec_detail::decode_authority_key (key.value);
+        if (!decoded)
+            throw std::invalid_argument ("invalid authority key");
+        const char *kind =
+          decoded->kind == rt::authority_key_codec_detail::actor_kind ? "actor" : "spot";
         std::lock_guard lock (_mutex);
-        _key = key.value;
+        _key = std::string ("authority") + '\0' + kind + '\0' + decoded->object_id;
         _hold_next = hold_next;
         _puts = 0;
     }
@@ -242,6 +248,14 @@ struct creation_case_param_t
     object_t object;
     bool remote;
 };
+
+void PrintTo (const creation_case_param_t &param, std::ostream *os)
+{
+    *os << (param.object == object_t::actor       ? "Actor"
+            : param.object == object_t::user_spot ? "UserSpot"
+                                                  : "InstanceSpot")
+        << (param.remote ? "Remote" : "Local");
+}
 
 struct creation_outcome_t
 {
@@ -281,7 +295,10 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
         locations.owner_isolation_timeout = locations.owner_lease_ttl
                                             + locations.owner_lease_renew_interval
                                             + std::chrono::seconds (30);
-        locations.owner_lease_fencing_margin = short_owner_lease_fencing_margin;
+        const auto required_margin = std::chrono::milliseconds (
+          (locations.owner_isolation_timeout->count () + 2'000'000 + 1998) / 1999);
+        locations.owner_lease_fencing_margin =
+          std::max (short_owner_lease_fencing_margin, required_margin);
         options.add_location_store (store);
         options.add_relocation_store (relocations);
         auto mesh = options.add_route_mesh (creation_mesh);

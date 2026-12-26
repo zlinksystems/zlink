@@ -362,21 +362,35 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                         runtime->record_lease_metric_on_lane (true);
                         return true;
                     });
-                co_await heartbeat_failure (attempt, failure);
                 const auto exact = co_await heartbeat_confirm (attempt, failure);
-                if (!exact)
+                if (!exact) {
+                    co_await heartbeat_failure (attempt, failure);
                     co_return outcome;
+                }
                 const auto *found = std::get_if<owner_lease_found_t> (&*exact);
                 if (found && found->token.owner_id == owner_token->owner_id
-                    && found->token.lease_generation == owner_token->lease_generation) {
+                    && found->token.lease_generation == owner_token->lease_generation
+                    && found->lease_expires_at > found->store_now) {
                     // The lease is still ours, but nothing shows which renewal reached the Store.
-                    // The next renewal settles it.
+                    // The next renewal settles the execution right; health recovers here.
+                    co_await lease_lane (attempt, [runtime, owner_token] {
+                        const auto current = runtime->current_owner_token_unchecked ();
+                        if (current && current->owner_id == owner_token->owner_id
+                            && current->lease_generation == owner_token->lease_generation) {
+                            runtime->update_owner_lease_on_lane (
+                              [] (auto &lease) { lease.healthy = true; });
+                            runtime->_last_error.reset ();
+                        }
+                    });
                     outcome.result =
                       owner_lease_renewed_t{found->lease_expires_at, found->store_now};
                     co_return outcome;
                 }
+                co_await heartbeat_failure (attempt, failure);
                 co_await heartbeat_lost (attempt, request.attempt (), *owner_token);
             }
+            if (!scheduled)
+                co_return outcome;
         }
 
         const auto format = co_await await_heartbeat_store (
@@ -701,22 +715,61 @@ void location_runtime_t::on_store_replaced (std::function<void ()> replaced)
 void location_runtime_t::request_execution_update (
   location_runtime_t *runtime,
   const std::shared_ptr<state_lane_t> &lane,
-  const std::shared_ptr<std::atomic_bool> &requested) noexcept
+  const std::shared_ptr<std::atomic<execution_update_state_t>> &state) noexcept
 {
-    if (requested->exchange (true, std::memory_order_acq_rel))
-        return;
-    try {
-        if (lane->try_post ([runtime, requested] {
-                // A change from now on needs another turn.
-                requested->store (false, std::memory_order_release);
+    // If idle, claim ownership (running). If running, mark pending so the active pass runs again
+    // before returning. If pending, a follow-up pass is already guaranteed.
+    auto current = state->load (std::memory_order_acquire);
+    for (;;) {
+        if (current == execution_update_state_t::pending)
+            return;
+        const auto next = current == execution_update_state_t::idle
+                            ? execution_update_state_t::running
+                            : execution_update_state_t::pending;
+        if (state->compare_exchange_weak (current, next, std::memory_order_acq_rel,
+                                          std::memory_order_acquire)) {
+            if (current != execution_update_state_t::idle)
+                return;
+            break;
+        }
+    }
+    const auto drain_execution_updates = [runtime, state] {
+        for (;;) {
+            state->store (execution_update_state_t::running, std::memory_order_release);
+            try {
                 runtime->update_execution_on_lane ();
-            }))
+            }
+            catch (const std::exception &error) {
+                // Keep the state machine alive so a pending or later change still runs.
+                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                    line << "zlink execution update failed: " << error.what ();
+                });
+            }
+            catch (...) {
+                // Keep the state machine alive so a pending or later change still runs.
+                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                    line << "zlink execution update failed: unknown exception";
+                });
+            }
+            auto expected = execution_update_state_t::running;
+            if (state->compare_exchange_strong (expected, execution_update_state_t::idle,
+                                                std::memory_order_acq_rel,
+                                                std::memory_order_acquire))
+                return;
+        }
+    };
+    try {
+        if (lane->is_on_lane ()) {
+            drain_execution_updates ();
+            return;
+        }
+        if (lane->try_post (drain_execution_updates))
             return;
     }
     catch (const std::exception &) {
         // Without memory for the turn the next change or renewal asks again.
     }
-    requested->store (false, std::memory_order_release);
+    state->store (execution_update_state_t::idle, std::memory_order_release);
 }
 
 void location_runtime_t::update_execution_on_lane ()
@@ -740,8 +793,21 @@ void location_runtime_t::update_execution_on_lane ()
         discard_executions_on_lane ();
     if (opened)
         for (const auto &observer : *_execution_discard_requests)
-            if (observer.resume)
-                observer.resume ();
+            if (observer.resume) {
+                try {
+                    observer.resume ();
+                }
+                catch (const std::exception &error) {
+                    detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                        line << "zlink execution resume observer failed: " << error.what ();
+                    });
+                }
+                catch (...) {
+                    detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                        line << "zlink execution resume observer failed: unknown exception";
+                    });
+                }
+            }
     confirm_peers_on_lane ();
 }
 

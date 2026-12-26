@@ -633,6 +633,9 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
                                   source.request_stop ();
                           })};
     }
+    std::optional<std::chrono::steady_clock::time_point> missing_observed_at;
+    std::optional<std::chrono::steady_clock::time_point> lease_expires_at;
+    source_relocation_settlement_t last_missing;
     for (;;) {
         const auto stop_at = _delay_owner ? _delay_owner->stop_deadline () : std::nullopt;
         const auto now = std::chrono::steady_clock::now ();
@@ -640,18 +643,50 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
             co_return source_relocation_settlement_t{};
         const auto preserve =
           before_cutover || stop_at.has_value () || now >= state->context.restore_deadline;
-        const auto settled =
-          _authority->settle_source_relocation (fence, participants, preserve, cancellation);
-        // The authority adapter has already classified the result at settlement.
-        if (settled.outcome != relocation_authority_t::unsettled)
-            co_return settled;
+        if (!missing_observed_at) {
+            const auto settled =
+              _authority->settle_source_relocation (fence, participants, preserve, cancellation);
+            if (settled.outcome == relocation_authority_t::source_lease_expired
+                && settled.authority_missing && !before_cutover
+                && state->context.observe_target_actor_leave) {
+                missing_observed_at = std::chrono::steady_clock::now ();
+                last_missing = settled;
+            } else if (settled.outcome != relocation_authority_t::unsettled) {
+                co_return settled;
+            }
+        }
         if (cancellation.stop_requested ())
-            co_return settled;
+            co_return source_relocation_settlement_t{};
+        if (missing_observed_at) {
+            const auto lease = _authority->observe_owner_lease (fence.source_owner, cancellation);
+            if (cancellation.stop_requested ())
+                co_return source_relocation_settlement_t{};
+            if (lease.state == owner_lease_state_t::expired)
+                lease_expires_at = std::chrono::steady_clock::time_point::min ();
+            else if (lease.state == owner_lease_state_t::live)
+                lease_expires_at = lease.expires_at;
+            // Sample time before checking the notice so a timely notice cannot lose
+            // to check ordering (Location runtime §10).
+            const auto check_now = std::chrono::steady_clock::now ();
+            const auto evidence_deadline =
+              lease_expires_at ? std::min (state->context.restore_deadline, *lease_expires_at)
+                               : state->context.restore_deadline;
+            const auto arrived_at = co_await state->context.observe_target_actor_leave ();
+            if (cancellation.stop_requested ())
+                co_return source_relocation_settlement_t{};
+            if (arrived_at
+                && (*arrived_at <= *missing_observed_at || *arrived_at < evidence_deadline))
+                co_return source_relocation_settlement_t{
+                  relocation_authority_t::target_committed, {}, false};
+            if (check_now >= evidence_deadline)
+                co_return last_missing;
+        }
         // Relocation flow §4.4: only a different selected route can
         // require another complete boundary batch. Wait for its admission.
         const auto route = state->context.target_route ? state->context.target_route ()
                                                        : std::pair<std::uint64_t, bool>{0, false};
-        if (!preserve && route.second && route.first != state->submitted_route_generation) {
+        if (!preserve && !missing_observed_at && route.second
+            && route.first != state->submitted_route_generation) {
             state->submitted_route_generation = route.first;
             if (co_await send_boundary_records (state->context, *state->records, state->batch))
                 co_await submit_cutover (state->context, *state->cutover_record);

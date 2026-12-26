@@ -40,6 +40,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     >? ProbeAcknowledgedCallback { get; set; }
 
     internal void SignalProbeConfirmation() => SignalReceiveOwner();
+
     internal ZLinkMeshCompletionTable Completions { get; } = new();
     private Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>? _boundSessionSendHandler;
     private const int ReceiveBatchSize = 64;
@@ -255,7 +256,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private int _readyPosted;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
     private bool _inboundOperationAdmissionClosed;
+    private int _lingerDisabled;
     private ulong _activeSocketGeneration;
+    internal Action<IRouterSocket>? _beforeSocketDispose;
+
+    internal static readonly TimeSpan MaxShutdownLinger = TimeSpan.FromSeconds(1);
+
+    private static readonly TimeSpan MinShutdownLinger = TimeSpan.FromMilliseconds(1);
+
+    internal static TimeSpan ComputeShutdownLinger(TimeSpan remaining) =>
+        remaining < MinShutdownLinger ? TimeSpan.Zero
+        : remaining < MaxShutdownLinger ? remaining
+        : MaxShutdownLinger;
+
+    internal void DisableShutdownLinger()
+    {
+        Interlocked.Exchange(ref _lingerDisabled, 1);
+        lock (_socketGate)
+        {
+            if (_socket is { } socket)
+                socket.Options.Linger = TimeSpan.Zero;
+        }
+    }
 
     internal ZLinkManagedMeshNode(
         IContext context,
@@ -508,6 +530,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         )
                         .ConfigureAwait(false);
                     failures.Capture(() => _socketMonitor?.Dispose());
+                    failures.Capture(() => socket.Options.Linger = TimeSpan.Zero);
                     failures.Capture(socket.Dispose);
                     failures.ThrowIfAny();
                 };
@@ -4438,26 +4461,46 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     public ValueTask DisposeAsync() =>
-        new(ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, DisposeWithDefaultBoundAsync));
-
-    public ValueTask ForceStopAsync(CancellationToken cancellationToken) =>
         new(
+            ZLinkRuntimeTaskRunner.RunDisposal(
+                ref _disposeTask,
+                () => DisposeWithDefaultBoundAsync(getRemainingShutdownLinger: null)
+            )
+        );
+
+    internal ValueTask DisposeAsync(Func<TimeSpan>? getRemainingShutdownLinger) =>
+        new(
+            ZLinkRuntimeTaskRunner.RunDisposal(
+                ref _disposeTask,
+                () => DisposeWithDefaultBoundAsync(getRemainingShutdownLinger)
+            )
+        );
+
+    public ValueTask ForceStopAsync(CancellationToken cancellationToken)
+    {
+        DisableShutdownLinger();
+        return new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
                 () =>
                     cancellationToken.CanBeCanceled
-                        ? DisposeCoreAsync(cancellationToken)
-                        : DisposeWithDefaultBoundAsync()
+                        ? DisposeCoreAsync(cancellationToken, getRemainingShutdownLinger: null)
+                        : DisposeWithDefaultBoundAsync(getRemainingShutdownLinger: null)
             )
         );
-
-    private async Task DisposeWithDefaultBoundAsync()
-    {
-        using var shutdownBound = new CancellationTokenSource(_inboundOperationShutdownTimeout);
-        await DisposeCoreAsync(shutdownBound.Token).ConfigureAwait(false);
     }
 
-    private async Task DisposeCoreAsync(CancellationToken shutdownToken)
+    private async Task DisposeWithDefaultBoundAsync(Func<TimeSpan>? getRemainingShutdownLinger)
+    {
+        using var shutdownBound = new CancellationTokenSource(_inboundOperationShutdownTimeout);
+        await DisposeCoreAsync(shutdownBound.Token, getRemainingShutdownLinger)
+            .ConfigureAwait(false);
+    }
+
+    private async Task DisposeCoreAsync(
+        CancellationToken shutdownToken,
+        Func<TimeSpan>? getRemainingShutdownLinger
+    )
     {
         var failures = new ZLinkFailureCollector();
         CloseSubmissions();
@@ -4538,7 +4581,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         });
         failures.Capture(() =>
         {
-            socket?.Dispose();
+            if (socket is not null)
+            {
+                socket.Options.Linger =
+                    Volatile.Read(ref _lingerDisabled) != 0 || getRemainingShutdownLinger is null
+                        ? TimeSpan.Zero
+                        : ComputeShutdownLinger(getRemainingShutdownLinger());
+                _beforeSocketDispose?.Invoke(socket);
+                socket.Dispose();
+            }
             lock (_socketGate)
                 _socket = null;
         });
@@ -11336,7 +11387,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 (expired ??= []).Add(peer);
             else
             {
-                if (peer.Admitted && liveness.TryGetProbe(now, pendingConfirmation, out var probeId))
+                if (
+                    peer.Admitted && liveness.TryGetProbe(now, pendingConfirmation, out var probeId)
+                )
                     (activities ??= []).Add(
                         (null, peer.PhysicalRoutingId, peer.RouteGeneration, probeId)
                     );

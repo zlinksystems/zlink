@@ -199,7 +199,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                      serializer_registry_t *serializers,
                      stateful::object_ref_t object,
                      std::string stable_type,
-                     std::vector<std::byte> payload)
+                     std::vector<std::byte> payload,
+                     std::string content_type)
                 {
                     std::vector<std::uint8_t> rid_bytes;
                     rid_bytes.reserve (object.key.size ());
@@ -226,7 +227,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                         auto creation = co_await spots.get_or_create_spot_async (
                           stable_type, std::move (spot_id), zlink::message_t::from (request_bytes),
                           object.object_generation, object.mesh_name,
-                          object.authority_owner_generation, &preparation_terminal);
+                          object.authority_owner_generation, &preparation_terminal,
+                          std::move (content_type));
                         created.emplace (std::move (*creation));
                     }
                     catch (...) {
@@ -257,14 +259,14 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             _nodes[index]->configure_user_spot_operations (
               store,
               [this, weak_registration = std::weak_ptr (registration),
-               weak_source = std::weak_ptr (source)] (const stateful::object_ref_t &object,
-                                                      const std::string &stable_type,
-                                                      const std::vector<std::byte> &payload)
-                -> task_t<host::user_spot_materialize_result_t> {
+               weak_source = std::weak_ptr (source)] (
+                const stateful::object_ref_t &object, const std::string &stable_type,
+                const std::vector<std::byte> &payload,
+                const std::string &content_type) -> task_t<host::user_spot_materialize_result_t> {
                   return materialize_user_spot_t::run (
                     detail::lock_runtime_owner (weak_source),
                     detail::lock_runtime_owner (weak_registration), _serializers, object,
-                    stable_type, payload);
+                    stable_type, payload, content_type);
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::string &spot_id, std::uint64_t object_generation,

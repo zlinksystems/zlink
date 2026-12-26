@@ -435,7 +435,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
                                  std::function<void ()> work);
     // Counts a saved record again when the head can run. Returns the job queue that counted it;
     // the caller publishes that queue's pressure after it releases the FIFO lock.
-    std::shared_ptr<application_job_queue_t> prepare_application_head_owned ();
+    std::shared_ptr<application_job_queue_t>
+    prepare_application_head_owned (runtime::handler_entry_t *detached = nullptr);
     std::pair<runtime::handler_entry_t, std::function<void ()>>
     accept_application_locked (work_item_t &item, bool tail_blocks) noexcept;
     bool application_tail_blocks () const noexcept;

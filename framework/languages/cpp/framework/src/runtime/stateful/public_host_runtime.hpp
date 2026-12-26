@@ -292,8 +292,11 @@ struct user_spot_materialize_result_t
     std::function<task_t<void> (bool)> preparation_terminal;
 };
 
-using user_spot_materializer_t = std::function<task_t<user_spot_materialize_result_t> (
-  const stateful::object_ref_t &, const std::string &, const std::vector<std::byte> &)>;
+using user_spot_materializer_t =
+  std::function<task_t<user_spot_materialize_result_t> (const stateful::object_ref_t &,
+                                                        const std::string &,
+                                                        const std::vector<std::byte> &,
+                                                        const std::string &)>;
 
 /* Close step 1 of one authority kind (Spot address messaging §7). An empty
  * `release` means step 1 ended the Close with `result` and left the authority
@@ -600,13 +603,15 @@ class actor_handle_t
     task_t<zlink::submit_result_t> join_entry_spot (const zlink::routing_id_t &target_node_rid,
                                                     const std::vector<zlink::message_t> &parts,
                                                     pending_operation_t &operation,
-                                                    std::chrono::milliseconds timeout);
+                                                    std::chrono::milliseconds timeout,
+                                                    std::string content_type = {});
     task_t<zlink::submit_result_t> join_spot (const zlink::routing_id_t &target_node_rid,
                                               const std::string &target_spot_id,
                                               std::uint64_t target_spot_generation,
                                               const std::vector<zlink::message_t> &parts,
                                               pending_operation_t &operation,
-                                              std::chrono::milliseconds timeout);
+                                              std::chrono::milliseconds timeout,
+                                              std::string content_type = {});
     task_t<zlink::submit_result_t> send_to (const actor_ref_t &target,
                                             const std::vector<zlink::message_t> &parts,
                                             zlink::send_flags_t flags = zlink::send_flags_t::none,
@@ -1098,7 +1103,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                             std::uint64_t target_spot_generation,
                             const std::vector<zlink::message_t> &parts,
                             pending_operation_t &operation,
-                            std::chrono::milliseconds timeout);
+                            std::chrono::milliseconds timeout,
+                            std::string content_type = {});
     bool complete_local_actor_join (pending_operation_t operation,
                                     std::string actor_type,
                                     stateful::membership_token_t membership,
@@ -1378,6 +1384,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::shared_ptr<task_completion_source_t<void>> terminal;
         /* The cutover_timeout Warning was recorded (once per attempt). */
         bool cutover_warned = false;
+        bool requires_join_dispatch_open = false;
+        bool join_dispatch_opened = false;
+        bool ready_fences_confirmed = false;
+        bool spot_restore_dispatched = false;
         /* Pre-boundary relay records in receive order, each kept as its own
          * accepted record (no content deduplication). A retransmitted batch
          * arrives whole right before its cutover, so the cutover's declared
