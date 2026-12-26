@@ -3,6 +3,25 @@
 #include "../support/service_control_fixture.hpp"
 
 #include "../support/m6b_cases.hpp"
+#include "runtime/locations/target_reservation.hpp"
+#include "../support/mesh_node_vertical_location_resolvers.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
+#include "service-wire-v1.pb.h"
+#include "runtime/timers/async_delay.hpp"
+#include <zlink.hpp>
+#include "runtime/actors/actor_ref_access.hpp"
+#include "runtime/locations/location_runtime.hpp"
+#include <zlink/Contracts/Core/context.hpp>
+#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include <array>
+#include <thread>
+#include <mutex>
+#include <atomic>
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_stateful_fixture.hpp"
@@ -39,8 +58,317 @@ using zlink::framework::test::begin_reserved_object;
 
 namespace zlink::framework::test::m6b
 {
+namespace
+{
+using namespace zlink::framework;
+namespace creation = runtime::mesh_node_host_service_detail;
+
+struct creation_source_repository_t final : runtime::in_memory_location_repository_t
+{
+    using terminal_t = std::optional<creation_terminal_record_t>;
+    std::mutex mutex;
+    std::atomic<int> reads{0};
+    std::atomic<int> placements{0};
+    std::optional<authority_snapshot_t> closing;
+    std::optional<authority_snapshot_t> ready;
+    task_completion_source_t<terminal_t> pending;
+    std::atomic<bool> hold{false};
+    terminal_t saved;
+
+    task_t<terminal_t> read_creation_terminal (creation_operation_identity_t key,
+                                               std::stop_token stop = {}) override
+    {
+        std::lock_guard guard (mutex);
+        ++reads;
+        if (saved) {
+            assert (saved->operation.source_node_rid.value () == key.source_node_rid.value ());
+            assert (saved->operation.source_node_generation == key.source_node_generation);
+            assert (saved->operation.operation_id.high == key.operation_id.high);
+            assert (saved->operation.operation_id.low == key.operation_id.low);
+            return task_t<terminal_t> (result_t<terminal_t>::success (saved));
+        }
+        if (hold)
+            return pending.task ();
+        return in_memory_location_repository_t::read_creation_terminal (key, stop);
+    }
+
+    task_t<authority_read_result_t>
+    read_authority_core (authority_key_t key, location_store_cancellation_t stop = {}) override
+    {
+        if (closing && key.value == runtime::actor_authority_key ("closing-actor").value) {
+            const auto current = *closing;
+            if (ready)
+                closing = std::exchange (ready, std::nullopt);
+            return task_t<authority_read_result_t> (
+              result_t<authority_read_result_t>::success (current));
+        }
+        return in_memory_location_repository_t::read_authority_core (std::move (key), stop);
+    }
+
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_mesh_nodes_core (std::string mesh_name, location_page_request_t page) override
+    {
+        ++placements;
+        return in_memory_location_repository_t::list_mesh_nodes_core (std::move (mesh_name),
+                                                                      std::move (page));
+    }
+};
+
+void verify_actor_source_creation ()
+{
+    auto state =
+      ::zlink::framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+        "m6b-mesh");
+    state->core_context = std::make_shared<zlink::context_t> ();
+    state->listen_endpoint = "tcp://127.0.0.1:0";
+    state->routing_id = zlink::routing_id_t::from ("creation-client");
+    state->channels.emplace ("work", detail::mesh_channel_registration_t{100, {}, true, true});
+    state->object_role = object_role_t::client;
+    auto repository = std::make_unique<creation_source_repository_t> ();
+    auto &store = *repository;
+    store.configure_reclaim_margin (0ms);
+    std::mutex timer_mutex;
+    service_collection_t services;
+    services.add_singleton<detail::delay_owner_t> (
+      std::make_unique<detail::delay_owner_t> (timer_mutex));
+    services.add_singleton<location_repository_t> (
+      std::unique_ptr<location_repository_t> (std::move (repository)));
+    services.add_singleton<runtime::location_runtime_t> (
+      std::make_unique<runtime::location_runtime_t> (store));
+    framework_mesh_node_vertical_fixture::register_mesh_location_resolvers (services);
+    auto provider = services.build_provider ();
+    auto &location = provider.get_required<runtime::location_runtime_t> ();
+    location.start (*state->routing_id);
+    serializer_registry_t serializers;
+    runtime::mesh_node_host_service_t service (
+      std::make_shared<runtime::runtime_failure_collector_t> (), {state}, serializers);
+    service.start (provider).result ().value ();
+    auto source = service.nodes ().front ();
+    auto actors = service.actor_manager ();
+    const auto owner = location.current_owner_token ().value ();
+    mesh_node_descriptor_t local;
+    local.mesh_name = "m6b-mesh";
+    local.rid = *state->routing_id;
+    local.lifecycle_generation = source->status ().lifecycle_generation ();
+    local.owner_id = owner.owner_id;
+    local.lease_generation = owner.lease_generation;
+    local.entry_spot_id = "creation-entry";
+    authority_snapshot_t snapshot;
+    snapshot.store_version = "1";
+    snapshot.owner = owner;
+    snapshot.object_generation = 7;
+    snapshot.authority_owner_generation = 1;
+    snapshot.allocation.state = placement_allocation_state_t::active;
+    snapshot.allocation.stable_type = "player";
+    snapshot.allocation.target = {local.mesh_name, node_rid_t::from_string ("creation-client"),
+                                  local.lifecycle_generation, owner};
+    snapshot.payload = creation::target_actor_authority_payload (
+      runtime::actor_authority_state_t::closing, "player", actor_id_t ("closing-actor"), local);
+    store.closing = snapshot;
+    const auto listings = store.placements.load ();
+    const auto existing =
+      actors.create (actor_id_t ("closing-actor"), "player").timeout (2s).async ().result ();
+    assert (!existing && existing.error ()->kind () == framework_error_kind_t::already_exists);
+    assert (store.placements == listings);
+    for (const auto phase :
+         {runtime::actor_authority_state_t::closing, runtime::actor_authority_state_t::ready,
+          runtime::actor_authority_state_t::creating}) {
+        snapshot.payload = creation::target_actor_authority_payload (
+          phase, "player", actor_id_t ("closing-actor"), local);
+        store.closing = snapshot;
+        const auto mismatch =
+          actors.create (actor_id_t ("closing-actor"), "other").timeout (2s).async ().result ();
+        assert (!mismatch && mismatch.error ()->kind () == framework_error_kind_t::type_mismatch);
+    }
+    auto ready = snapshot;
+    ready.payload = creation::target_actor_authority_payload (
+      runtime::actor_authority_state_t::ready, "player", actor_id_t ("closing-actor"), local);
+    store.ready = ready;
+    const auto reads_before = store.reads.load ();
+    const auto settled =
+      actors.create (actor_id_t ("closing-actor"), "player").timeout (2s).async ().result ();
+    assert (!settled && settled.error ()->kind () == framework_error_kind_t::already_exists);
+    assert (store.reads == reads_before + 2 && store.placements == listings);
+    store.closing.reset ();
+
+    std::array<std::shared_ptr<host::public_host_runtime_t>, 2> targets;
+    std::size_t registered = 0;
+    std::atomic<int> received{0};
+    std::atomic<int> submitted{0};
+    std::optional<zlink::routing_id_t> excluded;
+    const auto pump = [] (const host::ready_record_t &, const host::receive_record_t &,
+                          std::vector<zlink::message_t>, auto) {};
+    for (auto &target : targets) {
+        const auto name = registered == 0 ? "creation-A" : "creation-B";
+        target = std::make_shared<host::public_host_runtime_t> (
+          host::host_options_t{test::runtime_failure_options (
+            mesh::raw_mesh_node_options_t{.descriptor = descriptor (name)})});
+        auto *peer = target.get ();
+        target->configure_actor_create_operations (
+          [&, peer] (const protocol::actor_create_header_t &command, std::vector<std::uint8_t>,
+                     host::actor_create_operation_target_completion_t finish) {
+              ++received;
+              const auto rid = peer->status ().routing_id ();
+              auto registry = source->native_node ().transport ().operation_registry ();
+              host::actor_create_operation_result_t result;
+              if (command.actor_id == "failed") {
+                  store.hold = true;
+                  result.reply.header = {command.correlation,
+                                         wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                         wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED};
+              } else if (command.actor_id == "lost" || command.actor_id == "declined") {
+                  const auto outcome = command.actor_id == "lost"
+                                         ? protocol::actor_create_result_t::created
+                                         : protocol::actor_create_result_t::rejected;
+                  const auto actor =
+                    detail::actor_ref_access_t::make (node_rid_t::from_string (rid.to_string ()),
+                                                      command.stable_type, command.actor_id, 17);
+                  const protocol::application_payload_t reply{
+                    "player", "application/octet-stream", {0x41, 0x42}};
+                  creation_terminal_record_t terminal{
+                    {node_rid_t::from_string (
+                       zlink::routing_id_t::from (command.source_node_routing_id).to_string ()),
+                     command.source_node_generation,
+                     {command.operation.high, command.operation.low}},
+                    creation::actor_terminal_envelope (wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                       std::nullopt, outcome, actor, reply),
+                    std::chrono::system_clock::now () + 1min};
+                  {
+                      std::lock_guard guard (store.mutex);
+                      store.saved = terminal;
+                  }
+                  result.suppress_reply = true;
+                  finish (std::move (result));
+                  assert (registry->fail_target (rid.to_bytes (),
+                                                 foundation::operation_terminal_t::transport_failed)
+                          == 1);
+                  return;
+              } else if (submitted++ == 0) {
+                  excluded = rid;
+                  result.suppress_reply = true;
+                  finish (std::move (result));
+                  assert (registry->fail_target (
+                            rid.to_bytes (), foundation::operation_terminal_t::route_unavailable)
+                          == 1);
+                  return;
+              } else {
+                  assert (excluded && *excluded != rid);
+                  result.reply = {{command.correlation, wire_pb::REQUEST_TERMINAL_RESULT_OK, 0},
+                                  protocol::actor_create_result_t::created,
+                                  rid.to_bytes (),
+                                  command.actor_id,
+                                  19};
+              }
+              finish (std::move (result));
+          });
+        target->start ();
+        const auto status = target->status ();
+        const auto lease =
+          std::get<owner_lease_claimed_t> (store.claim_owner_lease (name, 30s).result ().value ())
+            .token;
+        auto candidate = local;
+        candidate.rid = status.routing_id ();
+        candidate.lifecycle_generation = status.lifecycle_generation ();
+        candidate.descriptor_revision = 1;
+        candidate.endpoint = status.local_endpoint ();
+        candidate.application_version = 1;
+        candidate.object_capabilities = {{.object_kind = placement_object_kind_t::actor,
+                                          .stable_type = "player",
+                                          .policy = maintenance_policy_kind_t::recreate,
+                                          .entry_accepted = true}};
+        candidate.object_role = object_role_t::server;
+        candidate.placement_weight = 1;
+        candidate.capacity.actors.limit = 10;
+        candidate.activation_concurrency.limit = 1;
+        candidate.state = framework_runtime_state_t::serving;
+        candidate.security_identity = "default";
+        candidate.owner_id = lease.owner_id;
+        candidate.lease_generation = lease.lease_generation;
+        candidate.entry_spot_id = name;
+        source->connect_peer (candidate.rid, candidate.endpoint, candidate.lifecycle_generation);
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation)
+               && std::chrono::steady_clock::now () < deadline) {
+            (void) target->dispatch_ready (pump);
+            std::this_thread::yield ();
+        }
+        assert (source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation));
+        assert (store.update_mesh_node (candidate, location_write_intent_t::new_claim)
+                  .result ()
+                  .value ()
+                  .status
+                == location_write_status_t::stored);
+        ++registered;
+    }
+    provider.get_required<runtime::live_location_reader_t> ()
+      .poll_mesh_sources ("m6b-mesh")
+      .result ()
+      .value ();
+    const auto run = [&] (std::string id) {
+        auto pending = actors.create (actor_id_t (id), "player").timeout (3s).async ();
+        const auto until = std::chrono::steady_clock::now () + 5s;
+        while (!pending.await_ready () && std::chrono::steady_clock::now () < until) {
+            for (auto &target : targets)
+                (void) target->dispatch_ready (pump);
+            std::this_thread::yield ();
+        }
+        assert (pending.await_ready ());
+        return pending.result ();
+    };
+    const auto first_read = store.reads.load ();
+    const auto remote_failure = run ("failed");
+    assert (!remote_failure
+            && remote_failure.error ()->kind () == framework_error_kind_t::internal_failure);
+    assert (store.reads == first_read + 1);
+    store.hold = false;
+    for (const std::string id : {"lost", "declined"}) {
+        const auto before = store.reads.load ();
+        const auto requests = received.load ();
+        const auto answer = run (id);
+        assert (answer && store.reads == before + 2 && received == requests + 1);
+        if (id == "lost") {
+            const auto &created = std::get<actor_create_created_t> (answer.value ());
+            assert (created.actor.object_generation () == 17 && created.reply);
+        } else {
+            assert (std::get<actor_create_rejected_t> (answer.value ()).reply);
+        }
+        {
+            std::lock_guard guard (store.mutex);
+            store.saved.reset ();
+        }
+    }
+    const auto before_retry = store.reads.load ();
+    const auto retried = run ("alternate");
+    assert (retried
+            && std::get<actor_create_created_t> (retried.value ()).actor.object_generation ()
+                 == 19);
+    assert (store.reads == before_retry + 2 && submitted == 2);
+    for (auto &target : targets)
+        target->close ();
+
+    store.hold = true;
+    auto deferred = actors.create (actor_id_t ("lease-actor"), "player").timeout (2s).async ();
+    assert (!deferred.await_ready ());
+    location.stop ();
+    const auto ref = detail::actor_ref_access_t::make (node_rid_t::from_string ("creation-client"),
+                                                       "player", "lease-actor", 7);
+    const auto bytes = creation::actor_terminal_envelope (
+      wire_pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt, protocol::actor_create_result_t::rejected,
+      ref, std::nullopt);
+    store.pending.complete (
+      result_t<creation_source_repository_t::terminal_t>::success (creation_terminal_record_t{
+        {node_rid_t::from_string ("creation-client"), local.lifecycle_generation, {1, 2}},
+        bytes,
+        std::chrono::system_clock::now () + 1min}));
+    const auto ended = deferred.result ();
+    assert (!ended && ended.error ()->kind () == framework_error_kind_t::unavailable);
+    service.stop ();
+}
+} // namespace
+
 void verify_creation_terminal_operation_isolation ()
 {
+    verify_actor_source_creation ();
     using namespace zlink::framework;
     auto store = std::make_shared<zlink::framework::runtime::in_memory_location_repository_t> ();
     store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
@@ -75,6 +403,43 @@ void verify_creation_terminal_operation_isolation ()
     const auto reserved = std::get<object_reserved_t> (store->reserve (request).result ().value ());
     const creation_operation_identity_t first{
       node_rid_t::from_string ("terminal-source"), 3, {5, 7}};
+    std::stop_source cancellation;
+    cancellation.request_stop ();
+    int reads = 0;
+    const auto cancelled = runtime::read_stored_creation_terminal_once (
+                             {[&] (const auto &key) {
+                                  ++reads;
+                                  return store->read_creation_terminal (key);
+                              },
+                              first,
+                              std::chrono::steady_clock::now () + std::chrono::seconds (5),
+                              std::chrono::seconds (3),
+                              cancellation.get_token (),
+                              {},
+                              {}})
+                             .result ()
+                             .value ();
+    assert (cancelled.status == runtime::stored_terminal_status_t::cancelled);
+    assert (reads == 0);
+    std::stop_source waiting;
+    task_completion_source_t<std::optional<creation_terminal_record_t>> pending;
+    auto lookup = runtime::read_stored_creation_terminal_once (
+      {[&] (const auto &) {
+           ++reads;
+           return pending.task ();
+       },
+       first,
+       std::chrono::steady_clock::now () + std::chrono::seconds (5),
+       std::chrono::seconds (3),
+       waiting.get_token (),
+       {},
+       {}});
+    assert (reads == 1);
+    waiting.request_stop ();
+    assert (lookup.result ().value ().status == runtime::stored_terminal_status_t::cancelled);
+    pending.complete (result_t<std::optional<creation_terminal_record_t>>::success (
+      creation_terminal_record_t{first, {std::byte{0x01}}, std::chrono::system_clock::now ()}));
+    assert (lookup.result ().value ().status == runtime::stored_terminal_status_t::cancelled);
     const std::vector<std::byte> envelope{std::byte{'v'}, std::byte{'1'}};
     const creation_terminal_publication_t publication{
       first, envelope, std::chrono::system_clock::now () + std::chrono::seconds (30)};

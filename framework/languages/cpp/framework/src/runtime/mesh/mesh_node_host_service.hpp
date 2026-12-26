@@ -121,6 +121,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                     std::vector<std::uint8_t> creation_payload,
                                     std::string content_type,
                                     creation_operation_identity_t operation,
+                                    std::stop_token cancellation,
                                     bool &stale_authority_retry);
     // The reference parameters and target_runtime point into the caller's coroutine frame: the caller
     // must co_await this task at once (mesh_node_host_operations.cpp does), never store or detach it.

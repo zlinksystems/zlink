@@ -6,6 +6,9 @@
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "../support/m6b_cases.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
+#include "runtime/locations/target_reservation.hpp"
 #include <zlink/json.hpp>
 #include "../support/m6b_counting_location_repository.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
@@ -1036,6 +1039,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
       target->status ().routing_id ().to_bytes (),
       target->status ().lifecycle_generation (),
       {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
+    std::optional<protocol::application_payload_t> last_application_reply;
     const auto send_create_to = [&] (const std::shared_ptr<host::public_host_runtime_t> &sender,
                                      const std::shared_ptr<host::public_host_runtime_t> &receiver,
                                      const protocol::user_spot_create_header_t &request) {
@@ -1045,7 +1049,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                     receiver->status ().routing_id (), request, raw_creation_payload, 5s,
                     [&] (foundation::operation_terminal_t terminal,
                          result_t<protocol::user_spot_create_reply_t> completion_reply,
-                         std::optional<protocol::application_payload_t>) {
+                         std::optional<protocol::application_payload_t> application_reply) {
+                        last_application_reply = std::move (application_reply);
                         auto result = std::move (completion_reply.value ());
                         assert (terminal == foundation::operation_terminal_t::completed);
                         reply = std::move (result);
@@ -1085,6 +1090,26 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           .result ()
           .value ();
     };
+    const auto recover = [&] (const protocol::user_spot_create_header_t &request) {
+        const creation_operation_identity_t operation{
+          node_rid_t::from_string (source->status ().routing_id ().to_string ()),
+          source->status ().lifecycle_generation (),
+          {request.operation.high, request.operation.low}};
+        const auto stored =
+          runtime::read_stored_creation_terminal_once (
+            {[store] (const auto &key) { return store->read_creation_terminal (key); },
+             operation,
+             std::chrono::steady_clock::now () + 5s,
+             3s,
+             {},
+             {},
+             {}})
+            .result ()
+            .value ();
+        assert (stored.status == runtime::stored_terminal_status_t::found && stored.terminal);
+        return runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+          stored.terminal->terminal_envelope, request);
+    };
     const auto check_released = [&] (const protocol::user_spot_create_header_t &request) {
         assert (std::holds_alternative<authority_missing_t> (
           store->read_authority (runtime::spot_authority_key (request.spot_id))
@@ -1111,15 +1136,45 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (send_create_and_wait (throws).header.failure_code == thrown.header.failure_code);
     assert (exceptional_callback_count == 1);
 
+    auto another_generation = prepare_create ("other-generation", 10);
+    ++another_generation.target_node_generation;
+    // The sender admitted this route before the receiver changed generation.
+    // Inject the already encoded request after the source admission check.
+    auto port = mesh::raw_mesh_node_owner_test_access_t::lease (source->transport ());
+    detail::backend::raw_message_t parts{
+      protocol::encode_user_spot_create_header (another_generation, raw_creation_payload.size ()),
+      raw_creation_payload};
+    using wire_result_t = detail::backend::raw_request_completion_t;
+    task_completion_source_t<wire_result_t> response;
+    auto wire = response.task ();
+    [[maybe_unused]] auto submission = port->request (
+      another_generation.target_node_routing_id, protocol::service_wire_parts (parts), 5s,
+      [&response] (result_t<wire_result_t> completion) {
+          response.complete (std::move (completion));
+      });
+    const auto wire_deadline = std::chrono::steady_clock::now () + 5s;
+    while (!wire.await_ready () && std::chrono::steady_clock::now () < wire_deadline) {
+        (void) target->dispatch_ready (dispatch);
+        (void) source->dispatch_ready (dispatch);
+        std::this_thread::yield ();
+    }
+    assert (wire.await_ready ());
+    auto settled = std::move (wire.result ().value ());
+    assert (settled.terminal == zlink::request_result_t::ok);
+    protocol::retain_service_reply_fields (settled.parts);
+    auto decoded = protocol::complete_service_infrastructure_reply (
+      protocol::service_command_t::kUserSpotCreate, another_generation.correlation,
+      std::move (settled.parts));
+    const auto &unavailable = std::get<protocol::user_spot_create_reply_t> (decoded.value);
+    assert (unavailable.header.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED);
+    assert (!read_terminal (another_generation));
+
     const auto rejects = prepare_create ("callback-rejects", 2);
     const auto rejected = send_create_and_wait (rejects);
     assert (rejected.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (rejected.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
-    const auto rejected_terminal = read_terminal (rejects);
-    assert (rejected_terminal);
-    const auto decoded_rejection =
-      runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
-        rejected_terminal->terminal_envelope, rejects);
+    const auto first_application_reply = std::move (last_application_reply);
+    const auto decoded_rejection = recover (rejects);
     assert (decoded_rejection);
     assert (decoded_rejection->reply.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (decoded_rejection->reply.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
@@ -1127,7 +1182,16 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (decoded_rejection->application_reply->payload_bytes ()
             == std::vector<std::uint8_t>{0x52});
     check_released (rejects);
-    assert (send_create_and_wait (rejects).result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
+    const auto repeated = send_create_and_wait (rejects);
+    assert (repeated.result == rejected.result);
+    assert (repeated.spot_id == rejected.spot_id);
+    assert (repeated.object_generation == rejected.object_generation);
+    assert (decoded_rejection->reply.spot_id == rejected.spot_id);
+    assert (decoded_rejection->reply.object_generation == rejected.object_generation);
+    assert (first_application_reply && last_application_reply);
+    assert (first_application_reply->payload_bytes () == last_application_reply->payload_bytes ());
+    assert (first_application_reply->payload_bytes ()
+            == decoded_rejection->application_reply->payload_bytes ());
     assert (exceptional_callback_count == 2);
 
     const auto cancels = prepare_create ("callback-cancels", 3);
@@ -1308,12 +1372,16 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) replay_target->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
+    const auto recovered = recover (create);
+    assert (recovered && recovered->reply.result == create_reply->result);
+    assert (recovered->reply.spot_id == create_reply->spot_id);
+    assert (recovered->reply.object_generation == create_reply->object_generation);
     const auto ready_replay = send_create_to (replay_source, replay_target, create);
     assert (ready_replay.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             && ready_replay.header.failure_code == 0);
     assert (ready_replay.result == wire_pb::USER_SPOT_CREATE_RESULT_CREATED);
     assert (ready_replay.spot_id == create.spot_id);
-    assert (ready_replay.object_generation > 0);
+    assert (ready_replay.object_generation == create_reply->object_generation);
     assert (replay_factory_calls.load () == 0);
     replay_source->close ();
     replay_target->close ();

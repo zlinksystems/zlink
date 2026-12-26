@@ -18,6 +18,7 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/locations/service_descriptor_registry.hpp"
 #include "runtime/fanout/raw_fanout_owner.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
@@ -87,6 +88,31 @@ void verify_actor_create_command_49_roundtrip ()
     assert (::zlink::framework::test::decode_actor_create_header (
               protocol::encode_actor_create_header (request))
             == request);
+
+    namespace creation = runtime::mesh_node_host_service_detail;
+    const auto failed = creation::decode_actor_creation_terminal_reply (
+      creation::creation_failed_envelope (placement_object_kind_t::actor), request);
+    assert (failed
+            && failed->reply.header.terminal_result
+                 == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (failed->reply.header.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED);
+    assert (!failed->application_reply);
+    const auto actor = ::zlink::framework::detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("target"), request.stable_type, request.actor_id, 23);
+    const protocol::application_payload_t application{
+      request.stable_type, "application/octet-stream", {0x41, 0x42}};
+    for (const auto outcome :
+         {protocol::actor_create_result_t::created, protocol::actor_create_result_t::rejected}) {
+        const auto stored = creation::actor_terminal_envelope (
+          wire_pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt, outcome, actor, application);
+        const auto recovered = creation::decode_actor_creation_terminal_reply (stored, request);
+        assert (recovered && recovered->reply.result == outcome);
+        assert (recovered->reply.actor_id == request.actor_id);
+        assert (recovered->reply.node_routing_id == request.target_node_routing_id);
+        assert (recovered->reply.object_generation == actor.object_generation ());
+        assert (recovered->application_reply);
+        assert (recovered->application_reply->payload_bytes () == application.payload_bytes ());
+    }
 
     const auto project = [] (const protocol::actor_create_reply_t &reply) {
         const auto encoded = protocol::encode_service_infrastructure_reply (reply, nullptr);
