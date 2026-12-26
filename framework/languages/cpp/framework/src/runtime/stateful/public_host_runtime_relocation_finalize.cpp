@@ -249,25 +249,35 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     const bool normalize_before_join = canonical_application_join && attempt.replies->empty ();
     std::function<void ()> before_actor_join_completion;
     std::function<void ()> actor_join_dispatch_open;
+    bool fences_not_ready = false;
     if (canonical_application_join) {
         before_actor_join_completion = [&] {
             try {
-                if (normalize_before_join && !normalize_relocation_target (attempt))
-                    throw framework_exception_t (
-                      framework_error_kind_t::unavailable,
-                      "Relocation target lost its authority publication fence");
                 // Bind the execution gate and record the location fence before
                 // commit_relocation_materialization delivers actor_join_accepted_t.
                 // Otherwise a lease loss immediately after join completion can run
                 // discard_location_execution before confirm_fences below, leaving
                 // the discarded Actor's authority row uncleaned in the Store.
-                if (!attempt.ready_fences_confirmed)
-                    (void) relocation_finalize_steps_t::confirm_fences (this, key, &attempt)
-                      .result ()
-                      .value ();
+                if (!attempt.ready_fences_confirmed) {
+                    const bool confirmed =
+                      relocation_finalize_steps_t::confirm_fences (this, key, &attempt)
+                        .result ()
+                        .value ();
+                    if (!confirmed) {
+                        fences_not_ready = true;
+                        throw framework_exception_t (
+                          framework_error_kind_t::unavailable,
+                          "Relocation target execution queue is not ready for fence confirmation");
+                    }
+                }
+                if (normalize_before_join && !normalize_relocation_target (attempt))
+                    throw framework_exception_t (
+                      framework_error_kind_t::unavailable,
+                      "Relocation target lost its authority publication fence");
             }
             catch (...) {
-                commit_failure = std::current_exception ();
+                if (!fences_not_ready)
+                    commit_failure = std::current_exception ();
                 throw;
             }
         };
@@ -294,11 +304,13 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                             || found->second.join_dispatch_opened)
                             return false;
                         found->second.join_dispatch_opened = true;
-                        if (!found->second.ready_fences_confirmed)
+                        // Only wake a new finalize once the current run has handed off
+                        // the attempt in dispatch_open with ready fences confirmed.
+                        if (found->second.phase != relocation_target_phase_t::dispatch_open
+                            || !found->second.ready_fences_confirmed)
                             return false;
                         resumed.emplace (found->second.sources.front ().kind,
                                          found->second.authority_committed_at);
-                        found->second.phase = relocation_target_phase_t::dispatch_open;
                         host->set_relocation_finalize_at_on_lane (
                           found->second, std::chrono::steady_clock::now ());
                         return true;
@@ -327,6 +339,8 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     catch (...) {
         commit_failure = std::current_exception ();
     }
+    if (fences_not_ready)
+        co_return false;
     if (commit_failure) {
         co_await discard_attempt ();
         std::rethrow_exception (commit_failure);
@@ -338,21 +352,29 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     }
     const bool wait_for_join_open = static_cast<bool> (actor_join_dispatch_open);
     attempt.requires_join_dispatch_open = wait_for_join_open;
-    co_await _relocation_session_terminal_lane.run_task ([&] {
+    const auto advance_to_dispatch_open_on_lane = [&] {
         const auto found = _relocation_target_attempts.find (key);
-        if (found != _relocation_target_attempts.end ()
-            && !relocation_target_terminal (found->second)) {
-            found->second.requires_join_dispatch_open = wait_for_join_open;
-            found->second.phase = relocation_target_phase_t::dispatch_open;
-            set_relocation_finalize_at_on_lane (found->second,
-                                                std::chrono::steady_clock::time_point::max ());
-        }
-    });
+        if (found == _relocation_target_attempts.end ()
+            || relocation_target_terminal (found->second))
+            return false;
+        found->second.requires_join_dispatch_open = wait_for_join_open;
+        found->second.phase = relocation_target_phase_t::dispatch_open;
+        set_relocation_finalize_at_on_lane (found->second,
+                                            std::chrono::steady_clock::time_point::max ());
+        return found->second.join_dispatch_opened;
+    };
+    if (!wait_for_join_open)
+        (void) co_await _relocation_session_terminal_lane.run_task (
+          advance_to_dispatch_open_on_lane);
     if (!attempt.ready_fences_confirmed) {
         const bool confirmed =
           co_await relocation_finalize_steps_t::confirm_fences (this, key, &attempt);
-        if (!confirmed)
+        if (!confirmed) {
+            if (wait_for_join_open)
+                (void) co_await _relocation_session_terminal_lane.run_task (
+                  advance_to_dispatch_open_on_lane);
             co_return false;
+        }
     }
 
     // Relocation flow §4.6: the targets are Ready here, so the host that opened them notifies
@@ -366,14 +388,12 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     }
 
     if (wait_for_join_open) {
-        const auto join_opened = co_await _relocation_session_terminal_lane.run_task ([&] {
-            const auto found = _relocation_target_attempts.find (key);
-            return found != _relocation_target_attempts.end ()
-                   && !relocation_target_terminal (found->second)
-                   && found->second.join_dispatch_opened;
-        });
+        const bool join_opened =
+          co_await _relocation_session_terminal_lane.run_task (advance_to_dispatch_open_on_lane);
         if (!join_opened)
             co_return true;
+        record_relocation_target_resume (attempt.sources.front ().kind,
+                                         attempt.authority_committed_at);
         co_return co_await finish_relocation_target (key, attempt, true);
     }
     co_await relocation_finalize_steps_t::dispatch_spot_restore (this, key, &attempt);
