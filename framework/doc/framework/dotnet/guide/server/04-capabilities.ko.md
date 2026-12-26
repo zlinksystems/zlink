@@ -44,8 +44,7 @@ session 하나에만 묶인다([묶을 수 있는 개수](39-session-binding.ko.
 | STREAM, server → client | `MaxMessageSize`를 적용하지 않는다 | — |
 | STREAM의 비신뢰 message | 모든 연결에서 header와 payload를 합쳐 890 bytes | 바꿀 수 없다. `MaxMessageSize`를 `0`으로 두어도 남는다. 큰 자료는 신뢰 message로 보낸다 |
 | UDP 연결의 신뢰 message | 64 KiB | 바꿀 수 없다. 큰 자료는 TCP·TLS·WebSocket으로 보낸다 |
-| ClientServer channel | 기본 16 MiB | 넘는 자료는 나눠 보낸다 |
-| Spot·Actor·RouteMesh message | Framework가 정한 상한은 없다 | — |
+| ClientServer·Spot·Actor·RouteMesh message | Framework가 정한 상한은 없다 | — |
 | Spot·Actor를 만들 때 저장하는 생성 결과 | 1 MiB. 넘으면 생성이 실패한다 | 바꿀 수 없다. 큰 자료는 만든 뒤에 따로 요청한다 |
 
 상한이 없는 자리에서도 message 하나는 양쪽 process의 메모리에 통째로 올라간다. 수백 MiB의 파일은 나눠 보내거나 파일 저장소를

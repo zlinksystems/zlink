@@ -34,7 +34,7 @@ auto play = options.add_route_mesh("play")
 | `.set_activation_concurrency(int32_t)` | 128(양수) | activation admission 동시 실행 상한 |
 | `.set_default_request_timeout(milliseconds)` | 이 MeshNode의 request 기본 timeout | `request_to_node`/`request_to_channel`(messaging-execution category)이 `.timeout(...)`을 생략했을 때 사용하는 값 |
 | `.set_instance_spot_idle_timeout(milliseconds)` | `0`(정리하지 않음) | Instance Spot idle 회수 시간 |
-| `.configure_router_socket()` | `mesh_node_socket_config_t` 기본값 | 이 MeshNode ROUTER 소켓의 HWM·buffer·timeout(`max_message_size`, `send_high_water_mark` 등) |
+| `.configure_router_socket()` | `mesh_node_socket_config_t` 기본값 | 이 MeshNode ROUTER 소켓의 수신 timeout(`receive_timeout`) |
 | `.channel(channel_name)` | — | 이 MeshNode의 RouteMesh Channel role 등록으로 진입. RouteMesh Channel 등록 항목을 참고 |
 | `.peer_connections()` | — | Manual peer 연결 항목을 참고 |
 | `.add_route_send_handler<THandler, TMessage>(packet_name = {})` | packet name은 메시지 타입에서 결정 | Node direct one-way handler 등록. `send_to_node`(messaging-execution category)가 호출하는 대상 |

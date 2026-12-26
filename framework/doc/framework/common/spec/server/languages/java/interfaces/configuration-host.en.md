@@ -274,8 +274,7 @@ The manual number of jobs is `1..2,147,483,647`; omission uses the common startu
 is an integer in `1..100`, resume is an integer in `0..99`, and resume must be less than pause.
 Violating these bounds or their ordering, or overflowing capacity, fails before bind, and runtime
 does not recompute the result. The application
-listener's default `maxMessageSize()` is
-`16_777_216L` bytes.
+listener's default `maxMessageSize()` is `0`, which sets no limit.
 
 `configureNetwork()` returns the default host the process's RouteMesh,
 ClientServer, classic fanout, and stream listener use. The default

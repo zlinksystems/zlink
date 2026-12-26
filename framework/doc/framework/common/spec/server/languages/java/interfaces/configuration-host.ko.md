@@ -263,7 +263,7 @@ Startup에만 정하며, 지정하지 않으면 owner lease TTL에 30초를 더�
 CPU snapshot과 32/64/128/256 계수를 사용한다. Pressure threshold 기본값은 pause `80`, resume `60`이고,
 pause는 `1..100`, resume은 `0..99`의 정수이며 resume은 pause보다 작아야 한다. 이 범위·순서 위반과
 capacity overflow는 bind 전에 실패하며 runtime 중 다시 계산하지 않는다.
-Application listener의 `maxMessageSize()` 기본값은 `16_777_216L` bytes다.
+Application listener의 `maxMessageSize()` 기본값은 `0`이며 크기를 제한하지 않는다.
 
 `configureNetwork()`은 process의 RouteMesh, ClientServer, classic fanout과 stream listener가 사용하는
 기본 host를 반환한다. 기본 BindHost는 `127.0.0.1`이다. Listener별 `setBindHost(...)`와

@@ -44,8 +44,7 @@ binds to only one session ([how many can be bound](39-session-binding.en.md)).
 | STREAM, server → client | `maxMessageSize` does not apply | — |
 | Unreliable STREAM message | 890 bytes for header and payload together, on every connection | Fixed, even when `maxMessageSize` is `0`. Send large data as a reliable message |
 | Reliable message on a UDP connection | 64 KiB | Fixed. Send large data over TCP, TLS or WebSocket |
-| ClientServer channel | 16 MiB by default | Split larger data |
-| Spot, Actor and RouteMesh messages | No Framework limit | — |
+| ClientServer, Spot, Actor and RouteMesh messages | No Framework limit | — |
 | The stored result of creating a Spot or an Actor | 1 MiB. Above it the creation fails | Fixed. Create first, then request large data separately |
 
 Even where there is no limit, one message is held whole in the memory of both processes. Split files of hundreds of MiB, or use a
