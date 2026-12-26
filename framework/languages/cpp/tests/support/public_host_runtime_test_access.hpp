@@ -209,8 +209,8 @@ struct public_host_runtime_test_access_t
                       mesh::service_mailbox_t::claim_handle_t slot,
                       std::function<void (instance_spot_activation_result_t)> done)
     {
-        return host.dispatch_instance_spot_activation (std::move (command), std::move (slot),
-                                                       std::move (done));
+        return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done),
+                                                       std::move (slot));
     }
 
     // The last operation that waits for the creation of this Spot. Null without one.
