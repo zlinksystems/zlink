@@ -1220,11 +1220,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     )
     {
         using var cancellation = new CancellationTokenSource();
-        var hasNonCancelUnknownCommit =
-            isNonCancelUnknown
-            && ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
-                ZLinkRelocationCommitKnowledge.Unknown
-            );
+        var priorCommit = isNonCancelUnknown
+            ? ZLinkRelocationCommitKnowledge.Unknown
+            : ZLinkRelocationCommitKnowledge.NotCommitted;
+        var hasNonCancelUnknownCommit = ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+            priorCommit
+        );
         var coordinator = new ZLinkRelocationWorkloadCoordinator(
             (phase, ct) =>
             {
@@ -1235,8 +1236,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                                 true,
                                 0,
                                 null,
-                                ZLinkRelocationCommitKnowledge.Unknown,
-                                SourceTerminalized: false,
+                                priorCommit,
+                                SourceTerminalized: !isNonCancelUnknown,
                                 AuthorityError: false,
                                 HasNonCancelUnknownCommit: hasNonCancelUnknownCommit
                             )
@@ -1264,8 +1265,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                         true,
                         null,
                         0,
-                        ZLinkRelocationCommitKnowledge.Unknown,
-                        SourceTerminalized: false,
+                        priorCommit,
+                        SourceTerminalized: !isNonCancelUnknown,
                         AuthorityError: false,
                         HasNonCancelUnknownCommit: hasNonCancelUnknownCommit
                     )

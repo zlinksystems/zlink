@@ -1295,6 +1295,84 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
+    [InlineData("destroy")]
+    [InlineData("expire")]
+    [InlineData("restore")]
+    public async Task Source_removal_without_target_commit_does_not_count_as_migration(
+        string reason
+    )
+    {
+        var node = new CapturingSpotNode();
+        using var cancellation = new CancellationTokenSource();
+        ZLinkMeshNodeDescriptor? targetDescriptor = null;
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            node,
+            actorRelocationEnabled: true,
+            meshResolverWrapper: inner => new SingleTargetMeshResolver(
+                inner,
+                () => targetDescriptor
+            )
+        );
+        try
+        {
+            _ = RegisterProbeActor(runtime, actorRef);
+            var authorityStore = RequireLocationStore(runtime);
+            var sourceDescriptor = (
+                await authorityStore.ListMeshNodesAsync("entry", default, default)
+            ).Items.Single(item => item.Rid == node.RoutingId);
+            targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+
+            var state = runtime.GetOrCreateActorState(actorRef.ActorId);
+            state.Handoff.BeginCapture();
+            // Pause the drain continuation before it inspects the source actor.
+            var resumed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var removed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var waiter = new AsyncLocal<bool>(change =>
+            {
+                if (change.ThreadContextChanged && change.CurrentValue && resumed.TrySetResult())
+                    removed.Task.Wait(TimeSpan.FromSeconds(5));
+            });
+            waiter.Value = true;
+            var drain = runtime
+                .DrainActorsAsync(DateTimeOffset.UtcNow.AddSeconds(5), cancellation.Token)
+                .AsTask();
+            waiter.Value = false;
+            Assert.False(drain.IsCompleted);
+
+            if (reason == "destroy")
+            {
+                var cancel = cancellation.CancelAsync();
+                await resumed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                state.InvalidateRuntimeGeneration();
+                removed.SetResult();
+                await cancel;
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drain);
+                return;
+            }
+
+            if (reason == "expire")
+                _ = state.Handoff.ExpireSourceCapture(actorRef);
+            else
+                _ = state.Handoff.AbortCapture();
+            _ = state.ClearAfterDestroy();
+            removed.SetResult();
+
+            var result = await drain.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(result.Completed);
+            Assert.Equal(0UL, result.CommittedUnitCount);
+            Assert.Equal(ZLinkRelocationCommitKnowledge.NotCommitted, result.CommitKnowledge);
+        }
+        finally
+        {
+            await runtime.StopAsync(default);
+        }
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     public async Task Two_actors_commit_and_cancellation_preserve_commit_count_with_shell_commits(

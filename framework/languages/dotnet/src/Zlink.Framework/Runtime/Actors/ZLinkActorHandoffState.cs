@@ -385,8 +385,15 @@ internal sealed class ZLinkActorHandoffState(
         }
     }
 
-    internal bool IsSourceRetired =>
-        AwaitStateLane(_lane.RunAsync(() => _sourcePhase == ZLinkActorSourceHandoffPhase.Retired));
+    internal bool IsSourceMigrationCommitted =>
+        AwaitStateLane(_lane.RunAsync(() => _sourcePhase == ZLinkActorSourceHandoffPhase.Migrated));
+
+    internal bool IsSourceRetired => AwaitStateLane(_lane.RunAsync(IsSourceRetiredOnStateLane));
+
+    private bool IsSourceRetiredOnStateLane() =>
+        _sourcePhase
+            is ZLinkActorSourceHandoffPhase.Migrated
+                or ZLinkActorSourceHandoffPhase.Expired;
 
     public bool RetainsSourceTombstone
     {
@@ -418,7 +425,7 @@ internal sealed class ZLinkActorHandoffState(
                     throw new InvalidOperationException(
                         $"Actor '{actorId}' does not have a source migration to complete."
                     );
-                _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
+                _sourcePhase = ZLinkActorSourceHandoffPhase.Migrated;
                 _releaseSourceMembershipNotice = null;
                 completion = _sourceCompletion;
                 _sourceCompletion = null;
@@ -444,11 +451,8 @@ internal sealed class ZLinkActorHandoffState(
                         $"Actor '{actorId}' still has a deferred source capture."
                     );
                 if (
-                    _sourcePhase
-                    is not (
-                        ZLinkActorSourceHandoffPhase.Idle
-                        or ZLinkActorSourceHandoffPhase.Retired
-                    )
+                    _sourcePhase != ZLinkActorSourceHandoffPhase.Idle
+                    && !IsSourceRetiredOnStateLane()
                 )
                     throw new InvalidOperationException(
                         $"Actor '{actorId}' cannot prepare target activation while "
@@ -2262,7 +2266,7 @@ internal sealed class ZLinkActorHandoffState(
         var pending = AwaitStateLane(
             _lane.RunAsync(() =>
             {
-                if (_sourcePhase == ZLinkActorSourceHandoffPhase.Retired)
+                if (IsSourceRetiredOnStateLane())
                     return Array.Empty<ZLinkActorHandoffFrame>();
                 if (_sourcePhase is not (ZLinkActorSourceHandoffPhase.Capturing))
                     throw new InvalidOperationException(
@@ -2272,7 +2276,7 @@ internal sealed class ZLinkActorHandoffState(
                     .Concat(_sourceHoldFrames)
                     .OrderBy(static frame => frame.ArrivalIndex)
                     .ToArray();
-                _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
+                _sourcePhase = ZLinkActorSourceHandoffPhase.Expired;
                 _staleSourceActor = sourceActor;
                 ReleaseSourceMembershipNotice();
                 _sourceIngressAdmission.ReleaseAll();
@@ -2666,7 +2670,8 @@ internal enum ZLinkActorSourceHandoffPhase
     Capturing,
     AbortRestoring,
     MessageFollowCommitted,
-    Retired,
+    Migrated,
+    Expired,
 }
 
 internal enum ZLinkActorTargetHandoffPhase

@@ -191,6 +191,9 @@ internal sealed class ZLinkActorDrainCoordinator(
         {
             if (actorState.Handoff.IsSourceMigrationInProgress)
             {
+                bool Migrated() =>
+                    actorState.Handoff.IsSourceMigrationCommitted && actorState.Actor is null;
+
                 try
                 {
                     await actorState
@@ -198,15 +201,11 @@ internal sealed class ZLinkActorDrainCoordinator(
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
-                    when (cancellationToken.IsCancellationRequested
-                        && !actorState.Handoff.IsSourceMigrationInProgress
-                        && actorState.Actor is null
-                    )
+                    when (cancellationToken.IsCancellationRequested && Migrated())
                 {
-                    // The in-progress migration retired the actor while cancellation
-                    // raced with WaitForSourceCompletionAsync.
+                    // Preserve a confirmed migration even when cancellation won the wait.
                 }
-                if (actorState.Actor is null)
+                if (Migrated())
                 {
                     return new ZLinkActorDrainResult(
                         true,
