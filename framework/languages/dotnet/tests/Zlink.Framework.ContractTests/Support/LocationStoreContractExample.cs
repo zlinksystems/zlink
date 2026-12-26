@@ -9,7 +9,7 @@ internal abstract class LocationStoreContractExample : IZLinkLocationRepository
     public virtual Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
     public virtual Func<
         ZLinkAuthorityKey,
-        string?,
+        ZLinkAuthoritySnapshot?,
         ValueTask
     >? AuthorityReadObservedAsync { get; set; }
     public virtual Func<ZLinkAuthorityKey, ValueTask>? AuthorityInvalidatedAsync { get; set; }

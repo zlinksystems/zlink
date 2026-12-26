@@ -14,7 +14,11 @@ internal interface IZLinkLocationRepository
     Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
 
     // Await read observations before exposing the operation result.
-    Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityReadObservedAsync { get; set; }
+    Func<
+        ZLinkAuthorityKey,
+        ZLinkAuthoritySnapshot?,
+        ValueTask
+    >? AuthorityReadObservedAsync { get; set; }
 
     // Await explicit invalidations (such as DataLost isolation) before exposing the result.
     Func<ZLinkAuthorityKey, ValueTask>? AuthorityInvalidatedAsync { get; set; }

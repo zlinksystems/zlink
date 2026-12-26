@@ -2194,7 +2194,11 @@ public sealed class ExecutionRightHostTests
             set => inner.AuthorityObservedAsync = value;
         }
 
-        public Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityReadObservedAsync
+        public Func<
+            ZLinkAuthorityKey,
+            ZLinkAuthoritySnapshot?,
+            ValueTask
+        >? AuthorityReadObservedAsync
         {
             get => inner.AuthorityReadObservedAsync;
             set => inner.AuthorityReadObservedAsync = value;
