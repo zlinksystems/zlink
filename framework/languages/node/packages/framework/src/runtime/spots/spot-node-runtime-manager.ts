@@ -128,10 +128,9 @@ function computeGracefulRouterLingerMs(deadline?: {
   readonly signal: AbortSignal;
 }): number {
   if (deadline === undefined || deadline.signal.aborted) return 0;
-  return Math.min(
-    MESH_ROUTER_SHUTDOWN_LINGER_MS,
-    Math.max(0, deadline.wallTime.getTime() - Date.now())
-  );
+  const remainingMs = deadline.wallTime.getTime() - Date.now();
+  if (remainingMs < 1) return 0;
+  return Math.min(MESH_ROUTER_SHUTDOWN_LINGER_MS, Math.floor(remainingMs));
 }
 
 const DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS = 1000;
@@ -1085,8 +1084,9 @@ export class ZLinkSpotNodeRuntimeManager {
     await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
     await settle(
       meshNodes.reverse().map(async (node) => {
-        node.setLingerMs?.(computeGracefulRouterLingerMs(routerLingerDeadline));
-        await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS);
+        await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS, () =>
+          computeGracefulRouterLingerMs(routerLingerDeadline)
+        );
         await node.close();
       })
     );

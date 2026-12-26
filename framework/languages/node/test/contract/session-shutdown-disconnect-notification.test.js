@@ -25,8 +25,17 @@ const {
   ZLinkManagedStream
 } = require('../../packages/framework/dist/runtime/streams/managed-stream');
 const {
+  ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
+} = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
+const {
   ZLinkNodeRawBindingPort
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-binding-port');
+const {
+  ZLinkNodeRawMeshBackend
+} = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
+const {
+  RawServiceMeshRuntime
+} = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const nest = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
@@ -198,6 +207,39 @@ test(
   'host shutdown completes before deadline when a closing session has an unanswered remote disconnect notification',
   { timeout: 30_000 },
   async (t) => {
+    const originalRequestToActor = ZLinkNodeRawMeshBackend.prototype.requestToActor;
+    const disconnectObservations = { submitted: 0, admitted: 0 };
+    t.mock.method(
+      ZLinkNodeRawMeshBackend.prototype,
+      'requestToActor',
+      function (actor, parts, options, completion) {
+        let header;
+        if (Array.isArray(parts) && parts[0] instanceof Uint8Array) {
+          try {
+            header = protocol.decodeStreamHeader(parts[0]);
+          } catch {
+            header = undefined;
+          }
+        }
+        if (header?.name !== ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET) {
+          return originalRequestToActor.call(this, actor, parts, options, completion);
+        }
+        disconnectObservations.submitted += 1;
+        const originalOnAdmitted = options?.onAdmitted;
+        const wrappedOptions =
+          originalOnAdmitted === undefined
+            ? options
+            : {
+                ...options,
+                onAdmitted() {
+                  disconnectObservations.admitted += 1;
+                  return originalOnAdmitted();
+                }
+              };
+        return originalRequestToActor.call(this, actor, parts, wrappedOptions, completion);
+      }
+    );
+
     const holdDisconnect = deferred();
     const events = [];
     const { sessionHost, client } = await startTwoHosts(t, { holdDisconnect, events });
@@ -207,12 +249,24 @@ test(
 
     const startedAt = performance.now();
     const result = await sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS });
+    const admittedBeforeReturn = disconnectObservations.admitted;
+    const submittedBeforeReturn = disconnectObservations.submitted;
     const elapsedMs = performance.now() - startedAt;
 
     assert.deepEqual(result, {
       outcome: ZLinkFrameworkTerminationOutcome.Stopped,
       reason: ZLinkFrameworkTerminationReason.None
     });
+    assert.equal(
+      submittedBeforeReturn,
+      1,
+      'expected shutdown to submit the session disconnect notification'
+    );
+    assert.equal(
+      admittedBeforeReturn,
+      1,
+      'expected session disconnect notification onAdmitted before shutdown returned'
+    );
     assert.ok(
       elapsedMs < FAST_SHUTDOWN_BOUND_MS,
       `expected shutdown well before ${SHUTDOWN_DEADLINE_MS}ms, took ${Math.round(elapsedMs)}ms`
@@ -510,3 +564,180 @@ test(
     assert.equal(closeObservations[0], 0);
   }
 );
+
+test(
+  'mesh router linger is recomputed after pump completion right before close',
+  { timeout: 30_000 },
+  async (t) => {
+    const createRouterSocket = binding.createRouterSocket;
+    const originalSetReadableHandler = RawServiceMeshRuntime.prototype.setReadableHandler;
+    const originalPumpBatch = RawServiceMeshRuntime.prototype.pumpBatch;
+    const originalShutdown = ZLinkNodeRawMeshBackend.prototype.shutdown;
+    const realNow = Date.now.bind(Date);
+    let nowOffsetMs = 0;
+
+    let capturedReadable;
+    let holdNextPump = false;
+    const pumpStarted = deferred();
+    const pumpGate = deferred();
+    const closeObservations = [];
+    let unbindCalls = 0;
+    let lingerBeforePump;
+    let shutdownCalls = 0;
+
+    t.mock.method(Date, 'now', () => realNow() + nowOffsetMs);
+    t.mock.method(binding, 'createRouterSocket', function (...args) {
+      const socket = createRouterSocket.apply(this, args);
+      const origUnbind = socket.unbind;
+      const origClose = socket.close;
+      t.mock.method(socket, 'unbind', function (...unbindArgs) {
+        unbindCalls += 1;
+        return origUnbind.apply(this, unbindArgs);
+      });
+      t.mock.method(socket, 'close', function () {
+        closeObservations.push(socket.options.linger);
+        return origClose.call(this);
+      });
+      return socket;
+    });
+    t.mock.method(RawServiceMeshRuntime.prototype, 'setReadableHandler', function (handler) {
+      capturedReadable = handler;
+      return originalSetReadableHandler.call(this, handler);
+    });
+    t.mock.method(RawServiceMeshRuntime.prototype, 'pumpBatch', function (...args) {
+      if (holdNextPump) {
+        holdNextPump = false;
+        pumpStarted.resolve();
+        return pumpGate.promise;
+      }
+      return originalPumpBatch.apply(this, args);
+    });
+    t.mock.method(
+      ZLinkNodeRawMeshBackend.prototype,
+      'shutdown',
+      async function (timeoutMs, computeLingerMs) {
+        shutdownCalls += 1;
+        assert.equal(
+          typeof computeLingerMs,
+          'function',
+          'expected shutdown to receive a lazy linger provider'
+        );
+        lingerBeforePump = computeLingerMs();
+        assert.ok(
+          lingerBeforePump > 0 && lingerBeforePump <= 1_000,
+          `expected bounded positive linger before pump wait, got ${lingerBeforePump}`
+        );
+        assert.equal(typeof capturedReadable, 'function');
+        // Set a stale positive linger beforehand to prove close recomputes it after pumpTask.
+        this.setLingerMs(lingerBeforePump);
+        holdNextPump = true;
+        capturedReadable(true, false, false);
+        await pumpStarted.promise;
+
+        const closing = originalShutdown.call(this, timeoutMs, computeLingerMs);
+        await Promise.resolve();
+        assert.equal(
+          closeObservations.length,
+          0,
+          'router socket must not close before pumpTask completes'
+        );
+
+        // Advance clock past the shutdown deadline while shutdown waits on pumpTask.
+        nowOffsetMs = SHUTDOWN_DEADLINE_MS + 100;
+        pumpGate.resolve(false);
+        return await closing;
+      }
+    );
+
+    const mesh = `router-linger-expire-${randomUUID()}`;
+    const locations = new ZLinkInMemoryProviderLocationStore();
+    const builder = nest.zlinkFramework().addLocationStore(locations);
+    builder.configureLocations().pollingIntervalMs(20);
+    builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').channel(mesh).server();
+    class App {}
+    Module({ imports: [nest.ZLinkModule.forRoot(builder.build())] })(App);
+    const app = await NestFactory.createApplicationContext(App, {
+      logger: false,
+      abortOnError: false
+    });
+    t.after(() => app.close().catch(() => undefined));
+    const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+    await until(() => host.status.isReady, 'host not ready');
+
+    try {
+      const result = await host.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS });
+      assert.deepEqual(result, {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
+    } finally {
+      nowOffsetMs = 0;
+    }
+
+    assert.equal(shutdownCalls, 1);
+    assert.ok(closeObservations.length > 0, 'expected router socket close observation');
+    assert.equal(closeObservations[0], 0, 'expected expired deadline to close with linger 0');
+    assert.ok(unbindCalls >= 1, 'expected pre-close unbind when recomputed linger is 0');
+  }
+);
+
+test('mesh router normalizes sub-millisecond and omitted linger to zero on close', async (t) => {
+  const createRouterSocket = binding.createRouterSocket;
+  const closeObservations = [];
+  let unbindCalls = 0;
+  t.mock.method(binding, 'createRouterSocket', function (...args) {
+    const socket = createRouterSocket.apply(this, args);
+    const origUnbind = socket.unbind;
+    const origClose = socket.close;
+    t.mock.method(socket, 'unbind', function (...unbindArgs) {
+      unbindCalls += 1;
+      return origUnbind.apply(this, unbindArgs);
+    });
+    t.mock.method(socket, 'close', function () {
+      closeObservations.push(socket.options.linger);
+      return origClose.call(this);
+    });
+    return socket;
+  });
+
+  // Case 1: sub-millisecond value on router port maps to 0 and keeps pre-close unbind.
+  const port = new ZLinkNodeRawBindingPort();
+  const hostPort = port.createHost();
+  try {
+    const router = hostPort.createRouter();
+    router.bind('tcp://127.0.0.1:0');
+    router.setLingerMs(0.5);
+    router.close();
+  } finally {
+    hostPort.close();
+  }
+  assert.deepEqual(closeObservations, [0]);
+  assert.equal(unbindCalls, 1);
+
+  // Case 2: backend shutdown without a linger provider resets any prior positive linger to 0.
+  const backend = new ZLinkNodeRawMeshBackend(
+    'linger-default-mesh',
+    'node-linger-default',
+    new ZLinkNodeRawBindingPort(),
+    { registerReceiveFlowTarget() {}, unregisterReceiveFlowTarget() {} }
+  );
+  backend.setBind('tcp://127.0.0.1:0');
+  backend.start();
+  backend.setLingerMs(250);
+  await backend.shutdown(1_000);
+  assert.deepEqual(closeObservations, [0, 0]);
+  assert.equal(unbindCalls, 2);
+
+  // Case 3: backend shutdown with a positive provider value still applies it and skips unbind.
+  const backendGraceful = new ZLinkNodeRawMeshBackend(
+    'linger-graceful-mesh',
+    'node-linger-graceful',
+    new ZLinkNodeRawBindingPort(),
+    { registerReceiveFlowTarget() {}, unregisterReceiveFlowTarget() {} }
+  );
+  backendGraceful.setBind('tcp://127.0.0.1:0');
+  backendGraceful.start();
+  await backendGraceful.shutdown(1_000, () => 40);
+  assert.deepEqual(closeObservations, [0, 0, 40]);
+  assert.equal(unbindCalls, 2);
+});

@@ -302,9 +302,10 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
   private lingerMs = 0;
 
   setLingerMs(lingerMs: number): void {
-    if (this.lingerMs === lingerMs) return;
-    this.lingerMs = lingerMs;
-    this.socket.options.linger = lingerMs;
+    const normalized = !Number.isFinite(lingerMs) || lingerMs < 1 ? 0 : Math.floor(lingerMs);
+    if (this.lingerMs === normalized) return;
+    this.lingerMs = normalized;
+    this.socket.options.linger = normalized;
   }
 
   protected override shouldSkipEndpointDisconnectOnClose(): boolean {
