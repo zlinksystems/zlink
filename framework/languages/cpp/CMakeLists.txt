@@ -5585,6 +5585,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE)
     zlink::framework
     zlink::framework_locations_redis
     zlink::stream_e2e_client)
+  if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
+    target_link_libraries(zlink_cpp_cross_language_host PRIVATE
+      zlink::framework_locations_etcd)
+    target_compile_definitions(zlink_cpp_cross_language_host PRIVATE
+      ZLINK_CROSS_LANG_WITH_ETCD=1)
+  endif()
   target_include_directories(zlink_cpp_cross_language_host PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
