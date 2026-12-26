@@ -2489,8 +2489,8 @@ task_t<bool> store_location_resolvers_t::cache_ready_route (
           auto store_version = address.store_version;
           return routes.commit (std::move (key), std::move (address), now, max_age,
                                 owner_lease_expires_at, std::move (store_version),
-                                start_recovery_generation, generation,
-                                read_sequence, expected_handle);
+                                start_recovery_generation, generation, read_sequence,
+                                expected_handle);
       })
       .get ();
 }

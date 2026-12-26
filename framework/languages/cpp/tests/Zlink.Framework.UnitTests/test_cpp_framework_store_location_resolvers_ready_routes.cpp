@@ -713,8 +713,9 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
 {
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
-    for (const auto kind : {placement_object_kind_t::user_spot,
-                            placement_object_kind_t::instance_spot, placement_object_kind_t::actor}) {
+    for (const auto kind :
+         {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot,
+          placement_object_kind_t::actor}) {
         SCOPED_TRACE (static_cast<int> (kind));
         for (const bool recovery : {false, true}) {
             SCOPED_TRACE (recovery);
