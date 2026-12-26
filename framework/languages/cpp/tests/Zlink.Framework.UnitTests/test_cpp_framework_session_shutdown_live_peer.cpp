@@ -109,6 +109,7 @@ struct actor_observations_t
     std::atomic_bool first_disconnect_signalled{false};
     std::atomic_bool disconnect_completed_signalled{false};
     std::atomic_bool session_bound_signalled{false};
+    std::atomic<std::int64_t> disconnect_completed_ns{0};
     std::mutex events_mutex;
     std::vector<std::string> events;
     std::shared_ptr<fw::task_completion_source_t<void>> disconnect_release =
@@ -148,8 +149,12 @@ struct actor_observations_t
 
     void signal_disconnect_completed ()
     {
-        if (!disconnect_completed_signalled.exchange (true, std::memory_order_acq_rel))
+        if (!disconnect_completed_signalled.exchange (true, std::memory_order_acq_rel)) {
+            disconnect_completed_ns.store (
+              std::chrono::steady_clock::now ().time_since_epoch ().count (),
+              std::memory_order_release);
             disconnect_completed.set_value ();
+        }
     }
 
     void signal_session_bound ()
@@ -166,6 +171,7 @@ struct session_observations_t
     std::atomic_bool hold_next_relay{false};
     std::atomic_bool suppress_relay_after_hold{false};
     std::atomic_bool relay_entered_signalled{false};
+    std::atomic_bool relay_returned_signalled{false};
     std::atomic_bool relay_submitted_signalled{false};
     std::atomic_bool notify_entered_signalled{false};
     std::atomic_bool notify_completed_signalled{false};
@@ -432,6 +438,7 @@ class live_peer_session_t final : public fw::packet_stream_session_t
             if (obs && obs->hold_next_relay.exchange (false, std::memory_order_acq_rel)) {
                 obs->signal_relay_entered ();
                 co_await obs->release_relay->task ();
+                obs->relay_returned_signalled.store (true, std::memory_order_release);
                 if (obs->suppress_relay_after_hold.load (std::memory_order_acquire))
                     co_return;
             }
@@ -478,6 +485,8 @@ struct linger_probe_t
 {
     std::shared_ptr<std::atomic<std::int64_t>> at_close_ms =
       std::make_shared<std::atomic<std::int64_t>> (-1);
+    std::shared_ptr<std::atomic<std::int64_t>> closed_at_ns =
+      std::make_shared<std::atomic<std::int64_t>> (0);
     std::shared_ptr<const void> native_keepalive;
     rt::mesh::raw_mesh_node_owner_t *owner = nullptr;
 
@@ -491,7 +500,10 @@ struct linger_probe_t
         native_keepalive = native;
         owner = &native->transport ();
         rt::mesh::raw_mesh_node_owner_test_access_t::set_before_router_close (
-          *owner, [at_close_ms = at_close_ms] (zlink::router_socket_t &router) {
+          *owner, [at_close_ms = at_close_ms,
+                   closed_at_ns = closed_at_ns] (zlink::router_socket_t &router) {
+              closed_at_ns->store (std::chrono::steady_clock::now ().time_since_epoch ().count (),
+                                   std::memory_order_release);
               at_close_ms->store (router.options ().linger ().count (), std::memory_order_release);
           });
 #else
@@ -499,15 +511,28 @@ struct linger_probe_t
 #endif
     }
 
-    void expect_bounded () const
+    std::chrono::milliseconds current_linger () const
+    {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (!owner)
+            return std::chrono::milliseconds (-1);
+        return rt::mesh::raw_mesh_node_owner_test_access_t::router_linger (*owner);
+#else
+        return std::chrono::milliseconds (-1);
+#endif
+    }
+
+    void expect_bounded (std::chrono::milliseconds remaining_deadline) const
     {
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         const auto value =
           std::chrono::milliseconds (at_close_ms->load (std::memory_order_acquire));
-        EXPECT_GT (value, 0ms);
-        EXPECT_LE (value, 1000ms);
+        ASSERT_GT (remaining_deadline, 1000ms);
+        EXPECT_EQ (1000ms, value);
         ASSERT_NE (owner, nullptr);
         EXPECT_EQ (0u, rt::mesh::raw_mesh_node_owner_test_access_t::peer_disconnect_calls (*owner));
+#else
+        (void) remaining_deadline;
 #endif
     }
 
@@ -565,6 +590,7 @@ struct host_t
         state->observer = service.get ();
         auto started = state->observer->started.get_future ();
         state->app.add_hosted_service (std::move (service));
+        const auto startup_deadline = std::chrono::steady_clock::now () + 10s;
         thread = std::thread ([state = state] {
             char name[] = "session-shutdown-live-peer";
             char *args[] = {name, nullptr};
@@ -572,12 +598,23 @@ struct host_t
             state->exit_code.store (code, std::memory_order_release);
             state->exited.store (true, std::memory_order_release);
         });
-        if (started.wait_for (10s) != std::future_status::ready) {
-            (void) stop_and_join (2s);
+        struct startup_guard_t
+        {
+            host_t *owner;
+            bool armed = true;
+            ~startup_guard_t ()
+            {
+                if (armed)
+                    (void) owner->stop_and_join (2s);
+            }
+        } startup_guard{this};
+        if (started.wait_until (startup_deadline) != std::future_status::ready)
             throw std::runtime_error ("host startup deadline exceeded");
-        }
-        fw::test::wait_for_serving (*state->observer->services);
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+          startup_deadline - std::chrono::steady_clock::now ());
+        fw::test::wait_for_serving (*state->observer->services, remaining);
         linger.attach (state->app);
+        startup_guard.armed = false;
     }
 
     ~host_t () { (void) stop_and_join (2s); }
@@ -764,7 +801,8 @@ TEST (SessionShutdownLivePeer, GracefulShutdownAppliesBoundedLingerAndAllowsRebi
     EXPECT_EQ (fw::termination_outcome_t::stopped, terminal->value ().outcome);
     EXPECT_EQ (fw::termination_reason_t::none, terminal->value ().reason);
     EXPECT_LT (elapsed, fast_shutdown_bound);
-    session_host.linger.expect_bounded ();
+    session_host.linger.expect_bounded (
+      shutdown_deadline - std::chrono::duration_cast<std::chrono::milliseconds> (elapsed));
 
     ASSERT_TRUE (wait_future (actor_obs->first_disconnect_future, wait_limit));
     ASSERT_TRUE (wait_future (actor_obs->disconnect_completed_future, wait_limit));
@@ -818,7 +856,8 @@ TEST (SessionShutdownLivePeer,
     EXPECT_EQ (fw::termination_outcome_t::stopped, terminal->value ().outcome);
     EXPECT_EQ (fw::termination_reason_t::none, terminal->value ().reason);
     EXPECT_LT (elapsed, fast_shutdown_bound);
-    session_host.linger.expect_bounded ();
+    session_host.linger.expect_bounded (
+      shutdown_deadline - std::chrono::duration_cast<std::chrono::milliseconds> (elapsed));
 
     ASSERT_TRUE (wait_future (actor_obs->first_disconnect_future, wait_limit));
     EXPECT_EQ (1, actor_obs->disconnect_count.load (std::memory_order_acquire));
@@ -864,19 +903,31 @@ TEST (SessionShutdownLivePeer, InFlightExplicitDisconnectCompletesBeforeDeadline
     wait_until_draining (session_host, wait_limit);
 
     // Explicit notify_disconnected() started before draining awaits the Actor reply;
-    // release the barrier after draining begins so shutdown finishes inside the deadline.
+    // confirm shutdown actually waits before releasing the barrier.
+    ASSERT_FALSE (shutdown.result_for (100ms).has_value ());
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    EXPECT_EQ (-1, session_host.linger.at_close_ms->load (std::memory_order_acquire));
+#endif
     actor_obs->release ();
     const auto terminal = shutdown.result_for (wait_limit);
     const auto elapsed = std::chrono::steady_clock::now () - started;
     ASSERT_TRUE (session_host.wait_for_exit (wait_limit));
-    ASSERT_TRUE (wait_future (actor_obs->disconnect_completed_future, wait_limit));
-    ASSERT_TRUE (wait_future (session_obs->notify_completed_future, wait_limit));
+    EXPECT_TRUE (actor_obs->disconnect_completed_signalled.load (std::memory_order_acquire));
+    EXPECT_TRUE (session_obs->notify_completed_signalled.load (std::memory_order_acquire));
 
     ASSERT_TRUE (terminal && *terminal);
     EXPECT_EQ (fw::termination_outcome_t::stopped, terminal->value ().outcome);
     EXPECT_EQ (fw::termination_reason_t::none, terminal->value ().reason);
-    EXPECT_LT (elapsed, shutdown_deadline);
-    session_host.linger.expect_bounded ();
+    EXPECT_LT (elapsed, fast_shutdown_bound);
+    session_host.linger.expect_bounded (
+      shutdown_deadline - std::chrono::duration_cast<std::chrono::milliseconds> (elapsed));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    const auto completed_ns = actor_obs->disconnect_completed_ns.load (std::memory_order_acquire);
+    const auto closed_ns = session_host.linger.closed_at_ns->load (std::memory_order_acquire);
+    EXPECT_GT (completed_ns, 0);
+    EXPECT_GT (closed_ns, 0);
+    EXPECT_LE (completed_ns, closed_ns);
+#endif
     EXPECT_EQ (1, actor_obs->disconnect_count.load (std::memory_order_acquire));
 
     const auto pong = actor_host.state->observer->actor_client
@@ -932,7 +983,8 @@ TEST (SessionShutdownLivePeer, InFlightRelayCompletesBeforeSingleDisconnectDurin
     EXPECT_EQ (fw::termination_outcome_t::stopped, terminal->value ().outcome);
     EXPECT_EQ (fw::termination_reason_t::none, terminal->value ().reason);
     EXPECT_LT (elapsed, fast_shutdown_bound);
-    session_host.linger.expect_bounded ();
+    session_host.linger.expect_bounded (
+      shutdown_deadline - std::chrono::duration_cast<std::chrono::milliseconds> (elapsed));
 
     ASSERT_TRUE (wait_future (actor_obs->first_disconnect_future, wait_limit));
     ASSERT_TRUE (wait_future (actor_obs->disconnect_completed_future, wait_limit));
@@ -970,8 +1022,16 @@ TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLin
     bound_actor->send (live_peer_relay_msg_t{"blocked"}).submit ();
     ASSERT_TRUE (wait_future (session_obs->relay_entered_future, wait_limit));
 
+    const auto started = std::chrono::steady_clock::now ();
     auto shutdown = session_host.state->app.shutdown (300ms);
-    wait_until_stop_requested (session_host, wait_limit);
+    wait_until_stop_requested (session_host, 2s);
+    const auto stop_elapsed = std::chrono::steady_clock::now () - started;
+    EXPECT_GE (stop_elapsed, 250ms);
+    EXPECT_LT (stop_elapsed, 2s);
+    EXPECT_FALSE (session_obs->relay_returned_signalled.load (std::memory_order_acquire));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    EXPECT_EQ (0ms, session_host.linger.current_linger ());
+#endif
     session_obs->release ();
 
     const auto terminal = shutdown.result_for (wait_limit);
@@ -984,14 +1044,97 @@ TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLin
 }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+struct blocking_packet_state_t
+{
+    std::atomic_bool connected_signalled{false};
+    std::atomic_bool entered_signalled{false};
+    std::atomic_bool completed_signalled{false};
+    std::shared_ptr<fw::task_completion_source_t<void>> release_packet =
+      std::make_shared<fw::task_completion_source_t<void>> ();
+    std::promise<void> connected;
+    std::future<void> connected_future = connected.get_future ();
+    std::promise<void> entered;
+    std::future<void> entered_future = entered.get_future ();
+    std::promise<void> completed;
+    std::future<void> completed_future = completed.get_future ();
+
+    void signal_connected ()
+    {
+        if (!connected_signalled.exchange (true, std::memory_order_acq_rel))
+            connected.set_value ();
+    }
+
+    void signal_entered ()
+    {
+        if (!entered_signalled.exchange (true, std::memory_order_acq_rel))
+            entered.set_value ();
+    }
+
+    void signal_completed ()
+    {
+        if (!completed_signalled.exchange (true, std::memory_order_acq_rel))
+            completed.set_value ();
+    }
+
+    void release () noexcept { release_packet->complete (fw::result_t<void>::success ()); }
+};
+
+class blocking_packet_session_t final : public fw::packet_stream_session_t
+{
+    std::shared_ptr<blocking_packet_state_t> _state;
+
+  public:
+    explicit blocking_packet_session_t (std::shared_ptr<blocking_packet_state_t> state) :
+        _state (std::move (state))
+    {
+    }
+
+    fw::task_t<void> on_connected (fw::stream_t &) override
+    {
+        _state->signal_connected ();
+        co_return;
+    }
+
+    fw::task_t<void> on_disconnected (fw::stream_t &) override { co_return; }
+    fw::task_t<void> on_error (fw::stream_t &, const fw::stream_error_t &) override { co_return; }
+    fw::task_t<void> on_actor_binding_replaced (fw::stream_t &, std::string) override { co_return; }
+
+    fw::task_t<void> on_packet (fw::stream_t &,
+                                const fw::session_message_context_t &dispatch,
+                                const fw::message_t &) override
+    {
+        if (dispatch.packet_name == "drain.blocked") {
+            _state->signal_entered ();
+            co_await _state->release_packet->task ();
+            _state->signal_completed ();
+        }
+        co_return;
+    }
+};
+
 TEST (SessionShutdownLivePeer, StreamHostWaitsForAcceptedPacketCallbacksBeforeDrain)
 {
+    struct stream_executor_guard_t
+    {
+        stream_executor_guard_t () { fw::detail::configure_stream_dispatch_executor (); }
+        ~stream_executor_guard_t () { fw::detail::shutdown_stream_dispatch_executor (); }
+    } executor_guard;
+
     auto builder = fw::test::runtime_failure_builder ();
     builder.stream ("accepted-drain").bind ("tcp://127.0.0.1:0").register_session ("session");
     auto stream_runtime = fw::detail::stream_runtime_t::from (builder);
     fw::service_collection_t services;
+    services.add_singleton<fw::detail::actor_gateway_runtime_t> ();
+    services.add_factory<fw::session_actor_manager_t> (
+      [] (fw::service_provider_t &provider) {
+          return std::make_unique<fw::session_actor_manager_t> (
+            provider.get_required<fw::detail::actor_gateway_runtime_t> ().manager ());
+      },
+      fw::service_lifetime_t::scoped);
     auto provider = services.build_provider ();
-    live_peer_session_t session;
+    auto listeners = std::make_shared<rt::listener_status_registry_t> ();
+    auto state = std::make_shared<blocking_packet_state_t> ();
+    blocking_packet_session_t session (state);
     rt::stream_host_service_t host (
       std::make_shared<rt::runtime_failure_collector_t> (), stream_runtime,
       stream_runtime.snapshots (),
@@ -999,10 +1142,30 @@ TEST (SessionShutdownLivePeer, StreamHostWaitsForAcceptedPacketCallbacksBeforeDr
         [&session] (fw::service_provider_t &) -> fw::packet_stream_session_t & {
             return session;
         }}},
-      30s);
+      30s, nullptr, {}, listeners);
     host.start (provider).result ().value ();
+    struct host_stop_guard_t
+    {
+        rt::stream_host_service_t &host;
+        std::shared_ptr<blocking_packet_state_t> state;
+        ~host_stop_guard_t ()
+        {
+            state->release ();
+            host.stop ();
+        }
+    } stop_guard{host, state};
 
-    auto guard = rt::stream_host_service_test_access_t::track_accepted_packet_callback (host);
+    const auto status = listeners->find (fw::listener_kind_t::stream, "accepted-drain");
+    ASSERT_TRUE (status.has_value ());
+    connector_client_t client (status->endpoint);
+    ASSERT_TRUE (wait_future (state->connected_future, wait_limit));
+
+    client.connector
+      .send (
+        client::packet_t{.name = "drain.blocked", .codec = client::codec_t::raw, .payload = {}})
+      .submit ();
+    ASSERT_TRUE (wait_future (state->entered_future, wait_limit));
+
     EXPECT_FALSE (
       host.wait_for_accepted_callbacks_until (std::chrono::steady_clock::now () + 50ms));
 
@@ -1010,11 +1173,12 @@ TEST (SessionShutdownLivePeer, StreamHostWaitsForAcceptedPacketCallbacksBeforeDr
         return host.wait_for_accepted_callbacks_until (std::chrono::steady_clock::now () + 5s);
     });
     EXPECT_EQ (std::future_status::timeout, settled.wait_for (50ms));
+    EXPECT_FALSE (state->completed_signalled.load (std::memory_order_acquire));
 
-    guard.reset ();
+    state->release ();
+    ASSERT_TRUE (wait_future (state->completed_future, wait_limit));
     EXPECT_EQ (std::future_status::ready, settled.wait_for (2s));
     EXPECT_TRUE (settled.get ());
-    host.stop ();
 }
 #endif
 

@@ -131,7 +131,10 @@ void app_state_t::framework_assembly_t::register_transport_services (
           _state->application_job_queue, _state->listener_statuses, std::move (server_owners)));
     }
     if (!stream_snapshot.empty ()) {
-        detail::configure_stream_dispatch_executor ();
+        if (!_state->stream_dispatch_executor_configured) {
+            detail::configure_stream_dispatch_executor ();
+            _state->stream_dispatch_executor_configured = true;
+        }
         auto stream_runtime = detail::stream_runtime_t::from (_state->zlink);
         auto stream_service = std::make_unique<runtime::stream_host_service_t> (
           _state->monitoring->runtime_failures, stream_runtime, stream_snapshot,

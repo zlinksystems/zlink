@@ -371,7 +371,8 @@ class raw_mesh_node_owner_t
       std::uint8_t message_follow_hop_count = 0,
       physical_receiver_t receiver = {},
       std::shared_ptr<foundation::operation_registry_t> registered = {},
-      std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {});
+      std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {},
+      bool blocks_drain = true);
     task_t<zlink::submit_result_t>
     send_bound_session_result (const std::vector<std::uint8_t> &session_owner_routing_id,
                                protocol::bound_session_send_t record,
@@ -382,7 +383,8 @@ class raw_mesh_node_owner_t
                                 protocol::bound_session_bind_t record,
                                 std::chrono::milliseconds timeout,
                                 foundation::operation_registry_t::callback_t callback,
-                                std::shared_ptr<task_completion_source_t<void>> admitted = {});
+                                std::shared_ptr<task_completion_source_t<void>> admitted = {},
+                                bool blocks_drain = true);
     task_t<bool>
     send_bound_session_replaced (const std::vector<std::uint8_t> &retired_session_owner_routing_id,
                                  const protocol::bound_session_replaced_t &record);
@@ -699,7 +701,8 @@ class raw_mesh_node_owner_t
       physical_receiver_t receiver = {},
       std::uint64_t target_lifecycle_generation = 0,
       std::shared_ptr<foundation::operation_registry_t> registered = {},
-      std::optional<foundation::call_id_t> registered_operation = {});
+      std::optional<foundation::call_id_t> registered_operation = {},
+      bool blocks_drain = true);
     std::shared_ptr<task_completion_source_t<void>> start_request_with_header (
       std::span<const std::uint8_t> target_routing_id,
       const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
@@ -715,7 +718,8 @@ class raw_mesh_node_owner_t
       physical_receiver_t receiver = {},
       std::uint64_t target_lifecycle_generation = 0,
       std::shared_ptr<foundation::operation_registry_t> registered = {},
-      std::optional<foundation::call_id_t> registered_operation = {});
+      std::optional<foundation::call_id_t> registered_operation = {},
+      bool blocks_drain = true);
     task_t<bool> request_infrastructure (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,

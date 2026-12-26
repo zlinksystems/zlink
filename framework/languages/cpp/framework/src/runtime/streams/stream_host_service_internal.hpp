@@ -414,7 +414,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                                const std::shared_ptr<core_session_t> &current,
                                zlink::message_t payload,
                                stream_header_t header,
-                               application_job_queue_t::permit_t application_permit);
+                               application_job_queue_t::permit_t application_permit,
+                               std::shared_ptr<void> accepted_packet);
 
     bool process_core_packet (zlink::stream_packet_t &packet,
                               application_job_queue_t::permit_t permit,
