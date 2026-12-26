@@ -113,6 +113,8 @@ struct raw_client_server_server_options_t
     // Exact local inbound cap for the Server ROUTER socket; unset or 0 leaves Core unlimited.
     // Kept separate from the 32-bit wire descriptor field so values above UINT32_MAX do not wrap.
     std::optional<std::int64_t> max_message_bytes;
+    // Start the Server socket fenced (peer weight 0) until Location execution opens.
+    bool initial_fenced = false;
 };
 
 class raw_client_server_server_t
