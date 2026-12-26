@@ -266,7 +266,9 @@ class ActorDestroyStore {
     const result = await this.delegate.write(request, signal);
     if (result.kind === 'applied') {
       const timeUs = result.storeNow.getTime() * 1000;
-      if (endsLease) this.emit('ownerLeaseEnded', {}, timeUs);
+      // etcd clock.mjs ticks every 50 ms so storeNow can lag behind wall clock;
+      // match destroyReturned, callerObservedClosingForRelease, and releaseCommitted.
+      if (endsLease) this.emit('ownerLeaseEnded');
       if (mutation) this.emit('authorityWritten', {}, timeUs);
       if (committed) this.emit(committed, {}, timeUs);
       if (release) {

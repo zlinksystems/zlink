@@ -2224,7 +2224,7 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options,
 #else
         throw std::runtime_error (
           "--etcd-endpoints requires building zlink_cpp_cross_language_host with "
-          "-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
+          "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
 #endif
     } else {
         redis_endpoint = require ("redis-endpoint");
@@ -2430,7 +2430,10 @@ int main (int argc, char **argv)
                 options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
                 const bool late_request_client =
                   !target && std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS") != nullptr;
-                configure_user_spot_stores (options, target, !late_request_client);
+                const bool disable_relocation =
+                  option ("disable-relocation", "0") == "1" || !option ("publish-topic").empty ();
+                configure_user_spot_stores (options, target,
+                                            !late_request_client && !disable_relocation);
 
                 auto mesh = options.add_route_mesh (mesh_name);
                 mesh.listen (require ("bind-endpoint"))
@@ -2465,8 +2468,12 @@ int main (int argc, char **argv)
                 }
                 mesh.add_actor_factory<relocation_actor_t, relocation_actor_factory_t> (
                   cross_lang_actor_type, std::make_shared<relocation_actor_factory_t> (),
-                  [] (auto &factory) {
-                      factory.template preserve_state_with<relocation_actor_adapter_t> ();
+                  [disable_relocation] (auto &factory) {
+                      if (disable_relocation) {
+                          factory.disable_relocation ();
+                      } else {
+                          factory.template preserve_state_with<relocation_actor_adapter_t> ();
+                      }
                   });
                 return;
             }

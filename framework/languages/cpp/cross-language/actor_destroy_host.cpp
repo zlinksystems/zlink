@@ -492,7 +492,9 @@ class store_t final : public fw::location_store_t
                                 : co_await backend->write (std::move (request));
         if (const auto *applied = std::get_if<fw::store_write_applied_t> (&result)) {
             if (lease_delete)
-                events.emit ("ownerLeaseEnded", {}, applied->store_now);
+                // etcd clock.mjs ticks every 50 ms so storeNow can lag behind wall clock;
+                // match destroyReturned, callerObservedClosingForRelease, and releaseCommitted.
+                events.emit ("ownerLeaseEnded");
             if (authority_put || authority_delete)
                 events.emit ("authorityWritten", {}, applied->store_now);
             if (owner_delete)
@@ -1208,7 +1210,7 @@ int run_host (int argc, char **argv, bool owner, const std::map<std::string, std
 #else
         throw std::runtime_error (
           "--etcd-endpoints requires building zlink_cpp_cross_language_host with "
-          "-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
+          "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
 #endif
     } else {
         redis_prefix = args.at ("redis-key-prefix");

@@ -5590,6 +5590,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE)
       zlink::framework_locations_etcd)
     target_compile_definitions(zlink_cpp_cross_language_host PRIVATE
       ZLINK_CROSS_LANG_WITH_ETCD=1)
+  else()
+    message(STATUS
+      "zlink_cpp_cross_language_host built without etcd support; pass "
+      "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON "
+      "(or --preset linux-ninja-cross-language-etcd) for etcd cross-language stages")
   endif()
   target_include_directories(zlink_cpp_cross_language_host PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
