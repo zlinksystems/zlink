@@ -492,6 +492,7 @@ export interface ZLinkBackendMeshNode {
       readonly requestOperation?: PendingOperation<unknown>;
       applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
+      preSubmitAbortSignal?: AbortSignal;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
       boundSession?: Omit<
         import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource,

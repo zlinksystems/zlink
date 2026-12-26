@@ -1836,7 +1836,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           options?.routeFence,
           options?.requestOperation,
           receiver,
-          options?.relay
+          options?.relay,
+          options?.preSubmitAbortSignal
         ),
       completion
     );
@@ -2648,7 +2649,8 @@ class RawStreamSessionService implements StreamSessionService {
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
     timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
-    onAdmitted?: () => void
+    onAdmitted?: () => void,
+    preSubmitAbortSignal?: AbortSignal
   ): MeshOperationId {
     this.requireStarted();
     return this.observe(
@@ -2658,7 +2660,8 @@ class RawStreamSessionService implements StreamSessionService {
         actor,
         expectedBindingGeneration,
         timeoutMs,
-        onAdmitted
+        onAdmitted,
+        preSubmitAbortSignal
       )
     );
   }

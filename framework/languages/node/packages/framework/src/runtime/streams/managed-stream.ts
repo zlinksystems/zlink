@@ -604,7 +604,8 @@ export class ZLinkManagedStream implements ZLinkStream {
                 binding.actor as never,
                 bindingGeneration,
                 timeoutMs,
-                onAdmitted
+                onAdmitted,
+                shutdownSignal
               ),
             signal
           ),

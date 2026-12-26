@@ -407,7 +407,7 @@ export class ZLinkActorPacketRelay {
       node,
       target,
       [frame.header, frame.payload],
-      { routeFence, onAdmitted },
+      { routeFence, onAdmitted, preSubmitAbortSignal: shutdownSignal },
       undefined,
       signal
     );

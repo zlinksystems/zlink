@@ -13,6 +13,13 @@ const {
 const binding = require('@zlink-systems/zlink');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const {
+  ZLinkFrameworkInternalErrorKind,
+  internalFrameworkErrorKind
+} = require('../../packages/framework/dist/runtime/framework-errors-internal');
+const {
+  admitServiceRequest
+} = require('../../packages/framework/dist/runtime/foundation/durable-service-request');
+const {
   ZLinkActorPacketRelay
 } = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
 const {
@@ -64,9 +71,60 @@ async function until(predicate, description, timeoutMs = READY_TIMEOUT_MS) {
   assert.fail(description);
 }
 
-async function startTwoHosts(t, { holdDisconnect, events }) {
+function createFreezableLocationStore() {
+  const inner = new ZLinkInMemoryProviderLocationStore();
+  const lastScans = new Map();
+  const frozenReads = new Map();
+  const deletedKeys = new Set();
+  let frozen = false;
+  return {
+    freeze() {
+      frozen = true;
+    },
+    async read(key, signal) {
+      if (frozen && deletedKeys.has(key.value) && frozenReads.has(key.value)) {
+        return frozenReads.get(key.value);
+      }
+      const result = await inner.read(key, signal);
+      if (!frozen) {
+        frozenReads.set(key.value, result);
+      }
+      return result;
+    },
+    async write(request, signal) {
+      const result = await inner.write(request, signal);
+      if (frozen && result.kind === 'applied') {
+        for (const mutation of request.mutations) {
+          if (mutation.kind === 'delete') {
+            deletedKeys.add(mutation.key.value);
+          }
+        }
+      }
+      return result;
+    },
+    async scan(request, signal) {
+      if (frozen && request.cursor === undefined && lastScans.has(request.prefix)) {
+        return lastScans.get(request.prefix);
+      }
+      const result = await inner.scan(request, signal);
+      if (
+        !frozen &&
+        request.cursor === undefined &&
+        result.kind === 'page' &&
+        result.value.nextCursor === undefined
+      ) {
+        lastScans.set(request.prefix, result);
+      }
+      return result;
+    }
+  };
+}
+
+async function startTwoHosts(
+  t,
+  { holdDisconnect, events, locations = new ZLinkInMemoryProviderLocationStore() }
+) {
   const mesh = `session-disconnect-${randomUUID()}`;
-  const locations = new ZLinkInMemoryProviderLocationStore();
   const closing = [];
   let actorApp;
   let sessionApp;
@@ -741,3 +799,260 @@ test('mesh router normalizes sub-millisecond and omitted linger to zero on close
   assert.deepEqual(closeObservations, [0, 0, 40]);
   assert.equal(unbindCalls, 2);
 });
+
+test('admitServiceRequest aborts pending pre-submit admission with RouteNotConnected and leaves submitted operations alone', () => {
+  function createPendingHandle() {
+    let pending = true;
+    const failures = [];
+    return {
+      handle: {
+        id: 1n,
+        deadlineMs: performance.now() + 30_000,
+        isPending: () => pending,
+        setFailureDispatcher() {},
+        clearFailureDispatcher() {},
+        fail(error) {
+          pending = false;
+          failures.push(error);
+          return true;
+        }
+      },
+      failures
+    };
+  }
+
+  function createPort(observation) {
+    let routeListener;
+    return {
+      port: {
+        observePeerRoute: () => observation,
+        observePeerRouteChanged(listener) {
+          routeListener = listener;
+          return () => {
+            if (routeListener === listener) routeListener = undefined;
+          };
+        },
+        observePeerConnectionIntentRemoved: () => () => {}
+      },
+      notifyRouteChanged(target) {
+        routeListener?.(target);
+      }
+    };
+  }
+
+  // Case 1: preSubmitAbortSignal aborts while route is still unready.
+  {
+    const controller = new AbortController();
+    const { handle, failures } = createPendingHandle();
+    const { port } = createPort({ ready: false, endpoint: 'tcp://127.0.0.1:9000' });
+    let started = 0;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      port,
+      'peer-1',
+      handle,
+      () => {
+        started += 1;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      controller.signal
+    );
+    assert.equal(started, 0);
+    assert.equal(failedErrors.length, 0);
+
+    controller.abort();
+    assert.equal(started, 0);
+    assert.equal(failedErrors.length, 1);
+    assert.equal(
+      internalFrameworkErrorKind(failedErrors[0]),
+      ZLinkFrameworkInternalErrorKind.RouteNotConnected
+    );
+    assert.equal(failures.length, 0);
+  }
+
+  // Case 2: preSubmitAbortSignal is already aborted at entry while route is unready.
+  {
+    const controller = new AbortController();
+    controller.abort();
+    const { handle } = createPendingHandle();
+    const { port } = createPort({ ready: false, endpoint: 'tcp://127.0.0.1:9000' });
+    let started = 0;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      port,
+      'peer-2',
+      handle,
+      () => {
+        started += 1;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      controller.signal
+    );
+    assert.equal(started, 0);
+    assert.equal(failedErrors.length, 1);
+    assert.equal(
+      internalFrameworkErrorKind(failedErrors[0]),
+      ZLinkFrameworkInternalErrorKind.RouteNotConnected
+    );
+  }
+
+  // Case 3: once observation.ready becomes true and start() runs, later preSubmitAbortSignal abort does not fail it.
+  {
+    const controller = new AbortController();
+    const observation = { ready: false, endpoint: 'tcp://127.0.0.1:9000' };
+    const { handle, failures } = createPendingHandle();
+    const { port, notifyRouteChanged } = createPort(observation);
+    let started = 0;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      port,
+      'peer-3',
+      handle,
+      () => {
+        started += 1;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      controller.signal
+    );
+    assert.equal(started, 0);
+
+    observation.ready = true;
+    notifyRouteChanged('peer-3');
+    assert.equal(started, 1);
+    assert.equal(failedErrors.length, 0);
+
+    controller.abort();
+    assert.equal(failedErrors.length, 0);
+    assert.equal(failures.length, 0);
+  }
+});
+
+test(
+  'host shutdown completes before deadline when a disconnect notification awaits an unready remote peer route',
+  { timeout: 30_000 },
+  async (t) => {
+    const originalObservePeerRoute = RawServiceMeshRuntime.prototype.observePeerRoute;
+    const originalRequestToActor = ZLinkNodeRawMeshBackend.prototype.requestToActor;
+    let hideAttemptFailures = false;
+    const observations = {
+      submitted: 0,
+      admitted: 0,
+      peerReadyAtSubmit: undefined,
+      peerEndpointAtSubmit: undefined
+    };
+    t.mock.method(
+      RawServiceMeshRuntime.prototype,
+      'observePeerRoute',
+      function (nodeRoutingId, lifecycleGeneration) {
+        const observation = originalObservePeerRoute.call(this, nodeRoutingId, lifecycleGeneration);
+        if (!hideAttemptFailures || observation.ready || observation.endpoint === undefined) {
+          return observation;
+        }
+        // Reproduce the window where the peer route is unready with its endpoint still known
+        // before any reconnect AttemptFailed is observed.
+        return { ...observation, connectionAttempts: [] };
+      }
+    );
+    t.mock.method(
+      ZLinkNodeRawMeshBackend.prototype,
+      'requestToActor',
+      function (actor, parts, options, completion) {
+        let header;
+        if (Array.isArray(parts) && parts[0] instanceof Uint8Array) {
+          try {
+            header = protocol.decodeStreamHeader(parts[0]);
+          } catch {
+            header = undefined;
+          }
+        }
+        if (header?.name !== ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET) {
+          return originalRequestToActor.call(this, actor, parts, options, completion);
+        }
+        const peer = this.observePeerRoute(actor.nodeRid);
+        observations.submitted += 1;
+        observations.peerReadyAtSubmit = peer?.ready;
+        observations.peerEndpointAtSubmit = peer?.endpoint;
+        const originalOnAdmitted = options?.onAdmitted;
+        const wrappedOptions =
+          originalOnAdmitted === undefined
+            ? options
+            : {
+                ...options,
+                onAdmitted() {
+                  observations.admitted += 1;
+                  return originalOnAdmitted();
+                }
+              };
+        return originalRequestToActor.call(this, actor, parts, wrappedOptions, completion);
+      }
+    );
+
+    const locations = createFreezableLocationStore();
+    const events = [];
+    const { actorApp, sessionApp, sessionHost, client, mesh } = await startTwoHosts(t, {
+      events,
+      locations
+    });
+
+    await client.actor(ACTOR_ID).send({ seq: 0 }).packetName('Relay').submit();
+    await until(() => events.includes('relay:0'), 'warmup relay was not received');
+
+    // Freeze location reads/scans so sessionHost retains the stopped owner's stale peer descriptor,
+    // reproducing the window where the peer route is unready while its endpoint is still known.
+    locations.freeze();
+    hideAttemptFailures = true;
+    await actorApp.close();
+    await until(
+      () => sessionApp.get(nest.ZLINK_ROUTE_MESH_RUNTIME).snapshot(mesh).readyPeerCount === 0,
+      'session host did not observe owner route becoming unready'
+    );
+
+    await client.close();
+    await until(
+      () => observations.submitted === 1,
+      'session host did not initiate disconnect notification for the stopped owner'
+    );
+    assert.equal(
+      observations.peerReadyAtSubmit,
+      false,
+      'expected disconnect notification to start while owner route is not ready'
+    );
+    assert.ok(
+      observations.peerEndpointAtSubmit !== undefined,
+      'expected stale peer endpoint to remain present when disconnect notification started'
+    );
+
+    const startedAt = performance.now();
+    const result = await sessionHost.shutdown({ deadlineMs: 3_000 });
+    const elapsedMs = performance.now() - startedAt;
+
+    assert.deepEqual(result, {
+      outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+      reason: ZLinkFrameworkTerminationReason.None
+    });
+    assert.equal(
+      observations.admitted,
+      0,
+      'disconnect notification to an unready stopped peer must not claim admission'
+    );
+    assert.ok(
+      elapsedMs < 1_500,
+      `expected shutdown well before 3000ms, took ${Math.round(elapsedMs)}ms`
+    );
+  }
+);
