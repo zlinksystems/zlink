@@ -190,6 +190,19 @@ internal sealed class ZLinkDrainAdmissionGate
         }
     }
 
+    internal bool TryRunIfNotTerminallySealed(Func<bool> canRun, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(canRun);
+        ArgumentNullException.ThrowIfNull(action);
+        return RunState(() =>
+        {
+            if (IsTerminallySealed || !canRun())
+                return false;
+            action();
+            return true;
+        });
+    }
+
     public void Seal() => RunState(() => Interlocked.Or(ref _admissionState, SealedBit));
 
     internal bool TrySealRelocationFence() =>
