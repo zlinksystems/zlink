@@ -14,10 +14,6 @@ internal sealed class ZLinkOwnerLeaseTracker
         internal long Epoch { get; } = epoch;
         internal ConcurrentDictionary<string, Snapshot> Cache { get; } =
             new(StringComparer.Ordinal);
-        internal ConcurrentDictionary<
-            ZLinkLocationOwnerToken,
-            DateTimeOffset
-        > TokenExpiries { get; } = new();
     }
 
     private readonly IZLinkLocationRepository _store;
@@ -100,11 +96,11 @@ internal sealed class ZLinkOwnerLeaseTracker
         return confirmed.Token == token && IsUnexpired(confirmed);
     }
 
-    // Location runtime §4.1: select-one checks the remembered ExpiresAt against the confirmed
-    // Store time without re-reading the Store or subtracting local elapsed time.
+    // Location runtime §4.1: select-one checks the owner's accepted snapshot token and
+    // ExpiresAt against the confirmed Store time without re-reading the Store or subtracting
+    // local elapsed time.
     internal bool IsObservedTokenUnexpired(ZLinkLocationOwnerToken token) =>
-        _state.TokenExpiries.TryGetValue(token, out var expiresAt)
-        && !HasStoreTimeReached(expiresAt);
+        _state.Cache.TryGetValue(token.OwnerId, out var snapshot) && IsTokenLive(snapshot, token);
 
     internal bool IsTokenLive(Snapshot snapshot, ZLinkLocationOwnerToken token) =>
         snapshot.Token == token && IsUnexpired(snapshot);
@@ -200,52 +196,14 @@ internal sealed class ZLinkOwnerLeaseTracker
             ),
             _ => throw new ArgumentOutOfRangeException(nameof(read)),
         };
-        Snapshot? previous = null;
         var accepted = state.Cache.AddOrUpdate(
             ownerId,
-            _ =>
-            {
-                previous = null;
-                return refreshed;
-            },
-            (_, current) =>
-            {
-                if (refreshed.ReadSequence < current.ReadSequence)
-                {
-                    previous = null;
-                    return current;
-                }
-                previous = current;
-                return refreshed;
-            }
+            _ => refreshed,
+            (_, current) => refreshed.ReadSequence < current.ReadSequence ? current : refreshed
         );
-        if (ReferenceEquals(accepted, refreshed) && ReferenceEquals(_state, state))
-        {
-            if (previous?.Token is { } prevToken && prevToken != refreshed.Token)
-                state.TokenExpiries.TryRemove(prevToken, out _);
-            if (refreshed.Token is { } token)
-            {
-                if (refreshed.LeaseExpiresAt > refreshed.StoreNow)
-                    RecordTokenExpiry(state, token, refreshed.LeaseExpiresAt);
-                else
-                    state.TokenExpiries.TryRemove(token, out _);
-            }
-        }
         PeerOwners.ObserveOwnerLease(ownerId, readIdentity, read);
         return accepted;
     }
-
-    private static void RecordTokenExpiry(
-        StoreState state,
-        ZLinkLocationOwnerToken token,
-        DateTimeOffset expiresAt
-    ) =>
-        state.TokenExpiries.AddOrUpdate(
-            token,
-            static (_, candidate) => candidate,
-            static (_, current, candidate) => candidate > current ? candidate : current,
-            expiresAt
-        );
 
     private bool IsUnexpired(Snapshot snapshot)
     {
