@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 const assert = require('node:assert/strict');
-const { AsyncLocalStorage } = require('node:async_hooks');
 const {
   ZLinkLocationStoreRepository
 } = require('../packages/framework/dist/runtime/locations/location-store-repository');
@@ -19,8 +18,18 @@ const {
   capacityCounterKey,
   capacityScopeForRidHex
 } = require('../packages/framework/dist/runtime/locations/capacity-counters');
+const {
+  fenceAuthorityWrites
+} = require('../packages/framework/dist/runtime/locations/authority-isolation');
 
 const decodeJson = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'));
+
+// The condition that holds exactly while the key keeps the state in read.
+const requiresState = (key, read) => (condition) =>
+  condition.key?.value === key &&
+  (read.kind === 'found'
+    ? condition.kind === 'version' && condition.expected.value === read.value.version.value
+    : condition.kind === 'missing');
 
 function actorPayload(bytes) {
   const payload = decodeActorAuthorityPayload(bytes);
@@ -31,15 +40,21 @@ function actorPayload(bytes) {
 class ActorDestroyStore {
   constructor(delegate, args, owner, emit) {
     this.delegate = delegate;
-    this.observer = new ZLinkLocationStoreRepository(this);
+    // Host reads bypass read(), which records only what the Framework reads.
+    this.observer = new ZLinkLocationStoreRepository(delegate);
     this.authorityKey = encodeAuthorityKey('actor', args['actor-id']);
     this.actorKey = opaqueRecordPreimage('authority', 'actor', args['actor-id']);
+    // The product appends the marker condition to an authority write; take its key from there.
+    const [marker] = fenceAuthorityWrites({
+      conditions: [],
+      mutations: [{ kind: 'delete', key: { value: this.actorKey } }]
+    }).conditions;
+    this.isolationKey = marker.key.value;
     this.owner = owner;
     this.scenario = args['actor-destroy-scenario'];
     this.emit = emit;
     this.barriers = new Map();
     this.observations = new Set();
-    this.operation = new AsyncLocalStorage();
   }
 
   async authority() {
@@ -82,9 +97,13 @@ class ActorDestroyStore {
 
   async lease() {
     assert(this.originalOwner, 'original owner token was not observed');
-    const { ownerId, leaseGeneration } = this.originalOwner;
+    const { ownerId } = this.originalOwner;
     const key = { value: opaqueRecordPreimage('owner-lease', ownerId) };
-    const result = await this.delegate.read(key);
+    return this.leaseState(await this.delegate.read(key));
+  }
+
+  leaseState(result) {
+    const { ownerId, leaseGeneration } = this.originalOwner;
     if (result.kind === 'missing') {
       return this.lastExpiry && result.storeNow >= this.lastExpiry ? 'expired' : 'missing';
     }
@@ -101,7 +120,9 @@ class ActorDestroyStore {
     assert(this.owner && this.originalOwner, 'owner token required to end lease');
     const { ownerId } = this.originalOwner;
     this.endedLeaseKey = opaqueRecordPreimage('owner-lease', ownerId);
-    assert.equal(await this.observer.releaseOwnerLease(this.originalOwner), 'released');
+    // Release through this store so that write() records the lease end.
+    const repository = new ZLinkLocationStoreRepository(this);
+    assert.equal(await repository.releaseOwnerLease(this.originalOwner), 'released');
   }
 
   once(event) {
@@ -110,34 +131,48 @@ class ActorDestroyStore {
     this.emit(event);
   }
 
-  observeOperation(operation, run) {
-    return this.operation.run(operation, run);
+  originalClosing(row, actor) {
+    return (
+      actor.state === 'closing' &&
+      BigInt(row.objectGeneration) === this.originalGeneration &&
+      actor.ownerId === this.originalOwner.ownerId &&
+      actor.ownerLeaseGeneration === this.originalOwner.leaseGeneration
+    );
+  }
+
+  // Called before the Destroy whose release start scenario f observes.
+  expectRelease() {
+    this.releaseWatch = 'armed';
+  }
+
+  // A release first reads the authority again or submits the batch that deletes it. After
+  // Destroy has read the original Closing, its next request for that key starts the release.
+  observeReleaseStart() {
+    if (this.releaseWatch !== 'closingRead') return;
+    this.releaseWatch = undefined;
+    this.emit('releaseStarted');
   }
 
   async read(key, signal) {
+    const actorRead = !this.owner && key.value === this.actorKey;
+    if (actorRead) this.observeReleaseStart();
     const result = await this.delegate.read(key, signal);
-    const operation = this.operation.getStore();
-    const observesCreate = operation === 'get-or-create';
-    const observesDestroy = this.scenario === 'f' && this.originalOwner && operation === 'remote';
+    const observesDestroy =
+      this.scenario === 'f' && !this.observations.has('callerObservedClosingWithValidLease');
     if (
-      this.owner ||
-      (!observesCreate && !observesDestroy) ||
-      key.value !== this.actorKey ||
+      !actorRead ||
+      !this.originalOwner ||
+      (!this.creating && !observesDestroy && this.releaseWatch !== 'armed') ||
       result.kind !== 'found'
     )
       return result;
 
     const row = decodeJson(result.value.bytes);
-    const actor = actorPayload(Buffer.from(row.payload, 'base64'));
-    if (actor.state === 'closing') {
-      if (observesCreate) this.once('createObservedClosing');
-      if (
-        observesDestroy &&
-        BigInt(row.objectGeneration) === this.originalGeneration &&
-        (await this.lease()) === 'valid'
-      ) {
+    if (this.originalClosing(row, actorPayload(Buffer.from(row.payload, 'base64')))) {
+      if (this.releaseWatch === 'armed') this.releaseWatch = 'closingRead';
+      if (this.creating) this.once('createObservedClosing');
+      if (observesDestroy && (await this.lease()) === 'valid')
         this.once('callerObservedClosingWithValidLease');
-      }
     }
     return result;
   }
@@ -208,6 +243,7 @@ class ActorDestroyStore {
     );
     if (this.stopping || (!mutation && !endsLease)) return this.delegate.write(request, signal);
 
+    if (mutation?.kind === 'delete' && !this.owner) this.observeReleaseStart();
     let committed;
     let release;
     if (mutation?.kind === 'put') {
@@ -222,7 +258,7 @@ class ActorDestroyStore {
     } else if (mutation && this.owner) {
       await this.beforeSubmit('delete', 'ownerDeleteHeld', signal);
       committed = 'ownerDeleteCommitted';
-    } else if (mutation && this.originalOwner && ['d', 'f'].includes(this.scenario)) {
+    } else if (mutation && this.originalOwner) {
       release = await this.releaseFields(request, signal);
       if (this.scenario === 'f' && release?.fields.invalidLease)
         this.once('callerObservedClosingForRelease');
@@ -234,11 +270,12 @@ class ActorDestroyStore {
       if (mutation) this.emit('authorityWritten', {}, timeUs);
       if (committed) this.emit(committed, {}, timeUs);
       if (release) {
-        const { capacityKey, fields } = release;
+        const { capacityKey, singleCapacityMutation, fields } = release;
         // The caller observes release before submission and after the Store reply on its own clock.
         this.emit('releaseCommitted', {
           ...fields,
           capacityCondition:
+            singleCapacityMutation &&
             fields.capacityDelta < 0n &&
             result.putVersions.some(({ key }) => key.value === capacityKey)
         });
@@ -252,13 +289,7 @@ class ActorDestroyStore {
     if (prior.kind !== 'found') return undefined;
     const row = decodeJson(prior.value.bytes);
     const actor = actorPayload(Buffer.from(row.payload, 'base64'));
-    if (
-      BigInt(row.objectGeneration) !== this.originalGeneration ||
-      actor.state !== 'closing' ||
-      actor.ownerId !== this.originalOwner.ownerId ||
-      actor.ownerLeaseGeneration !== this.originalOwner.leaseGeneration
-    )
-      return undefined;
+    if (!this.originalClosing(row, actor)) return undefined;
 
     const ridHex = routingIdHexSegment(actor.nodeRid);
     const descriptorKey = opaqueRecordPreimage('mesh-node', actor.meshName, ridHex);
@@ -268,27 +299,41 @@ class ActorDestroyStore {
       'active'
     ).value;
     const leaseKey = opaqueRecordPreimage('owner-lease', actor.ownerId);
-    const condition = (key) => request.conditions.find((item) => item.key?.value === key);
-    const capacityDelta = request.mutations
-      .filter((item) => item.kind === 'add' && item.key.value === capacityKey)
-      .reduce((delta, item) => delta + item.delta, 0n);
-    const lease = await this.lease();
-    const version = condition(this.actorKey)?.expected?.value;
+    const leaseRead = await this.delegate.read({ value: leaseKey }, signal);
+    const descriptorRead = await this.delegate.read({ value: descriptorKey }, signal);
+    // A StoreVersion is never reused, so an applied batch required the state read here.
+    const requiresAuthority = requiresState(this.actorKey, prior);
+    const requiresLease = requiresState(leaseKey, leaseRead);
+    const requiresDescriptor = requiresState(descriptorKey, descriptorRead);
+    const requiresNoMarker = requiresState(this.isolationKey, { kind: 'missing' });
+    const { conditions } = request;
+    const authorityRequired = conditions.some(requiresAuthority);
+    // Location Store §4.1: Add itself checks the counter, and no condition gates it.
+    const capacityMutations = request.mutations.filter(({ key }) => key.value === capacityKey);
     return {
       capacityKey,
+      singleCapacityMutation: capacityMutations.length === 1,
       fields: {
-        version: version ?? 'missing',
-        invalidLease: Boolean(condition(leaseKey)) && lease !== 'valid',
-        descriptorCondition: Boolean(condition(descriptorKey)),
+        version: authorityRequired ? prior.value.version.value : 'missing',
+        invalidLease: conditions.some(requiresLease) && this.leaseState(leaseRead) !== 'valid',
+        descriptorCondition: conditions.some(requiresDescriptor),
         // An Entry membership is represented by the same Actor authority row.
-        membershipRemoved:
-          version === prior.value.version.value && actor.currentSpotKind === 'entry',
-        capacityDelta,
-        relocationPolicyCondition: request.conditions.some((item) =>
-          (item.kind === 'sumAtMost' ? item.keys : [item.key]).some(
-            ({ value }) => ![this.actorKey, descriptorKey, capacityKey, leaseKey].includes(value)
+        membershipRemoved: authorityRequired && actor.currentSpotKind === 'entry',
+        capacityDelta: capacityMutations
+          .filter(({ kind }) => kind === 'add')
+          .reduce((delta, item) => delta + item.delta, 0n),
+        isolationCondition: conditions.some(requiresNoMarker),
+        otherConditions: conditions
+          .filter(
+            (item) =>
+              !requiresAuthority(item) &&
+              !requiresLease(item) &&
+              !requiresDescriptor(item) &&
+              !requiresNoMarker(item)
           )
-        )
+          .flatMap((item) => (item.kind === 'sumAtMost' ? item.keys : [item.key]))
+          .map(({ value }) => value.replaceAll('\0', '\\0'))
+          .join(',')
       }
     };
   }

@@ -132,7 +132,6 @@ internal sealed class ActorDestroyCommands(
                 or "find"
                 or "authority"
                 or "destroy"
-                or "pending-destroy"
                 or "probe"
                 or "lease"
             ? 1
@@ -201,19 +200,13 @@ internal sealed class ActorDestroyCommands(
                     ?? throw new InvalidOperationException(
                         "The original ActorRef was not captured."
                     );
+                if (label == "retry" && events.Scenario == "f")
+                    store.ExpectRelease();
                 var started = DateTimeOffset.UtcNow;
                 var destroy = actors.DestroyAsync(oldRef, cancellationToken).AsTask();
                 if (label == "admission")
                     events.WriteAt(started + events.RequestTimeout, "destroyDeadline");
                 _destroys.Add(label, new(destroy, RecordDestroyAsync(destroy, label)));
-                break;
-            case "pending-destroy":
-                var pending = _destroys.GetValueOrDefault(command[1])?.Api;
-                events.Write(
-                    command[1] == "duplicate" ? "ownerDuplicatePending" : "destroyPending",
-                    ("label", command[1]),
-                    ("value", pending is { IsCompleted: false } ? "true" : "false")
-                );
                 break;
             case "get-or-create":
                 if (_create is not null)
@@ -349,18 +342,11 @@ internal sealed class ActorDestroyCommands(
     private Task<ZLinkActorCreateResult> StartGetOrCreate(CancellationToken cancellationToken)
     {
         store.BeginCreate();
-        try
-        {
-            return actors
-                .GetOrCreate(options.ActorId!, ActorDestroyHost.ActorType)
-                .InMesh(options.MeshName!)
-                .Async(cancellationToken)
-                .AsTask();
-        }
-        finally
-        {
-            store.EndCreate();
-        }
+        return actors
+            .GetOrCreate(options.ActorId!, ActorDestroyHost.ActorType)
+            .InMesh(options.MeshName!)
+            .Async(cancellationToken)
+            .AsTask();
     }
 
     private async Task RecordGetOrCreateAsync(Task<ZLinkActorCreateResult> create)
@@ -390,6 +376,10 @@ internal sealed class ActorDestroyCommands(
                 ("generation", "none"),
                 ("message", error.ToString())
             );
+        }
+        finally
+        {
+            store.EndCreate();
         }
     }
 
