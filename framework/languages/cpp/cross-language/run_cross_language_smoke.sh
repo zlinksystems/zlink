@@ -1507,10 +1507,14 @@ start_user_spot_host() {
 
 stage_outage_relocation() {
   local source="$1" target="$2" order="$3"
-  local source_port target_port run_id start_file source_prefix target_prefix etcd_ns
+  local redis_port source_port target_port run_id start_file source_prefix target_prefix etcd_ns
   local source_events target_events source_rid target_rid source_sequence=0 target_sequence=0
   local first second phase
-  read -r source_port target_port <<<"$(free_port 2)"
+  if [[ "${source}" != cpp && "${target}" != cpp ]]; then
+    read -r source_port target_port <<<"$(free_port 2)"
+  else
+    read -r redis_port source_port target_port <<<"$(free_port 3)"
+  fi
   run_id="outage-${source}-${target}-${order}-${source_port}"
   source_prefix="${RUN_DIR}/${run_id}.source"
   target_prefix="${RUN_DIR}/${run_id}.target"
@@ -1527,8 +1531,6 @@ stage_outage_relocation() {
     start_etcd "${run_id}-etcd" "${etcd_ns}"
     common+=(--etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}")
   else
-    local redis_port
-    read -r redis_port <<<"$(free_port 1)"
     start_redis "${run_id}-redis" "${redis_port}"
     common+=(--redis-endpoint "127.0.0.1:${redis_port}" --redis-key-prefix "zlink-cross-${run_id}")
   fi
@@ -1591,7 +1593,6 @@ PYTHON
   fi
 
   local setup_port sender_port owner_port etcd_ns redis_port
-  read -r setup_port sender_port owner_port <<<"$(free_port 3)"
   # Node setup does not finish Join into .NET (#5046), Java, or C++;
   # use Java setup to exercise the sealed completion contract.
   local setup_lang=node
@@ -1606,11 +1607,12 @@ PYTHON
   local -a common=(--mesh-name cross.user-spot-join --spot-id cross-lang-user-spot --actor-id "${actor_id}")
 
   if [[ "${sender}" != cpp && "${owner}" != cpp && "${setup_lang}" != cpp ]]; then
+    read -r setup_port sender_port owner_port <<<"$(free_port 3)"
     etcd_ns="zlink-cross-sealed-join-${sender}-${owner}"
     start_etcd sealed-join-etcd "${etcd_ns}"
     common+=(--etcd-endpoints "${ETCD_ENDPOINT}" --etcd-namespace "${etcd_ns}")
   else
-    read -r redis_port <<<"$(free_port 1)"
+    read -r redis_port setup_port sender_port owner_port <<<"$(free_port 4)"
     start_redis sealed-join-redis "${redis_port}"
     common+=(--redis-endpoint "127.0.0.1:${redis_port}" --redis-key-prefix zlink-cross-sealed-join)
   fi
