@@ -27,8 +27,8 @@ function createQuestMissionModule(instanceId: 'mission-a' | 'mission-b') {
   const configuration = createGameQuestConfigurationModule([
     spotRouterEndpointKey,
     instanceId === 'mission-a' ? 'missionAHttpUrl' : 'missionBHttpUrl',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir'
   ]);

@@ -7,16 +7,16 @@ Seven samples that use the public API of the Node.js/NestJS framework. Clone the
 
 | Sample | What it shows | Client runtime | Wiring |
 |---|---|---|---|
-| `Bingo.Ts` | Session, Entry Spot, room Spot, player Actor, timers and bound-session push | Chromium | Redis location store |
-| `TicTacToe.Ts` | Scale-out across two API and two Play processes, room lookup and live play | Chromium | Manual MeshNode peer and a Redis room route store |
-| `SupportChat.Ts` | Conversation ownership, agent assignment, reconnect, idle timers and close notices | Chromium | Redis location store |
-| `DeliveryDispatch.Ts` | Delivery dispatch, timeout reassignment and customer/courier status notices | Chromium | Redis location store |
-| `GameQuest.Ts` | Per-player quest-owner Spot, event stream and a read model | Chromium | Redis location store |
-| `ShoppingMall.Ts` | Order workflow, event stream, an HTTP read model and fanout events | Node.js HTTP client | Redis location store |
-| `ZoneWorld` | Actor zone crossing, Logical Multicast, node-direct calls, runtime events and an ops UI | Headless Node.js scenario with its own Chromium client | Redis location store |
+| `Bingo.Ts` | Session, Entry Spot, room Spot, player Actor, timers and bound-session push | Chromium | Location Store |
+| `TicTacToe.Ts` | Scale-out across two API and two Play processes, room lookup and live play | Chromium | Manual MeshNode peer and a Location Store for room lookup |
+| `SupportChat.Ts` | Conversation ownership, agent assignment, reconnect, idle timers and close notices | Chromium | Location Store |
+| `DeliveryDispatch.Ts` | Delivery dispatch, timeout reassignment and customer/courier status notices | Chromium | Location Store |
+| `GameQuest.Ts` | Per-player quest-owner Spot, event stream and a read model | Chromium | Location Store |
+| `ShoppingMall.Ts` | Order workflow, event stream, an HTTP read model and fanout events | Node.js HTTP client | Location Store |
+| `ZoneWorld` | Actor zone crossing, Logical Multicast, node-direct calls, runtime events and an ops UI | Headless Node.js scenario with its own Chromium client | Location Store |
 
-Only TicTacToe wires a MeshNode peer endpoint by hand. The other samples use the Redis location
-store to find Spot and Actor placement and to wire up peers.
+Only TicTacToe wires a MeshNode peer endpoint by hand. The other samples use the Location Store
+to find Spot and Actor placement and to wire up peers.
 
 Language-neutral content — business flow, message contracts and the smoke sequence — is owned by
 the repository's [common sample document](../../../doc/framework/common/sample/README.en.md) (only
@@ -32,8 +32,9 @@ The sample scripts have not been verified on macOS.
   `zlink@1.2.1`, which carries the Windows prebuild (#656) — an earlier framework release
   still gets `1.2.0` (see "Troubleshooting" below).
 - **Docker Desktop (or Docker Engine) running.** Nothing else. Each sample runner creates its own
-  Redis container (`redis:7.2-alpine`) and removes it when it exits, so you never install or start
-  Redis yourself.
+  Location server container (image and version in `../location-server-image.txt`) and removes it
+  when it exits; samples that keep their own data in Redis (`Bingo.Ts` and `ZoneWorld`) also start
+  one Redis container (`redis:7.2-alpine`). You never install or start either server yourself.
 - **Standalone samples that need Chromium install Playwright inside their own directory.** All six samples
   except `ShoppingMall.Ts` (including `ZoneWorld`) run their client in a real Chromium — see the
   "Client runtime" column above. After `npm install`, run `npm run browser:install` once in that
@@ -152,8 +153,9 @@ The detailed criteria for how a run works are owned by the repository's
 [common sample document](../../../doc/framework/common/sample/README.en.md), in the section on
 sample run scripts and Redis isolation.
 
-The runner generates each role's config file, starts the servers, starts its own Redis container,
-waits for readiness, runs the client self-check, and cleans up — you never start Redis yourself.
+The runner generates each role's config file, starts the servers, starts its own Location server
+container (and a Redis container for `Bingo.Ts` and `ZoneWorld`), waits for readiness, runs the
+client self-check, and cleans up — you never start them yourself.
 For example, Bingo's full client flow can be seen in
 [`Bingo.Ts/Client/bingo-client-scenario.ts`](Bingo.Ts/Client/bingo-client-scenario.ts).
 
@@ -168,8 +170,8 @@ PASS TicTacToe.Ts
 ```
 
 On failure there is no `PASS` line; the runner writes the failing role and the check that failed
-to standard error and exits non-zero. Either way, it cleans up the servers, Chromium and Redis
-container it started.
+to standard error and exits non-zero. Either way, it cleans up the servers, Chromium and containers
+it started.
 
 ## Troubleshooting
 

@@ -35,8 +35,8 @@ function createTicTacToePlayModule() {
     'playSpotEndpoint',
     'playStreamEndpoint',
     'playEndpoints',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'peerPlaySpotEndpoint',
     'instanceName',
     'logDir'

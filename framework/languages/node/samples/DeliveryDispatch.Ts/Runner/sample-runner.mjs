@@ -21,8 +21,8 @@ export async function runSample(ctx) {
     sessionStreamEndpoint: `ws://127.0.0.1:${await ctx.port()}`,
     sessionSpotRouterEndpoint: `tcp://127.0.0.1:${await ctx.port()}`,
     courierSessionSpotEndpoint: `tcp://127.0.0.1:${await ctx.port()}`,
-    redisEndpoint: ctx.redisEndpoint,
-    redisKeyPrefix: `deliverydispatch:node:${process.pid}:`,
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
     logDir: flowDir,
     workDir: ctx.workDir
   };
@@ -30,17 +30,17 @@ export async function runSample(ctx) {
     Object.fromEntries(keys.map((key) => [key, sample[key]])));
   for (const [role, entry, ready, configPath] of [
     ['tracking', 'dist/Server/Tracking/main.js', sample.trackingSpotEndpoint,
-      roleConfig('tracking', ['trackingEndpoint', 'trackingSpotEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])],
+      roleConfig('tracking', ['trackingEndpoint', 'trackingSpotEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])],
     ['customer-gateway', 'dist/Server/Session/main.js', sample.sessionStreamEndpoint,
-      roleConfig('customer-gateway', ['sessionSpotRouterEndpoint', 'sessionStreamEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir'])],
+      roleConfig('customer-gateway', ['sessionSpotRouterEndpoint', 'sessionStreamEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir'])],
     ['courier-session', 'dist/Server/CourierSession/main.js', sample.courierStreamEndpoint,
-      roleConfig('courier-session', ['courierStreamEndpoint', 'courierSessionSpotEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir'])],
+      roleConfig('courier-session', ['courierStreamEndpoint', 'courierSessionSpotEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir'])],
     ['courier-node-1', 'dist/Server/Courier/node1-main.js', sample.courierActorNode1SpotEndpoint,
-      roleConfig('courier-node-1', ['courierActorNode1SpotEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir'])],
+      roleConfig('courier-node-1', ['courierActorNode1SpotEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir'])],
     ['courier-node-2', 'dist/Server/Courier/node2-main.js', sample.courierActorNode2SpotEndpoint,
-      roleConfig('courier-node-2', ['courierActorNode2SpotEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir'])],
+      roleConfig('courier-node-2', ['courierActorNode2SpotEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir'])],
     ['dispatch', 'dist/Server/Dispatch/main.js', sample.dispatchSpotEndpoint,
-      roleConfig('dispatch', ['dispatchApiHttpUrl', 'dispatchEndpoint', 'dispatchSpotEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])]
+      roleConfig('dispatch', ['dispatchApiHttpUrl', 'dispatchEndpoint', 'dispatchSpotEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])]
   ]) {
     await ctx.start(role, entry, ['--config', configPath]);
     await ctx.waitTcp(ready);

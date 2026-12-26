@@ -14,8 +14,8 @@ type TicTacToeSampleConfig = {
   playSpotEndpoint: string;
   playSpotEndpoints: string[];
   playStreamEndpoint: string;
-  redisEndpoint: string;
-  redisKeyPrefix: string;
+  locationEndpoint: string;
+  locationNamespace: string;
   peerPlaySpotEndpoint: string;
   logDir: string;
 };

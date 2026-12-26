@@ -11,6 +11,7 @@ import process from 'node:process';
 // A port is taken by creating its lock file in the lease directory that every
 // runner and test on the host consults.
 export const redisPortRange = { min: 28000, max: 28099 };
+export const locationPortRange = redisPortRange;
 export const applicationPortRange = { min: 28100, max: 29999 };
 export const sharedPortLeaseDir = path.join(os.tmpdir(), 'zlink-sample-port-leases');
 

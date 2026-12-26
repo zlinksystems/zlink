@@ -25,8 +25,8 @@ function createCourierActorNodeModule(options: CourierOptions) {
       : 'courierActorNode2SpotEndpoint';
   const configuration = createDeliveryDispatchConfigurationModule([
     spotEndpointKey,
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir'
   ]);
 

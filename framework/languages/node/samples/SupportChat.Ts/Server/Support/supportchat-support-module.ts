@@ -22,8 +22,8 @@ function createSupportChatSupportModule() {
   class SupportChatSupportModule {}
   const configuration = createSupportChatConfigurationModule([
     'supportSpotEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir'
   ]);
 

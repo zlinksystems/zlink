@@ -17,8 +17,8 @@ function createDispatchCenterModule() {
   const configuration = createDeliveryDispatchConfigurationModule([
     'dispatchEndpoint',
     'dispatchSpotEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir'
   ]);

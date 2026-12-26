@@ -13,8 +13,11 @@ export async function runSample(ctx) {
   const supportSpotEndpoint = `tcp://127.0.0.1:${await ctx.port()}`;
   const sessionSpotEndpoint = `tcp://127.0.0.1:${await ctx.port()}`;
   const sessionStreamEndpoint = `ws://127.0.0.1:${await ctx.port()}`;
-  const redisKeyPrefix = `supportchat:node:${process.pid}:`;
-  const common = { redisEndpoint: ctx.redisEndpoint, redisKeyPrefix, logDir };
+  const common = {
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
+    logDir
+  };
   const supportConfig = ctx.writeConfig('support', {
     ...common, supportSpotEndpoint
   });

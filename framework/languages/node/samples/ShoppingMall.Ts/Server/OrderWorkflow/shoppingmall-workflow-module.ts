@@ -20,8 +20,8 @@ function createShoppingMallWorkflowModule(role: string): Function {
     role === SampleNames.workflowA ? 'workflowAHttpUrl' : 'workflowBHttpUrl',
     role === SampleNames.workflowA ? 'workflowASpotEndpoint' : 'workflowBSpotEndpoint',
     role === SampleNames.workflowA ? 'workflowASpotPubEndpoint' : 'workflowBSpotPubEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir'
   ]);

@@ -19,7 +19,7 @@ import { ActorCallerSetup } from './actor-caller-setup';
 // is reached without any Session binding? Roles: HTTP Client x1 (trigger only), ActorCaller (Object Client, this
 // file) x1, Actor (Object Server) x1. One operation: requestToActor starts and ends when the typed echo has been
 // validated. request, ordinary; 4096 bytes; one unbound Actor per logical stream, created during setup.
-// Store: run Docker Redis. Null: physical connections, Spot, worker, fanout and actor.sourceAdmission (no send).
+// Store: run Location server. Null: physical connections, Spot, worker, fanout and actor.sourceAdmission (no send).
 export class ActorNoBindRequestEchoScenario {
   private sequences: number[] = [];
 

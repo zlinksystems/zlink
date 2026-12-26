@@ -37,8 +37,8 @@ function createGameApiModule(instanceId: 'api-a' | 'api-b') {
   const configuration = createGameQuestConfigurationModule([
     streamEndpointKey,
     actorSpotEndpointKey,
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir',
     instanceId === 'api-a' ? 'apiAHttpUrl' : 'apiBHttpUrl'

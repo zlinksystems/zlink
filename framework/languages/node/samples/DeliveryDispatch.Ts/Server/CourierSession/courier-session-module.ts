@@ -16,8 +16,8 @@ function createCourierSessionModule() {
   const configuration = createDeliveryDispatchConfigurationModule([
     'courierStreamEndpoint',
     'courierSessionSpotEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir'
   ]);
 

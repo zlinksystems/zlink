@@ -1,13 +1,13 @@
-import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
+import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import type { ZLinkLocationOptions } from '@zlink-systems/framework';
 import type { SupportChatServerConfig } from './sample-config';
 
 function createSupportChatLocationStore(
-  config: Pick<SupportChatServerConfig, 'redisEndpoint' | 'redisKeyPrefix'>
-): ZLinkRedisLocationStore {
-  return new ZLinkRedisLocationStore({
-    url: `redis://${config.redisEndpoint}`,
-    keyPrefix: `${config.redisKeyPrefix}location`
+  config: Pick<SupportChatServerConfig, 'locationEndpoint' | 'locationNamespace'>
+): ZLinkEtcdLocationStore {
+  return new ZLinkEtcdLocationStore({
+    endpoints: [config.locationEndpoint],
+    namespace: config.locationNamespace
   });
 }
 

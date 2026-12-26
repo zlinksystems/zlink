@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const sampleName = 'Bingo.Ts';
+export const usesRedis = true;
 
 export async function runSample(ctx) {
   const redisKeyPrefix = `bingo:node:${process.pid}:`;
@@ -14,7 +15,12 @@ export async function runSample(ctx) {
   const playB = await bingoPlayConfig(ctx, 'b', redisKeyPrefix);
   const sessionA = await bingoSessionConfig(ctx, 'a', redisKeyPrefix);
   const sessionB = await bingoSessionConfig(ctx, 'b', redisKeyPrefix);
-  const common = { redisEndpoint: ctx.redisEndpoint, redisKeyPrefix };
+  const common = {
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
+    redisEndpoint: ctx.redisEndpoint,
+    redisKeyPrefix
+  };
   const flowDir = path.join(ctx.logDir, 'flow');
   fs.mkdirSync(flowDir, { recursive: true });
   const apiAConfig = ctx.writeConfig('api-a', {
@@ -112,6 +118,8 @@ async function bingoPlayConfig(ctx, suffix, redisKeyPrefix) {
   const sample = {
     nodeId: `play-${suffix}`,
     peerNodeId: `play-${suffix === 'a' ? 'b' : 'a'}`,
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
     redisEndpoint: ctx.redisEndpoint,
     redisKeyPrefix,
     logDir: path.join(ctx.logDir, 'flow'),
@@ -125,6 +133,8 @@ async function bingoPlayConfig(ctx, suffix, redisKeyPrefix) {
 async function bingoSessionConfig(ctx, suffix, redisKeyPrefix) {
   const sample = {
     nodeId: `session-${suffix}`,
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
     redisEndpoint: ctx.redisEndpoint,
     redisKeyPrefix,
     sessionEndpoint: `ws://127.0.0.1:${await ctx.port()}`,
