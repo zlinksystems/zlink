@@ -773,12 +773,14 @@ void test_relocation_ready_defer_rejects_invalid_targets_without_mutation (test_
                 state->serial_queue->pending_count () == pending_before
                 && state->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle)
                      == lifecycle_before;
-              state_unchanged = state->state_sync ([&] {
-                  return state->relocation_ready.phase
-                           == detail::relocation_ready_phase_t::unregistered
-                         && !state->relocation_ready.barrier
-                         && state->relocation_ready.turn.expired ();
-              });
+              state_unchanged = state->node->lane
+                                  .run ([&] {
+                                      return state->relocation_ready.phase
+                                               == detail::relocation_ready_phase_t::unregistered
+                                             && !state->relocation_ready.barrier
+                                             && state->relocation_ready.turn.expired ();
+                                  })
+                                  .get ();
           };
           const bool turn_ran = inside_turn ? state->run_serial_sync (name, run_check) : true;
           if (!inside_turn)
@@ -843,11 +845,14 @@ void test_relocation_ready_defer_rejects_invalid_targets_without_mutation (test_
           const auto pending_after_first = duplicate_state->serial_queue->pending_count ();
           const auto lifecycle_after_first =
             duplicate_state->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle);
-          const auto state_before_second = duplicate_state->state_sync ([&] {
-              return std::tuple{duplicate_state->relocation_ready.phase,
-                                duplicate_state->relocation_ready.barrier,
-                                duplicate_state->relocation_ready.turn.lock ()};
-          });
+          const auto state_before_second =
+            duplicate_state->node->lane
+              .run ([&] {
+                  return std::tuple{duplicate_state->relocation_ready.phase,
+                                    duplicate_state->relocation_ready.barrier,
+                                    duplicate_state->relocation_ready.turn.lock ()};
+              })
+              .get ();
           duplicate_invalid_operation =
             expect_invalid_operation ([&] { duplicate_context.relocation_ready ().defer (); });
           duplicate_queue_unchanged =
@@ -855,12 +860,15 @@ void test_relocation_ready_defer_rejects_invalid_targets_without_mutation (test_
             && duplicate_state->serial_queue->pending_count () == pending_after_first
             && duplicate_state->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle)
                  == lifecycle_after_first;
-          duplicate_state_unchanged = duplicate_state->state_sync ([&] {
-              return std::tuple{duplicate_state->relocation_ready.phase,
-                                duplicate_state->relocation_ready.barrier,
-                                duplicate_state->relocation_ready.turn.lock ()}
-                     == state_before_second;
-          });
+          duplicate_state_unchanged =
+            duplicate_state->node->lane
+              .run ([&] {
+                  return std::tuple{duplicate_state->relocation_ready.phase,
+                                    duplicate_state->relocation_ready.barrier,
+                                    duplicate_state->relocation_ready.turn.lock ()}
+                         == state_before_second;
+              })
+              .get ();
       });
     duplicate_state->end_relocation_ready ();
     duplicate_state->serial_queue->drain ();
