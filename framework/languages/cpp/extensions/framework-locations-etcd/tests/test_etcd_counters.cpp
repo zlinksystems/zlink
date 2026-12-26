@@ -8,11 +8,13 @@
 
 #include <atomic>
 #include <future>
+#include <semaphore>
 
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
 namespace zlink::framework::etcd
 {
 extern std::atomic<bool> expire_before_metadata_read;
+extern thread_local std::chrono::milliseconds next_write_timeout;
 }
 #endif
 
@@ -407,6 +409,81 @@ TEST (EtcdCounterTransaction, IncompatibleAddsUseSeparateTransactions)
     EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (dependent.result ().value ()));
     EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (mixed.result ().value ()));
     EXPECT_EQ (batch.applies.load (), 2);
+}
+
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+TEST (EtcdCounterTransaction, QueuedAddHonorsItsDeadline)
+{
+    queued_writes_t batch;
+    auto first = batch.start ();
+    next_write_timeout = 200ms;
+    const auto start = std::chrono::steady_clock::now ();
+    auto early = batch.store.write ({{}, {store_add_t{{"count"}, 10}}});
+    auto later = batch.store.write ({{}, {store_add_t{{"count"}, 1}}});
+    const auto completed = early.result_for (300ms);
+    const auto elapsed = std::chrono::steady_clock::now () - start;
+    EXPECT_FALSE (first.result_for (0ms));
+    EXPECT_FALSE (later.result_for (0ms));
+    batch.resume.set_value ();
+
+    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (first.result ().value ()));
+    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (later.result ().value ()));
+    ASSERT_TRUE (completed);
+    EXPECT_GE (elapsed, 200ms);
+    EXPECT_FALSE (*completed);
+    EXPECT_EQ (completed->error_kind (), framework_error_kind_t::internal_failure);
+    const auto payload = batch.backend.get (key ("test", 'p', "count"));
+    ASSERT_TRUE (payload);
+    EXPECT_EQ (payload->value (), "1");
+}
+#endif
+
+TEST (EtcdCounterTransaction, SharedApplyHonorsEachDeadline)
+{
+    std::binary_semaphore entered (0), resume (0);
+    std::atomic<int> applies{0};
+    fake_etcd_t backend;
+    auto options = backend.options ();
+    options.operation_timeout = 800ms;
+    etcd_location_store_t store (options);
+    backend.txn_fault = [&] (auto *, const auto &request, auto *response) {
+        if (applying (request) && ++applies <= 2) {
+            entered.release ();
+            resume.acquire ();
+        }
+        return backend.transact (request, response);
+    };
+    auto first = store.write ({{}, {store_add_t{{"seed"}, 1}}});
+    if (!entered.try_acquire_for (2s)) {
+        resume.release ();
+        FAIL () << "First apply did not start";
+    }
+    const auto start = std::chrono::steady_clock::now ();
+    auto early = store.write ({{}, {store_add_t{{"count"}, 10}}});
+    EXPECT_FALSE (early.result_for (400ms));
+    auto later = store.write ({{}, {store_add_t{{"count"}, 1}}});
+    resume.release ();
+    if (!entered.try_acquire_for (300ms)) {
+        resume.release ();
+        FAIL () << "Shared apply did not start";
+    }
+    const auto completed = early.result_for (500ms);
+    const auto elapsed = std::chrono::steady_clock::now () - start;
+    EXPECT_FALSE (later.result_for (0ms));
+    resume.release ();
+
+    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (first.result ().value ()));
+    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (later.result ().value ()));
+    ASSERT_TRUE (completed);
+    EXPECT_GE (elapsed, options.operation_timeout);
+    EXPECT_LT (elapsed, options.operation_timeout + 100ms);
+    EXPECT_FALSE (*completed);
+    EXPECT_EQ (completed->error_kind (), framework_error_kind_t::internal_failure);
+    EXPECT_EQ (early.result ().exception (), completed->exception ());
+    EXPECT_EQ (applies.load (), 2);
+    const auto payload = backend.get (key ("test", 'p', "count"));
+    ASSERT_TRUE (payload);
+    EXPECT_EQ (payload->value (), "11");
 }
 
 TEST (EtcdCounterTransaction, ExpiredQueuedAddDoesNotChangeLaterSum)

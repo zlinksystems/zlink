@@ -4,6 +4,7 @@
 #include "cursor.hpp"
 #include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_store_write.hpp"
+#include <grpcpp/alarm.h>
 #include <algorithm>
 #include <map>
 #include <deque>
@@ -13,6 +14,7 @@ namespace zlink::framework::etcd
 {
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
 std::atomic<bool> expire_before_metadata_read{false};
+thread_local std::chrono::milliseconds next_write_timeout{};
 #endif
 
 namespace
@@ -368,27 +370,48 @@ struct etcd_location_store_t::impl_t
 
     struct entry_t
     {
+        using outcome_t = result_t<store_write_result_t>;
+
+        entry_t (store_write_request_t value, operation_t op, std::shared_ptr<std::mutex> mutex) :
+            request (std::move (value)),
+            operation (std::move (op)),
+            dispatch_mutex (std::move (mutex))
+        {
+        }
+
         store_write_request_t request;
         operation_t operation;
+        std::shared_ptr<std::mutex> dispatch_mutex;
         task_completion_source_t<store_write_result_t> source;
-        bool settled = false;
+        grpc::Alarm alarm;
+        std::atomic<bool> settled{false};
         std::optional<store_write_result_t> deferred;
+
+        void complete (outcome_t outcome)
+        {
+            bool won;
+            {
+                std::lock_guard lock (*dispatch_mutex);
+                won = !settled.exchange (true);
+            }
+            if (!won)
+                return;
+            alarm.Cancel ();
+            source.complete (std::move (outcome));
+        }
 
         void finish (std::optional<store_write_result_t> result = {})
         {
-            if (settled)
-                return;
-            settled = true;
-            using outcome_t = result_t<store_write_result_t>;
-            source.complete (result && !operation.expired ()
-                               ? outcome_t::success (std::move (*result))
-                               : outcome_t::failure (framework_error_kind_t::internal_failure,
-                                                     store_failure_message));
+            complete (result && !operation.expired ()
+                        ? outcome_t::success (std::move (*result))
+                        : outcome_t::failure (framework_error_kind_t::internal_failure,
+                                              store_failure_message));
         }
     };
 
     using group_t = std::vector<std::shared_ptr<entry_t>>;
     std::mutex writes_mutex;
+    std::shared_ptr<std::mutex> dispatch_mutex = std::make_shared<std::mutex> ();
     std::deque<std::shared_ptr<entry_t>> waiting;
     bool draining = false;
 
@@ -400,6 +423,10 @@ struct etcd_location_store_t::impl_t
         std::set<std::string_view> keys;
         std::size_t bytes = 0;
         while (!waiting.empty ()) {
+            if (waiting.front ()->settled) {
+                waiting.pop_front ();
+                continue;
+            }
             const auto &request = waiting.front ()->request;
             bytes += runtime::location_write_bytes (request);
             bool compatible = true;
@@ -435,20 +462,26 @@ struct etcd_location_store_t::impl_t
         return group;
     }
 
-    static bool expire (const group_t &group)
+    static bool expire (group_t &group)
     {
-        bool removed = false;
-        for (auto &entry : group)
-            if (!entry->settled && entry->operation.expired ()) {
-                entry->finish ();
-                removed = true;
-            }
-        return removed;
+        // An alarm can settle a batch after its mutations entered the plan.
+        // Remove any settled or expired entry and rebuild before sending.
+        return std::erase_if (group,
+                              [] (const auto &entry) {
+                                  if (entry->settled)
+                                      return true;
+                                  if (!entry->operation.expired ())
+                                      return false;
+                                  entry->finish ();
+                                  return true;
+                              })
+               != 0;
     }
 
     // Only accepted batches advance the counter overlay. A failed comparison
     // discards this overlay, but never reopens an independently settled entry.
-    static store_write_request_t plan (const group_t &group, decision_t &decision)
+    static store_write_request_t
+    plan (const group_t &group, decision_t &decision, group_t &participants)
     {
         store_write_request_t writes;
         std::map<std::string_view, store_put_t> counters;
@@ -493,8 +526,7 @@ struct etcd_location_store_t::impl_t
                 }
             }
             catch (const std::exception &) {
-                entry->settled = true;
-                entry->source.complete (
+                entry->complete (
                   zlink::framework::detail::result_access_t::failure<store_write_result_t> (
                     std::current_exception ()));
                 continue;
@@ -502,8 +534,11 @@ struct etcd_location_store_t::impl_t
             if (entry->deferred) {
                 if (!dependent)
                     entry->finish (entry->deferred);
+                else
+                    participants.push_back (entry);
                 continue;
             }
+            participants.push_back (entry);
             for (auto &put : additions) {
                 auto &record = decision.records.at (put.key.value);
                 record.accumulated = runtime::parse_location_counter (to_string (put.bytes));
@@ -518,7 +553,7 @@ struct etcd_location_store_t::impl_t
         return writes;
     }
 
-    task_t<void> commit_group (const group_t &group)
+    task_t<void> commit_group (group_t &group)
     {
         for (;;) {
             expire (group);
@@ -578,19 +613,35 @@ struct etcd_location_store_t::impl_t
             }
             if (expire (group))
                 continue;
-            auto writes = plan (group, decision);
+            group_t participants;
+            auto writes = plan (group, decision, participants);
             if (writes.mutations.empty ()) {
                 // A condition-only success is linearized by the snapshot itself.
                 wire::TxnResponse snapshot;
-                for (auto &entry : group)
+                for (auto &entry : participants)
                     if (!entry->settled)
                         entry->finish (applied (entry->request, decision.now, snapshot));
                 co_return;
             }
             auto apply = apply_request (writes, decision);
-            if (expire (group))
+            std::optional<task_t<wire::TxnResponse>> apply_task;
+            bool rebuild = false;
+            {
+                std::lock_guard lock (*dispatch_mutex);
+                for (const auto &entry : participants) {
+                    if (entry->settled || entry->operation.expired ()) {
+                        rebuild = true;
+                        break;
+                    }
+                }
+                if (!rebuild)
+                    apply_task.emplace (client.txn (std::move (apply), *latest));
+            }
+            if (rebuild) {
+                expire (group);
                 continue;
-            auto response = co_await client.txn (std::move (apply), *latest);
+            }
+            auto response = co_await std::move (*apply_task);
             if (!response.has_header () || response.header ().cluster_id () != decision.cluster)
                 store_failure ();
             if (!response.succeeded ())
@@ -626,7 +677,7 @@ struct etcd_location_store_t::impl_t
     task_t<void> commit_single (std::shared_ptr<entry_t> entry, std::shared_ptr<void> lifetime)
     {
         (void) lifetime;
-        const group_t group{entry};
+        group_t group{entry};
         try {
             co_await commit_group (group);
         }
@@ -637,9 +688,17 @@ struct etcd_location_store_t::impl_t
 
     task_t<store_write_result_t> write (store_write_request_t request, operation_t operation)
     {
-        auto entry =
-          std::make_shared<entry_t> (entry_t{std::move (request), operation, {}, false, {}});
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+        if (const auto timeout = std::exchange (next_write_timeout, {}); timeout.count ())
+            operation = operation_t (timeout, operation.lifetime);
+#endif
+        auto entry = std::make_shared<entry_t> (std::move (request), operation, dispatch_mutex);
         auto result = entry->source.task ();
+        entry->alarm.Set (operation.deadline, [weak = std::weak_ptr (entry)] (bool expired) {
+            if (expired)
+                if (auto pending = weak.lock ())
+                    pending->finish ();
+        });
         const auto &mutations = entry->request.mutations;
         if (std::none_of (mutations.begin (), mutations.end (), [] (const auto &mutation) {
                 return std::holds_alternative<store_add_t> (mutation);
