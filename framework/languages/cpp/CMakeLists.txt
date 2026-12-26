@@ -3154,6 +3154,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_actor_left_supersession PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
+    test_cpp_framework_relocation_missing_authority
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_missing_authority.cpp
+    "framework-unit;framework-contract;framework-actor;relocation" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_relocation_missing_authority)
+  target_include_directories(test_cpp_framework_relocation_missing_authority PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
     test_cpp_framework_maintenance_failure
     tests/Zlink.Framework.UnitTests/test_cpp_framework_maintenance_failure.cpp
     "framework-unit;framework-contract;framework-actor;relocation"
@@ -3470,6 +3477,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_readiness_retired_source
     COMMAND test_cpp_framework_execution --readiness-retired-source
+    LABELS "framework-unit;framework-contract;execution;spot;relocation"
+    TIER unit
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_readiness_completion_lifetime
+    COMMAND test_cpp_framework_execution --readiness-completion-lifetime
     LABELS "framework-unit;framework-contract;execution;spot;relocation"
     TIER unit
     TIMEOUT 30)
@@ -3886,6 +3899,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/support/spot_close_scenario_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_contract.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_acceptance.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_leave_membership.cpp
       # Keep the original GoogleTest registration order across translation units.
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_user_spot_creation.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relay_admission.cpp

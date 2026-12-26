@@ -960,7 +960,7 @@ final class ZLinkAggregateRelocationAttemptTest {
             this.actorOnly = actorOnly;
             primary = actorOnly ? ZLinkAuthorityKeyCodec.actor("attempt-a") : PRIMARY;
             this.store = store;
-            coordinator = new ZLinkAggregateRelocationCoordinator(store);
+            coordinator = new ZLinkAggregateRelocationCoordinator(store, ignored -> true);
             owner = claim("attempt-owner");
             targetOwner = claim("attempt-target-owner");
             source = descriptor("attempt-source", owner);

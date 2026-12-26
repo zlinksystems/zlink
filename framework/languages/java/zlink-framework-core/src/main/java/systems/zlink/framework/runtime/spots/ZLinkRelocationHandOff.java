@@ -1,9 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
+import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.spots.ZLinkRelocationTransitionClient.AuthoritySettlement;
 
 import java.time.Duration;
@@ -322,6 +324,21 @@ final class ZLinkRelocationHandOff {
                         (ignored, failure) -> {
                             if (failure != null) metrics.complete(null, client.sourceStopped());
                         });
+    }
+
+    /**
+     * Removes the source node's cached routes for every object whose relocation commit was just
+     * confirmed, after the Message Follow routes have been registered (location runtime §7.3).
+     */
+    static void invalidateRelocatedRoutes(
+            ZLinkStoreLocationResolvers resolvers, ZLinkSpotRetireControl.StageRequest request) {
+        for (var participant : request.participants()) {
+            if (participant.placementKind() == ZLinkPlacementObjectKind.ACTOR) {
+                resolvers.invalidateActorRoute(participant.objectId());
+            } else {
+                resolvers.invalidateSpotRoute(participant.objectId());
+            }
+        }
     }
 
     private static Throwable unwrap(Throwable failure) {

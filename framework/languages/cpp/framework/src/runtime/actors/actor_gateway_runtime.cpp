@@ -1474,8 +1474,7 @@ task_t<detail::actor_join_reply_t>
 actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> context,
                                          zlink::message_t request,
                                          std::chrono::milliseconds timeout,
-                                         bool completion_requested,
-                                         bool admission_already_reserved)
+                                         bool completion_requested)
 {
     detail::actor_gateway_state_t::join_entry_spot_dispatcher_t dispatcher;
     context->_state->sync ([&] {
@@ -1496,8 +1495,8 @@ actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> contex
             }
         }
     });
-    auto joined = co_await dispatcher (*context->_actor_ref, request, timeout, completion_requested,
-                                       admission_already_reserved);
+    auto joined =
+      co_await dispatcher (*context->_actor_ref, request, timeout, completion_requested);
     co_return co_await complete_actor_join (context->_state, context->_actor_ref,
                                             std::move (joined));
 }

@@ -206,14 +206,14 @@ final class ZLinkRelocationReplyRowRenewalTest {
                     new ZLinkUserSpotRetireTargetEndpoint(
                             RoutingId.from("target"),
                             1,
-                            new ZLinkAggregateRelocationCoordinator(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
                             new ZLinkUserSpotAggregateStagingOwner(
                                     new ZLinkUserSpotRetireTargetFixture.FakeStagingBackend()),
                             ignored -> ZLinkUserSpotRetireTargetFixture.TestSpot.class,
                             null,
                             null,
                             Duration.ofSeconds(1),
-                            ignored -> CompletableFuture.completedFuture(null),
+                            (ignored, cancellation) -> CompletableFuture.completedFuture(null),
                             null,
                             ZLinkSpotRetireControl.client(peer),
                             repository,

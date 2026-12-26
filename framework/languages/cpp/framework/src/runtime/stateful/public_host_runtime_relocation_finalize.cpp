@@ -266,6 +266,16 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         }
     }
 
+    // Relocation flow §4.6: the targets are Ready here, so the host that opened them notifies
+    // the queues they restored. The Join still orders its Actor's first handler.
+    for (const auto &target : attempt.targets) {
+        auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
+        detail::observe_task_completion (
+          *notified, [self = shared_from_this (), notified] (const result_t<bool> &result) {
+              self->_options.mesh.runtime_failures->capture ([&] { (void) result.value (); });
+          });
+    }
+
     if (actor_join_dispatch_open)
         co_return true;
     if (committed == stateful::stateful_error_t::none)

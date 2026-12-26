@@ -53,5 +53,26 @@ struct spot_node_runtime_test_access_t
                                                   {}, 1, queue, nullptr, preparation);
         co_return;
     }
+
+    static task_t<std::shared_ptr<local_spot_create_result_t>>
+    create_spot_context (spot_node_runtime_t &node,
+                         std::string spot_name,
+                         spot_id_t spot_id,
+                         zlink::message_t request,
+                         std::uint64_t object_generation = 1,
+                         std::string mesh_name = {},
+                         std::function<task_t<void> (void *)> staged_restore = {},
+                         std::uint64_t authority_owner_generation = 1,
+                         std::shared_ptr<runtime::serial_execution_queue_t> retained_queue = {},
+                         std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
+                         std::shared_ptr<spot_serial_executor_t::preparation_t> inherited = {},
+                         bool admission_reserved = false)
+    {
+        return node.create_spot_context (
+          std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
+          std::move (mesh_name), std::move (staged_restore), authority_owner_generation,
+          std::move (retained_queue), preparation_terminal, std::move (inherited),
+          admission_reserved);
+    }
 };
 } // namespace zlink::framework::detail

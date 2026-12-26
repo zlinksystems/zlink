@@ -232,6 +232,7 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
     // queue. Reuse its join-delivery work item so the drain owns the wait once.
     const auto operation = actor_join_operation_id (reservation_id);
     auto work = std::make_shared<spot_node_builder_state_t::join_delivery_work_t> (operation);
+    work->actor_key = key;
     work->waiting.store ("actor_join_barrier", std::memory_order_relaxed);
     _state->lane.run ([&] { _state->pending_join_delivery_work.insert (work); }).get ();
     auto retire_work = [state = _state, work,
@@ -402,6 +403,51 @@ spot_node_runtime_t::take_actor_application_suffix (const actor_ref_t &actor_ref
     co_return co_await queue->take_application_suffix (std::move (seal));
 }
 
+std::vector<runtime::serial_prefix_work_t>
+spot_node_runtime_t::actor_handoff_prefix (const actor_ref_t &actor_ref,
+                                           std::vector<handoff_packet_t> backlog,
+                                           service_provider_t services,
+                                           const std::string &transfer_id)
+{
+    auto owner = std::make_shared<spot_node_runtime_t> (_state);
+    order_bound_session_handoff (backlog);
+    std::vector<runtime::serial_prefix_work_t> prefix;
+    prefix.reserve (backlog.size ());
+    for (auto &packet : backlog) {
+        runtime::serial_prefix_work_t item;
+        item.name = "actor-handoff-prefix";
+        item.options.application_record = packet.application_record;
+        item.cancel = [owner, packet] () mutable {
+            if (packet.application_record && packet.application_record->invocation ()) {
+                packet.content_type =
+                  std::move (packet.application_record->invocation ()->second.content_type);
+                packet.metadata =
+                  std::move (packet.application_record->invocation ()->second.values);
+            }
+            std::vector<handoff_packet_t> rejected;
+            rejected.push_back (std::move (packet));
+            fail_handoff_backlog (owner->_state, std::move (rejected));
+        };
+        item.work = [owner, actor_ref, services, transfer_id,
+                     packet = std::move (packet)] (auto complete) mutable {
+            std::vector<handoff_packet_t> single;
+            single.push_back (std::move (packet));
+            auto replay = owner->replay_actor_handoff_batch (actor_ref, std::move (single),
+                                                             services, transfer_id, true, {});
+            detail::serial_turn_scope_t mailbox_scope ({});
+            detail::observe_task_completion (replay, [owner, complete = std::move (complete)] (
+                                                       const result_t<void> &result) mutable {
+                complete ([result] {
+                    if (!result)
+                        std::rethrow_exception (result.exception ());
+                });
+            });
+        };
+        prefix.push_back (std::move (item));
+    }
+    return prefix;
+}
+
 task_t<result_t<void>>
 spot_node_runtime_t::open_local_actor_handoff (actor_ref_t actor_ref,
                                                std::string expected_source_transfer)
@@ -440,7 +486,7 @@ spot_node_runtime_t::open_local_actor_handoff (actor_ref_t actor_ref,
                                       "local Actor handoff services are unavailable");
     auto owner = std::make_shared<spot_node_runtime_t> (state);
     const auto accepted = co_await executor->queue ()->adopt_application_prefix (
-      [owner, actor_ref, key, context, services = std::move (*services),
+      [owner, actor_ref, key, services = std::move (*services),
        expected_source_transfer] () mutable {
           // The target FIFO owns this turn. Removing the previous move and
           // installing all record positions therefore precedes handler entry.
@@ -450,41 +496,8 @@ spot_node_runtime_t::open_local_actor_handoff (actor_ref_t actor_ref,
           owner->_state->actor_transfer_coordinator->finish_move_replay (
             key,
             [&] (std::vector<handoff_packet_t> backlog) {
-                order_bound_session_handoff (backlog);
-                prefix.reserve (backlog.size ());
-                for (auto &packet : backlog) {
-                    runtime::serial_prefix_work_t item;
-                    item.name = "actor-handoff-prefix";
-                    item.options.application_record = packet.application_record;
-                    item.cancel = [owner, packet] () mutable {
-                        if (packet.application_record && packet.application_record->invocation ()) {
-                            packet.content_type = std::move (
-                              packet.application_record->invocation ()->second.content_type);
-                            packet.metadata =
-                              std::move (packet.application_record->invocation ()->second.values);
-                        }
-                        std::vector<handoff_packet_t> rejected;
-                        rejected.push_back (std::move (packet));
-                        fail_handoff_backlog (owner->_state, std::move (rejected));
-                    };
-                    item.work = [owner, actor_ref, services, transfer_id, context,
-                                 packet = std::move (packet)] (auto complete) mutable {
-                        std::vector<handoff_packet_t> single;
-                        single.push_back (std::move (packet));
-                        auto replay = owner->replay_actor_handoff_batch (
-                          actor_ref, std::move (single), services, transfer_id, true, {});
-                        detail::serial_turn_scope_t mailbox_scope ({});
-                        detail::observe_task_completion (
-                          replay, [owner, complete = std::move (complete)] (
-                                    const result_t<void> &result) mutable {
-                              complete ([result] {
-                                  if (!result)
-                                      std::rethrow_exception (result.exception ());
-                              });
-                          });
-                    };
-                    prefix.push_back (std::move (item));
-                }
+                prefix = owner->actor_handoff_prefix (actor_ref, std::move (backlog), services,
+                                                      transfer_id);
             },
             expected_source_transfer);
           return prefix;

@@ -230,6 +230,9 @@ final class ZLinkActorJoinStoreAdmissionTest {
                     new AtomicReference<>();
             var acceptedAt = Instant.EPOCH.plusSeconds(5);
             var targetClock = new AtomicReference<>(Instant.EPOCH);
+            var permit =
+                    new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(1)
+                            .acquire("test");
             var result =
                     admission(Map.of("canonical-type", Factory.class), admitted::set)
                             .prepareCanonicalRoutedActor(
@@ -246,7 +249,9 @@ final class ZLinkActorJoinStoreAdmissionTest {
                                         callbacks.incrementAndGet();
                                         return CompletableFuture.completedFuture(
                                                 ZLinkSpotActorJoinResult.accept());
-                                    })
+                                    },
+                                    permit)
+                            .whenComplete((ignored, failure) -> permit.closeIfUntransferred())
                             .toCompletableFuture()
                             .join();
             assertEquals(true, result.accepted());
@@ -284,6 +289,9 @@ final class ZLinkActorJoinStoreAdmissionTest {
         var forgedActor = actorFence(ACTOR_ID, 7L, NODE, -9L, 2L, 4L);
         var target = spotFence("spot", 11L, NODE, -9L, 2L, 3L);
         var forged = canonicalJoin(43L, forgedActor, false, target);
+        var permit =
+                new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(1)
+                        .acquire("test");
         CompletionException error =
                 assertThrows(
                         CompletionException.class,
@@ -300,7 +308,10 @@ final class ZLinkActorJoinStoreAdmissionTest {
                                                 ignored -> CompletableFuture.completedFuture(null),
                                                 ignored ->
                                                         CompletableFuture.completedFuture(
-                                                                ZLinkSpotActorJoinResult.accept()))
+                                                                ZLinkSpotActorJoinResult.accept()),
+                                                permit)
+                                        .whenComplete(
+                                                (ignored, failure) -> permit.closeIfUntransferred())
                                         .toCompletableFuture()
                                         .join());
         assertEquals(
@@ -394,8 +405,12 @@ final class ZLinkActorJoinStoreAdmissionTest {
                     }
 
                     @Override
-                    public void admitCanonical(CanonicalAdmission admission) {
+                    public void admitCanonical(
+                            CanonicalAdmission admission,
+                            systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission.Permit
+                                    admissionPermit) {
                         canonicalAdmission.accept(admission);
+                        admissionPermit.close();
                     }
                 });
         ZLinkActorSpotAdmission admission = new ZLinkActorSpotAdmission();

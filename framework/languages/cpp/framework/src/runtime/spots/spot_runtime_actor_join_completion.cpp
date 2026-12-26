@@ -141,14 +141,20 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
     if (!immediate) {
         _state->lane
           .run ([&] {
+              const auto key = actor_key (actor_ref);
+              const bool has_admitted_barrier = std::any_of (
+                _state->pending_join_delivery_work.begin (),
+                _state->pending_join_delivery_work.end (), [&] (const auto &existing) {
+                    return existing && !existing->actor_key.empty () && existing->actor_key == key;
+                });
               if (_state->delivered_join_completions.contains (operation)
                   || _state->delivering_join_completions.contains (operation)) {
                   immediate.emplace (result_t<void>::success ());
-              } else if (_state->stopping.load (std::memory_order_acquire)) {
+              } else if (_state->stopping.load (std::memory_order_acquire)
+                         && !has_admitted_barrier) {
                   immediate.emplace (result_t<void>::failure (framework_error_kind_t::shutting_down,
                                                               "Spot node is stopping"));
               } else {
-                  const auto key = actor_key (actor_ref);
                   const auto factory = _state->actor_factories.find (std::string (
                     ::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)));
                   const auto instance = _state->actor_instances.find (key);
@@ -334,9 +340,9 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
           callback_context ? callback_context->ensure_spot_serial_executor () : nullptr;
         if (callback_executor && callback_executor->uses_spot_execution_gate ()) {
             const auto turn = detail::capture_current_serial_turn ();
-            callback_context->run_serial_task_async (
-              "actor-join-completion", std::move (invoke_callback), std::move (finish_callback), {},
-              {}, {}, {}, 0, turn);
+            callback_context->continue_serial_task_async ("actor-join-completion",
+                                                          std::move (invoke_callback),
+                                                          std::move (finish_callback), turn);
             return;
         }
         auto observed = [&] {

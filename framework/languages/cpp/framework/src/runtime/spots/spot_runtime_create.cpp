@@ -622,7 +622,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
     try {
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
-          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {}, true);
+          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {},
+          true);
     }
     catch (...) {
         failure = std::current_exception ();

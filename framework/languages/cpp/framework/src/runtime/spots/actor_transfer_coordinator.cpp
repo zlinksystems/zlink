@@ -1475,18 +1475,6 @@ bool actor_transfer_coordinator_t::mark_target_committed (const std::string &tra
       .get ();
 }
 
-task_t<actor_transfer_coordinator_t::backlog_result_t>
-actor_transfer_coordinator_t::complete_commit_and_take_backlog_async (std::string transfer_id,
-                                                                      actor_ref_t source_actor,
-                                                                      spot_id_t target_spot_id)
-{
-    return _lane.run_task ([this, transfer_id = std::move (transfer_id),
-                            source_actor = std::move (source_actor),
-                            target_spot_id = std::move (target_spot_id)] () -> backlog_result_t {
-        return complete_commit_and_take_backlog_on_lane (transfer_id, source_actor, target_spot_id);
-    });
-}
-
 actor_transfer_coordinator_t::backlog_result_t
 actor_transfer_coordinator_t::complete_commit_and_take_backlog_on_lane (
   const std::string &transfer_id, const actor_ref_t &source_actor, const spot_id_t &target_spot_id)

@@ -222,7 +222,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                 long secondBindingGeneration =
                         secondOwner.boundBindingGeneration(SECOND_ACTOR_ID).orElseThrow();
 
-                var sourceCoordinator = new ZLinkAggregateRelocationCoordinator(repository);
+                var sourceCoordinator =
+                        new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
                 var sourceBuilder =
                         new ZLinkUserSpotRetireSourceBuilder(
                                 MESH,
@@ -340,7 +341,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                     return;
                 }
 
-                var targetCoordinator = new ZLinkAggregateRelocationCoordinator(repository);
+                var targetCoordinator =
+                        new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
                 var endpoint =
                         new ZLinkUserSpotRetireTargetEndpoint(
                                 TARGET_RID,
@@ -351,7 +353,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 (lane, record) -> CompletableFuture.completedFuture(null),
                                 sessionPeer,
                                 Duration.ofSeconds(3),
-                                ignored -> CompletableFuture.completedFuture(null));
+                                (ignored, cancellation) -> CompletableFuture.completedFuture(null));
                 var readyReply = new AtomicReference<ServiceWireV1.ServiceRecord>();
                 var sourceMachine = new AtomicReference<ZLinkCanonicalRelocationStateMachine>();
                 var targetMachine = new AtomicReference<ZLinkCanonicalRelocationStateMachine>();
@@ -481,7 +483,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                         secondBindingGeneration,
                         routesByActorId.get(SECOND_ACTOR_ID).session().bindingGeneration());
 
-                prepared.completeSourceBarrierCommit()
+                prepared.completeSourceBarrierCommit(committed)
                         .toCompletableFuture()
                         .get(10, TimeUnit.SECONDS);
                 prepared.discardInitialAfterCommit().toCompletableFuture().get();
