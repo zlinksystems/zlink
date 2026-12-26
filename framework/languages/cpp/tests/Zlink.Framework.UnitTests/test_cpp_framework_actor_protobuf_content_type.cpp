@@ -571,11 +571,13 @@ class ActorProtobufContentType : public testing::Test
         ASSERT_TRUE (place_on (owner_services, caller_services));
     }
 
-    // Sends what `owner` places from now on to `target`.
+    // Sends what either host places from now on to `target`.
     bool place_on (fw::service_provider_t &target, fw::service_provider_t &other)
     {
         return set_published_placement_weight (target, 100, &owner_services)
-               && set_published_placement_weight (other, 0, &owner_services);
+               && set_published_placement_weight (target, 100, &caller_services)
+               && set_published_placement_weight (other, 0, &owner_services)
+               && set_published_placement_weight (other, 0, &caller_services);
     }
 
     // Records the request of every actorJoin command that arrives at `caller`, "<packet name>,
