@@ -206,9 +206,7 @@ for (const executionMode of [
         })(WhoHandler);
         nest.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'LeaveActor' })(LeaveHandler);
 
-        const builder = nest
-          .zlinkFramework()
-          .addLocationStore(provider);
+        const builder = nest.zlinkFramework().addLocationStore(provider);
         builder
           .configureLocations()
           .pollingIntervalMs(20)
@@ -487,9 +485,7 @@ test(
         packetName: 'Join'
       })(JoinHandler);
 
-      const builder = nest
-        .zlinkFramework()
-        .addLocationStore(provider);
+      const builder = nest.zlinkFramework().addLocationStore(provider);
       builder
         .configureLocations()
         .pollingIntervalMs(20)
@@ -718,9 +714,7 @@ async function startHeldJoinPair(t, nonce) {
       packetName: 'Join'
     })(JoinHandler);
 
-    const builder = nest
-      .zlinkFramework()
-      .addLocationStore(provider);
+    const builder = nest.zlinkFramework().addLocationStore(provider);
     builder
       .configureLocations()
       .pollingIntervalMs(20)
@@ -933,7 +927,8 @@ async function createPreflightLoopHost(
   };
 
   host.setSpotManager({
-    relocationActivations: () => (hasCommittedWork ? [{ spotId: 'room-1' }] : []),
+    relocationActivations: () =>
+      hasCommittedWork ? [{ spotId: 'room-1', domain: { kind: 'user' } }] : [],
     isSpotClosing: () => false,
     formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
   });
@@ -1136,9 +1131,7 @@ test(
       })(WhoHandler);
       nest.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'LeaveActor' })(LeaveHandler);
 
-      const builder = nest
-        .zlinkFramework()
-        .addLocationStore(provider);
+      const builder = nest.zlinkFramework().addLocationStore(provider);
       builder
         .configureLocations()
         .pollingIntervalMs(20)
@@ -1553,7 +1546,7 @@ test('automatic peer readiness checks every object-hosting mesh and skips non-ob
   host.routeMeshCoordinator.relocateHost = async () => ({ kind: 'drained' });
   host.publishHostRelocated = async () => {};
   host.setSpotManager({
-    relocationActivations: () => [{ spotId: 'room-1' }],
+    relocationActivations: () => [{ spotId: 'room-1', domain: { kind: 'user' } }],
     isSpotClosing: () => false,
     formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
   });
