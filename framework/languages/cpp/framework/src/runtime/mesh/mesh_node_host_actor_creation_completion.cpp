@@ -365,6 +365,12 @@ mesh_node_host_service_t::complete_remote_actor_creation (
 
 task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_creation (
   task_t<zlink::framework::detail::actor_join_reply_t> joining,
+  target_reservation_ops_t ops,
+  std::shared_ptr<location_repository_t> store,
+  std::shared_ptr<detail::mesh_node_runtime_t> node,
+  std::shared_ptr<void> admission,
+  serializer_registry_t *serializers,
+  std::chrono::steady_clock::time_point deadline,
   mesh_node_descriptor_t target,
   actor_ref_t created,
   actor_id_t actor_id,
@@ -376,14 +382,21 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
   std::chrono::system_clock::time_point operation_deadline,
   unconfirmed_reservation_tracker_t::handle_t tracked)
 {
-    const auto owns_live = make_target_owns_live (fence.target.owner);
-    const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
-                                           : cleanup_discarded_reservation_fn{};
-    const auto lease_ended = make_target_on_owner_lease_ended ();
-    const auto ops = make_target_reservation_ops (_location_store, owns_live, lease_ended, cleanup);
+    struct local_creation_t
+    {
+        std::shared_ptr<detail::mesh_node_runtime_t> node;
+        actor_ref_t actor;
+        std::shared_ptr<void> admission;
+        bool ready = false;
 
-    const auto deadline =
-      std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
+        ~local_creation_t ()
+        {
+            admission.reset ();
+            node->settle_application_actor_creation (actor, ready);
+        }
+    } local{node, created, std::move (admission)};
+    const auto &owns_live = ops.owns_live;
+    const auto owner = node->native_node ().shared_from_this ();
     const auto joined = co_await observe_until (std::move (joining), deadline);
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
           operation_deadline, joined.exception ())) {
@@ -395,128 +408,66 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         co_return result_t<actor_create_result_t>::failure (*interrupted,
                                                             "Actor creation was interrupted");
     }
-    if (!joined) {
-        if (joined.error ()
-            && detail::error_origin (*joined.error ()) == detail::error_origin_t::framework) {
-            const bool confirmed =
-              co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
-            if (!confirmed && !owns_live ())
-                co_return detail::result_access_t::failure<actor_create_result_t> (
-                  target_outcome_unconfirmed_exception_t ());
-            co_return detail::propagate_failure<actor_create_result_t> (
-              joined, "Actor creation could not reach Entry Spot completion");
-        }
-        const auto failed_envelope = creation_failed_envelope (placement_object_kind_t::actor);
-        const creation_terminal_publication_t failed_publication{operation, failed_envelope,
-                                                                 operation_deadline};
-        const auto settled = co_await settle_target_creation (
-          {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
-           operation,
-           [store = _location_store, reserve_key, fence,
-            failed_publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
-               auto current_fence = fence;
-               current_fence.expected_store_version = refreshed.store_version;
-               const auto outcome = co_await store->complete_creation (
-                 {reserve_key, current_fence, object_creation_failed_t{failed_publication}});
-               co_return std::holds_alternative<object_creation_completed_result_t> (outcome)
-                 || std::holds_alternative<object_creation_already_completed_result_t> (outcome);
-           }});
-        if (settled.outcome == settle_outcome_t::lease_ended)
+    if (!joined && joined.error ()
+        && detail::error_origin (*joined.error ()) == detail::error_origin_t::framework
+        && detail::failure_origin (*joined.error ()) != detail::failure_origin_t::payload_encode) {
+        const bool confirmed =
+          co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
+        if (!confirmed && !owns_live ())
             co_return detail::result_access_t::failure<actor_create_result_t> (
               target_outcome_unconfirmed_exception_t ());
-        tracked.mark_creation_finished ();
         co_return detail::propagate_failure<actor_create_result_t> (
-          joined, "Actor creation callback failed");
+          joined, "Actor creation could not reach Entry Spot completion");
     }
-
-    const bool accepted = joined.value ().result_code == 0;
+    const bool accepted = joined && joined.value ().result_code == 0;
     std::optional<message_t> reply;
     std::optional<protocol::application_payload_t> terminal_reply;
     prepared_creation_terminal_t prepared_terminal;
-    try {
-        if (!joined.value ().reply.is_empty ()) {
-            reply = message_t::from_raw (joined.value ().reply, _serializers);
-            terminal_reply = protocol::application_payload_t{
-              stable_type, "application/octet-stream", joined.value ().reply.to_bytes ()};
-        }
-        // 01-location-runtime 짠7: check reply encoding AND serialized terminal result <=
-        // 1,048,576 bytes before submitting. Either failure (approval OR rejection) is treated
-        // like a callback exception: delete Creating, return capacity, record typed Failed once,
-        // discard object, and finish with InternalFailure.
-        prepared_terminal = prepare_creation_terminal_envelope (
-          reserve_key.kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
-          accepted ? protocol::actor_create_result_t::created
-                   : protocol::actor_create_result_t::rejected,
-          created, terminal_reply);
-    }
-    catch (...) {
+    if (!joined)
         prepared_terminal = {creation_failed_envelope (reserve_key.kind), false, true};
-    }
-    if (prepared_terminal.failed ()) {
-        const bool was_oversized = prepared_terminal.oversized;
-        const creation_terminal_publication_t failed_publication{
-          operation, std::move (prepared_terminal.envelope), operation_deadline};
-        const auto settled_failed = co_await settle_target_creation (
-          {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
-           operation,
-           [store = _location_store, reserve_key, fence,
-            failed_publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
-               auto current_fence = fence;
-               current_fence.expected_store_version = refreshed.store_version;
-               const auto outcome = co_await store->complete_creation (
-                 {reserve_key, current_fence, object_creation_failed_t{failed_publication}});
-               co_return std::holds_alternative<object_creation_completed_result_t> (outcome)
-                 || std::holds_alternative<object_creation_already_completed_result_t> (outcome);
-           }});
-        if (settled_failed.outcome == settle_outcome_t::lease_ended)
-            co_return detail::result_access_t::failure<actor_create_result_t> (
-              target_outcome_unconfirmed_exception_t ());
-        tracked.mark_creation_finished ();
-        co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::internal_failure,
-          was_oversized ? "Actor creation terminal result exceeds 1 MiB limit"
-                        : "Actor creation reply encoding failed");
-    }
+    else
+        try {
+            if (!joined.value ().reply.is_empty ()) {
+                reply = message_t::from_raw (joined.value ().reply, serializers);
+                terminal_reply = protocol::application_payload_t{
+                  stable_type, "application/octet-stream", joined.value ().reply.to_bytes ()};
+            }
+            prepared_terminal = prepare_creation_terminal_envelope (
+              reserve_key.kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+              accepted ? protocol::actor_create_result_t::created
+                       : protocol::actor_create_result_t::rejected,
+              created, terminal_reply);
+        }
+        catch (...) {
+            prepared_terminal = {creation_failed_envelope (reserve_key.kind), false, true};
+        }
+    const bool failed = prepared_terminal.failed ();
     const creation_terminal_publication_t publication{
       operation, std::move (prepared_terminal.envelope), operation_deadline};
-    std::shared_ptr<host::public_host_runtime_t> owner;
-    for (const auto &local : _nodes)
-        if (target.rid == local->native_node ().status ().routing_id ())
-            owner = local->native_node ().shared_from_this ();
     const auto settled = co_await settle_target_creation (
       {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
        operation,
-       [owner, store = _location_store, reserve_key, fence, accepted, stable_type, actor_id, target,
+       [owner, store, reserve_key, fence, accepted, failed, stable_type, actor_id, target,
         publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
-           return [] (std::shared_ptr<host::public_host_runtime_t> owner,
-                      std::shared_ptr<location_repository_t> store,
-                      object_creation_key_t reserve_key, object_reservation_fence_t current_fence,
-                      bool accepted, std::string stable_type, actor_id_t actor_id,
-                      mesh_node_descriptor_t target, creation_terminal_publication_t publication)
-                    -> task_t<bool> {
-               object_creation_completion_t completion;
-               if (accepted)
-                   completion = object_creation_completed_t{
-                     target_actor_authority_payload (actor_authority_state_t::ready, stable_type,
-                                                     actor_id, target),
-                     std::move (publication)};
-               else
-                   completion = object_creation_rejected_t{std::move (publication)};
-               const auto completed = co_await complete_actor_creation (
-                 std::move (owner), std::move (store),
-                 {std::move (reserve_key), std::move (current_fence), std::move (completion)},
-                 std::move (stable_type));
-               if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed))
-                   co_return !accepted
-                     || (done->ready
-                         && done->ready->allocation.state == placement_allocation_state_t::active);
-               co_return std::holds_alternative<object_creation_already_completed_result_t> (
-                 completed);
-           }(owner, store, reserve_key,
-                    object_reservation_fence_t{
-                      fence.reservation_id, refreshed.store_version, fence.object_generation,
-                      fence.authority_owner_generation, fence.target, fence.capacity_bundle},
-                    accepted, stable_type, actor_id, target, publication);
+           auto current_fence = fence;
+           current_fence.expected_store_version = refreshed.store_version;
+           object_creation_completion_t completion;
+           if (failed)
+               completion = object_creation_failed_t{publication};
+           else if (accepted)
+               completion = object_creation_completed_t{
+                 target_actor_authority_payload (actor_authority_state_t::ready, stable_type,
+                                                 actor_id, target),
+                 publication};
+           else
+               completion = object_creation_rejected_t{publication};
+           const auto completed = co_await complete_actor_creation (
+             owner, store, {reserve_key, current_fence, std::move (completion)}, stable_type);
+           const auto *done = std::get_if<object_creation_completed_result_t> (&completed);
+           co_return done
+             && (failed || !accepted
+                 || (done->ready
+                     && done->ready->allocation.state == placement_allocation_state_t::active));
        }});
     if (settled.outcome == settle_outcome_t::lease_ended)
         co_return detail::result_access_t::failure<actor_create_result_t> (
@@ -525,32 +476,42 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         tracked.mark_creation_finished ();
         auto result = actor_result_from_terminal (
           *settled.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [this] (zlink::message_t raw) {
-              return message_t::from_raw (std::move (raw), _serializers);
+          [serializers] (zlink::message_t raw) {
+              return message_t::from_raw (std::move (raw), serializers);
           });
-        const auto *created_result = std::get_if<actor_create_created_t> (&result);
-        const bool is_own_created_ready =
-          accepted && created_result
-          && created_result->actor.actor_id ().value () == actor_id.value ()
-          && created_result->actor.object_generation () == fence.object_generation
-          && matches_own_ready_authority (settled.authority, reserve_key.kind, fence);
-        if (is_own_created_ready && owner) {
+        if (accepted && !failed
+            && matches_own_created_terminal (settled, operation, publication.terminal_envelope,
+                                             reserve_key.kind, fence)) {
             auto confirm = co_await owner->prepare_store_ready (
               {stateful::object_kind_t::actor, reserve_key.global_id, fence.object_generation,
                fence.authority_owner_generation, fence.target.mesh_name,
                std::string (fence.target.node_rid.value ())});
             if (confirm)
-                co_await confirm (std::get<authority_snapshot_t> (*settled.authority));
+                co_await confirm (settled.ready_snapshot ());
+            local.ready = true;
         }
         co_return result_t<actor_create_result_t>::success (std::move (result));
     }
     if (settled.outcome != settle_outcome_t::applied) {
         tracked.finish_processing ();
-        co_return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
-                                                            "Actor creation completion was fenced");
+        co_return detail::result_access_t::failure<actor_create_result_t> (
+          messaging::request_failure_mapper_t{}.reply_header_exception (
+            service::v1::REQUEST_TERMINAL_RESULT_CONFLICT,
+            service::v1::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE, "Actor creation"));
     }
-    // Ready confirmed and opened: remove from renewal cleanup (Pitfall #4).
     tracked.mark_creation_finished ();
+    if (!joined
+        && (!joined.error ()
+            || detail::failure_origin (*joined.error ())
+                 != detail::failure_origin_t::payload_encode))
+        co_return detail::propagate_failure<actor_create_result_t> (
+          joined, "Actor creation callback failed");
+    if (failed)
+        co_return result_t<actor_create_result_t>::failure (
+          framework_error_kind_t::internal_failure,
+          prepared_terminal.oversized ? "Actor creation terminal result exceeds 1 MiB limit"
+                                      : "Actor creation callback or reply encoding failed");
+    local.ready = accepted;
     if (accepted)
         co_return result_t<actor_create_result_t>::success (
           actor_create_created_t{created, std::move (reply)});

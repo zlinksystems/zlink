@@ -137,8 +137,14 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       const creation_operation_identity_t &operation,
       std::chrono::system_clock::time_point operation_deadline,
       unconfirmed_reservation_tracker_t::handle_t tracked);
-    task_t<actor_create_result_t>
+    static task_t<actor_create_result_t>
     complete_local_actor_creation (task_t<zlink::framework::detail::actor_join_reply_t> joining,
+                                   target_reservation_ops_t ops,
+                                   std::shared_ptr<location_repository_t> store,
+                                   std::shared_ptr<detail::mesh_node_runtime_t> node,
+                                   std::shared_ptr<void> admission,
+                                   serializer_registry_t *serializers,
+                                   std::chrono::steady_clock::time_point deadline,
                                    mesh_node_descriptor_t target,
                                    actor_ref_t created,
                                    actor_id_t actor_id,

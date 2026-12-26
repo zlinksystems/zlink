@@ -131,7 +131,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
   std::optional<std::chrono::steady_clock::time_point> deadline,
   std::optional<spot_id_t> source,
   std::optional<std::uint64_t> expected_source_membership_epoch,
-  std::string_view create_content_type)
+  std::string_view create_content_type,
+  spot_actor_join_result_t *entry_response)
 {
     authority_committed = false;
     struct commit_plan_t
@@ -210,9 +211,15 @@ spot_node_runtime_t::commit_accepted_actor_join (
             co_await create_actor ();
         else
             co_await target_state.run_serial_task ("spot-actor-create", create_actor);
-        if (!create_result->value ().value ().accepted)
-            throw framework_exception_t (framework_error_kind_t::rejected,
-                                         "Entry Spot rejected Actor creation");
+        const auto &response = create_result->value ().value ();
+        if (entry_response)
+            *entry_response = {response.accepted, response.reply};
+        if (!response.accepted) {
+            if (!entry_response)
+                throw framework_exception_t (framework_error_kind_t::rejected,
+                                             "Entry Spot rejected Actor creation");
+            co_return std::function<void (std::function<void (result_t<void>)>)>{};
+        }
         created_entry_actor =
           _state->lane
             .run ([&] {

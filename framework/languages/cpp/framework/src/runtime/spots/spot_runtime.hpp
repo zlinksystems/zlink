@@ -1848,7 +1848,8 @@ class spot_node_runtime_t
       actor_context_t actor_context,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave = nullptr,
       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-      std::string create_content_type = {});
+      std::string create_content_type = {},
+      bool *has_reply = nullptr);
     task_t<std::optional<zlink::message_t>>
     relay_actor_packet (const actor_ref_t &actor_ref,
                         actor_context_t actor_context,
@@ -2108,7 +2109,8 @@ class spot_node_runtime_t
       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
       std::optional<spot_id_t> source = std::nullopt,
       std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt,
-      std::string_view create_content_type = {});
+      std::string_view create_content_type = {},
+      spot_actor_join_result_t *entry_response = nullptr);
     /* Commits the membership in this node's Entry Spot, runs its joined callback and submits
      * the leave callback of the source Spot. Completes before the leave callback runs. */
     task_t<actor_ref_t> return_actor_to_entry_spot (

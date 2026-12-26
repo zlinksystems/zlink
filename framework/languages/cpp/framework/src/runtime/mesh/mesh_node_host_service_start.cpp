@@ -262,9 +262,6 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                             encode_error = "User Spot creation reply encoding failed";
                         }
                         if (encode_error) {
-                            // 01-location-runtime §7: post-callback reply encoding failure must
-                            // discard the staged object and record typed Failed once (NOT
-                            // pre-callback abort). Re-throw as non-framework std::runtime_error.
                             if (preparation_terminal)
                                 (void) co_await await_result (preparation_terminal (false));
                             co_await registration->spot_state->lane.run_task ([&] {
@@ -274,7 +271,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                     && found->second == native_spot)
                                     registration->spot_state->native_spots_by_id.erase (found);
                             });
-                            throw std::runtime_error (std::move (*encode_error));
+                            throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                                         std::move (*encode_error));
                         }
                     }
                     co_return host::user_spot_materialize_result_t{

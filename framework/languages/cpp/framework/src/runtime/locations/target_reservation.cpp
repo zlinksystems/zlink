@@ -128,15 +128,23 @@ struct observed_state_t
 
 // Location Runtime §7: ALWAYS read authority FIRST, THEN creation terminal.
 task_t<observed_state_t>
-read_authority_then_terminal (const target_reservation_ops_t &ops,
-                              const authority_key_t &authority_key,
-                              const std::optional<creation_operation_identity_t> &operation)
+read_authority_then_terminal (target_reservation_ops_t ops,
+                              authority_key_t authority_key,
+                              std::optional<creation_operation_identity_t> operation)
 {
     auto authority = co_await ops.read_authority (authority_key);
     std::optional<creation_terminal_record_t> terminal;
-    if (operation && ops.read_creation_terminal)
+    if (operation && ops.read_creation_terminal && is_live (ops))
         terminal = co_await ops.read_creation_terminal (*operation);
     co_return observed_state_t{std::move (authority), std::move (terminal)};
+}
+
+// A deadline or lease notification can finish the caller while the operation
+// is suspended. Keep both the coroutine lambda and its arguments until it returns.
+template <class Fn, class... Args>
+auto invoke_owned (Fn fn, Args... args) -> decltype (fn (args...))
+{
+    co_return co_await fn (args...);
 }
 
 struct lease_lost_signal_t
@@ -632,7 +640,8 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Reservation cleanup has already started");
 
-        auto pending_attempt = await_result (context.ops.reserve (context.request, reservation_id));
+        auto pending_attempt =
+          await_result (invoke_owned (context.ops.reserve, context.request, reservation_id));
         const auto observed_attempt = co_await observe_until (
           std::move (pending_attempt), context.deadline, context.cancellation, now,
           [ops = context.ops, tracked, key = context.request.key,
@@ -706,6 +715,10 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
         // Location Runtime §7: read authority FIRST, THEN creation terminal.
         const auto observed = co_await await_result (
           read_authority_then_terminal (context.ops, authority_key, context.operation));
+        if (!is_live (context.ops)) {
+            tracked.finish_processing ();
+            throw target_outcome_unconfirmed_exception_t ();
+        }
         if (!observed) {
             tracked.finish_processing ();
             if (creation_expired (context, now))
@@ -778,15 +791,29 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
     }
 }
 
-bool matches_own_ready_authority (const std::optional<authority_read_result_t> &authority,
-                                  placement_object_kind_t kind,
-                                  const object_reservation_fence_t &fence) noexcept
+bool matches_own_created_terminal (const target_settle_result_t &settled,
+                                   const creation_operation_identity_t &operation,
+                                   const std::vector<std::byte> &created_envelope,
+                                   placement_object_kind_t kind,
+                                   const object_reservation_fence_t &fence) noexcept
 {
-    if (!authority)
+    if (!settled.terminal || !settled.authority)
         return false;
-    const auto *snapshot = std::get_if<authority_snapshot_t> (&*authority);
-    return snapshot && snapshot->allocation.object_kind == kind
-           && snapshot->allocation.state == placement_allocation_state_t::active
+    const auto &stored = *settled.terminal;
+    const auto *snapshot = std::get_if<authority_snapshot_t> (&*settled.authority);
+    // The batch can commit between the two reads. Only the exact Creating
+    // reservation or its Ready generation can own the submitted Created result.
+    return stored.operation.operation_id == operation.operation_id
+           && stored.operation.source_node_rid.value () == operation.source_node_rid.value ()
+           && stored.operation.source_node_generation == operation.source_node_generation
+           && stored.terminal_envelope == created_envelope && snapshot
+           && snapshot->allocation.object_kind == kind
+           && (snapshot->allocation.state == placement_allocation_state_t::active
+               || (snapshot->allocation.state == placement_allocation_state_t::reserved
+                   && snapshot->pending_creation
+                   && snapshot->pending_creation->reservation_id == fence.reservation_id
+                   && snapshot->store_version == fence.expected_store_version))
+           && same_owner_token (snapshot->allocation.target.owner, fence.target.owner)
            && snapshot->object_generation == fence.object_generation
            && snapshot->authority_owner_generation == fence.authority_owner_generation
            && snapshot->owner.owner_id == fence.target.owner.owner_id
@@ -819,16 +846,14 @@ task_t<target_settle_result_t> settle_target_creation (target_settle_context_t c
     auto retry_delay = kCreationRetryInitialDelay;
     for (;;) {
         const auto submit_race =
-          co_await race_with_lease_lost (context.submit (current), lease_lost);
-        if (!submit_race)
+          co_await race_with_lease_lost (invoke_owned (context.submit, current), lease_lost);
+        if (!submit_race || !is_live (context.ops)
+            || lease_lost->lost.load (std::memory_order_acquire))
             co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt,
                                              std::nullopt};
         const auto &submitted = *submit_race;
         if (submitted) {
             if (submitted.value ()) {
-                if (!is_live (context.ops) || lease_lost->lost.load (std::memory_order_acquire))
-                    co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt,
-                                                     std::nullopt};
                 co_return target_settle_result_t{settle_outcome_t::applied, std::nullopt,
                                                  std::nullopt};
             }
@@ -856,7 +881,7 @@ task_t<target_settle_result_t> settle_target_creation (target_settle_context_t c
                 if (!is_indeterminate_creation_error (observed.exception ()))
                     std::rethrow_exception (observed.exception ());
                 (void) co_await race_with_lease_lost (
-                  delay (retry_delay, lease_lost->stop.get_token ()), lease_lost);
+                  invoke_owned (delay, retry_delay, lease_lost->stop.get_token ()), lease_lost);
                 retry_delay = next_creation_retry_delay (retry_delay);
                 continue;
             }
@@ -874,7 +899,7 @@ task_t<target_settle_result_t> settle_target_creation (target_settle_context_t c
             }
             current = *snapshot;
             (void) co_await race_with_lease_lost (
-              delay (retry_delay, lease_lost->stop.get_token ()), lease_lost);
+              invoke_owned (delay, retry_delay, lease_lost->stop.get_token ()), lease_lost);
             retry_delay = next_creation_retry_delay (retry_delay);
             if (!is_live (context.ops) || lease_lost->lost.load (std::memory_order_acquire))
                 co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt,
@@ -929,20 +954,20 @@ read_stored_creation_terminal_once (stored_terminal_read_context_t context)
     // Separate caller deadline timer (scheduled first so ties prefer deadline_exceeded).
     const auto caller_remaining =
       std::chrono::ceil<std::chrono::milliseconds> (context.caller_deadline - now ());
-    auto deadline_task = delay (caller_remaining, timer_stop->get_token ());
+    auto deadline_task = invoke_owned (delay, caller_remaining, timer_stop->get_token ());
     detail::observe_task_completion (deadline_task, [completion] (const result_t<void> &) {
         completion->complete (
           result_t<outcome_t>::success (outcome_t{winner_t::deadline_exceeded}));
     });
 
     // Separate renew_timeout timer bounding only the Store read.
-    auto renew_task = delay (context.renew_timeout, timer_stop->get_token ());
+    auto renew_task = invoke_owned (delay, context.renew_timeout, timer_stop->get_token ());
     detail::observe_task_completion (renew_task, [completion] (const result_t<void> &) {
         completion->complete (result_t<outcome_t>::success (outcome_t{winner_t::renew_timeout}));
     });
 
     try {
-        auto read_task = context.read_creation_terminal (context.operation);
+        auto read_task = invoke_owned (context.read_creation_terminal, context.operation);
         detail::observe_task_completion (
           read_task,
           [completion] (const result_t<std::optional<creation_terminal_record_t>> &result) {
