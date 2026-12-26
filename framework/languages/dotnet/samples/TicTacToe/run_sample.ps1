@@ -58,8 +58,8 @@ try {
     $clientConfigFile = Join-Path $RunDir "appsettings.client.json"
 
     $location = Start-SampleLocationContainer -Scope "dotnet-tictactoe"
-$LocationContainer = $location.ContainerId
-function New-TicTacToeApiSettings {
+    $LocationContainer = $location.ContainerId
+    function New-TicTacToeApiSettings {
         param(
             [string]$InstanceName,
             [string]$ApiBindUrl,

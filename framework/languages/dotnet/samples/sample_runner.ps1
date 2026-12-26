@@ -560,7 +560,7 @@ function Stop-SampleProcess {
             }
         }
         else {
-            try { [void]$Process.CloseMainWindow() } catch {}
+            Send-SampleProcessSigterm -ProcessId $Process.Id
         }
         if ($Process.WaitForExit($GraceMilliseconds)) { return }
     }
@@ -573,6 +573,24 @@ function Stop-SampleProcess {
     if (-not $Process.WaitForExit(5000)) {
         throw "Sample process $($Process.Id) did not exit after termination."
     }
+}
+
+function Send-SampleProcessSigterm {
+    param([Parameter(Mandatory = $true)][int]$ProcessId)
+
+    $killCommand = Get-Command kill -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    & $killCommand.Source -TERM $ProcessId
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not send SIGTERM to sample process $ProcessId."
+    }
+}
+
+function Unregister-SampleProcess {
+    param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
+
+    $script:SampleProcesses = @($script:SampleProcesses | Where-Object { $_.Id -ne $Process.Id })
+    [void]$script:SampleProcessNames.Remove($Process.Id)
 }
 
 function Wait-SampleProcess {
@@ -615,7 +633,7 @@ function Stop-SampleProcesses {
                     [Zlink.SampleWindowsProcessGroup]::SendBreak($process.Id)
                 }
                 else {
-                    $process.CloseMainWindow() | Out-Null
+                    Send-SampleProcessSigterm -ProcessId $process.Id
                 }
                 Start-Sleep -Milliseconds 100
             }

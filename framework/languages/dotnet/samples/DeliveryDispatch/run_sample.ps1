@@ -45,7 +45,6 @@ try {
     } else { 0 }
     $ports = New-SamplePorts -Count 9 -BasePort $basePort
 
-    $LocationNamespace = "deliverydispatch:dotnet:${PID}:$([Guid]::NewGuid().ToString('N')):"
     $DispatchHttp = "http://127.0.0.1:$($ports[0])"
     $DispatchMesh = "tcp://127.0.0.1:$($ports[1])"
     $TrackingMesh = "tcp://127.0.0.1:$($ports[2])"
@@ -57,7 +56,7 @@ try {
     $CourierNode2Mesh = "tcp://127.0.0.1:$($ports[8])"
 
     $location = Start-SampleLocationContainer -Scope "dotnet-deliverydispatch"
-$LocationContainer = $location.ContainerId
+    $LocationContainer = $location.ContainerId
 
     # Each role gets one configuration file. The runner picks this run's ports, but it hands them
     # over in a file rather than through the environment

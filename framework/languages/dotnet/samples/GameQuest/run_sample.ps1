@@ -81,8 +81,8 @@ try {
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "GameQuest.csproj")
 
     $location = Start-SampleLocationContainer -Scope "dotnet-gamequest"
-$LocationContainer = $location.ContainerId
-$redis = Start-SampleRedisContainer "zlink-gamequest-dotnet-redis"
+    $LocationContainer = $location.ContainerId
+    $redis = Start-SampleRedisContainer "zlink-gamequest-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $GAMEQUEST_REDIS_ENDPOINT = $redis.Endpoint
     Wait-SampleTcpEndpoint "redis" "tcp://$GAMEQUEST_REDIS_ENDPOINT"
@@ -197,6 +197,8 @@ $redis = Start-SampleRedisContainer "zlink-gamequest-dotnet-redis"
     if ($IsWindows) { Stop-Process -Id $ownerProcess.Id -Force }
     else { $ownerProcess.Kill($true) }
     $ownerProcess.WaitForExit()
+    Unregister-SampleProcess -Process $ownerProcess
+    $ownerProcess.Dispose()
     New-Item -ItemType File -Path $GAMEQUEST_OWNER_LOSS_RELEASE_FILE | Out-Null
     $clientProcess.WaitForExit()
     if ($clientProcess.ExitCode -ne 0) { throw "GameQuest client failed with exit code $($clientProcess.ExitCode)" }

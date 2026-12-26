@@ -17,7 +17,7 @@ bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서
 - **.NET SDK 8.0** — `dotnet --version`이 `8.0.x` SDK를 보고해야 하고 PATH에 있어야
   한다.
 - **Docker Desktop**(또는 다른 Docker Engine)이 실행 중이고 샘플을 시작하는 셸에서
-  접근 가능해야 한다. 러너마다 pinned Location server 컨테이너를 시작하고 정리한다.
+  접근 가능해야 한다. 러너마다 버전을 고정한 Location server 컨테이너를 시작하고 정리한다.
   앱 데이터에 Redis를 쓰는 Bingo, GameQuest, ShoppingMall, ZoneWorld는 별도 Redis
   컨테이너도 함께 시작한다.
 - **PowerShell** — `.ps1` 러너는 Windows에 기본 내장된 Windows PowerShell 5.1과

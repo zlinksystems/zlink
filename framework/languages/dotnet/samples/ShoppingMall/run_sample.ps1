@@ -175,8 +175,8 @@ try {
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "ShoppingMall.csproj")
 
     $location = Start-SampleLocationContainer -Scope "dotnet-shoppingmall"
-$LocationContainer = $location.ContainerId
-$redis = Start-SampleRedisContainer "zlink-shoppingmall-dotnet-redis"
+    $LocationContainer = $location.ContainerId
+    $redis = Start-SampleRedisContainer "zlink-shoppingmall-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $SHOPPINGMALL_REDIS_ENDPOINT = $redis.Endpoint
     Wait-SampleTcpEndpoint "redis" "tcp://$SHOPPINGMALL_REDIS_ENDPOINT"

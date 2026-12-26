@@ -55,10 +55,8 @@ try {
     $SUPPORTCHAT_API_MESH_ENDPOINT = "tcp://127.0.0.1:$($ports[1])"
     $SUPPORTCHAT_SESSION_MESH_ENDPOINT = "tcp://127.0.0.1:$($ports[2])"
     $SUPPORTCHAT_STREAM_ENDPOINT = "tcp://127.0.0.1:$($ports[3])"
-    $location.Namespace = "supportchat:dotnet:${RunId}:"
-
     $location = Start-SampleLocationContainer -Scope "dotnet-supportchat"
-$LocationContainer = $location.ContainerId
+    $LocationContainer = $location.ContainerId
     $common = @{
         LogDirectory = $SampleLogDir
         LocationEndpoint = $location.Endpoint

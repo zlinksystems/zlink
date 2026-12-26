@@ -72,8 +72,8 @@ try {
     Set-DefaultValue "BINGO_API_B_MATCHMAKING_ENDPOINT" "tcp://127.0.0.1:$($ports[9])"
     Set-DefaultValue "BINGO_MATCHMAKING_MESH_ENDPOINT" "tcp://127.0.0.1:$($ports[10])"
     $location = Start-SampleLocationContainer -Scope "dotnet-bingo"
-$LocationContainer = $location.ContainerId
-$redis = Start-SampleRedisContainer "zlink-bingo-dotnet-redis"
+    $LocationContainer = $location.ContainerId
+    $redis = Start-SampleRedisContainer "zlink-bingo-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $BINGO_REDIS_ENDPOINT = $redis.Endpoint
     Wait-SampleTcpEndpoint "redis" "tcp://$BINGO_REDIS_ENDPOINT"

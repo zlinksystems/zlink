@@ -4,7 +4,7 @@ using Zlink.Framework.Contracts.Configuration;
 
 namespace ZLink.Framework.Perf;
 
-// The Channel echo target of §10.5: an automatic RouteMesh node (run the etcd Location server) that serves this cell's
+// The Channel echo target of §10.5: an automatic RouteMesh node backed by an etcd Location server that serves this cell's
 // ChannelName with the typed request handler. The measured operation lives in the Spot process; this side echoes.
 public static class S2sSpotToChannelRequestEchoTarget
 {

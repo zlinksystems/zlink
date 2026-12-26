@@ -43,6 +43,9 @@ function Start-SampleLocationContainer {
     $namespace = "$Scope-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
     $config = [System.IO.Path]::GetTempFileName()
     [System.IO.File]::WriteAllText($config, '{"data":"/data/store","namespace":"' + $namespace + '","listen":"0.0.0.0:2379","allowPlaintext":true}' + "`n")
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        [System.IO.File]::SetUnixFileMode($config, [System.IO.UnixFileMode]::UserRead -bor [System.IO.UnixFileMode]::UserWrite -bor [System.IO.UnixFileMode]::GroupRead -bor [System.IO.UnixFileMode]::OtherRead)
+    }
     $containerId = ""
     $name = $null
     $failures = @()

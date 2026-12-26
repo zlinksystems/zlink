@@ -287,6 +287,8 @@ function Stop-ZoneWorldNode {
     $process = $NodeProcesses[$Name]
     Write-Host "    stopping $Name (pid $($process.Id))"
     Stop-SampleProcess -Process $process -Force:(-not $Graceful)
+    Unregister-SampleProcess -Process $process
+    $process.Dispose()
     $NodeProcesses.Remove($Name)
 }
 
@@ -550,8 +552,8 @@ try {
     $OpsEndpoint = "ws://127.0.0.1:$($ports[4])"
     $BrowserPreviewPort = $ports[8]
     $location = Start-SampleLocationContainer -Scope "dotnet-zoneworld"
-$LocationContainer = $location.ContainerId
-$redis = Start-SampleRedisContainer "zlink-zoneworld-dotnet-redis"
+    $LocationContainer = $location.ContainerId
+    $redis = Start-SampleRedisContainer "zlink-zoneworld-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     Wait-SampleTcpEndpoint "redis" "tcp://$($redis.Endpoint)"
     $SharedSettings = @{
