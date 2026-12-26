@@ -23,6 +23,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     private readonly Func<string, IZLinkBackendSpotNode?> _getNodeForMesh;
     private readonly ZLinkFrameworkRegistration _registration;
     private readonly Func<CancellationToken> _getShutdownToken;
+    private readonly Func<CancellationToken>? _getShutdownStartedToken;
     private readonly ZLinkMessageFlowTracer? _flow;
     private bool _applicationEpochOpen = true;
     private long _bindingGeneration;
@@ -33,6 +34,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         Func<string, IZLinkBackendSpotNode?> getNodeForMesh,
         ZLinkFrameworkRegistration registration,
         Func<CancellationToken> getShutdownToken,
+        Func<CancellationToken>? getShutdownStartedToken = null,
         ILoggerFactory? loggerFactory = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
         ZLinkMessageFlowTracer? flow = null
@@ -43,6 +45,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         _getNodeForMesh = getNodeForMesh;
         _registration = registration;
         _getShutdownToken = getShutdownToken;
+        _getShutdownStartedToken = getShutdownStartedToken;
         _flow = flow;
         _sessionBindings = new ZLinkSessionActorBindingTable(
             registration.DefaultRequestTimeout + registration.DefaultRequestTimeout,
@@ -1280,22 +1283,41 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             return;
         }
         var sourceNodeRid = node.RoutingId;
+        var isRemote =
+            actorRef.NodeRid != sourceNodeRid
+            || binding.TargetNodeGeneration != localRequestSource.NodeGeneration;
+        var runtimeShutdown = _getShutdownToken();
+        var shutdownStarted = isRemote
+            ? (_getShutdownStartedToken?.Invoke() ?? CancellationToken.None)
+            : CancellationToken.None;
+        var acceptOnly = isRemote
+            ? shutdownStarted.IsCancellationRequested || runtimeShutdown.IsCancellationRequested
+            : runtimeShutdown.IsCancellationRequested;
         // The ordinary request's operation identity and reply capability
         // preserve its callback terminal across Actor handoff (§7, §8.3).
+        // During host shutdown (§10), remote disconnect notifications keep the
+        // same Request wire shape and wait only for transport acceptance. Local
+        // disconnect notifications continue to wait for the local callback so
+        // disconnect runs before Spot closing callbacks.
         var operationId = node.AllocateOperationId();
 
-        var completion = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        using var shutdownRegistration = _getShutdownToken()
-            .Register(() =>
-                completion.TrySetException(
-                    new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.ShuttingDown,
-                        "Runtime stopped while awaiting the session disconnect callback."
-                    )
+        var completion = acceptOnly
+            ? null
+            : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void FailForShutdown() =>
+            completion?.TrySetException(
+                new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "Runtime stopped while awaiting the session disconnect callback."
                 )
             );
+        using var runtimeShutdownRegistration = acceptOnly
+            ? default
+            : runtimeShutdown.Register(FailForShutdown);
+        using var shutdownStartedRegistration =
+            acceptOnly || !shutdownStarted.CanBeCanceled
+                ? default
+                : shutdownStarted.Register(FailForShutdown);
         var deadline = checked(
             (ulong)
                 DateTimeOffset
@@ -1307,22 +1329,24 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             actorRef.ActorId,
             operationId.Low,
             deadline,
-            parts =>
-            {
-                try
+            acceptOnly
+                ? static _ => SubmitResult.Ok
+                : parts =>
                 {
-                    Zlink.Framework.Runtime.Messaging.ZLinkActorReplyDecoder.DecodeTerminal(
-                        parts,
-                        binding.Context.Runtime.Flow.CaptureEnabled
-                    );
-                    completion.TrySetResult();
+                    try
+                    {
+                        Zlink.Framework.Runtime.Messaging.ZLinkActorReplyDecoder.DecodeTerminal(
+                            parts,
+                            binding.Context.Runtime.Flow.CaptureEnabled
+                        );
+                        completion!.TrySetResult();
+                    }
+                    catch (Exception failure)
+                    {
+                        completion!.TrySetException(failure);
+                    }
+                    return SubmitResult.Ok;
                 }
-                catch (Exception failure)
-                {
-                    completion.TrySetException(failure);
-                }
-                return SubmitResult.Ok;
-            }
         );
         var header = new ZlinkStreamHeader(
             ZlinkStreamMessageKind.Request,
@@ -1388,7 +1412,17 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 cancellationToken
             )
             .ConfigureAwait(false);
-        await completion
+        if (
+            acceptOnly
+            || shutdownStarted.IsCancellationRequested
+            || runtimeShutdown.IsCancellationRequested
+        )
+        {
+            if (completion is not null && !completion.TrySetResult())
+                _ = completion.Task.Exception;
+            return;
+        }
+        await completion!
             .Task.WaitAsync(_registration.DefaultRequestTimeout, cancellationToken)
             .ConfigureAwait(false);
     }

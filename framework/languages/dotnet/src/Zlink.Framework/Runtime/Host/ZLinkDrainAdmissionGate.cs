@@ -61,6 +61,7 @@ internal sealed class ZLinkDrainAdmissionGate
     private long _actorAdmissionEpoch;
     private TaskCompletionSource? _actorAdmissionsDrained;
     private int _draining;
+    private CancellationTokenSource _shutdownStarted = new();
 
     // Owner and seal share one atomic publication; readers never combine different turns.
     private int _admissionState;
@@ -128,7 +129,7 @@ internal sealed class ZLinkDrainAdmissionGate
 
     private void ClaimTerminal(ZLinkDrainOwner owner)
     {
-        var rollbackLease = RunState(() =>
+        var (rollbackLease, shutdownStarted) = RunState(() =>
         {
             _draining = 1;
             var current = _rollbackLease;
@@ -137,10 +138,29 @@ internal sealed class ZLinkDrainAdmissionGate
             var terminalOwner =
                 Owner == ZLinkDrainOwner.Shutdown ? ZLinkDrainOwner.Shutdown : owner;
             Interlocked.Exchange(ref _admissionState, (int)terminalOwner | SealedBit);
-            return current;
+            return (
+                RollbackLease: current,
+                ShutdownStarted: terminalOwner == ZLinkDrainOwner.Shutdown
+                    ? Volatile.Read(ref _shutdownStarted)
+                    : null
+            );
         });
         rollbackLease?.Invalidate();
+        if (shutdownStarted is not null)
+        {
+            try
+            {
+                shutdownStarted.Cancel();
+            }
+            catch (AggregateException)
+            {
+                // Shutdown admission is already published; a callback failure
+                // must not abort the admission transition.
+            }
+        }
     }
+
+    internal CancellationToken ShutdownStartedToken => Volatile.Read(ref _shutdownStarted).Token;
 
     public bool IsSealed => (Volatile.Read(ref _admissionState) & SealedBit) != 0;
 
@@ -193,6 +213,7 @@ internal sealed class ZLinkDrainAdmissionGate
             Interlocked.Exchange(ref _admissionState, 0);
             _draining = 0;
             _rollbackLease = null;
+            Volatile.Write(ref _shutdownStarted, new CancellationTokenSource());
         });
     }
 

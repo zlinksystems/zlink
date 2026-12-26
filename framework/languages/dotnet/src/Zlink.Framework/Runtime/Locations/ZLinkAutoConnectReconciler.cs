@@ -889,7 +889,10 @@ internal sealed class ZLinkAutoConnectReconciler
             accept();
     }
 
-    internal async ValueTask ShutdownAsync(CancellationToken cancellationToken = default)
+    internal async ValueTask ShutdownAsync(
+        CancellationToken cancellationToken = default,
+        bool disconnectPeers = true
+    )
     {
         var localKey = await _lane
             .RunAsync<ZLinkMeshNodeDescriptorKey?>(() =>
@@ -914,10 +917,15 @@ internal sealed class ZLinkAutoConnectReconciler
         }
         finally
         {
-            var active = await _lane.RunAsync(() => _active.Values.ToArray()).ConfigureAwait(false);
-            foreach (var target in active)
+            if (disconnectPeers)
             {
-                _ = _executor.Disconnect(target);
+                var active = await _lane
+                    .RunAsync(() => _active.Values.ToArray())
+                    .ConfigureAwait(false);
+                foreach (var target in active)
+                {
+                    _ = _executor.Disconnect(target);
+                }
             }
 
             await _lane.RunAsync(() => _active.Clear()).ConfigureAwait(false);
