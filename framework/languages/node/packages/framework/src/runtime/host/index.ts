@@ -2610,9 +2610,9 @@ export class ZLinkFrameworkRuntimeHost
       }
       const work = this.checkLocalRelocationWork();
       if (work !== 'continue') return work;
+      let peerReady = false;
       try {
-        if (await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion))
-          return undefined;
+        peerReady = await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion);
         storeUnavailable = false;
       } catch {
         storeUnavailable = true;
@@ -2622,6 +2622,7 @@ export class ZLinkFrameworkRuntimeHost
       }
       const afterRead = this.checkLocalRelocationWork();
       if (afterRead !== 'continue') return afterRead;
+      if (peerReady) return undefined;
       await waitForPreflightPoll(
         Math.min(
           this.options.registration.locations.options.pollingIntervalMs ??

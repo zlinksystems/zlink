@@ -6557,7 +6557,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const actorManager = this.options.actorManager();
     if (actorManager !== undefined) {
       for (const state of actorManager.snapshotStates()) {
-        if (!state.hasActorOrCreation || state.isClosingConfirmed) continue;
+        if (state.actor === undefined || state.isClosingConfirmed) continue;
         const actorType = state.actorType;
         if (actorType === undefined) continue;
         const meshRegistration =
