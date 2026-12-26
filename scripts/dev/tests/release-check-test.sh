@@ -178,6 +178,7 @@ EOF
 
     copy_manifests "$SOURCE_ROOT"/bindings/node/package.json \
         "$SOURCE_ROOT"/framework/languages/node/packages/*/package.json \
+        "$SOURCE_ROOT"/.github/workflows/bindings-release.yml \
         "$SOURCE_ROOT"/.github/workflows/framework-release.yml \
         "$SOURCE_ROOT"/.github/workflows/release-dotnet.yml
     printf '1.2.3\n' >"$TEST_ROOT/repo/framework/languages/unity/jspre.expected"
@@ -374,6 +375,13 @@ assert_file_contains "$TEST_ROOT/last.out" '^\| 패키지 메타데이터 \| Mav
 mv "$TEST_ROOT/central-script.backup" \
     "$TEST_ROOT/repo/framework/languages/java/scripts/upload-central-bundle.sh"
 pass 'Maven Central bundle 스크립트의 버전 파일 연결 누락을 거부한다'
+
+cp "$TEST_ROOT/repo/.github/workflows/bindings-release.yml" "$TEST_ROOT/bindings-release.backup"
+sed -i '/dist\/java-release\/zlink-java-.*\.module$/d' "$TEST_ROOT/repo/.github/workflows/bindings-release.yml"
+assert_failure 'Java GitHub release의 module metadata 누락 검출 실패' 1 release_check bindings java 1.2.3
+assert_file_contains "$TEST_ROOT/last.out" '^\| 패키지 메타데이터 \| Maven \| FAIL \|'
+mv "$TEST_ROOT/bindings-release.backup" "$TEST_ROOT/repo/.github/workflows/bindings-release.yml"
+pass 'Java GitHub release에 올릴 Maven metadata 누락을 거부한다'
 
 # usage: published_list <언어> <목록이 있는 파일> <sed 식> <오류>
 published_list() {
