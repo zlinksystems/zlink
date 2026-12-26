@@ -365,6 +365,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     public long RelocationPayloadChunkLimit { get; set; } = 256 * 1024;
     public long RelocationInFlightPayloadBudget { get; set; } = 16 * 1024 * 1024;
     public long RelocationNodeInFlightPayloadBudget { get; set; }
+    internal TimeSpan DefaultRequestTimeout { get; set; } = DefaultServiceRequestTimeout;
+
     public TimeSpan? ReceiveTimeout { get; set; }
 
     public void SetRoutingId(RoutingId routingId)
@@ -5799,16 +5801,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     instanceOwnerId: null,
                     exactGeneration: messageFollowRoute is not null,
                     requestAdmission: requestAdmission,
-                    reject: operation is { } pending
-                        ? () =>
+                    reject: error =>
+                    {
+                        if (operation is { } pending)
                             _ = CompleteManagedOperationAsync(
                                 pending,
-                                RequestResult.NotFound,
+                                error is TimeoutException
+                                    ? RequestResult.TimedOut
+                                    : RequestResult.NotFound,
                                 0,
                                 []
-                            )
-                        : null,
+                            );
+                        else
+                            ReportSpotRejection(
+                                targetSpotId,
+                                _routingId,
+                                false,
+                                Pb.FrameworkErrorCode.SpotGenerationStale,
+                                ZLinkDispatchErrorSurface.SpotRoute,
+                                error
+                            );
+                    },
                     cancellationToken: operation?.Token ?? _stop?.Token ?? CancellationToken.None,
+                    requestDeadline: operation?.Deadline,
                     readyInstanceRoute: null,
                     out spotTargetAdmission
                 )
@@ -5934,6 +5949,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ReadyInstanceRoute: readyInstanceRoute
         );
 
+    private TimeSpan? ReadIngressDeadline(ZLinkMultipartPayloadView payload)
+    {
+        if (payload.Count == 0)
+            return null;
+        try
+        {
+            var header = ZLinkEnvelopeCodec.DecodeHeader(payload, validateFlow: false);
+            if (
+                !ZLinkClientServerReplyQueue.TryParseDeadline(header.DeadlineText, out var deadline)
+            )
+                return null;
+            var remaining = deadline - _deadlineTimeProvider.GetUtcNow();
+            return remaining > TimeSpan.Zero ? _deadlineClock.Elapsed + remaining : null;
+        }
+        catch (ZLinkEnvelopeProtocolException)
+        {
+            // Spec 06 §5 applies the receiving node's default to an unreadable header.
+            return null;
+        }
+    }
+
     private bool TryAcceptStagedSpotIngress(
         ZLinkManagedSpot spot,
         ZLinkPlacementObjectKind objectKind,
@@ -5943,27 +5979,60 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         string? instanceOwnerId,
         bool exactGeneration,
         ZLinkRequestAdmission? requestAdmission,
-        Action? reject,
+        Action<Exception?> reject,
         CancellationToken cancellationToken,
+        TimeSpan? requestDeadline,
         Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute,
         out SpotTargetAdmission? admission
     )
     {
+        var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var confirm = ConfirmSpotTargetIngress(
             targetSpotId,
             targetSpotGeneration,
             authority,
-            cancellationToken,
+            read.Token,
             objectKind
         );
         if (confirm is null)
         {
+            read.Dispose();
             admission = null;
             return IsPublishedTarget();
         }
 
+        async Task<bool> ConfirmAsync()
+        {
+            using (read)
+            {
+                // Spec 06 §5: queue time counts against the caller's deadline. The node default
+                // starts at the Store read and never limits initialization or the handler.
+                var remaining = requestDeadline is { } due
+                    ? due - _deadlineClock.Elapsed
+                    : DefaultRequestTimeout;
+                if (remaining <= TimeSpan.Zero)
+                    throw new TimeoutException(
+                        "Spot request expired before authority verification."
+                    );
+                read.CancelAfter(remaining);
+                try
+                {
+                    read.Token.ThrowIfCancellationRequested();
+                    var accepted = await confirm().WaitAsync(read.Token).ConfigureAwait(false);
+                    read.Token.ThrowIfCancellationRequested();
+                    return accepted || IsPublishedTarget();
+                }
+                catch (OperationCanceledException error)
+                    when (read.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                    )
+                {
+                    throw new TimeoutException("Spot authority Store read timed out.", error);
+                }
+            }
+        }
+
         admission = new SpotTargetAdmission(
-            async () => await confirm().ConfigureAwait(false) || IsPublishedTarget(),
+            ConfirmAsync,
             reject,
             requestAdmission,
             readyInstanceRoute,
@@ -9704,7 +9773,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     Array.Empty<Message>()
                 );
             else if (instanceReadyRoute)
-                ReportReadyInstanceSpotRejection(
+                ReportSpotRejection(
                     stateful.TargetSpotId,
                     sourceRid,
                     request,
@@ -9778,14 +9847,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             instanceOwnerId,
                             exactGeneration: true,
                             requestAdmission: null,
-                            reject: () =>
-                                ReportReadyInstanceSpotRejection(
+                            reject: error =>
+                                ReportSpotRejection(
                                     stateful.TargetSpotId,
                                     sourceRid,
-                                    request: false,
-                                    Pb.FrameworkErrorCode.SpotMoving
+                                    false,
+                                    Pb.FrameworkErrorCode.SpotMoving,
+                                    error: error
                                 ),
                             cancellationToken: _stop?.Token ?? CancellationToken.None,
+                            requestDeadline: null,
                             readyInstanceRoute: stateful.ReadyInstanceRoute,
                             out spotTargetAdmission
                         );
@@ -9801,15 +9872,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         instanceOwnerId: null,
                         exactGeneration: exactGeneration,
                         requestAdmission: null,
-                        reject: request
-                            ? () =>
+                        reject: error =>
+                        {
+                            if (!request)
+                                ReportSpotRejection(
+                                    stateful.TargetSpotId,
+                                    sourceRid,
+                                    false,
+                                    Pb.FrameworkErrorCode.SpotGenerationStale,
+                                    ZLinkDispatchErrorSurface.SpotRoute,
+                                    error
+                                );
+                            else if (error is TimeoutException)
+                                Reply(RequestResult.TimedOut, 0, Array.Empty<Message>());
+                            else
                                 Reply(
                                     RequestResult.Conflict,
                                     (uint)Pb.FrameworkErrorCode.SpotGenerationStale,
                                     Array.Empty<Message>()
-                                )
-                            : null,
+                                );
+                        },
                         cancellationToken: _stop?.Token ?? CancellationToken.None,
+                        requestDeadline: request ? ReadIngressDeadline(rawPayload) : null,
                         readyInstanceRoute: null,
                         out spotTargetAdmission
                     );
@@ -9832,12 +9916,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
                             ? Pb.FrameworkErrorCode.SpotGenerationStale
                             : Pb.FrameworkErrorCode.SpotMoving;
-                    ReportReadyInstanceSpotRejection(
-                        stateful.TargetSpotId,
-                        sourceRid,
-                        request,
-                        failureCode
-                    );
+                    ReportSpotRejection(stateful.TargetSpotId, sourceRid, request, failureCode);
                     if (request)
                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
                     return false;
@@ -10056,7 +10135,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             wire,
                             _stop?.Token ?? CancellationToken.None,
                             _ =>
-                                ReportReadyInstanceSpotRejection(
+                                ReportSpotRejection(
                                     targetSpotId,
                                     sourceRid,
                                     request: false,
@@ -10074,29 +10153,41 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    private void ReportReadyInstanceSpotRejection(
+    private void ReportSpotRejection(
         string targetSpotId,
         RoutingId sourceRid,
         bool request,
-        Pb.FrameworkErrorCode failureCode
+        Pb.FrameworkErrorCode failureCode,
+        ZLinkDispatchErrorSurface surface = ZLinkDispatchErrorSurface.InstanceSpot,
+        Exception? error = null
     )
     {
+        var kind = request ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send;
+        const ZLinkDispatchErrorReason reason = ZLinkDispatchErrorReason.StaleTarget;
+        if (!request)
+            ZLinkRuntimeMetrics.RecordMessageDropped(
+                _meshName,
+                ZLinkTraceFormat.SurfaceKey(surface),
+                ZLinkTraceFormat.MessageKindKey(kind),
+                ZLinkTraceFormat.DispatchReasonKey(reason)
+            );
         if (_logicalMulticastDispatchErrors is { Enabled: true } reporter)
             reporter.Report(
                 new ZLinkDispatchFailure(
-                    ZLinkDispatchErrorSurface.InstanceSpot,
-                    request ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send,
-                    ZLinkDispatchErrorReason.StaleTarget,
+                    surface,
+                    kind,
+                    reason,
                     request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
                     PacketName: null,
                     SpotId: targetSpotId,
                     SourceRid: sourceRid.ToString(),
-                    Exception: ZLinkRequestFailureMapper.CreateCompletionException(
-                        RequestResult.Conflict,
-                        (int)failureCode,
-                        "Ready Instance Spot owner fence"
-                    ),
-                    MeshName: _logicalMulticastMeshName
+                    Exception: error
+                        ?? ZLinkRequestFailureMapper.CreateCompletionException(
+                            RequestResult.Conflict,
+                            (int)failureCode,
+                            "Spot authority verification"
+                        ),
+                    MeshName: _meshName
                 )
             );
     }

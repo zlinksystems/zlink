@@ -530,7 +530,7 @@ internal readonly record struct SpotRelocationIngress(
 /// </param>
 internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
-    Action? Reject,
+    Action<Exception?>? Reject,
     ZLinkRequestAdmission? Admission = null,
     Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null,
     ZLinkManagedSpot? TargetSpot = null

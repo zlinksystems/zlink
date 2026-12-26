@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -9,6 +10,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -159,12 +161,22 @@ public sealed class UserSpotStagingIngressTests
         Assert.Equal(5, harness.ExecutedCount);
     }
 
-    [Fact]
-    public async Task Remote_staged_user_spot_abort_rejects_request_and_discards_one_way_sends()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Remote_staged_user_spot_abort_rejects_request_and_discards_one_way_sends(
+        bool stalled
+    )
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(context, MeshName);
-        await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        await using var target = new ZLinkManagedMeshNode(context, MeshName)
+        {
+            DefaultRequestTimeout = stalled
+                ? TimeSpan.FromMilliseconds(150)
+                : TimeSpan.FromSeconds(30),
+        };
+        using var drops = new IngressDrops(target);
         var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
             source,
             target
@@ -214,7 +226,7 @@ public sealed class UserSpotStagingIngressTests
                 CommittedAuthorityGeneration,
                 OwnerLeaseGeneration,
                 messageFollowHopCount: 1,
-                deadlineUnixMs: FutureDeadlineUnixMs(),
+                deadlineUnixMs: stalled ? 0UL : FutureDeadlineUnixMs(),
                 [followRequest],
                 out var transportRequestOp,
                 TimeSpan.FromSeconds(5),
@@ -226,12 +238,32 @@ public sealed class UserSpotStagingIngressTests
         await WaitUntilAsync(() => staging.Requests.Count == 3);
         await harness.AssertNoExecutionAsync(expectedQueuedCount: 0);
 
-        staging.Complete(accepted: false);
+        if (!stalled)
+            staging.Complete(accepted: false);
 
-        var completion = await WaitForCompletionAsync(source, transportRequestOp);
-        Assert.Equal((int)RequestResult.Conflict, completion.TerminalResult);
-        Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, completion.FailureErrno);
+        (int TerminalResult, int FailureErrno, string Payload) completion;
+        try
+        {
+            completion = await WaitForCompletionAsync(source, transportRequestOp)
+                .WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            staging.Complete(accepted: false);
+        }
+        Assert.Equal(
+            (int)(stalled ? RequestResult.TimedOut : RequestResult.Conflict),
+            completion.TerminalResult
+        );
+        if (!stalled)
+            Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, completion.FailureErrno);
         Assert.Equal(string.Empty, completion.Payload);
+        await drops.AssertDroppedAsync(2);
+        if (stalled)
+        {
+            Assert.Equal(3, staging.Reads.Count);
+            Assert.All(staging.Reads, token => Assert.True(token.IsCancellationRequested));
+        }
         Assert.Equal(0, harness.QueuedCount);
         Assert.Equal(0, harness.ExecutedCount);
 
@@ -253,6 +285,103 @@ public sealed class UserSpotStagingIngressTests
         );
         await WaitUntilAsync(() => harness.ExecutedCount == 2);
         Assert.Equal(new[] { "saved-work", "after-abort" }, harness.Executed);
+    }
+
+    [Fact]
+    public async Task Staged_request_uses_the_header_deadline_before_the_mesh_default()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, MeshName);
+        await using var target = new ZLinkManagedMeshNode(context, MeshName)
+        {
+            DefaultRequestTimeout = TimeSpan.FromSeconds(30),
+        };
+        var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
+            source,
+            target
+        );
+        await using var harness = await SpotDispatchHarness.CreateAsync(target, spot);
+        var targetNodeGeneration = target.Status().LifecycleGeneration;
+
+        using var followRequest = ZLinkEnvelopeCodec.EncodeHeader(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "channel",
+                "follow-request",
+                "application/json",
+                "correlation",
+                DateTimeOffset.UtcNow.AddSeconds(1),
+                null,
+                null,
+                null
+            )
+        );
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.MessageFollowRequestToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                new MeshOperationId(42, 202),
+                targetNodeGeneration,
+                CommittedAuthorityGeneration,
+                OwnerLeaseGeneration,
+                messageFollowHopCount: 1,
+                deadlineUnixMs: FutureDeadlineUnixMs(),
+                [followRequest],
+                out var transportRequestOp,
+                TimeSpan.FromSeconds(5),
+                SendFlags.None,
+                metadata: default
+            )
+        );
+
+        try
+        {
+            var completion = await WaitForCompletionAsync(source, transportRequestOp)
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal((int)RequestResult.TimedOut, completion.TerminalResult);
+            Assert.True(Assert.Single(staging.Reads).IsCancellationRequested);
+            Assert.Equal(0, harness.QueuedCount);
+            Assert.Equal(0, harness.ExecutedCount);
+        }
+        finally
+        {
+            staging.Complete(accepted: false);
+        }
+    }
+
+    [Fact]
+    public async Task Remote_staged_user_spot_failed_store_read_reports_the_discarded_send()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, MeshName);
+        await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        using var drops = new IngressDrops(target);
+        var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
+            source,
+            target
+        );
+        await using var harness = await SpotDispatchHarness.CreateAsync(target, spot);
+        staging.OnConfirmLookup = _ =>
+            () => Task.FromException<bool>(new IOException("Store unavailable"));
+        using var payload = Message.From("store-error");
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.SendToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                [payload],
+                SendFlags.None,
+                metadata: default
+            )
+        );
+        await drops.AssertDroppedAsync(1);
+        Assert.Equal(0, harness.QueuedCount);
+        Assert.Equal(0, harness.ExecutedCount);
     }
 
     [Fact]
@@ -1257,6 +1386,7 @@ public sealed class UserSpotStagingIngressTests
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(context, MeshName);
         await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        using var drops = new IngressDrops(target);
         var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
             source,
             target
@@ -1330,6 +1460,7 @@ public sealed class UserSpotStagingIngressTests
         Assert.Equal((int)RequestResult.Conflict, completion.TerminalResult);
         Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, completion.FailureErrno);
         Assert.Equal(string.Empty, completion.Payload);
+        await drops.AssertDroppedAsync(1);
         Assert.Equal(0, harness.QueuedCount);
         Assert.Equal(0, harness.ExecutedCount);
 
@@ -1418,7 +1549,7 @@ public sealed class UserSpotStagingIngressTests
                     entered.TrySetResult();
                     return decision.Task;
                 },
-                () => Interlocked.Increment(ref rejectCount),
+                _ => Interlocked.Increment(ref rejectCount),
                 admission,
                 TargetSpot: spot
             )
@@ -1514,7 +1645,7 @@ public sealed class UserSpotStagingIngressTests
                         enteredA.TrySetResult();
                         return decisionA.Task;
                     },
-                    () => Interlocked.Increment(ref rejectA),
+                    _ => Interlocked.Increment(ref rejectA),
                     admissionA,
                     TargetSpot: spotA
                 )
@@ -1633,7 +1764,7 @@ public sealed class UserSpotStagingIngressTests
                 0,
                 new SpotTargetAdmission(
                     () => Task.FromResult(true),
-                    () => Interlocked.Increment(ref rejectB),
+                    _ => Interlocked.Increment(ref rejectB),
                     admissionB,
                     TargetSpot: spotB
                 )
@@ -2318,6 +2449,73 @@ public sealed class UserSpotStagingIngressTests
         }
     }
 
+    private sealed class IngressDrops : IDisposable
+    {
+        private readonly BlockingDiagnosticLogger<ZLinkManagedMeshNode> _logger = new(
+            "unused",
+            _ => true
+        );
+        private readonly MeterListener _listener = new();
+        private readonly ConcurrentQueue<string> _reasons = new();
+
+        internal IngressDrops(ZLinkManagedMeshNode target)
+        {
+            var options = new ZLinkDispatchOptionsModel();
+            options.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Errors);
+            target.SetLogicalMulticastDispatchErrors(
+                new ZLinkDispatchErrorReporter(options, _logger),
+                MeshName
+            );
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Name == "zlink.mesh_node.messages.dropped")
+                    listener.EnableMeasurementEvents(instrument);
+            };
+            _listener.SetMeasurementEventCallback<long>(
+                (_, value, tags, _) =>
+                {
+                    var fields = tags.ToArray();
+                    if (
+                        value == 1
+                        && fields.Any(tag => tag.Key == "mesh_name" && Equals(tag.Value, MeshName))
+                        && fields.Any(tag => tag.Key == "surface" && Equals(tag.Value, "spot"))
+                        && fields.Any(tag => tag.Key == "message_kind" && Equals(tag.Value, "send"))
+                    )
+                        _reasons.Enqueue((string)fields.Single(tag => tag.Key == "reason").Value!);
+                }
+            );
+            _listener.Start();
+        }
+
+        internal async Task AssertDroppedAsync(int count)
+        {
+            await WaitUntilAsync(() => _reasons.Count >= count && _logger.Entries.Count >= count);
+            Assert.Equal(count, _reasons.Count);
+            Assert.All(_reasons, value => Assert.Equal("stale_target", value));
+            Assert.Equal(count, _logger.Entries.Count);
+            Assert.All(
+                _logger.Entries,
+                entry =>
+                {
+                    Assert.Contains(
+                        "zlink.dispatch_error",
+                        entry.Message,
+                        StringComparison.Ordinal
+                    );
+                    Assert.Contains("action=drop", entry.Message, StringComparison.Ordinal);
+                    Assert.Contains("surface=spot", entry.Message, StringComparison.Ordinal);
+                    Assert.Contains("reason=stale_target", entry.Message, StringComparison.Ordinal);
+                }
+            );
+        }
+
+        public void Dispose()
+        {
+            _listener.Dispose();
+            _logger.Dispose();
+        }
+    }
+
     private sealed class StagingTargetStub(string expectedSpotId, ulong expectedGeneration)
         : ICanonicalRelocationTarget
     {
@@ -2326,6 +2524,7 @@ public sealed class UserSpotStagingIngressTests
         );
 
         internal ConcurrentQueue<SpotRelocationIngress> Requests { get; } = new();
+        internal ConcurrentQueue<CancellationToken> Reads { get; } = new();
         internal Func<SpotRelocationIngress, Func<Task<bool>>?>? OnConfirmLookup { get; set; }
 
         internal void Complete(bool accepted) => _decision.TrySetResult(accepted);
@@ -2338,6 +2537,7 @@ public sealed class UserSpotStagingIngressTests
             CancellationToken cancellationToken
         )
         {
+            Reads.Enqueue(cancellationToken);
             Requests.Enqueue(request);
             if (OnConfirmLookup is { } lookup)
                 return lookup(request);

@@ -105,6 +105,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
 
     public void SetFlowTracer(ZLinkMessageFlowTracer flow) => _node.SetFlowTracer(flow);
 
+    public void SetDefaultRequestTimeout(TimeSpan timeout) => _node.DefaultRequestTimeout = timeout;
+
     public void SetLogicalMulticastDispatchErrors(
         ZLinkDispatchErrorReporter reporter,
         string meshName
