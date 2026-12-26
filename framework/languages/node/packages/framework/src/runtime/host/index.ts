@@ -305,6 +305,7 @@ export class ZLinkFrameworkRuntimeHost
   private relocationOperationKey?: string;
   private relocationOperationStartedAt?: number;
   private shutdownOperation?: Promise<ZLinkFrameworkTerminationResult>;
+  private shutdownForced = false;
   private teardown = new RuntimeDisposal();
   private readonly ownedStores: ReturnType<typeof registeredRuntimeStores>;
   private shutdownOperationStartedAt?: number;
@@ -566,12 +567,14 @@ export class ZLinkFrameworkRuntimeHost
       },
       relay: (actor, header, payload, binding) =>
         this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload, binding),
-      notifyDisconnected: (actor, signal, binding, authorityFence) =>
+      shutdownSignal: () => this.shutdownRequested.signal,
+      notifyDisconnected: (actor, signal, binding, authorityFence, shutdownSignal) =>
         this.boundSessionRelay.actorPackets.notifyBoundActorDisconnected(
           actor,
           signal,
           binding,
-          authorityFence
+          authorityFence,
+          shutdownSignal
         )
     });
     this.actorHandoff = new ZLinkActorHandoffCoordinator({
@@ -1488,11 +1491,14 @@ export class ZLinkFrameworkRuntimeHost
                 this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
               );
               await unscopedStreamDrain;
-              if (drain.kind === 'forceStopped' && drain.error !== undefined) {
-                this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
-                  'host shutdown',
-                  drain.error
-                );
+              if (drain.kind === 'forceStopped') {
+                this.shutdownForced = true;
+                if (drain.error !== undefined) {
+                  this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
+                    'host shutdown',
+                    drain.error
+                  );
+                }
               }
             }
           } finally {
@@ -1835,6 +1841,7 @@ export class ZLinkFrameworkRuntimeHost
     );
     this.teardown = new RuntimeDisposal();
     this.shutdownOperation = undefined;
+    this.shutdownForced = false;
     this.shutdownOperationStartedAt = undefined;
     this.shutdownRequested = new AbortController();
     messageFlowDelivery();
@@ -2139,7 +2146,16 @@ export class ZLinkFrameworkRuntimeHost
         wallTime: this.runtimeDeadline!,
         signal: this.shutdownDeadline!.controller.signal
       },
-      listenerLingerDeadline: this.streamLingerDeadline(),
+      listenerLingerDeadline: this.shutdownForced ? undefined : this.streamLingerDeadline(),
+      routerLingerDeadline:
+        this.shutdownOperation !== undefined &&
+        !this.shutdownForced &&
+        !this.shutdownDeadline!.controller.signal.aborted
+          ? {
+              wallTime: this.runtimeDeadline!,
+              signal: this.shutdownDeadline!.controller.signal
+            }
+          : undefined,
       shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,

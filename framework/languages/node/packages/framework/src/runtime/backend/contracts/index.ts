@@ -152,6 +152,7 @@ export interface ZLinkBackendMeshNode {
   ): Promise<boolean>;
   shutdown(timeoutMs: number): Promise<RequestResult>;
   publishDraining?(): Promise<void>;
+  setLingerMs?(lingerMs: number): void;
   close(): Promise<void>;
   addChannelName(name: string): void;
   setChannelWeight(name: string, weight: number): Promise<void>;

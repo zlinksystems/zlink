@@ -90,3 +90,46 @@ export function awaitWithAbort<T>(
     else signal.addEventListener('abort', abort, { once: true });
   });
 }
+
+/**
+ * Waits for `terminal`, except once `shutdownSignal` aborts: ensures the
+ * transport accepted the request (`accepted`) or `terminal` already settled,
+ * then stops waiting for the remote reply.
+ */
+export async function awaitAcceptedOrReply(
+  accepted: Promise<void>,
+  terminal: Promise<unknown>,
+  shutdownSignal: AbortSignal | undefined
+): Promise<void> {
+  if (shutdownSignal === undefined) {
+    await terminal;
+    return;
+  }
+  const waitAccepted = (): Promise<void> => {
+    void terminal.catch(() => undefined);
+    return Promise.race([accepted, terminal]).then(() => undefined);
+  };
+  if (shutdownSignal.aborted) {
+    await waitAccepted();
+    return;
+  }
+  let onAbort!: () => void;
+  const aborted = new Promise<'shutdown'>((resolve) => {
+    onAbort = () => resolve('shutdown');
+    shutdownSignal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const outcome = await Promise.race([
+      terminal.then(
+        () => 'terminal' as const,
+        (error: unknown) => ({ error })
+      ),
+      aborted
+    ]);
+    if (outcome === 'terminal') return;
+    if (outcome !== 'shutdown') throw outcome.error;
+    await waitAccepted();
+  } finally {
+    shutdownSignal.removeEventListener('abort', onAbort);
+  }
+}

@@ -2342,7 +2342,8 @@ export class ServiceStatefulRuntime {
     sessionRid: string,
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
-    timeoutMs: number
+    timeoutMs: number,
+    onAdmitted?: () => void
   ): ServiceStatefulPendingOperation {
     const pending = this.operations.register(timeoutMs);
     const delivery = this.sessionDeliveries.get(actorKey(actor));
@@ -2378,7 +2379,9 @@ export class ServiceStatefulRuntime {
       route.targetNodeGeneration,
       [header],
       timeoutMs,
-      'streamUnbind'
+      'streamUnbind',
+      undefined,
+      onAdmitted
     );
     return pending;
   }

@@ -586,6 +586,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     await runtime.updateLocalDescriptor({ state: 'serving' });
   }
 
+  setLingerMs(lingerMs: number): void {
+    this.runtime?.setLingerMs(lingerMs);
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     if (this.maintenanceTimer !== undefined) clearTimeout(this.maintenanceTimer);
@@ -2636,12 +2640,19 @@ class RawStreamSessionService implements StreamSessionService {
     sessionRid: RoutingId,
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
-    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+    onAdmitted?: () => void
   ): MeshOperationId {
     this.requireStarted();
     return this.observe(
       OperationKind.StreamUnbind,
-      this.stateful.unbindSession(sessionRid, actor, expectedBindingGeneration, timeoutMs)
+      this.stateful.unbindSession(
+        sessionRid,
+        actor,
+        expectedBindingGeneration,
+        timeoutMs,
+        onAdmitted
+      )
     );
   }
 

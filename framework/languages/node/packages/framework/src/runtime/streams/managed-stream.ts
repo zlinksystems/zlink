@@ -29,7 +29,7 @@ import {
   ZLinkDispatchMessageKind
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import type { ZLinkDispatchErrorReporter } from '../channels';
-import { throwIfAborted } from '../abort';
+import { awaitAcceptedOrReply, throwIfAborted } from '../abort';
 import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import { remainingRequestTimeout } from '../messaging/request-deadline';
 import type {
@@ -570,7 +570,12 @@ export class ZLinkManagedStream implements ZLinkStream {
     this.nativeActorBindings.set(actor.actorId, { actor: nativeActor });
   }
 
-  async unbindActor(actorId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  async unbindActor(
+    actorId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    shutdownSignal?: AbortSignal
+  ): Promise<void> {
     throwIfAborted(signal);
     if (this.shutdownTransportClosed) {
       // The native stream session is released by transport teardown. Do not
@@ -586,15 +591,20 @@ export class ZLinkManagedStream implements ZLinkStream {
         this.nativeActorBindings.delete(actorId);
         return;
       }
+      let onAdmitted!: () => void;
+      const admitted = new Promise<void>((resolve) => {
+        onAdmitted = resolve;
+      });
       try {
-        await this.requireSuccessfulCompletion(
+        const verified = this.requireSuccessfulCompletion(
           route.completions.submit(
             () =>
               route.service.unbindActor(
                 this.backendRoutingId(),
                 binding.actor as never,
                 bindingGeneration,
-                timeoutMs
+                timeoutMs,
+                onAdmitted
               ),
             signal
           ),
@@ -604,6 +614,7 @@ export class ZLinkManagedStream implements ZLinkStream {
           // that stale actor route are idempotent unbind outcomes.
           IDEMPOTENT_UNBIND_TERMINAL_RESULTS
         );
+        await awaitAcceptedOrReply(admitted, verified, shutdownSignal);
       } catch (error) {
         // The service removes its local delivery before sending a remote
         // tombstone. A transport teardown can therefore report an internal

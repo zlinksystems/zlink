@@ -375,7 +375,8 @@ export interface StreamSessionService {
     sessionRid: RoutingId,
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
-    timeoutMs?: number
+    timeoutMs?: number,
+    onAdmitted?: () => void
   ): MeshOperationId;
   bindings(sessionRid: RoutingId): ReadonlyArray<ServiceStreamSessionBinding>;
   sendToActor(
