@@ -10,7 +10,7 @@ flowchart LR
     tables -->|Match request| pool["Matchmaker node (Pool)"]
     pool -->|PrepareRoom| tables
     tables -->|LoadPlayer / CommitRound| api["API node (Actor DB)"]
-    api -->|Player balances and round markers| location
+    api -->|Player balances and round markers| redis[(Redis)]
 ```
 
 `zlink.structure.json` describes the initial composition. Play nodes A and B (table) run the same server project with different configurations. The Framework and Location server manage the actual Spot ownership and relocation. Extension points and public API boundaries are in [AGENTS.md](AGENTS.md).
@@ -219,7 +219,7 @@ find "$repo/framework/languages/dotnet/templates/board-tables/my-game" \
 
 Set `EtcdEndpoint` and `LocationNamespace` for the Location server, plus `RedisEndpoint` and `KeyPrefix` for player records, in `server/config/` for each environment. Set mesh addresses reachable between nodes and STREAM addresses reachable by clients. Set `ApiEndpoint` on the API node to a reachable channel endpoint. Play nodes discover it through the shared Location Store. The API node uses `KeyPrefix` for player records unless `PlayerRecordsKeyPrefix` is supplied.
 
-1. Start Redis. For a manual local Compose run, use `docker compose -p my-game-local up -d --wait` and read ports with `docker compose -p my-game-local port location 2379` and `docker compose -p my-game-local port redis 6379`.
+1. Start the Location server and Redis. For a manual local Compose run, use `docker compose -p my-game-local up -d --wait location redis` and read ports with `docker compose -p my-game-local port location 2379` and `docker compose -p my-game-local port redis 6379`.
 2. Start `MyGame.Api` with `server/config/api.json`, then `MyGame.Matchmaker` with `server/config/matchmaker.json`. Wait for `READY` from each.
 3. Start play nodes A and B with their own configurations and wait for `READY`.
 4. Start Session and connect clients to the STREAM endpoint it prints.

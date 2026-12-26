@@ -222,7 +222,7 @@ Validated against the published Framework 0.35.0 packages.
 
 The JSON files in `server/config/` are examples. Set a reachable Location server endpoint and a shared, isolated key prefix for each game environment. Set routable mesh endpoints and the public Session STREAM endpoint. Configure authentication before exposing this minimal example to players.
 
-1. Start Location server. For local manual deployment, use `docker compose -p my-game-local up -d --wait location` and obtain its chosen host port with `docker compose -p my-game-local port location 6379`.
+1. Start Location server. For local manual deployment, use `docker compose -p my-game-local up -d --wait location` and obtain its chosen host port with `docker compose -p my-game-local port location 2379`.
 2. Start Zone A using `server/config/zone-a.json`. Wait for its `READY` response after Zones 1–3 are created.
 3. Start Zone B using `server/config/zone-b.json`. Wait for Zones 4–6. A's capacity is three; B's capacity is six so it can receive A's Zones during drain.
 4. Start the Instance and Session processes using their configurations. Each process accepts `--config <path>`.

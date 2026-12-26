@@ -41,36 +41,43 @@ internal sealed class TableRun(
             redisEndpoint = persistenceSource.Redis;
             etcdEndpoint = persistenceSource.Location;
         }
-        else if (
-            dockerProject is null
-            && Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT")
-                is { Length: > 0 } endpoint
-        )
-        {
-            redisEndpoint = endpoint;
-            etcdEndpoint = "http://127.0.0.1:2379";
-        }
         else if (dockerProject is null)
         {
-            composeStarted = true;
-            await Commands.RunAsync(
-                "docker",
-                Compose("up", "-d", "--wait", "--wait-timeout", "30"),
-                Path.Combine(runDirectory, "location-start.log"),
-                ct
+            var configuredRedis = Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT");
+            var configuredLocation = Environment.GetEnvironmentVariable(
+                "ZLINK_LOCATION_TEST_ENDPOINT"
             );
-            redisEndpoint = await Commands.RunAsync(
-                "docker",
-                Compose("port", "redis", "6379"),
-                Path.Combine(runDirectory, "redis-port.log"),
-                ct
-            );
-            etcdEndpoint =
-                "http://"
-                + await Commands.RunAsync(
+            redisEndpoint = configuredRedis is { Length: > 0 } ? configuredRedis : "";
+            etcdEndpoint = configuredLocation is { Length: > 0 } ? configuredLocation : "";
+            if (etcdEndpoint.Length == 0 || redisEndpoint.Length == 0)
+            {
+                composeStarted = true;
+                var services = new List<string>();
+                if (etcdEndpoint.Length == 0)
+                    services.Add("location");
+                if (redisEndpoint.Length == 0)
+                    services.Add("redis");
+                await Commands.RunAsync(
                     "docker",
-                    Compose("port", "location", "2379"),
-                    Path.Combine(runDirectory, "location-port.log"),
+                    Compose(["up", "-d", "--wait", "--wait-timeout", "30", .. services]),
+                    Path.Combine(runDirectory, "location-start.log"),
+                    ct
+                );
+            }
+            if (etcdEndpoint.Length == 0)
+                etcdEndpoint =
+                    "http://"
+                    + await Commands.RunAsync(
+                        "docker",
+                        Compose("port", "location", "2379"),
+                        Path.Combine(runDirectory, "location-port.log"),
+                        ct
+                    );
+            if (redisEndpoint.Length == 0)
+                redisEndpoint = await Commands.RunAsync(
+                    "docker",
+                    Compose("port", "redis", "6379"),
+                    Path.Combine(runDirectory, "redis-port.log"),
                     ct
                 );
         }
