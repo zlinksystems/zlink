@@ -460,7 +460,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                         )
                         .ConfigureAwait(false)
                 )
-                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, found.Snapshot);
+                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
             }
             else
             {
@@ -484,14 +484,17 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 .ConfigureAwait(false);
             if (row is null)
             {
-                await InvalidateRouteIfCurrentReadAsync(
-                        _spotRouteReads,
-                        _spotRoutes,
-                        read,
-                        snapshot?.StoreVersion,
-                        readEpoch
-                    )
-                    .ConfigureAwait(false);
+                if (
+                    !await InvalidateRouteIfCurrentReadAsync(
+                            _spotRouteReads,
+                            _spotRoutes,
+                            read,
+                            snapshot.StoreVersion,
+                            readEpoch
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
                 return (
                     null,
                     raw is not null ? ZLinkLocationResolutionKind.KnownUnavailable
@@ -503,14 +506,17 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
 
             if (IsClosingSpot(authority))
             {
-                await InvalidateRouteIfCurrentReadAsync(
-                        _spotRouteReads,
-                        _spotRoutes,
-                        read,
-                        snapshot?.StoreVersion,
-                        readEpoch
-                    )
-                    .ConfigureAwait(false);
+                if (
+                    !await InvalidateRouteIfCurrentReadAsync(
+                            _spotRouteReads,
+                            _spotRoutes,
+                            read,
+                            snapshot.StoreVersion,
+                            readEpoch
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
                 var live = _leaseTracker.IsTokenLive(
                     lease!,
                     new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
@@ -523,14 +529,17 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             var readyAdmission = GetReadyRouteAdmission(authority, lease!);
             if (readyAdmission is not { } admitted)
             {
-                await InvalidateRouteIfCurrentReadAsync(
-                        _spotRouteReads,
-                        _spotRoutes,
-                        read,
-                        snapshot?.StoreVersion,
-                        readEpoch
-                    )
-                    .ConfigureAwait(false);
+                if (
+                    !await InvalidateRouteIfCurrentReadAsync(
+                            _spotRouteReads,
+                            _spotRoutes,
+                            read,
+                            snapshot.StoreVersion,
+                            readEpoch
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
                 return (null, ZLinkLocationResolutionKind.KnownUnavailable, snapshot);
             }
             if (
@@ -545,7 +554,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     )
                     .ConfigureAwait(false)
             )
-                return (null, ZLinkLocationResolutionKind.KnownUnavailable, snapshot);
+                return (null, ZLinkLocationResolutionKind.KnownUnavailable, null);
             return (row, ZLinkLocationResolutionKind.Ready, null);
         }
         catch (Exception error)
