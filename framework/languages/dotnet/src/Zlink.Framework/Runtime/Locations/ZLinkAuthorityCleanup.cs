@@ -115,34 +115,6 @@ internal static class ZLinkAuthorityCleanup
             .ConfigureAwait(false);
     }
 
-    internal static void RequireDisabledCreationPolicy(
-        ZLinkAuthorityKey key,
-        ZLinkPlacementAllocation allocation,
-        ulong targetNodeLifecycleGeneration,
-        ZLinkMeshNodeDescriptor? target
-    )
-    {
-        if (
-            target is not null
-            && target.LifecycleGeneration == targetNodeLifecycleGeneration
-            && target.ObjectCapabilities.Any(capability =>
-                capability.ObjectKind == allocation.ObjectKind
-                && capability.StableType == allocation.StableType
-                && capability.Policy == ZLinkObjectMaintenancePolicyKind.Disabled
-            )
-        )
-            return;
-
-        throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.Unavailable,
-            allocation.ObjectKind == ZLinkPlacementObjectKind.UserSpot
-            && ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var unavailableSpotId)
-                ? $"User Spot '{unavailableSpotId}' owner lease is not live."
-                : "Object owner lease is unavailable.",
-            ZLinkRetryAdvice.RetryAfterStateChange
-        );
-    }
-
     internal static string? RequireReclaimableAuthority(ZLinkAuthoritySnapshot snapshot) =>
         ZLinkActorAuthorityPayloadCodec.IsClosing(snapshot) ? null : RequireSteadyReady(snapshot);
 

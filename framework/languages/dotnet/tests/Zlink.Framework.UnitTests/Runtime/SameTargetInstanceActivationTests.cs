@@ -98,6 +98,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [Theory]
     [InlineData("disabled")]
     [InlineData("recreate")]
+    [InlineData("snapshot")]
     [InlineData("unregistered")]
     public async Task EndedInstanceIntentUsesStoredTypeMeshAndTargetPolicy(string policy)
     {
@@ -123,6 +124,13 @@ public sealed partial class EntrySpotActorDispatchTests
                         registration.InstanceSpotRelocations["Tests.InstanceSpot"] with
                         {
                             PolicyKind = ZLinkObjectRelocationRegistration.RecreatePolicy,
+                        };
+                if (policy == "snapshot")
+                    registration.InstanceSpotRelocations["Tests.InstanceSpot"] =
+                        registration.InstanceSpotRelocations["Tests.InstanceSpot"] with
+                        {
+                            PolicyKind = ZLinkObjectRelocationRegistration.SnapshotPolicy,
+                            AdapterType = typeof(object),
                         };
                 if (policy == "unregistered")
                     registration.InstanceSpotRelocations.Remove("Tests.InstanceSpot");
@@ -287,7 +295,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
             await PassReleaseWaitAsync(runtime, time);
-            if (policy == "disabled")
+            if (policy is "disabled" or "recreate" or "snapshot")
             {
                 var results = await Task.WhenAll(
                     target
@@ -316,12 +324,14 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
                 Assert.Equal(0, ReclaimedColdSpot.Initializations);
-                Assert.Equal(
-                    before.StoreVersion,
-                    Assert
-                        .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
-                        .Snapshot.StoreVersion
+                Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                    await store.ReadAuthorityAsync(key)
                 );
+                var old = Assert.Single(
+                    await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                    row => row.Rid == oldDescriptor.Rid
+                );
+                Assert.Equal(0, old.Capacity.Spots.Active);
             }
         }
         finally

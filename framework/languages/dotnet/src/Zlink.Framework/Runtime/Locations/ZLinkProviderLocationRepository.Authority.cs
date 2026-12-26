@@ -913,35 +913,6 @@ internal sealed partial class ZLinkProviderLocationRepository
         var sourceDescriptor = descriptorRead is ZLinkStoreReadResult.Found descriptorFound
             ? DecodeDescriptor<ZLinkMeshNodeDescriptor>(descriptorFound.Value.Bytes).Descriptor
             : null;
-        ZLinkStoreCondition.Version? targetDescriptorCondition = null;
-        if (active && !discarded && !actorClosing && creationTarget is { } target)
-        {
-            var targetKey = MeshKey(target.TargetDescriptor.MeshName, target.TargetDescriptor.Rid);
-            var targetDescriptor = sourceDescriptor;
-            if (targetKey != descriptorKey)
-            {
-                var targetRead = await _provider
-                    .ReadAsync(targetKey, cancellationToken)
-                    .ConfigureAwait(false);
-                targetDescriptor = null;
-                if (targetRead is ZLinkStoreReadResult.Found policyRow)
-                {
-                    targetDescriptor = DecodeDescriptor<ZLinkMeshNodeDescriptor>(
-                        policyRow.Value.Bytes
-                    ).Descriptor;
-                    targetDescriptorCondition = new ZLinkStoreCondition.Version(
-                        targetKey,
-                        policyRow.Value.Version
-                    );
-                }
-            }
-            ZLinkAuthorityCleanup.RequireDisabledCreationPolicy(
-                current.Key,
-                current.Snapshot.Allocation,
-                target.TargetNodeLifecycleGeneration,
-                targetDescriptor
-            );
-        }
         IReadOnlyList<StoredAuthority> members = [];
         var endedUserSpotId = active
             ? ZLinkAuthorityCleanup.RequireReclaimableAuthority(current.Snapshot)
@@ -974,8 +945,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             new ZLinkStoreCondition.Version(AuthorityMetaKey(current.Key), current.Version),
             descriptorCondition,
         };
-        if (targetDescriptorCondition is not null)
-            conditions.Add(targetDescriptorCondition);
         var mutations = new List<ZLinkStoreMutation>
         {
             new ZLinkStoreMutation.Delete(AuthorityMetaKey(current.Key)),

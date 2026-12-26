@@ -293,22 +293,28 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task EndedEmptyDisabledUserSpotGetOrCreateCreatesNewGeneration()
+    [Theory]
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy)]
+    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy)]
+    public async Task EndedEmptyUserSpotGetOrCreateCreatesNewGeneration(byte policyKind)
     {
         await using var fixture = await CreateReadyAuthorityFixtureAsync(
-            "ended-empty-user",
-            RoutingId.From("ended-empty-user-node"),
+            $"ended-empty-user-{policyKind}",
+            RoutingId.From($"ended-empty-user-node-{policyKind}"),
             TimeSpan.FromSeconds(1),
-            userSpot: true
+            userSpot: true,
+            userSpotRelocationPolicy: policyKind
         );
         var before = await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey);
         fixture.Runtime.Registration.SpotNodes["entry"].SpotRelocations[fixture.StableType] =
             new ZLinkObjectRelocationRegistration(
                 typeof(EmptyUserSpot),
                 new ZLinkObjectPlacementOptions(),
-                ZLinkObjectRelocationRegistration.DisabledPolicy,
-                null,
+                policyKind,
+                policyKind == ZLinkObjectRelocationRegistration.SnapshotPolicy
+                    ? typeof(object)
+                    : null,
                 null
             );
         fixture.Time.Advance(TimeSpan.FromSeconds(2));
@@ -355,7 +361,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var elapsed = Stopwatch.GetElapsedTime(started);
 
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
-            Assert.Equal($"User Spot '{fixture.ObjectId}' owner lease is not live.", error.Message);
+            Assert.Equal("The Location owner lease release wait has not elapsed.", error.Message);
             Assert.Equal(ZLinkRetryAdvice.RetryAfterStateChange, error.RetryAdvice);
             Assert.True(
                 elapsed < JoinDecisionBudget,
@@ -928,6 +934,10 @@ public sealed partial class EntrySpotActorDispatchTests
                     ] with
                     {
                         PolicyKind = targetPolicy,
+                        AdapterType =
+                            targetPolicy == ZLinkObjectRelocationRegistration.SnapshotPolicy
+                                ? typeof(object)
+                                : null,
                     };
                 }
             }
