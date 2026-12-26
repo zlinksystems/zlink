@@ -2469,23 +2469,21 @@ task_t<bool> store_location_resolvers_t::cache_ready_route (
   std::uint64_t read_sequence,
   std::optional<route_revalidation_handle_t> expected_handle)
 {
-    const auto max_age = _options.route_cache_max_age;
-    if (max_age <= std::chrono::milliseconds::zero ())
-        co_return true;
-    if (address.store_version.empty () || address.object_generation == 0
-        || address.authority_owner_generation == 0 || address.owner.owner_id.empty ()
-        || address.owner.lease_generation <= 0 || !owner_lease_expires_at) {
-        co_return true;
-    }
-    const auto now = std::chrono::steady_clock::now ();
     co_return _lane
       .run ([&] {
-          // Explicit eviction fences cache publication. The admitted caller can still use
-          // its own cold read within the same Store generation.
           const auto generation = current_recovery_generation_owned ();
-          if (!expected_handle && start_recovery_generation == generation
-              && routes.invalidated_after (key, read_sequence))
+          if (start_recovery_generation != generation)
+              return false;
+          const auto max_age = _options.route_cache_max_age;
+          if (max_age <= std::chrono::milliseconds::zero () || address.store_version.empty ()
+              || address.object_generation == 0 || address.authority_owner_generation == 0
+              || address.owner.owner_id.empty () || address.owner.lease_generation <= 0
+              || !owner_lease_expires_at)
               return true;
+          // Eviction, including a pruned record, only blocks publication of a cold read.
+          if (!expected_handle && routes.publication_blocked_by_eviction (key, read_sequence))
+              return true;
+          const auto now = std::chrono::steady_clock::now ();
           auto store_version = address.store_version;
           return routes.commit (std::move (key), std::move (address), now, max_age,
                                 owner_lease_expires_at, std::move (store_version),

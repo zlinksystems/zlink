@@ -322,9 +322,7 @@ template <typename TValue> class route_cache_table_t final
         const auto obs = _observed.find (key);
         const auto latest_seq = latest_sequence_for (found, obs);
         if (read_sequence) {
-            if (obs == _observed.end () && found == _entries.end ()
-                && _pruned_sequence_watermark != 0
-                && *read_sequence <= _pruned_sequence_watermark) {
+            if (observation_pruned (found, obs, *read_sequence)) {
                 return false;
             }
             if (!owner_lease_read_order_t::should_apply (latest_seq, *read_sequence))
@@ -384,8 +382,7 @@ template <typename TValue> class route_cache_table_t final
                     erase_in_flight_attempt (*expected_handle);
                 return false;
             }
-        } else if (found == _entries.end () && _pruned_sequence_watermark != 0
-                   && read_sequence <= _pruned_sequence_watermark) {
+        } else if (observation_pruned (found, obs, read_sequence)) {
             if (expected_handle)
                 erase_in_flight_attempt (*expected_handle);
             return false;
@@ -447,6 +444,12 @@ template <typename TValue> class route_cache_table_t final
         return obs != _observed.end () && obs->second.invalidated
                && obs->second.sequence > read_sequence;
     }
+
+    bool publication_blocked_by_eviction (std::string_view key, std::uint64_t read_sequence) const
+    {
+        return invalidated_after (key, read_sequence)
+               || observation_pruned (_entries.find (key), _observed.find (key), read_sequence);
+    }
     void clear () noexcept
     {
         _entries.clear ();
@@ -469,6 +472,14 @@ template <typename TValue> class route_cache_table_t final
 
     using entries_map_t = std::map<std::string, entry_t, std::less<>>;
     using observed_map_t = std::map<std::string, observed_state_t, std::less<>>;
+
+    bool observation_pruned (entries_map_t::const_iterator entry,
+                             observed_map_t::const_iterator observation,
+                             std::uint64_t read_sequence) const
+    {
+        return observation == _observed.end () && entry == _entries.end ()
+               && _pruned_sequence_watermark != 0 && read_sequence <= _pruned_sequence_watermark;
+    }
 
     bool sync_recovery_generation (std::uint64_t current_recovery_generation) noexcept
     {

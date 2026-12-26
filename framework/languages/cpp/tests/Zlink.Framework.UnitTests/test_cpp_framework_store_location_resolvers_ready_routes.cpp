@@ -717,8 +717,18 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
          {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot,
           placement_object_kind_t::actor}) {
         SCOPED_TRACE (static_cast<int> (kind));
-        for (const bool recovery : {false, true}) {
+        struct scenario_t
+        {
+            bool recovery;
+            int cache_seconds;
+            int unrelated_invalidations;
+        };
+        for (const auto [recovery, cache_seconds, unrelated_invalidations] :
+             {scenario_t{false, 1, 0}, scenario_t{true, 1, 0}, scenario_t{true, 0, 0},
+              scenario_t{false, 1, 16383}, scenario_t{false, 1, 16384}}) {
             SCOPED_TRACE (recovery);
+            SCOPED_TRACE (cache_seconds);
+            SCOPED_TRACE (unrelated_invalidations);
             test_location_repository_t store;
             const auto owner = claim_test_owner (store, "owner-cache");
             const auto node = node_rid_t::from_string ("node-cache");
@@ -746,7 +756,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
                 authority.payload = user_spot_authority_payload (id, 1);
             store.set_authority (key.value, authority);
             location_options_t options;
-            options.route_cache_max_age = std::chrono::seconds (1);
+            options.route_cache_max_age = std::chrono::seconds (cache_seconds);
             store_location_resolvers_t resolvers (
               store, options, std::make_shared<actor_location_observer_t> (), "mesh-cache");
             auto resolve = [&] {
@@ -761,6 +771,13 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
                     resolvers.invalidate_actor_address (id);
                 else
                     resolvers.invalidate_spot_address (id);
+                for (int i = 0; i < unrelated_invalidations; ++i) {
+                    const auto other = "empty-" + std::to_string (i);
+                    if (actor)
+                        resolvers.invalidate_actor_address (other);
+                    else
+                        resolvers.invalidate_spot_address (other);
+                }
             };
             const auto first = resolve ();
             if (recovery) {
