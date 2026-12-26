@@ -573,8 +573,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
                 await RecordIsolationTimeAsync(marker, markerVersion, commitTime, cancellationToken)
                     .ConfigureAwait(false);
-                if (AuthorityObservedAsync is { } observe)
-                    await observe(marker.Authority, null).ConfigureAwait(false);
+                if (AuthorityInvalidatedAsync is { } invalidate)
+                    await invalidate(marker.Authority).ConfigureAwait(false);
                 throw;
             }
         }

@@ -58,16 +58,9 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         internal bool HasObservation { get; private set; }
         internal string? StoreVersion { get; private set; }
         internal bool Invalidated { get; private set; }
-        private bool _explicitlyInvalidated;
         private bool _sawMissing;
         private string? _firstNonNullVersion;
         private bool _multipleNonNullVersions;
-
-        internal void Invalidate()
-        {
-            Invalidated = true;
-            _explicitlyInvalidated = true;
-        }
 
         internal void Observe(string? storeVersion)
         {
@@ -98,8 +91,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             );
 
         internal bool IsInvalidatedByMissing(string? storeVersion) =>
-            !_explicitlyInvalidated
-            && storeVersion is not null
+            storeVersion is not null
             && _sawMissing
             && !_multipleNonNullVersions
             && (
@@ -857,6 +849,15 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         );
     }
 
+    internal ValueTask InvalidateAuthorityAsync(ZLinkAuthorityKey key)
+    {
+        if (ZLinkAuthorityKeyCodec.TryDecodeActor(key, out var actorId))
+            return InvalidateActorRouteAsync(new ZLinkActorLocationKey(actorId));
+        if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var spotId))
+            return ValueTask.CompletedTask;
+        return InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(spotId));
+    }
+
     internal ValueTask InvalidateSpotRouteAsync(ZLinkSpotLocationKey key) =>
         _lane.RunAsync(() =>
         {
@@ -911,13 +912,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
         TKey key
     )
-        where TKey : notnull
-    {
-        if (!reads.Remove(key, out var activeReads))
-            return;
-        foreach (var read in activeReads)
-            read.Invalidate();
-    }
+        where TKey : notnull => reads.Remove(key);
 
     private static void ObserveRouteAuthorityLocked<TKey, TRow>(
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
