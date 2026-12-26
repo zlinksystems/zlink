@@ -588,7 +588,9 @@ struct lane_links_t
             return;
         zlink::i_asio_transport::completion_handler_t handler = state_.read_handler;
         state_.read_handler = zlink::i_asio_transport::completion_handler_t ();
-        boost::asio::post (*state_.io, [handler] { handler (boost::asio::error::eof, 0); });
+        // Simulate an abrupt connection loss (distinct from clean peer EOF).
+        boost::asio::post (*state_.io,
+                           [handler] { handler (boost::asio::error::connection_reset, 0); });
     }
     // The other side's close arrives.
     void close_at_acceptor (size_t link_)

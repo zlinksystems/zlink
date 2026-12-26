@@ -59,13 +59,31 @@ function descriptor(overrides) {
   };
 }
 
-function discovery(listLiveMeshNodes) {
-  return new ZLinkRequestSourceResolver({
-    listLiveMeshNodes,
-    async remainingOwnerTokenLeaseMs() {
-      return 30000;
+function discovery(listMeshNodes) {
+  const leaseGenerations = new Map();
+  const track = (rows) => {
+    for (const row of rows) {
+      if (row.ownerId !== undefined && row.leaseGeneration !== undefined) {
+        leaseGenerations.set(row.ownerId, row.leaseGeneration);
+      }
+    }
+    return rows;
+  };
+  const resolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async (meshName, signal) => track(await listMeshNodes(meshName, signal)),
+    async readOwnerLease(ownerId) {
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: leaseGenerations.get(ownerId) ?? 1n },
+        leaseExpiresAt: new Date(31_000),
+        storeNow: new Date(1_000)
+      };
     }
   });
+  const observe = resolver.observeLiveDescriptors.bind(resolver);
+  resolver.observeLiveDescriptors = async (meshName, rows, signal) =>
+    observe(meshName, track(rows), signal);
+  return resolver;
 }
 
 /** A discovery whose Store reads answer in the order the test chooses. */
@@ -154,7 +172,7 @@ test('a sender lookup that started before the host cleared discovery is not publ
   const sender = sources.accept('play', 'node', 1n, encodeRoutingIdStorageHex('node'));
   sources.clear();
   reads[0].resolve([descriptor()]);
-  assert.equal((await sender).nodeRid, 'node');
+  assert.equal(await sender, undefined);
   const controller = new AbortController();
   const selected = select(sources, controller.signal);
   assert.equal(await isPending(selected), true);
@@ -327,7 +345,7 @@ for (const kind of ['actor', 'user_spot']) {
     const { create, reserved } = creation(kind, sources, () => assert.fail('nothing to reserve'));
     const created = create();
     assert.equal(await isPending(created), true);
-    sources.clear();
+    sources.dispose();
     await assert.rejects(created, { kind: ShuttingDown });
     assert.equal(reserved.length, 0);
   });

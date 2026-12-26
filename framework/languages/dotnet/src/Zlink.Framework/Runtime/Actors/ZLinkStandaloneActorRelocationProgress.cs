@@ -26,7 +26,6 @@ internal sealed record ZLinkStandaloneActorRelocationProgress(
 /// </summary>
 internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
     IZLinkLocationRepository authorityStore,
-    IZLinkRelocationRepository relocationStore,
     ZLinkStandaloneActorRelocationTargetFence? targetFence = null,
     ZLinkLocationLifecycle? locations = null
 )
@@ -436,106 +435,8 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     "Authority Store rejected direct standalone Actor steady normalization."
                 );
             }
-            if (
-                !ZLinkRelocationAuthorityPayloadCodec.TryDecode(
-                    current.Authority.Payload.Span,
-                    out var publication
-                )
-            )
-                throw new ZLinkRelocationDataLostException(
-                    "Standalone Actor relocation root pointer disappeared during normalization."
-                );
-            var relocationReference =
-                current.Canonical?.RelocationReference ?? publication.Reference;
-            ZLinkAuthorityCompareExchangeResult exchanged;
-            try
-            {
-                exchanged = await WriteAsync(
-                        key,
-                        authority.StoreVersion,
-                        new ZLinkAuthorityMutation.Put(
-                            payload,
-                            ZLinkAuthorityGenerationTransition.Preserve,
-                            null,
-                            null
-                        )
-                        {
-                            ClearRelocation = true,
-                        },
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-            catch (Exception error)
-                when (retryTransient
-                    && ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
-                )
-            {
-                if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
-                    throw;
-                ZLinkAuthorityReadResult read;
-                try
-                {
-                    read = await ReadBackAsync(key, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception readError)
-                    when (ZLinkLocationStoreFailure.IsUnavailable(readError, cancellationToken)
-                        || ZLinkLocationStoreFailure.IsIndeterminate(readError, cancellationToken)
-                    )
-                {
-                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-                    continue;
-                }
-                if (
-                    read is ZLinkAuthorityReadResult.Found observed
-                    && observed.Snapshot.ObjectGeneration == authority.ObjectGeneration
-                    && observed.Snapshot.AuthorityOwnerGeneration
-                        == authority.AuthorityOwnerGeneration
-                    && observed.Snapshot.OwnerId == authority.OwnerId
-                    && observed.Snapshot.OwnerLeaseGeneration == authority.OwnerLeaseGeneration
-                    && observed.Snapshot.Relocation is null
-                    && observed.Snapshot.Payload.Span.SequenceEqual(payload.Span)
-                )
-                {
-                    await ReleaseUnreferencedRootAsync(relocationReference).ConfigureAwait(false);
-                    return observed.Snapshot;
-                }
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-                continue;
-            }
-            if (exchanged is ZLinkAuthorityCompareExchangeResult.Stored stored)
-            {
-                await ReleaseUnreferencedRootAsync(relocationReference).ConfigureAwait(false);
-                return stored.Snapshot;
-            }
-            if (exchanged is ZLinkAuthorityCompareExchangeResult.Conflict)
-            {
-                if (++conflictRetries >= MaxConflictRetries)
-                    throw Moving("steady normalization conflicted after the bounded retry limit");
-                continue;
-            }
-            throw new InvalidOperationException(
-                "Authority Store rejected standalone Actor steady normalization."
-            );
-        }
-    }
-
-    private async ValueTask ReleaseUnreferencedRootAsync(string? reference)
-    {
-        if (reference is null)
-            return;
-        try
-        {
-            await ZLinkRelocationTreeStore
-                .DeleteTreeAsync(relocationStore, reference, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (Exception error)
-            when (ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None))
-        {
-            // The Store retention policy can remove the unreferenced root.
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"actor_relocation_root_cleanup_failed reference={reference} error={error.GetType().Name}: {error.Message}"
+            throw new ZLinkRelocationDataLostException(
+                "Standalone Actor relocation authority is not a direct-transfer record."
             );
         }
     }
@@ -627,74 +528,8 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 null
             );
         }
-        if (
-            !ZLinkRelocationAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var publication
-            )
-            || publication.AggregateId != identity.AggregateId
-        )
-            throw new ZLinkRelocationDataLostException(
-                "Standalone Actor relocation authority changed during replay."
-            );
-        var root = await ZLinkRelocationTreeStore
-            .GetAsync(
-                relocationStore,
-                publication.Reference,
-                publication.ChecksumCrc32c,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (
-            root.AggregateId != identity.AggregateId
-            || root.CanonicalRelocationHigh != identity.CanonicalRelocationHigh
-            || root.CanonicalRelocationLow != identity.CanonicalRelocationLow
-            || !root.IsCanonicalStream
-                && root.AggregateGeneration != 0
-                && root.AggregateGeneration != publication.AggregateGeneration
-        )
-            throw new ZLinkRelocationDataLostException(
-                "Standalone Actor replay root does not match its authority "
-                    + $"(root={root.AggregateGeneration}, "
-                    + $"authority={publication.AggregateGeneration}, "
-                    + $"expected={identity.AggregateGeneration})."
-            );
-        root = root with { AggregateGeneration = publication.AggregateGeneration };
-        ZLinkActorRelocationAuthorityPayload phase;
-        ZLinkCanonicalRelocationAuthorityProjection? canonical = null;
-        if (publication.IsCanonical)
-        {
-            if (
-                !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(found.Snapshot, out canonical)
-                || canonical.RelocationReference != publication.Reference
-                || canonical.RelocationChecksumCrc32c != publication.ChecksumCrc32c
-                || !ZLinkActorAuthorityPayloadCodec.TryDecode(
-                    canonical.SteadyAuthorityPayload.Span,
-                    out _
-                )
-            )
-                throw new ZLinkRelocationDataLostException(
-                    "Standalone Actor canonical authority or target phase seed is invalid."
-                );
-            ValidateCanonicalFence(found.Snapshot, canonical);
-            phase = CanonicalPhase(identity, canonical);
-        }
-        else if (
-            !ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
-                publication.ApplicationPayload.Span,
-                out phase
-            )
-            || phase.RelocationId != identity.AggregateId
-        )
-            throw new ZLinkRelocationDataLostException(
-                "Standalone Actor legacy relocation phase is invalid."
-            );
-        return (
-            new ZLinkStandaloneActorRelocationProgress(found.Snapshot, phase, root)
-            {
-                Canonical = canonical,
-            },
-            null
+        throw new ZLinkRelocationDataLostException(
+            "Standalone Actor relocation authority is not a direct-transfer record."
         );
     }
 

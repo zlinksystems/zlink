@@ -59,12 +59,6 @@ async function serve({
       keyPrefix: `${prefix}:location`,
     }),
   );
-  builder.addRelocationStore(
-    new locations.ZLinkRedisRelocationStore({
-      url,
-      keyPrefix: `${prefix}:relocation`,
-    }),
-  );
   const objects = builder
     .addRouteMesh(settings["mesh-name"])
     .listen(settings["bind-endpoint"])

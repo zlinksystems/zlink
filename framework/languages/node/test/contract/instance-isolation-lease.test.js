@@ -13,7 +13,6 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 const deferred = require('./helpers/deferred.cjs');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
 const MESH = 'isolation-lease';
 const TTL_MS = 30_000;
@@ -54,7 +53,7 @@ async function startHost(t) {
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(provider)
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   builder.configureLocations().ownerLeaseTtlMs(TTL_MS).ownerLeaseRenewIntervalMs(RENEW_MS);
   builder
     .addRouteMesh(MESH)

@@ -66,6 +66,22 @@ export interface ZLinkStoreObservationSink {
   storeReachabilityChanged?(reachable: boolean): void;
 }
 
+/** Captures Store epoch and read start order before an exact owner lease read (§4.1). */
+export interface ZLinkPeerOwnerReadOrder {
+  readonly epoch: number;
+  readonly sequence: number;
+}
+
+/** Receives exact owner lease read results so remembered peer owners stay aligned (§4.1). */
+export interface ZLinkPeerOwnerReadObserver {
+  beginRead(): ZLinkPeerOwnerReadOrder;
+  onOwnerLeaseRead(
+    ownerId: string,
+    order: ZLinkPeerOwnerReadOrder,
+    result: ZLinkOwnerLeaseReadResult
+  ): void;
+}
+
 /**
  * Framework-private domain repository. Provider implementations never
  * implement this interface; the framework maps it to the opaque Store SPI.
@@ -73,6 +89,8 @@ export interface ZLinkStoreObservationSink {
 export interface ZLinkDomainLocationStore {
   readonly storeReachable?: boolean;
   setStoreObserver?(observer?: ZLinkStoreObservationSink): void;
+  setPeerOwnerReadObserver?(observer?: ZLinkPeerOwnerReadObserver): void;
+  getPeerOwnerReadObserver?(): ZLinkPeerOwnerReadObserver | undefined;
   forgetStore?(replacedOwnerId?: string): void;
   ensureStoreFormat?(signal?: AbortSignal): Promise<ZLinkStoreFormatResult>;
   readonly relocationReplies?: RelocationReplyStore;

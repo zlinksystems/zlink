@@ -4727,13 +4727,6 @@ function waitForRuntimeOperation<T>(operation: Promise<T>, signal?: AbortSignal)
 function registeredRuntimeStores(
   registration: ZLinkFrameworkRegistration
 ): ReadonlyMap<{ dispose?(): void | Promise<void> }, StoreProviderLifetime> {
-  const stores = [
-    registration.locations.storeInstance,
-    registration.locations.relocationStoreInstance
-  ];
-  return new Map(
-    stores
-      .filter((store): store is NonNullable<typeof store> => store !== undefined)
-      .map((store) => [store, new StoreProviderLifetime(store)])
-  );
+  const store = registration.locations.storeInstance;
+  return store === undefined ? new Map() : new Map([[store, new StoreProviderLifetime(store)]]);
 }

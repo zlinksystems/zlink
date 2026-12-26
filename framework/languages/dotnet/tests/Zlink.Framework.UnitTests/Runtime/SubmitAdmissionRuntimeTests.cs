@@ -114,7 +114,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
     {
         using var context = Systems.Zlink.Zlink.CreateContext();
         var expected = new ZlinkSubmitException(code);
-        var socket = new RefusedRequestSocket(expected);
+        using var socket = new RefusedRequestSocket(context, expected);
         await using var node = new ZLinkManagedMeshNode(
             context,
             "typed-completion",
@@ -214,7 +214,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
     {
         using var context = Systems.Zlink.Zlink.CreateContext();
         var expected = new ZlinkSubmitException(code);
-        var socket = new RefusedRequestSocket(expected);
+        using var socket = new RefusedRequestSocket(context, expected);
         await using var node = new ZLinkManagedMeshNode(
             context,
             "typed-admission",
@@ -235,11 +235,12 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         Assert.True(MessageTestAssertions.IsDisposed(socket.Payload!));
     }
 
-    private sealed class RefusedRequestSocket(ZlinkSubmitException failure)
+    private sealed class RefusedRequestSocket(IContext context, ZlinkSubmitException failure)
         : IRouterSocket,
             RequestOperation,
             RequestSubmitOperation
     {
+        private IRouterSocket? _inner = context.CreateRouterSocket();
         internal Message? Payload { get; private set; }
         internal int Submissions { get; private set; }
 
@@ -261,7 +262,9 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
             throw failure;
         }
 
-        public RouterSocketOptions Options => throw new NotSupportedException();
+        public RouterSocketOptions Options =>
+            Volatile.Read(ref _inner)?.Options
+            ?? throw new ObjectDisposedException(nameof(RefusedRequestSocket));
         CommonSocketOptions ISocket.Options => Options;
 
         public void Bind(string address) => throw new NotSupportedException();
@@ -306,11 +309,13 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         public void SetReceiveFlowState(ReceiveFlowState state) =>
             throw new NotSupportedException();
 
-        public void Close() { }
+        public void Close() => TakeInner()?.Close();
 
-        public void Dispose() { }
+        public void Dispose() => TakeInner()?.Dispose();
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() => TakeInner()?.DisposeAsync() ?? ValueTask.CompletedTask;
+
+        private IRouterSocket? TakeInner() => Interlocked.Exchange(ref _inner, null);
     }
 
     [Fact]

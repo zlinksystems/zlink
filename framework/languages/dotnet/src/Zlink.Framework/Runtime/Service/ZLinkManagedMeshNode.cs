@@ -5755,6 +5755,20 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
         )
         {
+            if (readyRoute is { InstanceIntent: true } && request && operation is not null)
+            {
+                var failureCode =
+                    spot is not null && spot.LifecycleGeneration < targetSpotGeneration
+                        ? Pb.FrameworkErrorCode.SpotGenerationStale
+                        : Pb.FrameworkErrorCode.SpotMoving;
+                _ = CompleteManagedOperationAsync(
+                    operation,
+                    RequestResult.Conflict,
+                    (int)failureCode,
+                    []
+                );
+                return SubmitResult.Ok;
+            }
             if (
                 !request
                 || operation is null
@@ -5788,7 +5802,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
 
         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
+        Func<RequestResult, uint, SubmitResult>? terminalReply = null;
         if (request && operation is not null)
+        {
             reply = replyParts =>
             {
                 // The replier observes no completion result; the requester
@@ -5801,6 +5817,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 return SubmitResult.Ok;
             };
+            terminalReply = (result, failureCode) =>
+            {
+                _ = CompleteManagedOperationAsync(operation, result, (int)failureCode, []);
+                return SubmitResult.Ok;
+            };
+        }
         SpotTargetAdmission? spotTargetAdmission = null;
         if (targetAdmission is not null)
         {
@@ -5832,6 +5854,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             0,
             spotTargetAdmission,
             reply,
+            terminalReply: terminalReply,
             targetNodeGeneration: localAuthority.TargetNodeGeneration,
             authorityOwnerGeneration: localAuthority.AuthorityOwnerGeneration,
             ownerLeaseGeneration: localAuthority.OwnerLeaseGeneration,
@@ -9856,8 +9879,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             admittedActor!.NextSequence();
 
         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
+        Func<RequestResult, uint, SubmitResult>? terminalReply = null;
         if (request)
+        {
             reply = replyParts => Reply(RequestResult.Ok, 0, replyParts);
+            terminalReply = (result, failureCode) =>
+                Reply(result, failureCode, Array.Empty<Message>());
+        }
         var record = new MeshReceiveRecord(
             kind,
             MeshReadyDomains.Application,
@@ -9876,6 +9904,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             0,
             spotTargetAdmission,
             reply,
+            terminalReply: terminalReply,
             targetNodeGeneration: stateful.TargetNodeGeneration,
             authorityOwnerGeneration: stateful.AuthorityOwnerGeneration,
             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,

@@ -5,7 +5,6 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nestjs = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
 test('lost Preparing publication still prepares object authorities before Serving', async (t) => {
   const hostClock = fixedRidHostClock(t);
@@ -58,7 +57,7 @@ test('lost Preparing publication still prepares object authorities before Servin
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(provider)
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
   builder
     .addRouteMesh('play')

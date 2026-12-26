@@ -182,28 +182,6 @@ module.exports = { PingHandler };
   }
 });
 
-test('Nest rejects duplicate Relocation Store registration', () => {
-  const store = {};
-  const options = nestjs.zlinkFramework();
-  assert.equal(options.addRelocationStore(store), options);
-  assert.throws(
-    () => options.addRelocationStore(store),
-    /Relocation Store.*already|Duplicate.*Relocation Store/i
-  );
-});
-
-test('Framework rejects duplicate Relocation Store registration', () => {
-  const store = {};
-  assert.throws(
-    () =>
-      integration.createFrameworkOptions((options) => {
-        options.addRelocationStore(store);
-        options.addRelocationStore(store);
-      }),
-    /Relocation Store.*already|Duplicate.*Relocation Store/i
-  );
-});
-
 test('Nest rejects duplicate Location Store registration', () => {
   const store = new integration.ZLinkInMemoryProviderLocationStore();
   const options = nestjs.zlinkFramework();
