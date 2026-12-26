@@ -68,7 +68,7 @@ TEST (HostTeardown, PendingTeardownInvokesTimeoutAtDeadlineAndWaitsForEnd)
     std::thread finisher ([&] {
         {
             std::unique_lock lock (gate_mutex);
-            gate_changed.wait_for (lock, std::chrono::seconds (5), [&] { return timeout_fired; });
+            gate_changed.wait (lock, [&] { return timeout_fired; });
         }
         about_to_end.store (true, std::memory_order_release);
         host.teardown.end ();
@@ -76,6 +76,7 @@ TEST (HostTeardown, PendingTeardownInvokesTimeoutAtDeadlineAndWaitsForEnd)
 
     const auto deadline = steady_clock_t::now () + std::chrono::milliseconds (25);
     const bool met_deadline = host.teardown.wait_ended_before (deadline, [&] {
+        EXPECT_GE (steady_clock_t::now (), deadline);
         timeout_calls.fetch_add (1, std::memory_order_relaxed);
         EXPECT_FALSE (about_to_end.load (std::memory_order_acquire));
         {
