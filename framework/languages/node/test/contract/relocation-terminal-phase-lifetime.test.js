@@ -340,7 +340,6 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable']) {
         }),
         liveDescriptors: async () => [next],
         locationStore: () => store,
-        relocationStore: {},
         spotManager: () => undefined,
         actorTransfer: {
           async prepareMaintenanceSession() {
