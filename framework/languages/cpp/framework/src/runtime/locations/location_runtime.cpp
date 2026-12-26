@@ -414,12 +414,14 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
             co_await store_changed ();
             co_return outcome;
         }
-        if (!co_await lease_lane (attempt, [runtime, owner_id] {
-                if (runtime->owner_lease ()->owner_id != owner_id)
-                    return false;
-                runtime->identify_store ();
-                return true;
-            }))
+        // GCC-COAWAIT-01: keep the suspension out of a conditional operand.
+        const bool same_owner = co_await lease_lane (attempt, [runtime, owner_id] {
+            if (runtime->owner_lease ()->owner_id != owner_id)
+                return false;
+            runtime->identify_store ();
+            return true;
+        });
+        if (!same_owner)
             co_return outcome;
 
         std::string failure = "owner lease claim timed out";

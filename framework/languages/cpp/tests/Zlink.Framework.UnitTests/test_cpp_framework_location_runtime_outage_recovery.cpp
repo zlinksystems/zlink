@@ -607,14 +607,50 @@ TEST_F (StoreOutage, StoreThatWentBackDiscardsImmediatelyBeforeLaneRuns)
     ASSERT_EQ (0u, discards.load ());
 
     provider.inner->write ({{}, {store_put_t{counter, backup, std::nullopt}}}).result ().value ();
-    std::latch entered (1), released (1);
+    std::promise<void> entered;
+    auto lane_entered = entered.get_future ();
+    std::latch released (1);
+    bool entered_lane = false;
     auto held = std::async (std::launch::async, [&] {
-        lease_access::lane (runtime).run_sync ([&] {
-            entered.count_down ();
-            released.wait ();
-        });
+        try {
+            lease_access::lane (runtime).run_sync ([&] {
+                entered_lane = true;
+                entered.set_value ();
+                released.wait ();
+            });
+        }
+        catch (...) {
+            if (!entered_lane)
+                entered.set_exception (std::current_exception ());
+            throw;
+        }
     });
-    entered.wait ();
+    struct lane_release_guard_t
+    {
+        std::latch &released;
+        std::future<void> &held;
+        bool active = true;
+        void release ()
+        {
+            if (!active)
+                return;
+            active = false;
+            released.count_down ();
+            held.get ();
+        }
+        ~lane_release_guard_t () noexcept
+        {
+            if (!active)
+                return;
+            released.count_down ();
+            try {
+                held.get ();
+            }
+            catch (...) {
+            }
+        }
+    } release_lane{released, held};
+    lane_entered.get ();
     repository.claim_owner_lease ("claimed-after-the-restore", options.owner_lease_ttl)
       .result ()
       .value ();
@@ -622,8 +658,7 @@ TEST_F (StoreOutage, StoreThatWentBackDiscardsImmediatelyBeforeLaneRuns)
     EXPECT_EQ (status_t::ownership_lost, old (queue));
     EXPECT_FALSE (runtime.owner_lease_usable ());
     EXPECT_EQ (0u, replaced);
-    released.count_down ();
-    held.get ();
+    release_lane.release ();
 
     flush (runtime);
     EXPECT_TRUE (eventually ([&] {
