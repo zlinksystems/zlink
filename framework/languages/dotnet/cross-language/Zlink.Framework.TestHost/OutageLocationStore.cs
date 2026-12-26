@@ -154,13 +154,16 @@ internal sealed class OutageLocationStore(
                 ((ZLinkStoreReadResult.Found)before).Value.Bytes
             );
             var proposed = OutageCanonicalStoreReader.ReadAuthority(actor.Bytes);
+            // Preserve writes also touch actor metadata during prepare.
+            if (previous.AuthorityOwnerGeneration == proposed.AuthorityOwnerGeneration)
+                return await inner.WriteAsync(request, cancellationToken);
             Require(
                 previous.ObjectGeneration == proposed.ObjectGeneration,
                 "Relocation changed object generation."
             );
             Require(
-                previous.AuthorityOwnerGeneration != proposed.AuthorityOwnerGeneration,
-                "Target write is not NewOwner."
+                proposed.AuthorityOwnerGeneration > previous.AuthorityOwnerGeneration,
+                "Target NewOwner generation did not advance."
             );
             _authorityBefore = previous;
             _commitHeld.TrySetResult();
@@ -472,7 +475,8 @@ internal sealed class OutageLocationStore(
                         );
                     for (var index = 0; index < 2; index++)
                     {
-                        var marker = $"outage-source-completed-{index}";
+                        var marker =
+                            index == 0 ? "outage-source-response" : "outage-source-followup";
                         var response = await client
                             .RequestToActor(actorId, new UserSpotProbeReq(marker))
                             .Timeout(TimeSpan.FromSeconds(5))

@@ -294,8 +294,8 @@ final class OutageScenario {
             }
             case "completed" -> {
                 if (join != null) require(await(join).accepted(), "public Join was rejected");
-                String firstMarker = target ? "target-committed" : "source-committed";
-                String nextMarker = target ? "target-follow-up" : "source-follow-up";
+                String firstMarker = target ? "target-committed" : "outage-source-response";
+                String nextMarker = target ? "target-follow-up" : "outage-source-followup";
                 RelocationActor targetInstance = RelocationActor.observed(actorId);
                 int firstBefore = targetInstance == null ? 0 : targetInstance.probeExecutions(firstMarker);
                 UserSpotProbeRes first = probe(firstMarker);
@@ -309,8 +309,8 @@ final class OutageScenario {
                         "follow-up probe did not execute exactly once");
                 if (target) {
                     RelocationActor observedTarget = targetInstance;
-                    waitUntil(() -> observedTarget.probeExecutions("source-committed") == 1
-                                    && observedTarget.probeExecutions("source-follow-up") == 1,
+                    waitUntil(() -> observedTarget.probeExecutions("outage-source-response") == 1
+                                    && observedTarget.probeExecutions("outage-source-followup") == 1,
                             "source post-commit probes were not observed");
                     require(targetInstance.probeExecutions(firstMarker) == 1
                                     && targetInstance.probeExecutions(nextMarker) == 1,
