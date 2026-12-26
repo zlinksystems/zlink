@@ -41,13 +41,13 @@ task_t<void> default_delay (std::chrono::milliseconds duration, std::stop_token 
     auto callback = std::make_shared<std::optional<std::stop_callback<std::function<void ()>>>> ();
     callback->emplace (cancellation, [state, completion] {
         state->cancelled.store (true, std::memory_order_release);
+        detail::deadline_scheduler_t::instance ().wake ();
         completion->complete (result_t<void>::success ());
     });
     detail::deadline_scheduler_t::instance ().schedule (
-      std::chrono::steady_clock::now () + duration, state, [state, completion, callback] {
+      std::chrono::steady_clock::now () + duration, state, [completion, callback] {
           callback->reset ();
-          if (!state->cancelled.load (std::memory_order_acquire))
-              completion->complete (result_t<void>::success ());
+          completion->complete (result_t<void>::success ());
       });
     return task;
 }
@@ -186,8 +186,8 @@ std::shared_ptr<lease_lost_signal_t> make_lease_lost_signal (const target_reserv
 }
 
 template <typename T>
-task_t<std::optional<result_t<T>>> race_with_lease_lost (task_t<T> pending,
-                                                         std::shared_ptr<lease_lost_signal_t> signal)
+task_t<std::optional<result_t<T>>>
+race_with_lease_lost (task_t<T> pending, std::shared_ptr<lease_lost_signal_t> signal)
 {
     if (signal->lost.load (std::memory_order_acquire))
         co_return std::nullopt;
@@ -197,7 +197,8 @@ task_t<std::optional<result_t<T>>> race_with_lease_lost (task_t<T> pending,
         completion->complete (
           result_t<std::optional<result_t<T>>>::success (std::make_optional (result)));
     });
-    detail::observe_task_completion (signal->wake->task (), [completion] (const result_t<void> &) {
+    auto wake_task = signal->wake->task ();
+    detail::observe_task_completion (wake_task, [completion] (const result_t<void> &) {
         completion->complete (result_t<std::optional<result_t<T>>>::success (std::nullopt));
     });
     co_return co_await output;
@@ -391,8 +392,7 @@ void unconfirmed_reservation_tracker_t::resolve_or_await_cleanup_locked (
 }
 
 bool unconfirmed_reservation_tracker_t::try_begin_cleanup_locked (
-  const std::shared_ptr<entry_t> &entry,
-  const std::optional<location_owner_token_t> &current_owner)
+  const std::shared_ptr<entry_t> &entry, const std::optional<location_owner_token_t> &current_owner)
 {
     if (entry->in_flight_writes > 0)
         return false;
@@ -500,14 +500,16 @@ task_t<void> unconfirmed_reservation_tracker_t::settle_on_renewal_checked (
         std::rethrow_exception (first_data_lost);
 }
 
-task_t<bool> abort_reservation_without_terminal (target_reservation_ops_t ops,
-                                                 unconfirmed_reservation_tracker_t::handle_t tracked,
-                                                 object_creation_key_t key,
-                                                 object_reservation_fence_t fence)
+task_t<bool>
+abort_reservation_without_terminal (target_reservation_ops_t ops,
+                                    unconfirmed_reservation_tracker_t::handle_t tracked,
+                                    object_creation_key_t key,
+                                    object_reservation_fence_t fence)
 {
     bool confirmed = false;
     if (ops.abort) {
-        const auto aborted = co_await await_result (ops.abort ({std::move (key), std::move (fence)}));
+        const auto aborted =
+          co_await await_result (ops.abort ({std::move (key), std::move (fence)}));
         if (aborted && !std::holds_alternative<object_abort_stale_t> (aborted.value ())) {
             confirmed = true;
             tracked.mark_creation_finished ();
@@ -518,6 +520,42 @@ task_t<bool> abort_reservation_without_terminal (target_reservation_ops_t ops,
         tracked.finish_unconfirmed_cleanup ();
     }
     co_return confirmed;
+}
+
+void finish_late_reserve (const target_reservation_ops_t &ops,
+                          unconfirmed_reservation_tracker_t::handle_t tracked,
+                          const object_creation_key_t &key,
+                          unconfirmed_reservation_tracker_t::write_handle_t write,
+                          const result_t<target_reserve_result_t> &late)
+{
+    if (!late) {
+        bool definite_no_write = false;
+        try {
+            std::rethrow_exception (late.exception ());
+        }
+        catch (const target_definite_reserve_failure_exception_t &) {
+            definite_no_write = true;
+        }
+        catch (...) {
+            definite_no_write = !is_indeterminate_creation_error (late.exception ());
+        }
+        if (definite_no_write)
+            write.answered ();
+        else
+            write.unanswered ();
+        tracked.finish_processing ();
+        return;
+    }
+    write.answered ();
+    if (const auto *reserved = std::get_if<object_reserved_t> (&late.value ())) {
+        if (ops.abort) {
+            auto abort_task =
+              abort_reservation_without_terminal (ops, std::move (tracked), key, reserved->fence);
+            detail::observe_task_completion (abort_task, [] (const result_t<bool> &) {});
+            return;
+        }
+    }
+    tracked.finish_processing ();
 }
 
 task_t<target_reserve_outcome_t>
@@ -547,11 +585,13 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
 {
     const auto now = context.ops.now ? context.ops.now : default_now;
     const auto delay = context.ops.delay ? context.ops.delay : default_delay;
-    const auto reservation_id = context.ops.new_reservation_id ? context.ops.new_reservation_id ()
-                                                               : detail::new_uuid_v4 ();
+    const auto reservation_id =
+      context.ops.new_reservation_id ? context.ops.new_reservation_id () : detail::new_uuid_v4 ();
     const auto authority_key = context.request.key.kind == placement_object_kind_t::actor
                                  ? actor_authority_key (context.request.key.global_id)
                                  : spot_authority_key (context.request.key.global_id);
+    if (context.operation && !context.request.operation)
+        context.request.operation = context.operation;
     auto tracker = context.tracker ? context.tracker : unconfirmed_reservation_tracker_t::create ();
     auto tracked = tracker->track (context.request.key, authority_key, reservation_id,
                                    context.request.target.owner);
@@ -574,8 +614,18 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Reservation cleanup has already started");
 
-        const auto attempt = co_await await_result (context.ops.reserve (context.request,
-                                                                         reservation_id));
+        auto pending_attempt = await_result (context.ops.reserve (context.request, reservation_id));
+        const auto observed_attempt = co_await observe_until (
+          std::move (pending_attempt), context.deadline, context.cancellation, now,
+          [ops = context.ops, tracked, key = context.request.key,
+           write_handle = *write] (const result_t<target_reserve_result_t> &late) {
+              finish_late_reserve (ops, tracked, key, write_handle, late);
+          });
+        if (!observed_attempt) {
+            throw framework_exception_t (observed_attempt.error_kind (),
+                                         "Creation exceeded its end-to-end deadline");
+        }
+        const auto &attempt = observed_attempt.value ();
         if (attempt) {
             write->answered ();
             const auto &res = attempt.value ();
@@ -608,6 +658,20 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
                 co_return target_reserve_outcome_t{res, tracked, false};
             }
         } else {
+            std::exception_ptr definite_cause;
+            try {
+                std::rethrow_exception (attempt.exception ());
+            }
+            catch (const target_definite_reserve_failure_exception_t &wrapped) {
+                definite_cause = wrapped.cause ();
+            }
+            catch (...) {
+            }
+            if (definite_cause) {
+                write->answered ();
+                tracked.finish_processing ();
+                std::rethrow_exception (definite_cause);
+            }
             if (!is_indeterminate_creation_error (attempt.exception ())) {
                 write->answered ();
                 tracked.finish_processing ();
@@ -649,8 +713,8 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
                 throw framework_exception_t (interruption_kind (context),
                                              "Creation exceeded its end-to-end deadline");
             }
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
-              context.deadline - now ());
+            const auto remaining =
+              std::chrono::duration_cast<std::chrono::milliseconds> (context.deadline - now ());
             if (remaining <= std::chrono::milliseconds::zero ()) {
                 tracked.finish_processing ();
                 throw framework_exception_t (interruption_kind (context),
@@ -814,40 +878,48 @@ read_stored_creation_terminal_once (stored_terminal_read_context_t context)
     // Separate caller cancellation hook: aborts immediately without waiting for the Store read.
     auto cancel_cb = std::make_shared<std::optional<std::stop_callback<std::function<void ()>>>> ();
     cancel_cb->emplace (context.caller_cancellation, [completion, timer_stop] {
-        completion->complete (
-          result_t<outcome_t>::success (outcome_t{winner_t::cancelled, {}}));
+        completion->complete (result_t<outcome_t>::success (outcome_t{winner_t::cancelled}));
         timer_stop->request_stop ();
     });
 
     // Separate caller deadline timer (scheduled first so ties prefer deadline_exceeded).
-    const auto caller_remaining = std::chrono::ceil<std::chrono::milliseconds> (
-      context.caller_deadline - now ());
+    const auto caller_remaining =
+      std::chrono::ceil<std::chrono::milliseconds> (context.caller_deadline - now ());
     auto deadline_task = delay (caller_remaining, timer_stop->get_token ());
     detail::observe_task_completion (deadline_task, [completion] (const result_t<void> &) {
         completion->complete (
-          result_t<outcome_t>::success (outcome_t{winner_t::deadline_exceeded, {}}));
+          result_t<outcome_t>::success (outcome_t{winner_t::deadline_exceeded}));
     });
 
     // Separate renew_timeout timer bounding only the Store read.
     auto renew_task = delay (context.renew_timeout, timer_stop->get_token ());
     detail::observe_task_completion (renew_task, [completion] (const result_t<void> &) {
-        completion->complete (
-          result_t<outcome_t>::success (outcome_t{winner_t::renew_timeout, {}}));
+        completion->complete (result_t<outcome_t>::success (outcome_t{winner_t::renew_timeout}));
     });
 
-    auto read_task = context.read_creation_terminal (context.operation);
-    detail::observe_task_completion (
-      read_task,
-      [completion] (const result_t<std::optional<creation_terminal_record_t>> &result) {
-          completion->complete (
-            result_t<outcome_t>::success (outcome_t{winner_t::read_done, result}));
-      });
+    try {
+        auto read_task = context.read_creation_terminal (context.operation);
+        detail::observe_task_completion (
+          read_task,
+          [completion] (const result_t<std::optional<creation_terminal_record_t>> &result) {
+              completion->complete (
+                result_t<outcome_t>::success (outcome_t{winner_t::read_done, result}));
+          });
+    }
+    catch (...) {
+        const auto failure = std::current_exception ();
+        completion->complete (result_t<outcome_t>::success (outcome_t{
+          winner_t::read_done, result_t<std::optional<creation_terminal_record_t>>::failure (
+                                 is_data_lost (failure) ? framework_error_kind_t::data_lost
+                                                        : framework_error_kind_t::unavailable,
+                                 exception_message (failure))}));
+    }
 
     const auto settled = co_await output;
     timer_stop->request_stop ();
     cancel_cb->reset ();
 
-    const auto &outcome = settled.value ();
+    const auto &outcome = settled;
     switch (outcome.winner) {
         case winner_t::cancelled:
             co_return stored_terminal_read_result_t{stored_terminal_status_t::cancelled,
@@ -861,9 +933,9 @@ read_stored_creation_terminal_once (stored_terminal_read_context_t context)
                 co_return stored_terminal_read_result_t{
                   stored_terminal_status_t::deadline_exceeded, std::nullopt,
                   "Creation deadline elapsed during terminal lookup"};
-            co_return stored_terminal_read_result_t{stored_terminal_status_t::renew_timeout,
-                                                    std::nullopt,
-                                                    "Stored terminal lookup exceeded renew timeout"};
+            co_return stored_terminal_read_result_t{
+              stored_terminal_status_t::renew_timeout, std::nullopt,
+              "Stored terminal lookup exceeded renew timeout"};
         case winner_t::read_done: {
             if (!outcome.read_result) {
                 if (is_data_lost (outcome.read_result.exception ()))
@@ -882,14 +954,14 @@ read_stored_creation_terminal_once (stored_terminal_read_context_t context)
                   exception_message (outcome.read_result.exception ())};
             }
             if (outcome.read_result.value ())
-                co_return stored_terminal_read_result_t{stored_terminal_status_t::found,
-                                                        *outcome.read_result.value (), {}};
-            co_return stored_terminal_read_result_t{stored_terminal_status_t::missing, std::nullopt,
-                                                    {}};
+                co_return stored_terminal_read_result_t{
+                  stored_terminal_status_t::found, *outcome.read_result.value (), {}};
+            co_return stored_terminal_read_result_t{
+              stored_terminal_status_t::missing, std::nullopt, {}};
         }
     }
-    co_return stored_terminal_read_result_t{stored_terminal_status_t::unreachable, std::nullopt,
-                                            {}};
+    co_return stored_terminal_read_result_t{
+      stored_terminal_status_t::unreachable, std::nullopt, {}};
 }
 
 } // namespace zlink::framework::runtime

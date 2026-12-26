@@ -94,7 +94,6 @@ decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
                                     const protocol::user_spot_create_header_t &request);
 
 // Builds a dependency-injected target_reservation_ops_t backed by location_repository_t.
-// Stage B wires location_runtime_t::on_owner_lease_ended and object_already_completed_t.
 target_reservation_ops_t
 make_target_reservation_ops (std::shared_ptr<location_repository_t> store,
                              std::function<bool ()> owns_live = {},

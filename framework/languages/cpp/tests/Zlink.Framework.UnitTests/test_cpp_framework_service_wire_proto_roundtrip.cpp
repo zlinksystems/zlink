@@ -403,7 +403,7 @@ int main (int, char **)
 {
     // Canonical, reject and retired rows per pinned fixture.
     const std::map<std::string, std::array<std::size_t, 3>> expected_files{
-      {"actor-create-v2.json", {1, 3, 0}},
+      {"actor-create-v2.json", {2, 6, 0}},
       {"actor-join-reply-v2.json", {4, 6, 2}},
       {"actor-join-request-v2.json", {4, 2, 0}},
       {"bound-session-close-v2.json", {1, 4, 1}},
@@ -422,7 +422,7 @@ int main (int, char **)
       {"session-relocation-barrier-v2.json", {5, 3, 1}},
       {"stateful-message-v2.json", {7, 2, 6}},
       {"user-spot-close-v2.json", {1, 2, 1}},
-      {"user-spot-create-v2.json", {1, 3, 0}},
+      {"user-spot-create-v2.json", {2, 6, 0}},
       {"zljr-v2.json", {2, 0, 0}}};
     std::set<std::string> seen_files;
     std::map<std::string, std::size_t> counts;
@@ -508,7 +508,7 @@ int main (int, char **)
         }
     }
     const std::map<std::string, std::size_t> expected{
-      {"canonical", 71},           {"validator", 47}, {"parse", 22},   {"durable-envelope", 18},
+      {"canonical", 75},           {"validator", 55}, {"parse", 22},   {"durable-envelope", 18},
       {"relocation-stream", 6},    {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
       {"authority-aggregate", 19}, {"dropped", 17}};
     for (const auto &[category, count] : counts)

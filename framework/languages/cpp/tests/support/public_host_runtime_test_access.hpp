@@ -124,10 +124,9 @@ struct public_host_runtime_test_access_t
         host._lifecycle_configuration_lane
           .run_task ([&] {
               host._actor_create_target =
-                [target = std::move (host._actor_create_target),
-                 calls = std::move (calls)] (const protocol::actor_create_header_t &request,
-                                             std::vector<std::uint8_t> payload,
-                                             actor_create_operation_target_completion_t done) {
+                [target = std::move (host._actor_create_target), calls = std::move (calls)] (
+                  const protocol::actor_create_header_t &request, std::vector<std::uint8_t> payload,
+                  actor_create_operation_target_completion_t done) {
                     ++*calls;
                     target (request, std::move (payload), std::move (done));
                 };

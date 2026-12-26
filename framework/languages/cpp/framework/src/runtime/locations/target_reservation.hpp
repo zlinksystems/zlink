@@ -41,6 +41,23 @@ class target_outcome_unconfirmed_exception_t final : public framework_exception_
     target_outcome_unconfirmed_exception_t ();
 };
 
+// Wraps an exception thrown by Reserve before any Store write was submitted so
+// reserve_target_creation rethrows the original failure instead of retrying it
+// as an ambiguous write outcome.
+class target_definite_reserve_failure_exception_t final : public std::exception
+{
+  public:
+    explicit target_definite_reserve_failure_exception_t (std::exception_ptr cause) :
+        _cause (std::move (cause))
+    {
+    }
+    const char *what () const noexcept override { return "Reserve failed before submitting write"; }
+    std::exception_ptr cause () const noexcept { return _cause; }
+
+  private:
+    std::exception_ptr _cause;
+};
+
 // Target-side Reserve result carrying the Stage A/B adapter alternative for a
 // pre-existing creation terminal record (Location Runtime §7).
 struct target_reserve_already_completed_t
@@ -57,7 +74,7 @@ using target_reserve_result_t = std::variant<object_reserved_t,
                                              authority_generation_exhausted_t>;
 
 // Callback signatures aligned with location_runtime_t::discarded_reservation_cleanup()
-// and the proposed Stage B location_runtime_t::on_owner_lease_ended() hook.
+// and location_runtime_t::on_owner_lease_ended().
 using cleanup_discarded_reservation_fn = std::function<task_t<void> (discarded_reservation_t)>;
 using cleanup_discarded_reservation_bool_fn =
   std::function<task_t<bool> (const discarded_reservation_t &)>;
@@ -108,6 +125,10 @@ class unconfirmed_reservation_tracker_t final
         std::function<void (bool)> _finish;
     };
 
+  private:
+    struct entry_t;
+
+  public:
     class handle_t final
     {
       public:
@@ -121,7 +142,6 @@ class unconfirmed_reservation_tracker_t final
 
       private:
         friend class unconfirmed_reservation_tracker_t;
-        struct entry_t;
         handle_t (std::weak_ptr<unconfirmed_reservation_tracker_t> tracker,
                   std::shared_ptr<entry_t> entry);
         std::weak_ptr<unconfirmed_reservation_tracker_t> _tracker;
@@ -145,9 +165,9 @@ class unconfirmed_reservation_tracker_t final
     task_t<void> settle_on_renewal (cleanup_discarded_reservation_fn cleanup,
                                     std::function<std::optional<location_owner_token_t> ()> owner);
 
-    task_t<void> settle_on_renewal_checked (
-      cleanup_discarded_reservation_bool_fn cleanup,
-      std::function<std::optional<location_owner_token_t> ()> owner);
+    task_t<void>
+    settle_on_renewal_checked (cleanup_discarded_reservation_bool_fn cleanup,
+                               std::function<std::optional<location_owner_token_t> ()> owner);
 
   private:
     enum class state_t
@@ -207,10 +227,11 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
 // Pre-callback abort helper: cancels the reservation only without writing a Failed terminal.
 // Marks the tracked entry finished if deletion is confirmed, otherwise leaves it for
 // renewal cleanup. Returns true if deletion was confirmed or already superseded.
-task_t<bool> abort_reservation_without_terminal (target_reservation_ops_t ops,
-                                                 unconfirmed_reservation_tracker_t::handle_t tracked,
-                                                 object_creation_key_t key,
-                                                 object_reservation_fence_t fence);
+task_t<bool>
+abort_reservation_without_terminal (target_reservation_ops_t ops,
+                                    unconfirmed_reservation_tracker_t::handle_t tracked,
+                                    object_creation_key_t key,
+                                    object_reservation_fence_t fence);
 
 enum class settle_outcome_t
 {

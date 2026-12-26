@@ -3,13 +3,23 @@
 #include <gtest/gtest.h>
 
 #include "runtime/actors/actor_ref_access.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/target_reservation.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "../support/manual_internal_scheduler.hpp"
+#include "../support/runtime_failure_fixture.hpp"
 #include "service-wire-v1.pb.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -86,8 +96,7 @@ TEST (TargetReservationTest, RenewalCleanupSkipsInFlightReservationUntilProcessi
 {
     auto tracker = unconfirmed_reservation_tracker_t::create ();
     const auto owner = make_owner ();
-    auto handle =
-      tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-1", owner);
+    auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-1", owner);
     auto write = handle.write_submitted ();
     ASSERT_TRUE (write.has_value ());
 
@@ -118,8 +127,7 @@ TEST (TargetReservationTest, AmbiguousWriteRemainsTrackedAfterRetryConflict)
 {
     auto tracker = unconfirmed_reservation_tracker_t::create ();
     const auto owner = make_owner ();
-    auto handle =
-      tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-2", owner);
+    auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-2", owner);
 
     auto first = handle.write_submitted ();
     ASSERT_TRUE (first.has_value ());
@@ -152,8 +160,7 @@ TEST (TargetReservationTest, PreCallbackAbortDoesNotWriteFailedTerminal)
 {
     auto tracker = unconfirmed_reservation_tracker_t::create ();
     const auto owner = make_owner ();
-    auto handle =
-      tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-3", owner);
+    auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-3", owner);
     auto write = handle.write_submitted ();
     ASSERT_TRUE (write.has_value ());
     write->answered ();
@@ -166,9 +173,12 @@ TEST (TargetReservationTest, PreCallbackAbortDoesNotWriteFailedTerminal)
         co_return object_abort_result_t{object_aborted_t{}};
     };
     const auto snap = make_creating_snapshot ("actor-1", "res-3");
-    object_reservation_fence_t fence{
-      "res-3", snap.store_version, snap.object_generation, snap.authority_owner_generation,
-      snap.allocation.target, snap.allocation.capacity_bundle};
+    object_reservation_fence_t fence{"res-3",
+                                     snap.store_version,
+                                     snap.object_generation,
+                                     snap.authority_owner_generation,
+                                     snap.allocation.target,
+                                     snap.allocation.capacity_bundle};
     EXPECT_TRUE (
       abort_reservation_without_terminal (ops, handle, actor_key (), fence).result ().value ());
     EXPECT_EQ (abort_calls, 1);
@@ -179,8 +189,7 @@ TEST (TargetReservationTest, ConfirmedReadyDoesNotScheduleRenewalCleanup)
 {
     auto tracker = unconfirmed_reservation_tracker_t::create ();
     const auto owner = make_owner ();
-    auto handle =
-      tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-4", owner);
+    auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-4", owner);
     auto write = handle.write_submitted ();
     ASSERT_TRUE (write.has_value ());
     write->answered ();
@@ -218,17 +227,18 @@ TEST (TargetReservationTest, ReserveConflictReadsAuthorityThenTerminal)
         co_return authority_read_result_t{authority_missing_t{}};
     };
     const auto op = make_operation ();
-    ops.read_creation_terminal =
-      [&sequence, op] (const creation_operation_identity_t &)
-        -> task_t<std::optional<creation_terminal_record_t>> {
+    ops.read_creation_terminal = [&sequence, op] (const creation_operation_identity_t &)
+      -> task_t<std::optional<creation_terminal_record_t>> {
         sequence.push_back ("read_terminal");
         co_return std::make_optional (make_terminal (op));
     };
 
-    const auto outcome = reserve_target_creation (
-                           {ops, unconfirmed_reservation_tracker_t::create (),
-                            make_reserve_request (), op,
-                            std::chrono::steady_clock::now () + 5s, {}})
+    const auto outcome = reserve_target_creation ({ops,
+                                                   unconfirmed_reservation_tracker_t::create (),
+                                                   make_reserve_request (),
+                                                   op,
+                                                   std::chrono::steady_clock::now () + 5s,
+                                                   {}})
                            .result ()
                            .value ();
     EXPECT_TRUE (std::holds_alternative<target_reserve_already_completed_t> (outcome.result));
@@ -259,9 +269,12 @@ TEST (TargetReservationTest, AmbiguousReserveMissingRetriesWithBoundedBackoff)
         if (attempt <= 3)
             throw framework_exception_t (framework_error_kind_t::unavailable, "lost answer");
         const auto snap = make_creating_snapshot ("actor-1", res_id);
-        object_reservation_fence_t fence{
-          res_id, snap.store_version, snap.object_generation, snap.authority_owner_generation,
-          snap.allocation.target, snap.allocation.capacity_bundle};
+        object_reservation_fence_t fence{res_id,
+                                         snap.store_version,
+                                         snap.object_generation,
+                                         snap.authority_owner_generation,
+                                         snap.allocation.target,
+                                         snap.allocation.capacity_bundle};
         co_return target_reserve_result_t{object_reserved_t{fence, snap}};
     };
     ops.read_authority = [] (const authority_key_t &) -> task_t<authority_read_result_t> {
@@ -270,11 +283,14 @@ TEST (TargetReservationTest, AmbiguousReserveMissingRetriesWithBoundedBackoff)
     ops.read_creation_terminal = [] (const creation_operation_identity_t &)
       -> task_t<std::optional<creation_terminal_record_t>> { co_return std::nullopt; };
 
-    const auto outcome =
-      reserve_target_creation ({ops, unconfirmed_reservation_tracker_t::create (),
-                                make_reserve_request (), make_operation (), base + 10s, {}})
-        .result ()
-        .value ();
+    const auto outcome = reserve_target_creation ({ops,
+                                                   unconfirmed_reservation_tracker_t::create (),
+                                                   make_reserve_request (),
+                                                   make_operation (),
+                                                   base + 10s,
+                                                   {}})
+                           .result ()
+                           .value ();
     EXPECT_TRUE (std::holds_alternative<object_reserved_t> (outcome.result));
     ASSERT_EQ (ids.size (), 4u);
     for (const auto &id : ids)
@@ -298,26 +314,25 @@ TEST (TargetReservationTest, SettlementRetriesAcrossCapacityConflictWithoutDeadl
         delays.push_back (d);
         return completed_void ();
     };
-    ops.read_authority = [&submit_calls] (const authority_key_t &) -> task_t<authority_read_result_t> {
-        co_return authority_read_result_t{
-          make_creating_snapshot ("actor-1", "res-settle",
-                                  "v" + std::to_string (submit_calls + 1))};
+    ops.read_authority =
+      [&submit_calls] (const authority_key_t &) -> task_t<authority_read_result_t> {
+        co_return authority_read_result_t{make_creating_snapshot (
+          "actor-1", "res-settle", "v" + std::to_string (submit_calls + 1))};
     };
     ops.read_creation_terminal = [] (const creation_operation_identity_t &)
       -> task_t<std::optional<creation_terminal_record_t>> { co_return std::nullopt; };
 
-    const auto settled = settle_target_creation (
-                           {ops, actor_authority_key ("actor-1"),
-                            make_creating_snapshot ("actor-1", "res-settle", "v1"), "res-settle",
-                            make_operation (),
-                            [&submit_calls, &versions_seen] (
-                              const authority_snapshot_t &refreshed) -> task_t<bool> {
-                                ++submit_calls;
-                                versions_seen.push_back (refreshed.store_version);
-                                co_return submit_calls == 3;
-                            }})
-                           .result ()
-                           .value ();
+    const auto settled =
+      settle_target_creation (
+        {ops, actor_authority_key ("actor-1"),
+         make_creating_snapshot ("actor-1", "res-settle", "v1"), "res-settle", make_operation (),
+         [&submit_calls, &versions_seen] (const authority_snapshot_t &refreshed) -> task_t<bool> {
+             ++submit_calls;
+             versions_seen.push_back (refreshed.store_version);
+             co_return submit_calls == 3;
+         }})
+        .result ()
+        .value ();
     EXPECT_EQ (settled.outcome, settle_outcome_t::applied);
     ASSERT_EQ (versions_seen.size (), 3u);
     EXPECT_EQ (versions_seen[0], "v1");
@@ -330,8 +345,7 @@ TEST (TargetReservationTest, HungWriteSettlementExitsImmediatelyOnOwnerLeaseLoss
 {
     std::atomic_bool live{true};
     owner_lease_ended_listener_t fire_lease_loss;
-    auto never_completing_write =
-      std::make_shared<task_completion_source_t<bool>> ();
+    auto never_completing_write = std::make_shared<task_completion_source_t<bool>> ();
 
     target_reservation_ops_t ops;
     ops.owns_live = [&live] { return live.load (std::memory_order_acquire); };
@@ -341,8 +355,8 @@ TEST (TargetReservationTest, HungWriteSettlementExitsImmediatelyOnOwnerLeaseLoss
     };
 
     auto settling = settle_target_creation (
-      {ops, actor_authority_key ("actor-1"),
-       make_creating_snapshot ("actor-1", "res-hung"), "res-hung", make_operation (),
+      {ops, actor_authority_key ("actor-1"), make_creating_snapshot ("actor-1", "res-hung"),
+       "res-hung", make_operation (),
        [never_completing_write] (const authority_snapshot_t &) -> task_t<bool> {
            return never_completing_write->task ();
        }});
@@ -365,18 +379,17 @@ TEST (TargetReservationTest, ReadCompletingAfterLeaseLossReturnsLeaseEnded)
     ops.read_authority = [] (const authority_key_t &) -> task_t<authority_read_result_t> {
         co_return authority_read_result_t{make_creating_snapshot ("actor-1", "res-read")};
     };
-    ops.read_creation_terminal =
-      [&live, op] (const creation_operation_identity_t &)
-        -> task_t<std::optional<creation_terminal_record_t>> {
+    ops.read_creation_terminal = [&live, op] (const creation_operation_identity_t &)
+      -> task_t<std::optional<creation_terminal_record_t>> {
         // Lease ends right before the read returns a found terminal!
         live.store (false, std::memory_order_release);
         co_return std::make_optional (make_terminal (op));
     };
 
     const auto settled =
-      settle_target_creation ({ops, actor_authority_key ("actor-1"),
-                               make_creating_snapshot ("actor-1", "res-read"), "res-read", op,
-                               [] (const authority_snapshot_t &) -> task_t<bool> { co_return false; }})
+      settle_target_creation (
+        {ops, actor_authority_key ("actor-1"), make_creating_snapshot ("actor-1", "res-read"),
+         "res-read", op, [] (const authority_snapshot_t &) -> task_t<bool> { co_return false; }})
         .result ()
         .value ();
     EXPECT_EQ (settled.outcome, settle_outcome_t::lease_ended);
@@ -388,16 +401,16 @@ TEST (StoredCreationTerminalTest, CallerCancelSkipsRead)
     std::stop_source cancel;
     cancel.request_stop ();
     int reads = 0;
-    const auto res = read_stored_creation_terminal_once (
-                       {[&reads] (const creation_operation_identity_t &)
-                          -> task_t<std::optional<creation_terminal_record_t>> {
-                            ++reads;
-                            co_return std::nullopt;
-                        },
-                        make_operation (), std::chrono::steady_clock::now () + 5s, 3000ms,
-                        cancel.get_token ()})
-                       .result ()
-                       .value ();
+    const auto res =
+      read_stored_creation_terminal_once (
+        {[&reads] (const creation_operation_identity_t &)
+           -> task_t<std::optional<creation_terminal_record_t>> {
+             ++reads;
+             co_return std::nullopt;
+         },
+         make_operation (), std::chrono::steady_clock::now () + 5s, 3000ms, cancel.get_token ()})
+        .result ()
+        .value ();
     EXPECT_EQ (res.status, stored_terminal_status_t::cancelled);
     EXPECT_EQ (reads, 0);
 }
@@ -410,7 +423,10 @@ TEST (StoredCreationTerminalTest, CorruptRecordReturnsDataLost)
                             throw framework_exception_t (framework_error_kind_t::data_lost,
                                                          "corrupt creation terminal");
                         },
-                        make_operation (), std::chrono::steady_clock::now () + 5s, 3000ms, {}})
+                        make_operation (),
+                        std::chrono::steady_clock::now () + 5s,
+                        3000ms,
+                        {}})
                        .result ()
                        .value ();
     EXPECT_EQ (res.status, stored_terminal_status_t::data_lost);
@@ -423,36 +439,43 @@ TEST (StoredCreationTerminalTest, BoundsReadByRenewTimeoutAndCallerDeadlineSepar
     const auto base = std::chrono::steady_clock::now ();
 
     // When caller deadline expires before renew_timeout -> deadline_exceeded.
-    const auto deadline_first = read_stored_creation_terminal_once (
-                                  {[never] (const creation_operation_identity_t &) {
-                                       return never->task ();
-                                   },
-                                   make_operation (), base + 20ms, 5000ms, {}})
-                                  .result ()
-                                  .value ();
+    const auto deadline_first =
+      read_stored_creation_terminal_once (
+        {[never] (const creation_operation_identity_t &) { return never->task (); },
+         make_operation (),
+         base + 20ms,
+         5000ms,
+         {}})
+        .result ()
+        .value ();
     EXPECT_EQ (deadline_first.status, stored_terminal_status_t::deadline_exceeded);
 
     // When renew_timeout expires before caller deadline -> renew_timeout.
-    const auto renew_first = read_stored_creation_terminal_once (
-                               {[never] (const creation_operation_identity_t &) {
-                                    return never->task ();
-                                },
-                                make_operation (), base + 5000ms, 20ms, {}})
-                               .result ()
-                               .value ();
+    const auto renew_first =
+      read_stored_creation_terminal_once (
+        {[never] (const creation_operation_identity_t &) { return never->task (); },
+         make_operation (),
+         base + 5000ms,
+         20ms,
+         {}})
+        .result ()
+        .value ();
     EXPECT_EQ (renew_first.status, stored_terminal_status_t::renew_timeout);
 
     // Already-expired caller deadline skips Store read completely.
     int reads = 0;
-    const auto expired = read_stored_creation_terminal_once (
-                           {[&reads] (const creation_operation_identity_t &)
-                              -> task_t<std::optional<creation_terminal_record_t>> {
-                                ++reads;
-                                co_return std::nullopt;
-                            },
-                            make_operation (), base - 1ms, 3000ms, {}})
-                           .result ()
-                           .value ();
+    const auto expired =
+      read_stored_creation_terminal_once ({[&reads] (const creation_operation_identity_t &)
+                                             -> task_t<std::optional<creation_terminal_record_t>> {
+                                               ++reads;
+                                               co_return std::nullopt;
+                                           },
+                                           make_operation (),
+                                           base - 1ms,
+                                           3000ms,
+                                           {}})
+        .result ()
+        .value ();
     EXPECT_EQ (expired.status, stored_terminal_status_t::deadline_exceeded);
     EXPECT_EQ (reads, 0);
 }
@@ -465,7 +488,10 @@ TEST (StoredCreationTerminalTest, FoundTerminalReturnsRecord)
       read_stored_creation_terminal_once (
         {[expected] (const creation_operation_identity_t &)
            -> task_t<std::optional<creation_terminal_record_t>> { co_return expected; },
-         op, std::chrono::steady_clock::now () + 5s, 3000ms, {}})
+         op,
+         std::chrono::steady_clock::now () + 5s,
+         3000ms,
+         {}})
         .result ()
         .value ();
     EXPECT_EQ (res.status, stored_terminal_status_t::found);
@@ -478,15 +504,15 @@ namespace
 // Computes a payload size whose serialized CreationOperationTerminalV2 envelope
 // lands on exact_envelope_bytes (or returns oversized if payload itself is larger).
 std::size_t payload_size_for_exact_terminal_bytes (placement_object_kind_t,
-                                                     protocol::actor_create_result_t result_kind,
-                                                     const actor_ref_t &identity,
-                                                     std::size_t target_envelope_bytes)
+                                                   protocol::actor_create_result_t result_kind,
+                                                   const actor_ref_t &identity,
+                                                   std::size_t target_envelope_bytes)
 {
     // Use 32,768 bytes so the protobuf varint length prefix has the exact same
     // 3-byte width as payloads near 1,048,576 bytes (16,384 <= n < 2,097,152).
     constexpr std::size_t probe_bytes = 32768;
-    const protocol::application_payload_t probe{
-      "reply", "application/octet-stream", std::vector<std::uint8_t> (probe_bytes, 0x42)};
+    const protocol::application_payload_t probe{"reply", "application/octet-stream",
+                                                std::vector<std::uint8_t> (probe_bytes, 0x42)};
     const auto base = mesh_node_host_service_detail::actor_terminal_envelope (
       service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind, identity, probe);
     const std::size_t overhead = base.size () - probe_bytes;
@@ -502,12 +528,10 @@ TEST (CreationTerminalSizeTest, ExactOneMiBSucceedsAndOneByteOverFailsForApprova
 
     for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
         const auto id = kind == placement_object_kind_t::actor ? "actor-size" : "spot-size";
-        const auto ref =
-          zlink::framework::detail::actor_ref_access_t::make (node_rid_t::from_string ("node-1"),
-                                                              "type-a", id, 1);
-        for (const auto result_kind :
-             {protocol::actor_create_result_t::created,
-              protocol::actor_create_result_t::rejected}) {
+        const auto ref = zlink::framework::detail::actor_ref_access_t::make (
+          node_rid_t::from_string ("node-1"), "type-a", id, 1);
+        for (const auto result_kind : {protocol::actor_create_result_t::created,
+                                       protocol::actor_create_result_t::rejected}) {
             const auto exact_payload_bytes =
               payload_size_for_exact_terminal_bytes (kind, result_kind, ref, limit);
             protocol::application_payload_t exact_reply{
@@ -528,8 +552,8 @@ TEST (CreationTerminalSizeTest, ExactOneMiBSucceedsAndOneByteOverFailsForApprova
               oversized_reply);
             EXPECT_TRUE (over.oversized);
             service::v1::CreationOperationTerminalV2 decoded;
-            ASSERT_TRUE (
-              decoded.ParseFromArray (over.envelope.data (), static_cast<int> (over.envelope.size ())));
+            ASSERT_TRUE (decoded.ParseFromArray (over.envelope.data (),
+                                                 static_cast<int> (over.envelope.size ())));
             EXPECT_EQ (decoded.terminal_result (),
                        service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
             EXPECT_FALSE (decoded.has_creation ());
@@ -549,9 +573,8 @@ TEST (CreationTerminalSizeTest, ExactOneMiBSucceedsAndOneByteOverFailsForApprova
 TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllowsFreshCreate)
 {
     for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
-        for (const auto result_kind :
-             {protocol::actor_create_result_t::created,
-              protocol::actor_create_result_t::rejected}) {
+        for (const auto result_kind : {protocol::actor_create_result_t::created,
+                                       protocol::actor_create_result_t::rejected}) {
             const std::string id =
               kind == placement_object_kind_t::actor ? "actor-oversized" : "spot-oversized";
             const auto auth_key = kind == placement_object_kind_t::actor ? actor_authority_key (id)
@@ -581,9 +604,7 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
 
             target_reservation_ops_t ops;
             ops.owns_live = [] { return true; };
-            ops.new_reservation_id = [&next_gen] {
-                return "res-" + std::to_string (next_gen);
-            };
+            ops.new_reservation_id = [&next_gen] { return "res-" + std::to_string (next_gen); };
             ops.reserve = [&] (const object_reserve_request_t &,
                                const std::string &res_id) -> task_t<target_reserve_result_t> {
                 if (authority_exists)
@@ -594,7 +615,10 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
                 current_gen = next_gen++;
                 ++pending_capacity;
                 auto snap = make_snap (res_id, "v1", placement_allocation_state_t::reserved);
-                object_reservation_fence_t fence{res_id, "v1", current_gen, 1,
+                object_reservation_fence_t fence{res_id,
+                                                 "v1",
+                                                 current_gen,
+                                                 1,
                                                  snap.allocation.target,
                                                  snap.allocation.capacity_bundle};
                 co_return target_reserve_result_t{object_reserved_t{fence, snap}};
@@ -607,9 +631,8 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
                              authority_active ? placement_allocation_state_t::active
                                               : placement_allocation_state_t::reserved)};
             };
-            ops.read_creation_terminal =
-              [&] (const creation_operation_identity_t &op)
-                -> task_t<std::optional<creation_terminal_record_t>> {
+            ops.read_creation_terminal = [&] (const creation_operation_identity_t &op)
+              -> task_t<std::optional<creation_terminal_record_t>> {
                 if (op.operation_id.low == op1.operation_id.low)
                     co_return stored_op1_terminal;
                 co_return std::nullopt;
@@ -619,8 +642,12 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
             object_reserve_request_t req1 = make_reserve_request (id, owner);
             req1.key = {kind, id};
             const auto reserved1 =
-              reserve_target_creation ({ops, unconfirmed_reservation_tracker_t::create (), req1,
-                                        op1, std::chrono::steady_clock::now () + 5s, {}})
+              reserve_target_creation ({ops,
+                                        unconfirmed_reservation_tracker_t::create (),
+                                        req1,
+                                        op1,
+                                        std::chrono::steady_clock::now () + 5s,
+                                        {}})
                 .result ()
                 .value ();
             const auto *win1 = std::get_if<object_reserved_t> (&reserved1.result);
@@ -661,8 +688,12 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
 
             // Attempt 2: fresh GetOrCreate for the same ID succeeds with a new generation.
             const auto reserved2 =
-              reserve_target_creation ({ops, unconfirmed_reservation_tracker_t::create (), req1,
-                                        op2, std::chrono::steady_clock::now () + 5s, {}})
+              reserve_target_creation ({ops,
+                                        unconfirmed_reservation_tracker_t::create (),
+                                        req1,
+                                        op2,
+                                        std::chrono::steady_clock::now () + 5s,
+                                        {}})
                 .result ()
                 .value ();
             const auto *win2 = std::get_if<object_reserved_t> (&reserved2.result);
@@ -675,16 +706,16 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
                 kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
                 protocol::actor_create_result_t::created, ref2, std::nullopt);
             ASSERT_FALSE (small_prepared.oversized);
-            const auto settled2 =
-              settle_target_creation ({ops, auth_key, win2->creating, win2->fence.reservation_id,
-                                       op2, [&] (const authority_snapshot_t &) -> task_t<bool> {
-                                           authority_active = true;
-                                           --pending_capacity;
-                                           ++used_capacity;
-                                           co_return true;
-                                       }})
-                .result ()
-                .value ();
+            const auto settled2 = settle_target_creation (
+                                    {ops, auth_key, win2->creating, win2->fence.reservation_id, op2,
+                                     [&] (const authority_snapshot_t &) -> task_t<bool> {
+                                         authority_active = true;
+                                         --pending_capacity;
+                                         ++used_capacity;
+                                         co_return true;
+                                     }})
+                                    .result ()
+                                    .value ();
             EXPECT_EQ (settled2.outcome, settle_outcome_t::applied);
             EXPECT_TRUE (authority_exists && authority_active);
             EXPECT_EQ (pending_capacity, 0);
@@ -696,9 +727,8 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
 TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceAndAllowRetry)
 {
     for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
-        for (const auto result_kind :
-             {protocol::actor_create_result_t::created,
-              protocol::actor_create_result_t::rejected}) {
+        for (const auto result_kind : {protocol::actor_create_result_t::created,
+                                       protocol::actor_create_result_t::rejected}) {
             const std::string id =
               kind == placement_object_kind_t::actor ? "actor-unencodable" : "spot-unencodable";
             const auto auth_key = kind == placement_object_kind_t::actor ? actor_authority_key (id)
@@ -728,9 +758,7 @@ TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceA
 
             target_reservation_ops_t ops;
             ops.owns_live = [] { return true; };
-            ops.new_reservation_id = [&next_gen] {
-                return "res-enc-" + std::to_string (next_gen);
-            };
+            ops.new_reservation_id = [&next_gen] { return "res-enc-" + std::to_string (next_gen); };
             ops.reserve = [&] (const object_reserve_request_t &,
                                const std::string &res_id) -> task_t<target_reserve_result_t> {
                 if (authority_exists)
@@ -741,7 +769,10 @@ TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceA
                 current_gen = next_gen++;
                 ++pending_capacity;
                 auto snap = make_snap (res_id, "v1", placement_allocation_state_t::reserved);
-                object_reservation_fence_t fence{res_id, "v1", current_gen, 1,
+                object_reservation_fence_t fence{res_id,
+                                                 "v1",
+                                                 current_gen,
+                                                 1,
                                                  snap.allocation.target,
                                                  snap.allocation.capacity_bundle};
                 co_return target_reserve_result_t{object_reserved_t{fence, snap}};
@@ -754,9 +785,8 @@ TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceA
                              authority_active ? placement_allocation_state_t::active
                                               : placement_allocation_state_t::reserved)};
             };
-            ops.read_creation_terminal =
-              [&] (const creation_operation_identity_t &op)
-                -> task_t<std::optional<creation_terminal_record_t>> {
+            ops.read_creation_terminal = [&] (const creation_operation_identity_t &op)
+              -> task_t<std::optional<creation_terminal_record_t>> {
                 if (op.operation_id.low == op1.operation_id.low)
                     co_return stored_op1_terminal;
                 co_return std::nullopt;
@@ -765,8 +795,12 @@ TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceA
             object_reserve_request_t req = make_reserve_request (id, owner);
             req.key = {kind, id};
             const auto reserved1 =
-              reserve_target_creation ({ops, unconfirmed_reservation_tracker_t::create (), req, op1,
-                                        std::chrono::steady_clock::now () + 5s, {}})
+              reserve_target_creation ({ops,
+                                        unconfirmed_reservation_tracker_t::create (),
+                                        req,
+                                        op1,
+                                        std::chrono::steady_clock::now () + 5s,
+                                        {}})
                 .result ()
                 .value ();
             const auto *win1 = std::get_if<object_reserved_t> (&reserved1.result);
@@ -821,23 +855,27 @@ TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceA
 
             // Subsequent GetOrCreate creates a fresh object with a new generation.
             const auto reserved2 =
-              reserve_target_creation ({ops, unconfirmed_reservation_tracker_t::create (), req, op2,
-                                        std::chrono::steady_clock::now () + 5s, {}})
+              reserve_target_creation ({ops,
+                                        unconfirmed_reservation_tracker_t::create (),
+                                        req,
+                                        op2,
+                                        std::chrono::steady_clock::now () + 5s,
+                                        {}})
                 .result ()
                 .value ();
             const auto *win2 = std::get_if<object_reserved_t> (&reserved2.result);
             ASSERT_NE (win2, nullptr);
             EXPECT_EQ (win2->fence.object_generation, win1->fence.object_generation + 1);
-            const auto settled2 =
-              settle_target_creation ({ops, auth_key, win2->creating, win2->fence.reservation_id,
-                                       op2, [&] (const authority_snapshot_t &) -> task_t<bool> {
-                                           authority_active = true;
-                                           --pending_capacity;
-                                           ++used_capacity;
-                                           co_return true;
-                                       }})
-                .result ()
-                .value ();
+            const auto settled2 = settle_target_creation (
+                                    {ops, auth_key, win2->creating, win2->fence.reservation_id, op2,
+                                     [&] (const authority_snapshot_t &) -> task_t<bool> {
+                                         authority_active = true;
+                                         --pending_capacity;
+                                         ++used_capacity;
+                                         co_return true;
+                                     }})
+                                    .result ()
+                                    .value ();
             EXPECT_EQ (settled2.outcome, settle_outcome_t::applied);
             EXPECT_TRUE (authority_exists && authority_active);
             EXPECT_EQ (pending_capacity, 0);
@@ -895,8 +933,8 @@ TEST (LocalCreationAdmissionTest, EvaluatesAfterArgValidationAndBeforeStoreRead)
         return snap;
     };
     int store_reads = 0;
-    auto check_create = [&] (bool valid_args, bool is_instance_spot)
-      -> std::optional<framework_error_kind_t> {
+    auto check_create = [&] (bool valid_args,
+                             bool is_instance_spot) -> std::optional<framework_error_kind_t> {
         if (!valid_args)
             return framework_error_kind_t::invalid_operation;
         if (!is_instance_spot) {
@@ -928,6 +966,384 @@ TEST (LocalCreationAdmissionTest, EvaluatesAfterArgValidationAndBeforeStoreRead)
     // Instance Spot message activation is not gated by this rule.
     EXPECT_FALSE (check_create (true, true).has_value ());
     EXPECT_EQ (store_reads, 1);
+
+    // Already-admitted/reserved creation (object_generation != 0) is never re-rejected
+    // if relocation or drain starts while creation is in flight.
+    auto check_context_create =
+      [&] (std::uint64_t object_generation) -> std::optional<framework_error_kind_t> {
+        const bool already_admitted = object_generation != 0;
+        if (!already_admitted)
+            return state.local_creation_admission_error ();
+        return std::nullopt;
+    };
+    phase = framework_runtime_state_t::relocating;
+    EXPECT_EQ (check_context_create (0), framework_error_kind_t::unavailable);
+    EXPECT_FALSE (check_context_create (1).has_value ());
+    phase = framework_runtime_state_t::draining;
+    EXPECT_EQ (check_context_create (0), framework_error_kind_t::shutting_down);
+    EXPECT_FALSE (check_context_create (1).has_value ());
+}
+
+namespace
+{
+class recording_location_store_t final : public location_store_t
+{
+  public:
+    explicit recording_location_store_t (std::shared_ptr<location_store_t> inner) :
+        _inner (std::move (inner))
+    {
+    }
+
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        read_keys.push_back (key.value);
+        return _inner->read (std::move (key));
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        last_write_conditions = request.conditions;
+        for (const auto &mutation : request.mutations) {
+            if (const auto *put = std::get_if<store_put_t> (&mutation)) {
+                if (put->key.value.starts_with (std::string ("creation-request") + '\0'))
+                    saw_creation_request_write = true;
+                if (put->key.value.starts_with (std::string ("creation-terminal") + '\0'))
+                    saw_creation_terminal_write = true;
+            }
+        }
+        return _inner->write (std::move (request));
+    }
+
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        return _inner->scan (std::move (request));
+    }
+
+    std::vector<std::string> read_keys;
+    std::vector<store_condition_t> last_write_conditions;
+    bool saw_creation_request_write = false;
+    bool saw_creation_terminal_write = false;
+
+  private:
+    std::shared_ptr<location_store_t> _inner;
+};
+
+mesh_node_descriptor_t
+make_node_descriptor (const location_owner_token_t &owner,
+                      const std::string &rid_text = "node-1",
+                      placement_object_kind_t kind = placement_object_kind_t::user_spot,
+                      const std::string &stable_type = "room")
+{
+    mesh_node_descriptor_t desc;
+    desc.mesh_name = "mesh";
+    desc.rid = zlink::routing_id_t::from (rid_text);
+    desc.lifecycle_generation = 1;
+    desc.descriptor_revision = 1;
+    desc.endpoint = "tcp://127.0.0.1:1";
+    desc.application_version = 1;
+    desc.object_capabilities.push_back ({.object_kind = kind,
+                                         .stable_type = stable_type,
+                                         .policy = maintenance_policy_kind_t::recreate});
+    desc.object_role = object_role_t::server;
+    desc.capacity.actors = {.limit = 16};
+    desc.capacity.spots = {.limit = 16};
+    if (kind == placement_object_kind_t::user_spot
+        || kind == placement_object_kind_t::instance_spot)
+        desc.capacity.spot_types.push_back ({kind, stable_type, {0, 0, 16}});
+    desc.state = framework_runtime_state_t::serving;
+    desc.security_identity = "test";
+    desc.owner_id = owner.owner_id;
+    desc.lease_generation = owner.lease_generation;
+    return desc;
+}
+
+std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state,
+                                               const std::string &spot_id,
+                                               const location_owner_token_t &owner)
+{
+    return encode_user_spot_authority_payload (
+      {.state = state,
+       .stable_type = "room",
+       .spot_id = spot_id,
+       .owner_id = owner.owner_id,
+       .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+       .mesh_name = "mesh",
+       .node_rid = node_rid_t::from_string ("node-1"),
+       .node_generation = 1});
+}
+} // namespace
+
+TEST (RepositoryCreationContractTest, InMemoryReserveChecksTerminalMissingAndOmitsCreationRequest)
+{
+    EXPECT_FALSE (stores_creation_request_record (placement_object_kind_t::actor));
+    EXPECT_FALSE (stores_creation_request_record (placement_object_kind_t::user_spot));
+    EXPECT_FALSE (stores_creation_request_record (placement_object_kind_t::instance_spot));
+
+    in_memory_location_repository_t repo;
+    repo.configure_reclaim_margin (0ms);
+    const auto owner =
+      std::get<owner_lease_claimed_t> (repo.claim_owner_lease ("owner-mem", 30s).result ().value ())
+        .token;
+    ASSERT_EQ (
+      repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
+        .result ()
+        .value ()
+        .status,
+      location_write_status_t::stored);
+
+    const auto op = make_operation (101);
+    object_reserve_request_t req;
+    req.key = {placement_object_kind_t::user_spot, "spot-mem-1"};
+    req.intent = {.stable_type = "room"};
+    req.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
+    req.creating_payload =
+      make_user_spot_payload (user_spot_authority_state_t::creating, "spot-mem-1", owner);
+    req.capacity_bundle = {
+      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+    req.operation = op;
+    req.creation_request = {std::byte{0x41}};
+
+    const auto reserved = repo.reserve (req).result ().value ();
+    const auto *win = std::get_if<object_reserved_t> (&reserved);
+    ASSERT_NE (win, nullptr);
+    ASSERT_TRUE (win->creating.pending_creation.has_value ());
+    EXPECT_FALSE (
+      repo.read_creation_request (*win->creating.pending_creation).result ().value ().has_value ());
+
+    // Complete User Spot creation with Ready payload and terminal record.
+    const auto ready_payload =
+      make_user_spot_payload (user_spot_authority_state_t::ready, "spot-mem-1", owner);
+    const creation_terminal_publication_t pub{
+      op, {std::byte{0x08}, std::byte{0x01}}, std::chrono::system_clock::now () + 30s};
+    const auto completed =
+      repo
+        .complete_creation ({req.key, win->fence, object_creation_completed_t{ready_payload, pub}})
+        .result ()
+        .value ();
+    EXPECT_TRUE (std::holds_alternative<object_creation_completed_result_t> (completed));
+
+    // A second Reserve for the same operation identity returns object_already_completed_t.
+    auto replay_req = req;
+    replay_req.key.global_id = "spot-mem-2";
+    const auto replay = repo.reserve (replay_req).result ().value ();
+    const auto *already = std::get_if<object_already_completed_t> (&replay);
+    ASSERT_NE (already, nullptr);
+    EXPECT_EQ (already->terminal.terminal_envelope, pub.terminal_envelope);
+}
+
+TEST (RepositoryCreationContractTest, InMemoryCompleteCreationOmitsExpiredTerminalWithoutThrowing)
+{
+    in_memory_location_repository_t repo;
+    repo.configure_reclaim_margin (0ms);
+    const auto owner =
+      std::get<owner_lease_claimed_t> (repo.claim_owner_lease ("owner-exp", 30s).result ().value ())
+        .token;
+    ASSERT_EQ (
+      repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
+        .result ()
+        .value ()
+        .status,
+      location_write_status_t::stored);
+
+    const auto op = make_operation (102);
+    object_reserve_request_t req;
+    req.key = {placement_object_kind_t::user_spot, "spot-exp"};
+    req.intent = {.stable_type = "room"};
+    req.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
+    req.creating_payload =
+      make_user_spot_payload (user_spot_authority_state_t::creating, "spot-exp", owner);
+    req.capacity_bundle = {
+      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+    req.operation = op;
+
+    const auto win = std::get<object_reserved_t> (repo.reserve (req).result ().value ());
+    // deadline + 5min already elapsed before completion commits.
+    const creation_terminal_publication_t expired_pub{
+      op, {std::byte{0x08}, std::byte{0x01}}, std::chrono::system_clock::now () - 10min};
+    const auto completed =
+      repo.complete_creation ({req.key, win.fence, object_creation_rejected_t{expired_pub}})
+        .result ()
+        .value ();
+    EXPECT_TRUE (std::holds_alternative<object_creation_completed_result_t> (completed));
+    EXPECT_FALSE (repo.read_creation_terminal (op).result ().value ().has_value ());
+    EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
+      repo.read_authority (spot_authority_key ("spot-exp")).result ().value ()));
+}
+
+TEST (RepositoryCreationContractTest,
+      ProviderCompleteCreationReadsAuthorityBeforeTerminalAndOmitsExpired)
+{
+    auto backing = std::make_shared<in_memory_location_store_t> ();
+    auto spy = std::make_shared<recording_location_store_t> (backing);
+    provider_location_repository_t repo (*spy);
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         repo.claim_owner_lease ("owner-prov", 30s).result ().value ())
+                         .token;
+    ASSERT_EQ (
+      repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
+        .result ()
+        .value ()
+        .status,
+      location_write_status_t::stored);
+
+    const auto op = make_operation (201);
+    object_reserve_request_t req;
+    req.key = {placement_object_kind_t::user_spot, "spot-prov"};
+    req.intent = {.stable_type = "room"};
+    req.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
+    req.creating_payload =
+      make_user_spot_payload (user_spot_authority_state_t::creating, "spot-prov", owner);
+    req.capacity_bundle = {
+      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+    req.operation = op;
+    req.creation_request = {std::byte{0x41}};
+
+    spy->saw_creation_request_write = false;
+    const auto win = std::get<object_reserved_t> (repo.reserve (req).result ().value ());
+    EXPECT_FALSE (spy->saw_creation_request_write);
+
+    const std::string terminal_prefix = std::string ("creation-terminal") + '\0';
+    const bool has_terminal_missing_condition =
+      std::any_of (spy->last_write_conditions.begin (), spy->last_write_conditions.end (),
+                   [&terminal_prefix] (const store_condition_t &condition) {
+                       const auto *missing = std::get_if<store_missing_condition_t> (&condition);
+                       return missing && missing->key.value.starts_with (terminal_prefix);
+                   });
+    EXPECT_TRUE (has_terminal_missing_condition);
+
+    spy->read_keys.clear ();
+    spy->saw_creation_terminal_write = false;
+    const creation_terminal_publication_t expired_pub{
+      op, {std::byte{0x08}, std::byte{0x01}}, std::chrono::system_clock::now () - 10min};
+    const auto completed =
+      repo.complete_creation ({req.key, win.fence, object_creation_rejected_t{expired_pub}})
+        .result ()
+        .value ();
+    EXPECT_TRUE (std::holds_alternative<object_creation_completed_result_t> (completed));
+    EXPECT_FALSE (spy->saw_creation_terminal_write);
+    ASSERT_GE (spy->read_keys.size (), 2u);
+    const auto authority_pos =
+      std::find_if (spy->read_keys.begin (), spy->read_keys.end (), [] (const std::string &key) {
+          return key.starts_with (std::string ("authority") + '\0');
+      });
+    const auto terminal_pos = std::find_if (
+      spy->read_keys.begin (), spy->read_keys.end (),
+      [&terminal_prefix] (const std::string &key) { return key.starts_with (terminal_prefix); });
+    ASSERT_NE (authority_pos, spy->read_keys.end ());
+    ASSERT_NE (terminal_pos, spy->read_keys.end ());
+    EXPECT_LT (authority_pos, terminal_pos);
+}
+
+TEST (RepositoryCreationContractTest,
+      ProviderReserveChecksTerminalMissingAndReturnsAlreadyCompleted)
+{
+    auto backing = std::make_shared<in_memory_location_store_t> ();
+    provider_location_repository_t repo (*backing);
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         repo.claim_owner_lease ("owner-prov-2", 30s).result ().value ())
+                         .token;
+    ASSERT_EQ (
+      repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
+        .result ()
+        .value ()
+        .status,
+      location_write_status_t::stored);
+
+    const auto op = make_operation (202);
+    object_reserve_request_t req;
+    req.key = {placement_object_kind_t::user_spot, "spot-prov-a"};
+    req.intent = {.stable_type = "room"};
+    req.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
+    req.creating_payload =
+      make_user_spot_payload (user_spot_authority_state_t::creating, "spot-prov-a", owner);
+    req.capacity_bundle = {
+      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+    req.operation = op;
+
+    const auto win = std::get<object_reserved_t> (repo.reserve (req).result ().value ());
+    const auto ready_payload =
+      make_user_spot_payload (user_spot_authority_state_t::ready, "spot-prov-a", owner);
+    const creation_terminal_publication_t pub{
+      op, {std::byte{0x08}, std::byte{0x01}}, std::chrono::system_clock::now () + 30s};
+    ASSERT_TRUE (std::holds_alternative<object_creation_completed_result_t> (
+      repo.complete_creation ({req.key, win.fence, object_creation_completed_t{ready_payload, pub}})
+        .result ()
+        .value ()));
+
+    auto replay_req = req;
+    replay_req.key.global_id = "spot-prov-b";
+    const auto replay = repo.reserve (replay_req).result ().value ();
+    const auto *already = std::get_if<object_already_completed_t> (&replay);
+    ASSERT_NE (already, nullptr);
+    EXPECT_EQ (already->terminal.terminal_envelope, pub.terminal_envelope);
+}
+
+TEST (LocationRuntimeLeaseTest, OnOwnerLeaseEndedFiresOnStopAndUnsubscribeIsSafe)
+{
+    auto store = std::make_shared<in_memory_location_repository_t> ();
+    location_options_t options;
+    auto runtime = std::make_shared<location_runtime_t> (*store, options, "lease-test-owner");
+
+    std::atomic_int fired{0};
+    auto unsubscribe = runtime->on_owner_lease_ended ([&fired] { ++fired; });
+    std::atomic_int unsubscribed_fired{0};
+    auto unsubscribe_early =
+      runtime->on_owner_lease_ended ([&unsubscribed_fired] { ++unsubscribed_fired; });
+    unsubscribe_early ();
+
+    // Teardown fires registered listeners (stop() returns early when never started).
+    runtime.reset ();
+    EXPECT_EQ (fired.load (), 1);
+    EXPECT_EQ (unsubscribed_fired.load (), 0);
+
+    // Unsubscribing after runtime teardown must be safe and idempotent.
+    unsubscribe ();
+}
+
+TEST (UserSpotCreationContractTest, OnClosingNeverCalledOnFailedCreation)
+{
+    auto node = zlink::framework::test::runtime_failure_fixture<
+      zlink::framework::detail::spot_node_builder_state_t> ("closing-audit-node");
+    auto executor = std::make_shared<offload_executor_t> (1);
+    auto context = std::make_shared<zlink::framework::detail::spot_context_state_t> ();
+    context->node = node;
+    context->spot_id = "user-spot-failed";
+    context->spot_name = "room";
+    context->lifecycle_domain = zlink::framework::detail::spot_lifecycle_domain_t::user ();
+    context->spot_instance = std::make_shared<int> (1);
+    context->serial_executor = executor;
+    context->serial_queue =
+      std::make_shared<serial_execution_queue_t> (*executor, serial_execution_queue_options_t{});
+    context->spot_serial_executor =
+      std::make_shared<zlink::framework::detail::spot_serial_executor_t> (
+        executor, node->lane, serial_lane_policy_t::per_actor_spot (), context->serial_queue,
+        serial_execution_queue_t::execution_admission_t{});
+    std::atomic_int on_closing_count{0};
+    context->lifecycle.on_closing = [&on_closing_count] (void *, const spot_closing_context_t &,
+                                                         std::stop_token) -> task_t<void> {
+        ++on_closing_count;
+        co_return;
+    };
+
+    // Aborting preparation (rejection, callback exception, oversized/unencodable reply,
+    // or cancellation before Ready) must NEVER invoke onClosing (Spot model §3.4).
+    context->complete_preparation (false).result ().value ();
+    executor->drain ();
+    EXPECT_EQ (on_closing_count.load (), 0);
+}
+
+TEST (ActorRelocationContractTest, RelocatedActorAcceptsMessagesWithoutPreReadyRejection)
+{
+    zlink::framework::test::manual_internal_scheduler_t scheduler;
+    auto gate = std::make_shared<serial_execution_queue_t> (scheduler);
+    const auto now = std::chrono::steady_clock::now ();
+    gate->confirm_execution_ready (now);
+    EXPECT_TRUE (gate->execution_allowed ());
+
+    int delivered = 0;
+    EXPECT_TRUE (gate->try_post ("post-relocation-message", [&delivered] { ++delivered; }));
+    scheduler.run_all ();
+    EXPECT_EQ (delivered, 1);
 }
 
 } // namespace

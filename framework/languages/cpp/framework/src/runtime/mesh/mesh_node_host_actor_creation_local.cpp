@@ -40,8 +40,12 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
     };
     const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
                                            : cleanup_discarded_reservation_fn{};
-    // Stage B: wire _location_runtime->on_owner_lease_ended(...) once #959 merges.
-    const auto ops = make_target_reservation_ops (_location_store, owns_live, {}, cleanup);
+    on_owner_lease_ended_fn lease_ended;
+    if (_location_runtime)
+        lease_ended = [runtime = _location_runtime] (owner_lease_ended_listener_t listener) {
+            return runtime->on_owner_lease_ended (std::move (listener));
+        };
+    const auto ops = make_target_reservation_ops (_location_store, owns_live, lease_ended, cleanup);
 
     const auto cancel = [] (framework_error_kind_t kind) {
         return result_t<actor_create_result_t>::failure (kind, "Actor creation was interrupted");

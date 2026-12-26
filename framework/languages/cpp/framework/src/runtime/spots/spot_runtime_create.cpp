@@ -190,18 +190,22 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
           != _state->snapshot.instance_spot_names.end ();
         const auto entry_spot =
           _state->snapshot.entry_spot_name && *_state->snapshot.entry_spot_name == spot_name;
-        /* 05-host-relocation-flow §7: local User Spot creation returns Unavailable
-         * during Relocating / Relocated and ShuttingDown during Draining / stopping.
-         * Instance Spot activation and relocation restore keep existing drain checks. */
-        if (!instance_spot && !entry_spot && !staged_restore) {
+        /* 05-host-relocation-flow §7: check local User Spot creation admission ONCE at
+         * entry/reservation (never re-reject an already-reserved/admitted creation if
+         * relocation or drain begins while creation is in flight). Direct unreserved
+         * calls return Unavailable in Relocating/Relocated and ShuttingDown in Draining. */
+        const bool already_admitted =
+          preparation_terminal != nullptr || inherited_operation || staged_restore;
+        if (!instance_spot && !entry_spot && !already_admitted) {
             if (const auto denied = _state->local_creation_admission_error ()) {
                 throw framework_exception_t (
-                  *denied,
-                  *denied == framework_error_kind_t::unavailable
-                    ? "spot node is relocating and rejects new User Spot creation"
-                    : "spot node is draining and rejects new User Spot creation");
+                  *denied, *denied == framework_error_kind_t::unavailable
+                             ? "spot node is relocating and rejects new User Spot creation"
+                             : "spot node is draining and rejects new User Spot creation");
             }
-        } else if (_state->host_draining () || _state->stopping.load (std::memory_order_acquire)) {
+        } else if (!already_admitted
+                   && (_state->host_draining ()
+                       || _state->stopping.load (std::memory_order_acquire))) {
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "spot node is draining and rejects new spot creation");
         }

@@ -99,9 +99,11 @@ struct placement_allocation_t
     placement_capacity_bundle_t capacity_bundle;
 };
 
-inline bool stores_creation_request_record (placement_object_kind_t kind)
+inline bool stores_creation_request_record (placement_object_kind_t)
 {
-    return kind == placement_object_kind_t::actor || kind == placement_object_kind_t::user_spot;
+    // Target-owned creation (§7) carries creation payloads on cmd 47/49 frame 2
+    // and never stores creation-request records in Location Store.
+    return false;
 }
 
 struct pending_object_creation_t
@@ -378,6 +380,9 @@ struct object_reserve_request_t
     placement_capacity_bundle_t capacity_bundle;
     std::chrono::system_clock::time_point operation_deadline{};
     std::vector<std::byte> creation_request;
+    // Set for Actor and User Spot target-owned creation (§7) so Reserve atomically
+    // requires creation-terminal Missing. Empty for Instance Spot (§7.1).
+    std::optional<creation_operation_identity_t> operation;
     // Without it, the repository issues the reservation identity.
     std::shared_ptr<object_reservation_attempt_t> attempt;
 
@@ -480,7 +485,13 @@ struct creation_terminal_record_t
     std::chrono::system_clock::time_point expires_at{};
 };
 
+struct object_already_completed_t
+{
+    creation_terminal_record_t terminal;
+};
+
 using object_reserve_result_t = std::variant<object_reserved_t,
+                                             object_already_completed_t,
                                              object_already_exists_t,
                                              object_type_mismatch_t,
                                              object_placement_capacity_exhausted_t,

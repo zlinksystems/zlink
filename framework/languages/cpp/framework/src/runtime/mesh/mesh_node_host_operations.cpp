@@ -93,10 +93,9 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         }
         if (denied)
             co_return result_t<actor_create_result_t>::failure (
-              *denied,
-              *denied == framework_error_kind_t::unavailable
-                ? "Host is relocating and rejects Actor creation"
-                : "Host is shutting down and rejects Actor creation");
+              *denied, *denied == framework_error_kind_t::unavailable
+                         ? "Host is relocating and rejects Actor creation"
+                         : "Host is shutting down and rejects Actor creation");
     }
 
     const auto deadline = std::chrono::steady_clock::now () + timeout;
@@ -173,10 +172,17 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                 if (!released) {
                     const auto after = co_await reader.read_authority (authority_key);
                     const auto *same = std::get_if<authority_snapshot_t> (&after);
-                    if (same && same->store_version == snapshot->store_version)
-                        co_return result_t<actor_create_result_t>::failure (
-                          framework_error_kind_t::unavailable,
-                          "Actor authority cannot be released after its owner ended");
+                    if (same && same->store_version == snapshot->store_version) {
+                        if (!(co_await reader.owner_available (same->owner)))
+                            co_return result_t<actor_create_result_t>::failure (
+                              framework_error_kind_t::unavailable,
+                              "Actor authority cannot be released after its owner ended");
+                        co_await detail::delay (
+                          _services->get_required<detail::delay_owner_t> (),
+                          std::min (std::chrono::milliseconds{10},
+                                    std::chrono::duration_cast<std::chrono::milliseconds> (
+                                      deadline - std::chrono::steady_clock::now ())));
+                    }
                 }
                 continue;
             }
@@ -239,9 +245,9 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         // Same-host target-owned path: check Entry Spot acceptance BEFORE reserving.
         const auto reg_index =
           static_cast<std::size_t> (std::distance (_nodes.begin (), target_runtime));
-        const auto accepting = co_await await_result (
-          detail::spot_node_runtime_t (_registrations[reg_index]->spot_state)
-            .entry_accepts_actor (stable_type));
+        const auto accepting =
+          co_await await_result (detail::spot_node_runtime_t (_registrations[reg_index]->spot_state)
+                                   .entry_accepts_actor (stable_type));
         if (!accepting || !accepting.value ()) {
             if (!accepting)
                 co_return detail::propagate_failure<actor_create_result_t> (
@@ -261,8 +267,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                      .node_rid = node_rid_t::from_string (target.rid.to_string ()),
                      .node_lifecycle_generation = target.lifecycle_generation,
                      .owner = {target.owner_id, target.lease_generation}},
-          .creating_payload = target_actor_authority_payload (
-            actor_authority_state_t::creating, stable_type, actor_id, target),
+          .creating_payload = target_actor_authority_payload (actor_authority_state_t::creating,
+                                                              stable_type, actor_id, target),
           .capacity_bundle = {.actor_slots = 1},
           .operation_deadline = operation_deadline};
         const auto owns_live = [this] {
@@ -270,19 +276,45 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         };
         const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
                                                : cleanup_discarded_reservation_fn{};
-        // Stage B: wire _location_runtime->on_owner_lease_ended(...) once #959 merges.
-        const auto ops = make_target_reservation_ops (_location_store, owns_live, {}, cleanup);
+        on_owner_lease_ended_fn lease_ended;
+        if (_location_runtime)
+            lease_ended = [runtime = _location_runtime] (owner_lease_ended_listener_t listener) {
+                return runtime->on_owner_lease_ended (std::move (listener));
+            };
+        const auto ops =
+          make_target_reservation_ops (_location_store, owns_live, lease_ended, cleanup);
         const auto reserved_outcome = co_await await_result (reserve_target_creation (
           {ops, _unconfirmed_reservations, std::move (reserve_request), operation, deadline, {}}));
         if (!reserved_outcome) {
+            bool outcome_unconfirmed = false;
+            try {
+                std::rethrow_exception (reserved_outcome.exception ());
+            }
+            catch (const target_outcome_unconfirmed_exception_t &) {
+                outcome_unconfirmed = true;
+            }
+            catch (...) {
+            }
+            if (!outcome_unconfirmed)
+                co_return detail::propagate_failure<actor_create_result_t> (
+                  reserved_outcome, "Local Actor reservation failed");
             const auto lookup = co_await read_stored_creation_terminal_once (
               {[store = _location_store] (const creation_operation_identity_t &op) {
                    return store->read_creation_terminal (op);
                },
-               operation, deadline, renew_timeout, {}});
+               operation,
+               deadline,
+               renew_timeout,
+               {}});
             if (lookup.status == stored_terminal_status_t::data_lost)
                 co_return result_t<actor_create_result_t>::failure (
                   framework_error_kind_t::data_lost, lookup.error_message);
+            if (lookup.status == stored_terminal_status_t::deadline_exceeded)
+                co_return result_t<actor_create_result_t>::failure (
+                  framework_error_kind_t::deadline_exceeded, "Actor creation deadline elapsed");
+            if (lookup.status == stored_terminal_status_t::cancelled)
+                co_return result_t<actor_create_result_t>::failure (
+                  framework_error_kind_t::shutting_down, "Actor creation was cancelled");
             if (lookup.status == stored_terminal_status_t::found && lookup.terminal)
                 co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
                   *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
@@ -321,21 +353,42 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         }
         const auto *winner = std::get_if<object_reserved_t> (&reserved);
         if (!winner)
-            co_return result_t<actor_create_result_t>::failure (
-              framework_error_kind_t::unavailable, "Local Actor reservation failed");
+            co_return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
+                                                                "Local Actor reservation failed");
 
         const auto local_result = co_await await_result (create_local_actor (
           target_runtime, target, actor_id, stable_type, request_body, timeout, key, winner->fence,
           operation, operation_deadline, reserved_outcome.value ().tracked));
         if (!local_result) {
+            bool outcome_unconfirmed = false;
+            try {
+                std::rethrow_exception (local_result.exception ());
+            }
+            catch (const target_outcome_unconfirmed_exception_t &) {
+                outcome_unconfirmed = true;
+            }
+            catch (...) {
+            }
+            if (!outcome_unconfirmed)
+                co_return detail::propagate_failure<actor_create_result_t> (
+                  local_result, "Local Actor creation failed");
             const auto lookup = co_await read_stored_creation_terminal_once (
               {[store = _location_store] (const creation_operation_identity_t &op) {
                    return store->read_creation_terminal (op);
                },
-               operation, deadline, renew_timeout, {}});
+               operation,
+               deadline,
+               renew_timeout,
+               {}});
             if (lookup.status == stored_terminal_status_t::data_lost)
                 co_return result_t<actor_create_result_t>::failure (
                   framework_error_kind_t::data_lost, lookup.error_message);
+            if (lookup.status == stored_terminal_status_t::deadline_exceeded)
+                co_return result_t<actor_create_result_t>::failure (
+                  framework_error_kind_t::deadline_exceeded, "Actor creation deadline elapsed");
+            if (lookup.status == stored_terminal_status_t::cancelled)
+                co_return result_t<actor_create_result_t>::failure (
+                  framework_error_kind_t::shutting_down, "Actor creation was cancelled");
             if (lookup.status == stored_terminal_status_t::found && lookup.terminal)
                 co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
                   *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,

@@ -156,9 +156,12 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
                 runtime->_last_error = *failure;
             operation->progress (token);
         }
-        if (renewal && !recovering && !publishing && !runtime->_draining
-            && runtime->_descriptor_renewal)
-            runtime->_descriptor_renewal ();
+        if (renewal && !recovering && !publishing && !runtime->_draining) {
+            if (runtime->_descriptor_renewal)
+                runtime->_descriptor_renewal ();
+            if (runtime->_unconfirmed_reservation_renewal)
+                runtime->_unconfirmed_reservation_renewal ();
+        }
         auto *replies = runtime->_store->relocation_replies ();
         if (!replies || runtime->_draining || runtime->_reply_renewal
             || (runtime->_next_reply_scan && store_now < *runtime->_next_reply_scan))
@@ -240,8 +243,11 @@ location_runtime_t::heartbeat_confirm (std::shared_ptr<heartbeat_attempt_t> atte
                 runtime->record_failure_on_lane ("owner lease changed during recovery");
                 return true;
             });
-            if (!ownership_lost)
+            if (ownership_lost) {
+                runtime->notify_owner_lease_ended ();
+            } else {
                 co_return read;
+            }
         }
     }
     catch (const std::exception &error) {
@@ -852,6 +858,7 @@ void location_runtime_t::stop () noexcept
     if (previous == lifecycle_t::idle || previous == lifecycle_t::stopped)
         return;
 
+    notify_owner_lease_ended ();
     stop_heartbeat ();
     infrastructure_result ([this] { return drain_repository_operations (); }).value ();
     if (previous == lifecycle_t::started)
@@ -1033,6 +1040,23 @@ void location_runtime_t::observe_store_outage_on_lane (
         }
         auto episode = std::make_shared<store_outage_t> (observed_at, cutoff,
                                                          lease.last_successful_lease->token, owner);
+        episode->discard_requests.push_back ([registry = _owner_lease_ended] (auto) {
+            std::vector<owner_lease_ended_listener_t> snapshot;
+            {
+                std::lock_guard lock (registry->mutex);
+                snapshot.reserve (registry->listeners.size ());
+                for (const auto &[id, fn] : registry->listeners)
+                    snapshot.push_back (fn);
+            }
+            for (const auto &fn : snapshot) {
+                try {
+                    if (fn)
+                        fn ();
+                }
+                catch (...) {
+                }
+            }
+        });
         for (const auto &request : *_execution_discard_requests)
             episode->discard_requests.push_back ([lane = _lane, operations = _repository_operations,
                                                   owner, discard = request.discard] (auto policy) {
@@ -1565,8 +1589,57 @@ location_runtime_t::location_runtime_t (
     _store->configure_access (std::move (access));
 }
 
+std::function<void ()>
+location_runtime_t::on_owner_lease_ended (owner_lease_ended_listener_t listener) const
+{
+    if (!listener)
+        return [] {};
+    const auto registry = _owner_lease_ended;
+    std::uint64_t token = 0;
+    {
+        std::lock_guard lock (registry->mutex);
+        token = registry->next_id++;
+        registry->listeners.emplace_back (token, std::move (listener));
+    }
+    return [weak = std::weak_ptr<owner_lease_ended_registry_t> (registry), token] {
+        const auto active = weak.lock ();
+        if (!active)
+            return;
+        std::lock_guard lock (active->mutex);
+        std::erase_if (active->listeners,
+                       [token] (const auto &entry) { return entry.first == token; });
+    };
+}
+
+void location_runtime_t::notify_owner_lease_ended () const noexcept
+{
+    const auto registry = _owner_lease_ended;
+    if (!registry)
+        return;
+    std::vector<owner_lease_ended_listener_t> snapshot;
+    try {
+        {
+            std::lock_guard lock (registry->mutex);
+            snapshot.reserve (registry->listeners.size ());
+            for (const auto &[id, fn] : registry->listeners)
+                snapshot.push_back (fn);
+        }
+        for (const auto &fn : snapshot) {
+            try {
+                if (fn)
+                    fn ();
+            }
+            catch (...) {
+            }
+        }
+    }
+    catch (...) {
+    }
+}
+
 location_runtime_t::~location_runtime_t ()
 {
+    notify_owner_lease_ended ();
     // Standalone callers finish or cancel their Store work before closing the completion owner.
     const bool cleanup_only =
       _lifecycle.load (std::memory_order_acquire) == lifecycle_t::needs_drain

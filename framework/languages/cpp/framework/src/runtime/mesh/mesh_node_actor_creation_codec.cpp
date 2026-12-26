@@ -73,7 +73,8 @@ prepare_creation_terminal_envelope (placement_object_kind_t kind,
             || byte_size > wire::BOUNDS.creationTerminalEnvelopeBytes)
             return {creation_failed_envelope (kind), true, false};
         if (const auto error = wire::validate (terminal)) {
-            if (reply && reply->payload_bytes ().size () > wire::BOUNDS.creationTerminalEnvelopeBytes)
+            if (reply
+                && reply->payload_bytes ().size () > wire::BOUNDS.creationTerminalEnvelopeBytes)
                 return {creation_failed_envelope (kind), true, false};
             // Any reply/envelope validation failure after the callback ran is treated as
             // a typed Failed creation result, never a pre-callback abort (01-location-runtime §7).

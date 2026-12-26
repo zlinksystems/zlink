@@ -123,10 +123,9 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         }
         if (denied)
             co_return result_t<spot_create_result_t>::failure (
-              *denied,
-              *denied == framework_error_kind_t::unavailable
-                ? "Host is relocating and rejects User Spot creation"
-                : "Host is shutting down and rejects User Spot creation");
+              *denied, *denied == framework_error_kind_t::unavailable
+                         ? "Host is relocating and rejects User Spot creation"
+                         : "Host is shutting down and rejects User Spot creation");
     }
 
     const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
@@ -185,7 +184,8 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
           stored.terminal_envelope, header);
         if (!decoded)
             return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::data_lost, "Stored User Spot creation terminal is unreadable");
+              framework_error_kind_t::data_lost,
+              "Stored User Spot creation terminal is unreadable");
         if (decoded->reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK)
             return result_t<spot_create_result_t>::failure (
               user_spot_terminal::map_user_spot_operation_failure (
@@ -313,13 +313,13 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         };
         auto completion = std::make_shared<task_completion_source_t<create_wire_outcome_t>> ();
         auto output = completion->task ();
-        auto on_complete = [completion] (
-                             foundation::operation_terminal_t terminal,
-                             result_t<protocol::user_spot_create_reply_t> outcome,
-                             std::optional<protocol::application_payload_t> application_reply) {
-            completion->complete (result_t<create_wire_outcome_t>::success (
-              {true, terminal, std::move (outcome), std::move (application_reply)}));
-        };
+        auto on_complete =
+          [completion] (foundation::operation_terminal_t terminal,
+                        result_t<protocol::user_spot_create_reply_t> outcome,
+                        std::optional<protocol::application_payload_t> application_reply) {
+              completion->complete (result_t<create_wire_outcome_t>::success (
+                {true, terminal, std::move (outcome), std::move (application_reply)}));
+          };
         try {
             auto accepted = source->native_node ().create_user_spot_remote (
               target.rid, std::move (command), request_body, remaining, on_complete);
@@ -370,6 +370,9 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                 continue;
             }
             if (!outcome.reply) {
+                if (outcome.terminal == foundation::operation_terminal_t::completed)
+                    co_return detail::propagate_failure<spot_create_result_t> (
+                      outcome.reply, "User Spot creation failed");
                 lost_answer = true;
                 fallback = detail::propagate_failure<spot_create_result_t> (
                   outcome.reply, "User Spot creation failed");
@@ -388,20 +391,22 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                     if (reply.header.failure_code
                         == static_cast<std::uint32_t> (
                           protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)) {
+                        if (exclusive)
+                            co_return result_t<spot_create_result_t>::failure (
+                              framework_error_kind_t::already_exists,
+                              "Framework-generated User SpotId already has an authority claim");
                         // Authority changed: re-read authority without excluding candidate.
                         continue;
                     }
                     const auto mapped_kind = user_spot_terminal::map_user_spot_operation_failure (
                       outcome.terminal, reply.header, true);
                     co_return result_t<spot_create_result_t>::failure (
-                      mapped_kind, "Remote User Spot creation failed (kind="
-                                     + std::to_string (static_cast<int> (mapped_kind))
-                                     + ", operationTerminal="
-                                     + std::to_string (static_cast<int> (outcome.terminal))
-                                     + ", terminalResult="
-                                     + std::to_string (reply.header.terminal_result)
-                                     + ", failureCode="
-                                     + std::to_string (reply.header.failure_code) + ")");
+                      mapped_kind,
+                      "Remote User Spot creation failed (kind="
+                        + std::to_string (static_cast<int> (mapped_kind)) + ", operationTerminal="
+                        + std::to_string (static_cast<int> (outcome.terminal))
+                        + ", terminalResult=" + std::to_string (reply.header.terminal_result)
+                        + ", failureCode=" + std::to_string (reply.header.failure_code) + ")");
                 }
                 if (outcome.terminal != foundation::operation_terminal_t::completed) {
                     lost_answer = true;
@@ -434,14 +439,16 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
               {[store = _location_store] (const creation_operation_identity_t &op) {
                    return store->read_creation_terminal (op);
                },
-               operation, deadline, renew_timeout, {}});
+               operation,
+               deadline,
+               renew_timeout,
+               {}});
             if (lookup.status == stored_terminal_status_t::data_lost)
                 co_return result_t<spot_create_result_t>::failure (
                   framework_error_kind_t::data_lost, lookup.error_message);
             if (lookup.status == stored_terminal_status_t::deadline_exceeded)
                 co_return result_t<spot_create_result_t>::failure (
-                  framework_error_kind_t::deadline_exceeded,
-                  "User Spot creation deadline elapsed");
+                  framework_error_kind_t::deadline_exceeded, "User Spot creation deadline elapsed");
             if (lookup.status == stored_terminal_status_t::cancelled)
                 co_return result_t<spot_create_result_t>::failure (
                   framework_error_kind_t::shutting_down, "User Spot creation was cancelled");

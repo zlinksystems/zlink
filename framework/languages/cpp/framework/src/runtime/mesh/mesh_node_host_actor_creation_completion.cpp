@@ -28,6 +28,7 @@ using mesh_node_host_service_detail::complete_actor_creation;
 using mesh_node_host_service_detail::creation_failed_envelope;
 using mesh_node_host_service_detail::make_target_reservation_ops;
 using mesh_node_host_service_detail::prepare_creation_terminal_envelope;
+using mesh_node_host_service_detail::prepared_creation_terminal_t;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
 namespace
@@ -40,7 +41,11 @@ target_reserve_result_t adapt_reserve_result (object_reserve_result_t result)
 {
     return std::visit (
       [] (auto &&value) -> target_reserve_result_t {
-          return target_reserve_result_t{std::forward<decltype (value)> (value)};
+          using value_t = std::decay_t<decltype (value)>;
+          if constexpr (std::is_same_v<value_t, object_already_completed_t>)
+              return target_reserve_already_completed_t{std::move (value.terminal)};
+          else
+              return target_reserve_result_t{std::forward<decltype (value)> (value)};
       },
       std::move (result));
 }
@@ -109,10 +114,13 @@ make_target_reservation_ops (std::shared_ptr<location_repository_t> store,
         auto copy = request;
         copy.attempt = std::make_shared<object_reservation_attempt_t> (
           object_reservation_attempt_t{reservation_id, false});
-        // Stage B: when location_repository_t adds object_already_completed_t and
-        // object_reserve_request_t::operation, pass operation through and handle that arm here.
-        auto reserved = co_await store->reserve (copy);
-        co_return adapt_reserve_result (std::move (reserved));
+        const auto reserved = co_await await_result (store->reserve (copy));
+        if (!reserved) {
+            if (!copy.attempt->unanswered)
+                throw target_definite_reserve_failure_exception_t (reserved.exception ());
+            std::rethrow_exception (reserved.exception ());
+        }
+        co_return adapt_reserve_result (reserved.value ());
     };
     ops.abort = [store] (const object_abort_request_t &request) { return store->abort (request); };
     ops.read_authority = [store] (const authority_key_t &key) {
@@ -348,8 +356,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 reply = message_t::from_raw (
                   protocol::encode_service_payload_frame (*completed_remote.application_reply),
                   _serializers);
-            co_return remote_result_t::success (
-              actor_create_created_t{created, std::move (reply)});
+            co_return remote_result_t::success (actor_create_created_t{created, std::move (reply)});
         }
     }
     catch (const framework_exception_t &error) {
@@ -369,7 +376,10 @@ mesh_node_host_service_t::complete_remote_actor_creation (
       {[store = _location_store] (const creation_operation_identity_t &op) {
            return store->read_creation_terminal (op);
        },
-       operation, deadline, renew_timeout, {}});
+       operation,
+       deadline,
+       renew_timeout,
+       {}});
     if (lookup.status == stored_terminal_status_t::data_lost)
         co_return remote_result_t::failure (framework_error_kind_t::data_lost,
                                             lookup.error_message);
@@ -411,8 +421,12 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     };
     const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
                                            : cleanup_discarded_reservation_fn{};
-    // Stage B: wire _location_runtime->on_owner_lease_ended(...) once #959 merges.
-    const auto ops = make_target_reservation_ops (_location_store, owns_live, {}, cleanup);
+    on_owner_lease_ended_fn lease_ended;
+    if (_location_runtime)
+        lease_ended = [runtime = _location_runtime] (owner_lease_ended_listener_t listener) {
+            return runtime->on_owner_lease_ended (std::move (listener));
+        };
+    const auto ops = make_target_reservation_ops (_location_store, owns_live, lease_ended, cleanup);
 
     const auto deadline =
       std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
@@ -443,8 +457,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
                                                                  operation_deadline};
         const auto settled = co_await settle_target_creation (
           {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
-           operation, [store = _location_store, reserve_key, fence, failed_publication] (
-                        const authority_snapshot_t &refreshed) -> task_t<bool> {
+           operation,
+           [store = _location_store, reserve_key, fence,
+            failed_publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
                auto current_fence = fence;
                current_fence.expected_store_version = refreshed.store_version;
                const auto outcome = co_await store->complete_creation (
@@ -489,8 +504,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
           operation, std::move (prepared_terminal.envelope), operation_deadline};
         const auto settled_failed = co_await settle_target_creation (
           {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
-           operation, [store = _location_store, reserve_key, fence, failed_publication] (
-                        const authority_snapshot_t &refreshed) -> task_t<bool> {
+           operation,
+           [store = _location_store, reserve_key, fence,
+            failed_publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
                auto current_fence = fence;
                current_fence.expected_store_version = refreshed.store_version;
                const auto outcome = co_await store->complete_creation (
@@ -515,26 +531,38 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
             owner = local->native_node ().shared_from_this ();
     const auto settled = co_await settle_target_creation (
       {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
-       operation, [owner, store = _location_store, reserve_key, fence, accepted, stable_type,
-                   actor_id, target, publication] (
-                    const authority_snapshot_t &refreshed) -> task_t<bool> {
-           auto current_fence = fence;
-           current_fence.expected_store_version = refreshed.store_version;
-           object_creation_completion_t completion;
-           if (accepted)
-               completion = object_creation_completed_t{
-                 target_actor_authority_payload (actor_authority_state_t::ready, stable_type,
-                                                 actor_id, target),
-                 publication};
-           else
-               completion = object_creation_rejected_t{publication};
-           const auto completed = co_await complete_actor_creation (
-             owner, store, {reserve_key, current_fence, std::move (completion)}, stable_type);
-           if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed))
-               co_return !accepted
-                 || (done->ready
-                     && done->ready->allocation.state == placement_allocation_state_t::active);
-           co_return std::holds_alternative<object_creation_already_completed_result_t> (completed);
+       operation,
+       [owner, store = _location_store, reserve_key, fence, accepted, stable_type, actor_id, target,
+        publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
+           return [] (std::shared_ptr<host::public_host_runtime_t> owner,
+                      std::shared_ptr<location_repository_t> store,
+                      object_creation_key_t reserve_key, object_reservation_fence_t current_fence,
+                      bool accepted, std::string stable_type, actor_id_t actor_id,
+                      mesh_node_descriptor_t target, creation_terminal_publication_t publication)
+                    -> task_t<bool> {
+               object_creation_completion_t completion;
+               if (accepted)
+                   completion = object_creation_completed_t{
+                     target_actor_authority_payload (actor_authority_state_t::ready, stable_type,
+                                                     actor_id, target),
+                     std::move (publication)};
+               else
+                   completion = object_creation_rejected_t{std::move (publication)};
+               const auto completed = co_await complete_actor_creation (
+                 std::move (owner), std::move (store),
+                 {std::move (reserve_key), std::move (current_fence), std::move (completion)},
+                 std::move (stable_type));
+               if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed))
+                   co_return !accepted
+                     || (done->ready
+                         && done->ready->allocation.state == placement_allocation_state_t::active);
+               co_return std::holds_alternative<object_creation_already_completed_result_t> (
+                 completed);
+           }(owner, store, reserve_key,
+                    object_reservation_fence_t{
+                      fence.reservation_id, refreshed.store_version, fence.object_generation,
+                      fence.authority_owner_generation, fence.target, fence.capacity_bundle},
+                    accepted, stable_type, actor_id, target, publication);
        }});
     if (settled.outcome == settle_outcome_t::lease_ended)
         co_return detail::result_access_t::failure<actor_create_result_t> (

@@ -180,8 +180,8 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
         assert (canonical_count == 1);
         return;
     }
-    assert (canonical_count == 23);
-    assert (reject_count == 25);
+    assert (canonical_count == 25);
+    assert (reject_count == 31);
     assert (empty_payload_count == 1);
 
     namespace wire = protocol::service_wire;

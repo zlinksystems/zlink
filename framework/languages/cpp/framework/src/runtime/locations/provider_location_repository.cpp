@@ -1133,6 +1133,22 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
         co_return object_reserve_result_t{
           object_reserve_conflict_t{authority_missing_t{store_now}}};
 
+    // Location Runtime §7: check creation-terminal Missing atomically when operation is set
+    // (Actor and User Spot; omitted for Instance Spot).
+    std::optional<store_key_t> terminal_key;
+    if (request.operation) {
+        terminal_key = key_creation_terminal (*request.operation);
+        const auto existing_terminal = co_await _store.read (*terminal_key);
+        if (const auto *found_terminal = std::get_if<store_found_t> (&existing_terminal)) {
+            if (!found_terminal->value.expires_at)
+                throw std::invalid_argument ("creation terminal record is missing expiry");
+            co_return object_reserve_result_t{object_already_completed_t{
+              creation_terminal_record_t{*request.operation, found_terminal->value.bytes,
+                                         std::chrono::time_point_cast<std::chrono::milliseconds> (
+                                           *found_terminal->value.expires_at)}}};
+        }
+    }
+
     auto target = co_await read_target_descriptor_async (creation_target);
     if (!target) {
         // A node lease renewal or descriptor publication can advance the
@@ -1183,6 +1199,8 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
                                          version_condition (target->key, target->provider_version),
                                          owner_condition (creation_target.owner)},
                                         {}};
+    if (terminal_key)
+        write_request.conditions.push_back (missing_condition (*terminal_key));
     const auto object_generation =
       co_await issue_generation (authority_key, generation_kind_t::object, write_request);
     const auto owner_generation =
@@ -1529,16 +1547,17 @@ provider_location_repository_t::complete_creation_core (object_complete_creation
     if (publication.terminal_envelope.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("creation terminal envelope is too large");
     const auto expires_at = publication.operation_deadline + creation_terminal_retention;
+    const auto authority_key = authority_key_t{object_key (request.key)};
     const auto terminal_key = key_creation_terminal (publication.operation);
+    // Location Runtime §7: read authority FIRST, THEN creation-terminal.
+    const auto authority_read = co_await read_authority_core (authority_key, cancellation);
     auto existing = co_await _store.read (terminal_key);
     if (const auto *found = std::get_if<store_found_t> (&existing)) {
         if (!found->value.expires_at)
             throw std::invalid_argument ("creation terminal record is missing expiry");
         std::optional<authority_snapshot_t> ready;
         if (std::holds_alternative<object_creation_completed_t> (request.completion))
-            ready = creation_replay_ready (
-              request, co_await read_authority_core (authority_key_t{object_key (request.key)},
-                                                     cancellation));
+            ready = creation_replay_ready (request, authority_read);
         co_return object_complete_creation_result_t{object_creation_already_completed_result_t{
           creation_terminal_record_t{
             publication.operation, found->value.bytes,
@@ -1547,17 +1566,19 @@ provider_location_repository_t::complete_creation_core (object_complete_creation
     }
 
     const auto store_now = std::get<store_missing_t> (existing).store_now;
-    if (expires_at <= store_now)
-        throw std::invalid_argument ("creation terminal expiry is not in the future");
+    // Location Runtime §7: when retention already elapsed, omit the terminal record
+    // and still apply the authority/capacity update (do not throw).
+    const bool write_terminal = expires_at > store_now;
     creation_terminal_record_t terminal{publication.operation, publication.terminal_envelope,
                                         expires_at};
+    const creation_terminal_record_t *terminal_ptr = write_terminal ? &terminal : nullptr;
     object_complete_creation_result_t result{object_creation_completion_stale_t{}};
     std::optional<authority_snapshot_t> observed_ready;
     if (const auto *created = std::get_if<object_creation_completed_t> (&request.completion)) {
         object_commit_request_t commit_request{request.key, request.fence, created->ready_payload};
         const auto committed =
-          co_await commit_core (std::move (commit_request), cancellation, &terminal, store_now,
-                                publication.operation_deadline);
+          co_await commit_core (std::move (commit_request), cancellation, terminal_ptr, store_now,
+                                std::chrono::system_clock::time_point{});
         if (const auto *value = std::get_if<object_committed_t> (&committed))
             co_return object_complete_creation_result_t{
               object_creation_completed_result_t{std::move (terminal), value->ready}};
@@ -1570,8 +1591,8 @@ provider_location_repository_t::complete_creation_core (object_complete_creation
             result = authority_generation_exhausted_t{};
     } else {
         object_abort_request_t abort_request{request.key, request.fence};
-        const auto aborted = co_await abort (std::move (abort_request), cancellation, &terminal,
-                                             store_now, publication.operation_deadline);
+        const auto aborted = co_await abort (std::move (abort_request), cancellation, terminal_ptr,
+                                             store_now, std::chrono::system_clock::time_point{});
         if (std::holds_alternative<object_aborted_t> (aborted))
             co_return object_complete_creation_result_t{
               object_creation_completed_result_t{std::move (terminal), std::nullopt}};
