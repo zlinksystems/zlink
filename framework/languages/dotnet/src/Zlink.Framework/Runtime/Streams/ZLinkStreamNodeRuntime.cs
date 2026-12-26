@@ -278,6 +278,20 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         await Task.WhenAll(forcedCloses).ConfigureAwait(false);
     }
 
+    /// <summary>
+    ///     Creates the socket receive poller before loops start so startup fails fast if the
+    ///     backend cannot allocate it.
+    /// </summary>
+    internal void PrepareReceivePoller()
+    {
+        lock (_startLock)
+        {
+            if (_stopRequested)
+                return;
+            _receivePoller ??= Socket.CreateReceivePoller();
+        }
+    }
+
     public void Start()
     {
         lock (_startLock)
