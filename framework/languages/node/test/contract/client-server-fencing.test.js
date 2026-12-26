@@ -42,6 +42,9 @@ function createManualClock() {
     clearTimer(id) {
       timers.delete(id);
     },
+    jumpWithoutTimers(deltaMs) {
+      nowMs += deltaMs;
+    },
     advance(deltaMs) {
       nowMs += deltaMs;
       for (;;) {
@@ -102,7 +105,11 @@ test('ZLinkLocationRuntime fires onOwnerAdmissionChanged(false) at fencing deadl
     // Trigger a hanging renewal, then advance past the fencing deadline while it stays unresolved.
     hangRenew = true;
     clock.advance(1_000);
-    assert.equal(typeof releaseRenew, 'function', 'heartbeat should have started hanging renewOwnerLease');
+    assert.equal(
+      typeof releaseRenew,
+      'function',
+      'heartbeat should have started hanging renewOwnerLease'
+    );
     clock.advance(2_000);
 
     assert.equal(runtime.ownerAdmissionOpen, false);
@@ -329,4 +336,202 @@ test('Fenced Server dispatcher returns Rejected error reply for requests and dro
   }
   const sendDrops = reportedErrors.filter((entry) => entry.action === 'drop');
   assert.equal(sendDrops.length, 1);
+});
+
+test('ClientServer discovery follows announced owner admission when live ownerAdmissionOpen disagrees during start', async () => {
+  const store = new framework.ZLinkInMemoryLocationStore();
+  const clock = createManualClock();
+  const runtime = new framework.ZLinkLocationRuntime({
+    stores: makeStores(store),
+    ownerId: 'cs-announced-owner',
+    monotonicNowMs: clock.monotonicNowMs,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    options: {
+      ownerLeaseTtlMs: 3_000,
+      ownerLeaseRenewIntervalMs: 1_000,
+      ownerLeaseRenewTimeoutMs: 500,
+      ownerLeaseFencingMarginMs: 500
+    }
+  });
+  await runtime.start('host-cs-announced');
+  runtime.confirmOwnerPublication(runtime.currentOwnerToken);
+
+  const origDescriptor = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(runtime),
+    'ownerAdmissionOpen'
+  );
+  const origUpdate = store.updateClientServer.bind(store);
+  let diverged = false;
+  store.updateClientServer = async (...args) => {
+    const result = await origUpdate(...args);
+    if (!diverged) {
+      diverged = true;
+      Object.defineProperty(runtime, 'ownerAdmissionOpen', {
+        configurable: true,
+        get: () => false
+      });
+    }
+    return result;
+  };
+
+  const fakeRouter = {
+    nativeInstance: {},
+    lastEndpoint: 'tcp://127.0.0.1:9201',
+    peerWeight: 100,
+    bind() {},
+    setChannelName() {},
+    setRoutingId() {},
+    async dispose() {}
+  };
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-announced', weight: 80 },
+        sendHandlers: [{ packetName: 'notice', handler: { handle() {} } }]
+      }
+    },
+    locations: { useInMemoryStores: true }
+  });
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    { createRouterSocket: () => fakeRouter },
+    {}
+  );
+  const discovery = new framework.ZLinkClientServerLocationRuntime(
+    registration,
+    sockets,
+    runtime,
+    makeStores(store),
+    { pollingIntervalMs: 60_000 }
+  );
+
+  try {
+    await discovery.start();
+    // Restore the live getter to simulate a renewal completing while announced state stayed open.
+    delete runtime.ownerAdmissionOpen;
+    assert.equal(origDescriptor.get.call(runtime), true);
+    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+
+    assert.ok(
+      fakeRouter.peerWeight > 0,
+      'server must not remain fenced when admission stayed open'
+    );
+    assert.equal(sockets.isClientServerServerAcceptingWork('orders'), true);
+  } finally {
+    delete runtime.ownerAdmissionOpen;
+    await discovery.stop();
+    await sockets.dispose();
+    await runtime.stop();
+  }
+});
+
+test('ClientServer discovery does not evaluate the deadline clock ahead of the owner admission notice on start', async () => {
+  const store = new framework.ZLinkInMemoryLocationStore();
+  let hangRenew = false;
+  let releaseRenew;
+  const origRenew = store.renewOwnerLease.bind(store);
+  store.renewOwnerLease = (...args) => {
+    if (hangRenew) {
+      return new Promise((resolve) => {
+        releaseRenew = () => resolve(origRenew(...args));
+      });
+    }
+    return origRenew(...args);
+  };
+
+  const clock = createManualClock();
+  const runtime = new framework.ZLinkLocationRuntime({
+    stores: makeStores(store),
+    ownerId: 'cs-late-check-owner',
+    monotonicNowMs: clock.monotonicNowMs,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    options: {
+      ownerLeaseTtlMs: 3_000,
+      ownerLeaseRenewIntervalMs: 1_000,
+      ownerLeaseRenewTimeoutMs: 500,
+      ownerLeaseFencingMarginMs: 500
+    }
+  });
+  await runtime.start('host-cs-late-check');
+  runtime.confirmOwnerPublication(runtime.currentOwnerToken);
+
+  hangRenew = true;
+  clock.advance(1_000);
+  assert.equal(
+    typeof releaseRenew,
+    'function',
+    'heartbeat should have started hanging renewOwnerLease'
+  );
+
+  const origUpdate = store.updateClientServer.bind(store);
+  let jumped = false;
+  store.updateClientServer = async (...args) => {
+    const result = await origUpdate(...args);
+    if (!jumped) {
+      jumped = true;
+      clock.jumpWithoutTimers(1_600);
+    }
+    return result;
+  };
+
+  const fakeRouter = {
+    nativeInstance: {},
+    lastEndpoint: 'tcp://127.0.0.1:9202',
+    peerWeight: 100,
+    bind() {},
+    setChannelName() {},
+    setRoutingId() {},
+    async dispose() {}
+  };
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-late-check', weight: 80 },
+        sendHandlers: [{ packetName: 'notice', handler: { handle() {} } }]
+      }
+    },
+    locations: { useInMemoryStores: true }
+  });
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    { createRouterSocket: () => fakeRouter },
+    {}
+  );
+  const discovery = new framework.ZLinkClientServerLocationRuntime(
+    registration,
+    sockets,
+    runtime,
+    makeStores(store),
+    { pollingIntervalMs: 60_000 }
+  );
+
+  try {
+    await discovery.start();
+    assert.ok(
+      fakeRouter.peerWeight > 0,
+      'start must wait for the closing announcement instead of reading the clock'
+    );
+    assert.equal(sockets.isClientServerServerAcceptingWork('orders'), true);
+
+    clock.advance(0);
+    assert.equal(fakeRouter.peerWeight, 0, 'deadline timer announcement must fence the server');
+    assert.equal(sockets.isClientServerServerAcceptingWork('orders'), false);
+
+    hangRenew = false;
+    releaseRenew();
+    const deadline = Date.now() + 5_000;
+    while (fakeRouter.peerWeight === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(fakeRouter.peerWeight > 0, 'recovered renewal must restore serving weight');
+    assert.equal(sockets.isClientServerServerAcceptingWork('orders'), true);
+  } finally {
+    hangRenew = false;
+    releaseRenew?.();
+    await discovery.stop();
+    await sockets.dispose();
+    await runtime.stop();
+  }
 });

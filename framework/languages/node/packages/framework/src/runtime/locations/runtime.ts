@@ -501,6 +501,13 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     return this.started && this.executionRight.state().open;
   }
 
+  /**
+   * The last state delivered to `onOwnerAdmissionChanged` listeners.
+   */
+  get announcedOwnerAdmissionOpen(): boolean {
+    return this.lastNotifiedOwnerAdmissionOpen;
+  }
+
   onOwnerAdmissionChanged(listener: (open: boolean) => void): () => void {
     this.ownerAdmissionChangedHandlers.add(listener);
     return () => {
