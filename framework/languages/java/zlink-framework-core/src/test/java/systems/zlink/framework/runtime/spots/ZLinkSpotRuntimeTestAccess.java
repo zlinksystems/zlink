@@ -158,7 +158,10 @@ public final class ZLinkSpotRuntimeTestAccess {
                                     systems.zlink.framework.runtime.internal.locations
                                             .ZLinkStoreCancellation,
                                     CompletionStage<Void>>>
-                    targetNormalizerDecorator) {
+                    targetNormalizerDecorator,
+            java.util.function.LongSupplier joinNanoTime,
+            java.time.InstantSource joinClock,
+            java.util.function.BiConsumer<Duration, Runnable> joinDelayScheduler) {
         return new ZLinkUserSpotRetireRuntime(
                 spots,
                 actors,
@@ -175,7 +178,10 @@ public final class ZLinkSpotRuntimeTestAccess {
                 targetAdmissionSealed,
                 stateMachines,
                 authorityStoreDecorator,
-                targetNormalizerDecorator);
+                targetNormalizerDecorator,
+                joinNanoTime,
+                joinClock,
+                joinDelayScheduler);
     }
 
     static ZLinkSpotRetireControl.TargetEndpoint unusedRelocationTarget() {

@@ -45,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -114,7 +115,17 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             ZLinkStandaloneActorRelocationSourceBuilder source,
             ZLinkRelocationTransitionClient client,
             InstantSource sourceClock) {
-        Lane lane = new Lane(node, source, client, sourceClock);
+        register(localNodeRid, node, source, client, sourceClock, System::nanoTime);
+    }
+
+    void register(
+            RoutingId localNodeRid,
+            ZLinkInternalMeshNode node,
+            ZLinkStandaloneActorRelocationSourceBuilder source,
+            ZLinkRelocationTransitionClient client,
+            InstantSource sourceClock,
+            java.util.function.LongSupplier nanoTime) {
+        Lane lane = new Lane(node, source, client, sourceClock, nanoTime);
         if (lanes.putIfAbsent(localNodeRid, lane) != null) {
             throw new IllegalStateException(
                     "canonical Actor Join lane is already registered: " + localNodeRid);
@@ -131,11 +142,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             return CompletableFuture.failedFuture(
                     new IllegalStateException("canonical Actor Join source lane is unavailable"));
         }
-        long deadline = deadline(timeout);
-        ZLinkStoreCancellation cancellation = () -> System.nanoTime() - deadline >= 0;
+        long deadline = deadline(timeout, lane.nanoTime());
+        ZLinkStoreCancellation cancellation = () -> lane.nanoTime().getAsLong() - deadline >= 0;
         //  The Join deadline is also the Restore absolute deadline of its unit. Once relay
         //  readiness is accepted only authority settlement ends the Join (spec 28 §4.4).
-        Instant restoreDeadline = Instant.now().plus(timeout);
+        Instant restoreDeadline = lane.sourceClock().instant().plus(timeout);
         return lane.source()
                 .prepareDirectJoin(goal, cancellation)
                 .thenCompose(
@@ -153,7 +164,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     private CompletionStage<Void> awaitTargetPublication(
             Lane lane, ZLinkBackendActorRef actor, long deadlineNanos, UUID missingAttempt) {
-        long remaining = deadlineNanos - System.nanoTime();
+        long remaining = deadlineNanos - lane.nanoTime().getAsLong();
         if (remaining <= 0) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -161,7 +172,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                             "Prior relocation publication did not settle before the Join deadline."));
         }
         return lane.source()
-                .readActorAuthority(actor.actorId(), () -> System.nanoTime() - deadlineNanos >= 0)
+                .readActorAuthority(
+                        actor.actorId(), () -> lane.nanoTime().getAsLong() - deadlineNanos >= 0)
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
@@ -186,7 +198,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                     terminal.map(
                                                     signal ->
                                                             waitForPublication(
-                                                                    signal, deadlineNanos))
+                                                                    signal,
+                                                                    deadlineNanos,
+                                                                    lane.nanoTime()))
                                             .orElseGet(
                                                     () -> CompletableFuture.completedFuture(null));
                             return wait.thenCompose(
@@ -197,10 +211,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     private static CompletableFuture<Void> waitForPublication(
-            CompletableFuture<Void> signal, long deadlineNanos) {
+            CompletableFuture<Void> signal, long deadlineNanos, LongSupplier nanoTime) {
         return ZLinkExecutionSubmission.orTimeout(
                         signal.copy(),
-                        Math.max(0L, deadlineNanos - System.nanoTime()),
+                        Math.max(0L, deadlineNanos - nanoTime.getAsLong()),
                         java.util.concurrent.TimeUnit.NANOSECONDS)
                 .exceptionallyCompose(
                         failure -> {
@@ -1068,9 +1082,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         return (ZLinkActorRuntime.PreparedTransferredActor) staged.actor();
     }
 
-    private static long deadline(Duration timeout) {
+    private static long deadline(Duration timeout, java.util.function.LongSupplier nanoTime) {
         long nanos = timeout.toNanos();
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         return nanos > 0 && now > Long.MAX_VALUE - nanos ? Long.MAX_VALUE : now + nanos;
     }
 
@@ -1094,12 +1108,14 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             ZLinkInternalMeshNode node,
             ZLinkStandaloneActorRelocationSourceBuilder source,
             ZLinkRelocationTransitionClient client,
-            InstantSource sourceClock) {
+            InstantSource sourceClock,
+            java.util.function.LongSupplier nanoTime) {
         private Lane {
             Objects.requireNonNull(node, "node");
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(client, "client");
             Objects.requireNonNull(sourceClock, "sourceClock");
+            Objects.requireNonNull(nanoTime, "nanoTime");
         }
     }
 
