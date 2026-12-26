@@ -579,6 +579,107 @@ TEST_F (StoreOutage, StoreThatWentBackDiscardsAndIsJoinedUnderAnotherOwner)
     EXPECT_EQ (1u, replaced);
 }
 
+TEST_F (StoreOutage, StoreThatWentBackDiscardsImmediatelyBeforeLaneRuns)
+{
+    using status_t = serial_execution_queue_t::execution_status_t;
+    location_runtime_t runtime (repository, options, "restored-store-immediate-owner");
+    unsigned replaced = 0;
+    runtime.on_store_replaced ([&] { ++replaced; });
+    std::atomic_uint discards = 0;
+    runtime.on_execution_discard ([&] (auto) { ++discards; }).result ().value ();
+    claim (runtime);
+    const auto old_owner = runtime.owner_id ();
+    const auto store_id = repository.remembered_store_id ();
+    test::manual_internal_scheduler_t scheduler;
+    serial_execution_queue_t queue (scheduler);
+    const auto old = runtime.execution_policy ();
+    ASSERT_EQ (status_t::allowed, old (queue));
+    ASSERT_TRUE (runtime.owner_lease_usable ());
+
+    const store_key_t counter{"zlink:v11:owner-counter"};
+    const auto backup =
+      std::get<store_found_t> (provider.inner->read (counter).result ().value ()).value.bytes;
+    repository.claim_owner_lease ("claimed-after-the-backup", options.owner_lease_ttl)
+      .result ()
+      .value ();
+    flush (runtime);
+    ASSERT_EQ (0u, replaced);
+    ASSERT_EQ (0u, discards.load ());
+
+    provider.inner->write ({{}, {store_put_t{counter, backup, std::nullopt}}}).result ().value ();
+    std::promise<void> entered;
+    auto lane_entered = entered.get_future ();
+    std::latch released (1);
+    bool entered_lane = false;
+    auto held = std::async (std::launch::async, [&] {
+        try {
+            lease_access::lane (runtime).run_sync ([&] {
+                entered_lane = true;
+                entered.set_value ();
+                released.wait ();
+            });
+        }
+        catch (...) {
+            if (!entered_lane)
+                entered.set_exception (std::current_exception ());
+            throw;
+        }
+    });
+    struct lane_release_guard_t
+    {
+        std::latch &released;
+        std::future<void> &held;
+        bool active = true;
+        void release ()
+        {
+            if (!active)
+                return;
+            active = false;
+            released.count_down ();
+            held.get ();
+        }
+        ~lane_release_guard_t () noexcept
+        {
+            if (!active)
+                return;
+            released.count_down ();
+            try {
+                held.get ();
+            }
+            catch (...) {
+            }
+        }
+    } release_lane{released, held};
+    lane_entered.get ();
+    repository.claim_owner_lease ("claimed-after-the-restore", options.owner_lease_ttl)
+      .result ()
+      .value ();
+    // Recorded immediately, before the runtime lane can process replace_store_on_lane.
+    EXPECT_EQ (status_t::ownership_lost, old (queue));
+    EXPECT_FALSE (runtime.owner_lease_usable ());
+    EXPECT_EQ (0u, replaced);
+    release_lane.release ();
+
+    flush (runtime);
+    EXPECT_TRUE (eventually ([&] {
+        return discards.load () == 1u && lease_access::pending_store_operations (runtime) == 0u;
+    }));
+    EXPECT_EQ (1u, replaced);
+    EXPECT_EQ (1u, discards.load ());
+    EXPECT_NE (old_owner, runtime.owner_id ());
+    EXPECT_FALSE (runtime.owner_lease_usable ());
+    EXPECT_EQ (status_t::ownership_lost, old (queue));
+
+    renew (runtime);
+    EXPECT_TRUE (runtime.owner_lease_usable ());
+    EXPECT_EQ (store_id, repository.remembered_store_id ());
+    EXPECT_EQ (status_t::allowed, runtime.execution_policy () (queue));
+    EXPECT_EQ (status_t::ownership_lost, old (queue));
+    EXPECT_EQ (1u, replaced);
+    runtime.stop ();
+    EXPECT_EQ (1u, discards.load ());
+}
+
 // Location runtime §5.1: the host keeps its routing ID in the new Store unless another process
 // took it there first.
 TEST_F (StoreOutage, HostRecordsItsRoutingIdInTheNewStore)
