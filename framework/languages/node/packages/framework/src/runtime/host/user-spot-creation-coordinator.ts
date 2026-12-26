@@ -197,6 +197,36 @@ export class ZLinkUserSpotCreationCoordinator {
     const deadlineUnixMs = Date.now() + request.timeoutMs;
     const remainingMs = Math.max(0, request.timeoutMs);
     request.signal?.throwIfAborted();
+    if (this.options.admission !== undefined) {
+      this.options.admission.requireSpotCreate('User Spot create', request.meshName);
+      return await this.options.admission.runMembershipOperation('User Spot create', () =>
+        this.getOrCreateAdmitted(request, materialize, discard, deadlineUnixMs, remainingMs)
+      );
+    }
+    return await this.getOrCreateAdmitted(
+      request,
+      materialize,
+      discard,
+      deadlineUnixMs,
+      remainingMs
+    );
+  }
+
+  private async getOrCreateAdmitted(
+    request: ZLinkUserSpotCreationRequest,
+    materialize: (
+      target: {
+        readonly meshName: string;
+        readonly nodeRid: RoutingId;
+        readonly isLocal: boolean;
+      },
+      authority: ZLinkAuthoritySnapshot,
+      signal: AbortSignal
+    ) => Promise<ZLinkLocalSpotCreateResult>,
+    discard: ((signal?: AbortSignal) => Promise<void>) | undefined,
+    deadlineUnixMs: number,
+    remainingMs: number
+  ): Promise<ZLinkUserSpotCreationResult> {
     const deadline = createObjectOperationDeadline(
       remainingMs,
       'User Spot creation',

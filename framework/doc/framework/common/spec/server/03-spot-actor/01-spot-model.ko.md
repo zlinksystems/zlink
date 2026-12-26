@@ -233,8 +233,8 @@ state를 복원하고 Actor owner와 target Entry Spot membership을 commit하�
 
 Target에서 Actor state와 queue를 복원하고 owner·membership을 commit하면 Target Actor가
 queue 병합, regular route 전환과 lifecycle을 끝낸 뒤 message를 처리하기 시작한다. 이 Actor가
-Session에 bind되어 있으면 target runtime은 command 44 `sessionRelocationRoute` commit을 one-way로
-보내 Session owner가 보관한 해당 Actor의 현재 전달 경로인 binding route를 target owner로
+Session에 bind되어 있으면 target runtime은 regular route로 전환한 뒤 lifecycle을 기다리지 않고 command 44
+`sessionRelocationRoute` commit을 one-way로 보내 Session owner가 보관한 해당 Actor의 현재 전달 경로인 binding route를 target owner로
 갱신한다. Route switch와 함께
 bound-session accessor가 반환하는 current Actor location snapshot도 같은
 ActorId·ObjectGeneration을 유지한 채 target의, 하나의 물리 연결 그룹을 식별하는 이름인
@@ -353,9 +353,9 @@ Relocation target에서 User Spot instance를 다시 만들 때는 factory가 in
 그대로 적용한다는 뜻이다 — application이 여기에 둔 초기화(예: event replay)를 건너뛰면
 target이 source와 다른 상태로 Ready가 된다.
 
-Member Actor가 Session에 bind되어 있으면 Spot과 Actor를 target에 복원하고 aggregate owner를
-commit하고 queue 병합·regular route 전환·lifecycle 뒤 dispatch를 연 다음 target runtime이 각
-Session owner에 command 44 `sessionRelocationRoute` commit을 one-way로 보낸다.
+Member Actor가 Session에 bind되어 있으면 target runtime은 Spot과 Actor를 복원해 aggregate owner를 commit하고 queue 병합과
+regular route 전환을 끝낸 뒤, lifecycle callback과 dispatch 개방을 기다리지 않고 각 Session owner에 command 44
+`sessionRelocationRoute` commit을 one-way로 보낸다.
 Session owner는 aggregate에 포함된 각 Actor의 [binding route](../00-foundation/02-glossary.ko.md#binding-route)를
 target owner로 갱신한다. Route switch와 함께 각 bound-session accessor가 반환하는 current Actor
 location snapshot도 같은 ActorId·ObjectGeneration을 유지한 채 target MeshName·NodeRid로 갱신한다.
@@ -377,8 +377,8 @@ Actor의 `ObjectGeneration`과 logical User Spot membership은 유지하고 Acto
 바꾼다. Infrastructure relocation은 `OnActorJoinAsync`, `OnJoinedActorAsync`,
 `OnLeaveActorAsync` 또는 `OnDisconnectActorAsync`를 호출하지 않는다. 마지막 Actor와 source에서
 이미 수락한 Spot 작업을 모두 정리한 뒤 source shell에 `RelocationOut`을 전달하고 종료한다. 각
-Actor가 Session에 bind되어 있으면 target runtime이 command 44 `sessionRelocationRoute` commit을
-one-way로 보내 해당 binding route와 bound-session current Actor location snapshot을 같은
+Actor가 Session에 bind되어 있으면 target runtime이 그 Actor의 regular route 전환 뒤 바로 command 44
+`sessionRelocationRoute` commit을 one-way로 보내 해당 binding route와 bound-session current Actor location snapshot을 같은
 ActorId·ObjectGeneration을 유지한 채 target owner 및 target MeshName·NodeRid로 갱신한다. 이
 control은 command 44 commit의 one-way send이며 적용 reply나 재전송 journal이 없다. Target
 Actor는 command 44 적용 reply 없이 message를 처리한다. Application은 이 갱신을 위해 rebind하지

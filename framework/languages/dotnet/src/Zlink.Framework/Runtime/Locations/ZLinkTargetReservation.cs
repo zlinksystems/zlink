@@ -691,6 +691,7 @@ internal static class ZLinkTargetReservation
             terminalOf,
             committedOf,
             conclude,
+            new CancellationToken(canceled: true),
             callerAlreadyEnded: true,
             expectActiveOnApply
         );
@@ -701,7 +702,7 @@ internal static class ZLinkTargetReservation
     /// waiting and shutdown has started, detached retries stop promptly so shutdown can release
     /// admission. The host stop token always stops settlement.
     /// </summary>
-    internal static async Task<SettleOutcome> SettleDetachedForCallerAsync<TResult>(
+    internal static Task<SettleOutcome> SettleDetachedForCallerAsync<TResult>(
         ZLinkFrameworkRuntime runtime,
         IZLinkLocationRepository store,
         ZLinkObjectReservation reservation,
@@ -714,27 +715,63 @@ internal static class ZLinkTargetReservation
         Func<SettleOutcome?, ValueTask> conclude,
         CancellationToken callerCancellationToken,
         bool expectActiveOnApply = false
+    ) =>
+        SettleDetachedCoreAsync(
+            runtime,
+            store,
+            reservation,
+            operationId,
+            isTargetLive,
+            submitWrite,
+            isApplied,
+            terminalOf,
+            committedOf,
+            conclude,
+            callerCancellationToken,
+            callerAlreadyEnded: false,
+            expectActiveOnApply
+        );
+
+    private static Task<SettleOutcome> SettleDetachedCoreAsync<TResult>(
+        ZLinkFrameworkRuntime runtime,
+        IZLinkLocationRepository store,
+        ZLinkObjectReservation reservation,
+        ZLinkCreationOperationId? operationId,
+        Func<bool> isTargetLive,
+        Func<ZLinkObjectReservation, CancellationToken, ValueTask<TResult>> submitWrite,
+        Func<TResult, bool> isApplied,
+        Func<TResult, ZLinkCreationTerminalRecord?> terminalOf,
+        Func<TResult, ZLinkAuthoritySnapshot?> committedOf,
+        Func<SettleOutcome?, ValueTask> conclude,
+        CancellationToken callerCancellationToken,
+        bool callerAlreadyEnded,
+        bool expectActiveOnApply
     )
     {
         var shutdownToken = runtime.DrainAdmission.ShutdownToken;
-        var callerEnded = 0;
-        var doneCount = 0;
+        var callerEnded = callerAlreadyEnded ? 1 : 0;
+        var doneCount = callerAlreadyEnded ? 1 : 0;
         var detachedStop = new CancellationTokenSource();
         var outcome = new TaskCompletionSource<SettleOutcome>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         if (!runtime.TryRunDetached("creation-settlement", RunAsync))
             _ = RunStoppedAsync();
-        try
+        return callerAlreadyEnded ? outcome.Task : AwaitCallerAsync();
+
+        async Task<SettleOutcome> AwaitCallerAsync()
         {
-            return await outcome.Task.WaitAsync(callerCancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            Volatile.Write(ref callerEnded, 1);
-            TryCancelOnDetachedShutdown();
-            if (Interlocked.Increment(ref doneCount) == 2)
-                detachedStop.Dispose();
+            try
+            {
+                return await outcome.Task.WaitAsync(callerCancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Volatile.Write(ref callerEnded, 1);
+                TryCancelOnDetachedShutdown();
+                if (Interlocked.Increment(ref doneCount) == 2)
+                    detachedStop.Dispose();
+            }
         }
 
         void TryCancelOnDetachedShutdown()
@@ -809,85 +846,6 @@ internal static class ZLinkTargetReservation
             {
                 if (Interlocked.Increment(ref doneCount) == 2)
                     detachedStop.Dispose();
-            }
-        }
-    }
-
-    private static Task<SettleOutcome> SettleDetachedCoreAsync<TResult>(
-        ZLinkFrameworkRuntime runtime,
-        IZLinkLocationRepository store,
-        ZLinkObjectReservation reservation,
-        ZLinkCreationOperationId? operationId,
-        Func<bool> isTargetLive,
-        Func<ZLinkObjectReservation, CancellationToken, ValueTask<TResult>> submitWrite,
-        Func<TResult, bool> isApplied,
-        Func<TResult, ZLinkCreationTerminalRecord?> terminalOf,
-        Func<TResult, ZLinkAuthoritySnapshot?> committedOf,
-        Func<SettleOutcome?, ValueTask> conclude,
-        bool callerAlreadyEnded,
-        bool expectActiveOnApply
-    )
-    {
-        var outcome = new TaskCompletionSource<SettleOutcome>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        if (!runtime.TryRunDetached("creation-settlement", RunAsync))
-            _ = RunStoppedAsync();
-        return outcome.Task;
-
-        async Task RunStoppedAsync()
-        {
-            try
-            {
-                await RunAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception failure)
-            {
-                runtime.ErrorSink.ReportRuntimeTaskException("creation-settlement", failure);
-            }
-        }
-
-        async ValueTask RunAsync(CancellationToken stopping)
-        {
-            try
-            {
-                SettleOutcome settled;
-                try
-                {
-                    using var stop = callerAlreadyEnded
-                        ? CancellationTokenSource.CreateLinkedTokenSource(
-                            stopping,
-                            runtime.DrainAdmission.ShutdownToken
-                        )
-                        : null;
-                    settled = await SettleAsync(
-                            store,
-                            reservation,
-                            operationId,
-                            isTargetLive,
-                            submitWrite,
-                            isApplied,
-                            terminalOf,
-                            committedOf,
-                            stop?.Token ?? stopping,
-                            expectActiveOnApply
-                        )
-                        .ConfigureAwait(false);
-                }
-                catch
-                {
-                    await conclude(null).ConfigureAwait(false);
-                    throw;
-                }
-                await conclude(settled).ConfigureAwait(false);
-                outcome.TrySetResult(settled);
-            }
-            catch (Exception failure)
-            {
-                outcome.TrySetException(failure);
-                _ = outcome.Task.Exception;
-                throw;
             }
         }
     }

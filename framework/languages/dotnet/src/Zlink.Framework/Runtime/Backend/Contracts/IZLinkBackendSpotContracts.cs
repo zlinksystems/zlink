@@ -13,6 +13,10 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
 
     ValueTask ForceStopAsync(CancellationToken cancellationToken) => DisposeAsync();
 
+    ValueTask DisposeAsync(Func<TimeSpan> getRemainingShutdownLinger) => DisposeAsync();
+
+    void DisableShutdownLinger() { }
+
     // Observation-only: the existing tracer owns the live gate (spec 26/27).
     // Backends that re-encode relayed envelopes consult it so an Off host neither
     // validates nor copies inbound flow fields forward. Default keeps fakes

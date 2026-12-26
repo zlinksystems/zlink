@@ -108,7 +108,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         std::uint64_t operation_high = 0;
         std::uint64_t operation_low = 0;
         bool completion_requested = false;
-        std::vector<std::uint8_t> reply;
+        std::optional<std::vector<std::uint8_t>> reply;
         std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<spot_context_state_t> target_context;
         std::shared_ptr<void> actor_instance;
@@ -479,8 +479,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                             throw framework_exception_t (
                               framework_error_kind_t::protocol_error,
                               "Actor Join completion serializer registry is unavailable");
-                        if (!completion.reply.empty ())
-                            reply = message_t::from_raw (zlink::message_t::from (completion.reply),
+                        if (completion.reply)
+                            reply = message_t::from_raw (zlink::message_t::from (*completion.reply),
                                                          serializers);
                     }
                     catch (...) {

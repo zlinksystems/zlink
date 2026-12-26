@@ -565,8 +565,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return await this.requireStateful().sendMessageFollowNotification(targetNodeRid, record);
   }
 
-  async shutdown(_timeoutMs: number): Promise<RequestResultValue> {
-    await this.close();
+  async shutdown(_timeoutMs: number, computeLingerMs?: () => number): Promise<RequestResultValue> {
+    await this.close(computeLingerMs);
     return RequestResult.Ok;
   }
 
@@ -586,15 +586,26 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     await runtime.updateLocalDescriptor({ state: 'serving' });
   }
 
-  async close(): Promise<void> {
+  setLingerMs(lingerMs: number): void {
+    this.runtime?.setLingerMs(lingerMs);
+  }
+
+  async close(computeLingerMs?: () => number): Promise<void> {
     this.closed = true;
     if (this.maintenanceTimer !== undefined) clearTimeout(this.maintenanceTimer);
     this.maintenanceTimer = undefined;
     if (this.pumpTask !== undefined) await this.pumpTask;
     this.stateful?.close();
     this.stateful = undefined;
-    this.runtime?.close();
-    this.runtime = undefined;
+    const runtime = this.runtime;
+    if (runtime !== undefined) {
+      const rawLingerMs = computeLingerMs === undefined ? 0 : computeLingerMs();
+      const lingerMs =
+        !Number.isFinite(rawLingerMs) || rawLingerMs < 1 ? 0 : Math.floor(rawLingerMs);
+      runtime.setLingerMs(lingerMs);
+      runtime.close();
+      this.runtime = undefined;
+    }
   }
 
   addChannelName(name: string): void {
@@ -1829,7 +1840,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           options?.routeFence,
           options?.requestOperation,
           receiver,
-          options?.relay
+          options?.relay,
+          options?.preSubmitAbortSignal
         ),
       completion
     );
@@ -2640,12 +2652,21 @@ class RawStreamSessionService implements StreamSessionService {
     sessionRid: RoutingId,
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
-    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+    onAdmitted?: () => void,
+    preSubmitAbortSignal?: AbortSignal
   ): MeshOperationId {
     this.requireStarted();
     return this.observe(
       OperationKind.StreamUnbind,
-      this.stateful.unbindSession(sessionRid, actor, expectedBindingGeneration, timeoutMs)
+      this.stateful.unbindSession(
+        sessionRid,
+        actor,
+        expectedBindingGeneration,
+        timeoutMs,
+        onAdmitted,
+        preSubmitAbortSignal
+      )
     );
   }
 

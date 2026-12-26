@@ -54,7 +54,8 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         this.storeIds = new ZLinkStoreIdRecord(this.provider);
         this.owners = new ZLinkProviderOwnerLeaseRepository(this.provider, observation);
         this.descriptors =
-                new ZLinkProviderDescriptorRepository(this.provider, this.ownerLeaseWait);
+                new ZLinkProviderDescriptorRepository(
+                        this.provider, this.ownerLeaseWait, this.observation);
         this.authority =
                 new ZLinkProviderAuthorityRepository(
                         this.provider, this.descriptors, this.ownerLeaseWait, this.writer);
@@ -150,6 +151,11 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public void observePeerOwnerReads(PeerOwnerReadObserver observer) {
+        observation.peerOwnerObserver(Objects.requireNonNull(observer, "observer"));
+    }
+
+    @Override
     public void storeIdentified(ZLinkStoreId storeId) {
         observation.identified(Objects.requireNonNull(storeId, "storeId"));
     }
@@ -172,7 +178,6 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return new ZLinkLocationStoreFormat(
                         provider,
                         cancellation::isCancellationRequested,
-                        authority,
                         storeIds,
                         Objects.requireNonNull(storeId, "storeId"))
                 .convert();
@@ -762,7 +767,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                     signal -> target.scan(request, signal),
                     cancellation,
                     false,
-                    observation.scan());
+                    observation.scan(request));
         }
 
         private <T> CompletionStage<T> submit(

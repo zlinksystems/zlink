@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -53,6 +54,9 @@ public final class ZLinkJavaDurableRequest<P, T> {
 
     private static final CompletionStage<Void> SUBMITTING = CompletableFuture.completedStage(null);
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaDurableRequest.class.getName());
+    private static final BooleanSupplier NEVER_FAIL_FAST = () -> false;
+    private static final String DRAINING_UNAVAILABLE_MESSAGE =
+            "remote request route is unavailable during shutdown";
     private final Supplier<P> prepare;
     private final PreparedSubmit<P, T> submit;
     private final Supplier<PeerRouteObservation> route;
@@ -63,6 +67,7 @@ public final class ZLinkJavaDurableRequest<P, T> {
     private final CompletableFuture<Void> admission;
     private final Supplier<List<ConnectionAttempt>> connections;
     private final ZLinkTelemetryOwner.Host telemetryHost;
+    private final BooleanSupplier failFastWhenDraining;
     private Map<Long, Long> baseline;
     private PeerAdmissionExpectation baselineExpectation;
     private CompletionStage<?> pending;
@@ -79,8 +84,10 @@ public final class ZLinkJavaDurableRequest<P, T> {
             BiConsumer<T, Throwable> terminal,
             CompletableFuture<Void> admission,
             Supplier<List<ConnectionAttempt>> connections,
-            ZLinkTelemetryOwner.Host telemetryHost) {
+            ZLinkTelemetryOwner.Host telemetryHost,
+            BooleanSupplier failFastWhenDraining) {
         this.telemetryHost = telemetryHost;
+        this.failFastWhenDraining = Objects.requireNonNull(failFastWhenDraining, "failFast");
         this.connections = connections;
         this.admission = admission;
         this.prepare = prepare;
@@ -168,6 +175,34 @@ public final class ZLinkJavaDurableRequest<P, T> {
             Supplier<List<ConnectionAttempt>> connections,
             Operation<T> caller,
             ZLinkTelemetryOwner.Host telemetryHost) {
+        return request(
+                prepare,
+                submit,
+                route,
+                observe,
+                owner,
+                timeout,
+                operations,
+                requestAdmission,
+                connections,
+                caller,
+                telemetryHost,
+                NEVER_FAIL_FAST);
+    }
+
+    static <P, T> CompletionStage<T> request(
+            Supplier<P> prepare,
+            PreparedSubmit<P, T> submit,
+            Supplier<PeerRouteObservation> route,
+            BiFunction<Runnable, Runnable, AutoCloseable> observe,
+            Function<Runnable, CompletionStage<Void>> owner,
+            Duration timeout,
+            ZLinkServiceOperationRegistry operations,
+            CompletableFuture<Void> requestAdmission,
+            Supplier<List<ConnectionAttempt>> connections,
+            Operation<T> caller,
+            ZLinkTelemetryOwner.Host telemetryHost,
+            BooleanSupplier failFastWhenDraining) {
         if (requestAdmission != null)
             caller.whenComplete(
                     (reply, failure) -> {
@@ -190,7 +225,8 @@ public final class ZLinkJavaDurableRequest<P, T> {
                             terminal,
                             requestAdmission,
                             () -> {},
-                            telemetryHost);
+                            telemetryHost,
+                            failFastWhenDraining);
                     return null;
                 },
                 ignored -> {},
@@ -211,15 +247,57 @@ public final class ZLinkJavaDurableRequest<P, T> {
             CompletableFuture<Void> admission,
             Runnable abandon,
             ZLinkTelemetryOwner.Host telemetryHost) {
+        return attempt(
+                prepare,
+                submit,
+                route,
+                connections,
+                observe,
+                owner,
+                operations,
+                caller,
+                terminal,
+                admission,
+                abandon,
+                telemetryHost,
+                NEVER_FAIL_FAST);
+    }
+
+    static <P, T> CompletionStage<?> attempt(
+            Supplier<P> prepare,
+            PreparedSubmit<P, T> submit,
+            Supplier<PeerRouteObservation> route,
+            Supplier<List<ConnectionAttempt>> connections,
+            BiFunction<Runnable, Runnable, AutoCloseable> observe,
+            Function<Runnable, CompletionStage<Void>> owner,
+            ZLinkServiceOperationRegistry operations,
+            Operation<?> caller,
+            BiConsumer<T, Throwable> terminal,
+            CompletableFuture<Void> admission,
+            Runnable abandon,
+            ZLinkTelemetryOwner.Host telemetryHost,
+            BooleanSupplier failFastWhenDraining) {
         // A new request reads the observer's published route without entering its lane.
         // Only requests that need to wait allocate an observer and capture failure history.
         if (route.get().ready()) {
-            if (submit(prepare, submit, operations, caller, terminal, admission) != null)
-                return caller;
+            if (submit(
+                            prepare,
+                            submit,
+                            operations,
+                            caller,
+                            terminal,
+                            admission,
+                            failFastWhenDraining,
+                            route)
+                    != null) return caller;
             if (!operations.isPending(caller.id())) {
                 abandon.run();
                 return caller;
             }
+        } else if (failFastWhenDraining.getAsBoolean()) {
+            failUnavailableDuringDrain(terminal, admission);
+            abandon.run();
+            return caller;
         }
         return waitForAdmission(
                 prepare,
@@ -233,7 +311,8 @@ public final class ZLinkJavaDurableRequest<P, T> {
                 terminal,
                 admission,
                 abandon,
-                telemetryHost);
+                telemetryHost,
+                failFastWhenDraining);
     }
 
     private static <P, T> CompletionStage<?> waitForAdmission(
@@ -248,7 +327,8 @@ public final class ZLinkJavaDurableRequest<P, T> {
             BiConsumer<T, Throwable> terminal,
             CompletableFuture<Void> admission,
             Runnable abandon,
-            ZLinkTelemetryOwner.Host telemetryHost) {
+            ZLinkTelemetryOwner.Host telemetryHost,
+            BooleanSupplier failFastWhenDraining) {
         var request =
                 new ZLinkJavaDurableRequest<>(
                         prepare,
@@ -260,7 +340,8 @@ public final class ZLinkJavaDurableRequest<P, T> {
                         terminal,
                         admission,
                         connections,
-                        telemetryHost);
+                        telemetryHost,
+                        failFastWhenDraining);
         request.abandon = abandon;
         caller.whenComplete((reply, failure) -> request.post(request::release));
         request.post(
@@ -331,6 +412,10 @@ public final class ZLinkJavaDurableRequest<P, T> {
         }
         // Only a new request with an already admitted selected route bypasses past failures.
         if (!currentRoute.ready()) {
+            if (failFastWhenDraining.getAsBoolean()) {
+                failUnavailableDuringDrain(terminal, admission);
+                return;
+            }
             // Waiting starts with the observer: a removal before it would otherwise be missed.
             if (observation == null) return;
             if (baselineExpectation == null) baselineExpectation = expectation;
@@ -354,7 +439,16 @@ public final class ZLinkJavaDurableRequest<P, T> {
         }
         // Mark the operation before submit: a synchronous terminal must not abandon its frames.
         pending = SUBMITTING;
-        pending = submit(prepare, submit, operations, caller, terminal, admission);
+        pending =
+                submit(
+                        prepare,
+                        submit,
+                        operations,
+                        caller,
+                        terminal,
+                        admission,
+                        failFastWhenDraining,
+                        route);
         if (pending == null && !operations.isPending(caller.id())) release();
     }
 
@@ -364,15 +458,25 @@ public final class ZLinkJavaDurableRequest<P, T> {
             ZLinkServiceOperationRegistry operations,
             Operation<?> caller,
             BiConsumer<T, Throwable> terminal,
-            CompletableFuture<Void> admission) {
+            CompletableFuture<Void> admission,
+            BooleanSupplier failFastWhenDraining,
+            Supplier<PeerRouteObservation> route) {
         Duration remaining = operations.remainingTimeout(caller.id());
         if (remaining.isZero() || !operations.isPending(caller.id())) return null;
+        if (failFastWhenDraining.getAsBoolean() && !route.get().ready()) {
+            failUnavailableDuringDrain(terminal, admission);
+            return null;
+        }
         caller.requestProgress().peerAdmitted();
         try {
             P prepared = prepare.get();
             if (prepared == null) return null;
             remaining = operations.remainingTimeout(caller.id());
             if (remaining.isZero() || !operations.isPending(caller.id())) return null;
+            if (failFastWhenDraining.getAsBoolean() && !route.get().ready()) {
+                failUnavailableDuringDrain(terminal, admission);
+                return null;
+            }
             // §5: after this binding operation starts, route changes cannot resubmit it.
             return Objects.requireNonNull(
                     submit.apply(
@@ -388,6 +492,17 @@ public final class ZLinkJavaDurableRequest<P, T> {
             terminal.accept(null, terminalFailure(failure));
             return SUBMITTING;
         }
+    }
+
+    private static <T> void failUnavailableDuringDrain(
+            BiConsumer<T, Throwable> terminal, CompletableFuture<Void> admission) {
+        var failure =
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, DRAINING_UNAVAILABLE_MESSAGE);
+        if (admission != null) {
+            admission.completeExceptionally(failure);
+        }
+        terminal.accept(null, failure);
     }
 
     private static Throwable terminalFailure(Throwable failure) {

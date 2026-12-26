@@ -12,7 +12,7 @@ import type { ZLinkActorSessionAuthorityFence } from '../streams/actor-session-b
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import type { ActorRef, RoutingId, ZLinkSessionActor } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
-import { throwIfAborted } from '../abort';
+import { awaitAcceptedOrReply, throwIfAborted } from '../abort';
 import type { Message } from '../../contracts/Common/Message';
 import {
   ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
@@ -88,7 +88,8 @@ export class ZLinkActorPacketRelay {
     actor: ZLinkSessionActor,
     signal?: AbortSignal,
     binding?: ServiceStreamSessionBinding,
-    authorityFence?: ZLinkActorSessionAuthorityFence
+    authorityFence?: ZLinkActorSessionAuthorityFence,
+    shutdownSignal?: AbortSignal
   ): Promise<void> {
     // The Session binding owns this route, including after relocation and detach (§5, §7).
     const actorRefTarget = this.targets.targetForActorRef(actor.ref);
@@ -99,7 +100,8 @@ export class ZLinkActorPacketRelay {
         signal,
         actor.ref,
         binding,
-        authorityFence
+        authorityFence,
+        shutdownSignal
       );
       return;
     }
@@ -358,7 +360,8 @@ export class ZLinkActorPacketRelay {
     signal?: AbortSignal,
     bindingActorRef?: ActorRef,
     binding?: ServiceStreamSessionBinding,
-    authorityFence?: ZLinkActorSessionAuthorityFence
+    authorityFence?: ZLinkActorSessionAuthorityFence,
+    shutdownSignal?: AbortSignal
   ): Promise<void> {
     throwIfAborted(signal);
     if (bindingActorRef === undefined) return;
@@ -395,15 +398,20 @@ export class ZLinkActorPacketRelay {
       'sessionNodeRid' in remoteTarget ? remoteTarget : undefined,
       binding?.bindingGeneration ?? 1n
     );
-    await this.submitActorRequest(
+    let onAdmitted!: () => void;
+    const admitted = new Promise<void>((resolve) => {
+      onAdmitted = resolve;
+    });
+    const terminal = this.submitActorRequest(
       bindingActorRef.meshName,
       node,
       target,
       [frame.header, frame.payload],
-      { routeFence },
+      { routeFence, onAdmitted, preSubmitAbortSignal: shutdownSignal },
       undefined,
       signal
     );
+    await awaitAcceptedOrReply(admitted, terminal, shutdownSignal);
   }
 
   private disconnectedFrame(

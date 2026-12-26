@@ -2920,7 +2920,7 @@ for (const fault of ['error', 'noAnswer']) {
 }
 
 test('framework host does not overlap owner lease recovery attempts', async () => {
-  const scenario = recoverableHostScenario(1_000);
+  const scenario = recoverableHostScenario(1_000, 250);
   const runtime = scenario.runtime;
   const recoveryCounts = {
     startStatefulAuthority: 0,
@@ -3005,9 +3005,9 @@ test('framework host does not overlap owner lease recovery attempts', async () =
     removeRenewalObserver = () => locationRuntime.removeOwnerLeaseRenewedHandler(renewalObserver);
 
     scenario.recover();
-    await locationRuntime.renewOwnerLeaseOnce();
+    assert.equal(await locationRuntime.renewOwnerLeaseOnce(), true);
     await preparingPublicationStarted;
-    await locationRuntime.renewOwnerLeaseOnce();
+    assert.equal(await locationRuntime.renewOwnerLeaseOnce(), true);
     assert.ok(renewals >= 2);
     assert.equal(maximumActiveRecoveryAttempts, 1);
     assert.equal(preparingPublicationAttempts, 1);
@@ -3563,7 +3563,10 @@ test('concurrent Relocate joins the running operation while a reply row is pendi
   }
 });
 
-function recoverableHostScenario(ownerLeaseRenewIntervalMs = 20) {
+function recoverableHostScenario(
+  ownerLeaseRenewIntervalMs = 20,
+  ownerLeaseRenewTimeoutMs = 5
+) {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
   const inner = new framework.ZLinkInMemoryProviderLocationStore(now);
   let unavailable = true;
@@ -3588,7 +3591,7 @@ function recoverableHostScenario(ownerLeaseRenewIntervalMs = 20) {
         storeInstance: provider,
         options: {
           ownerLeaseRenewIntervalMs,
-          ownerLeaseRenewTimeoutMs: 5,
+          ownerLeaseRenewTimeoutMs,
           ownerLeaseFencingMarginMs: 1_100,
           pollingIntervalMs: 20
         }

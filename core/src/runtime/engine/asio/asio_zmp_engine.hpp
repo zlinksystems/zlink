@@ -22,6 +22,16 @@ typedef void (*zmp_passive_ready_write_drained_test_hook_fn) (
   void *userdata_);
 void test_set_zmp_passive_ready_write_drained_hook (
   zmp_passive_ready_write_drained_test_hook_fn hook_, void *userdata_);
+typedef void (*zmp_ready_built_test_hook_fn) (
+  socket_base_t *socket_,
+  bool initiator_,
+  transport_lane_t lane_,
+  uint64_t transport_pair_id_,
+  uint64_t transport_pair_generation_,
+  void *userdata_);
+void test_set_zmp_ready_built_hook (
+  zmp_ready_built_test_hook_fn hook_, void *userdata_);
+void test_wait_zmp_ready_built_hook_idle ();
 #endif
 
 class asio_zmp_engine_t ZLINK_FINAL : public asio_engine_t

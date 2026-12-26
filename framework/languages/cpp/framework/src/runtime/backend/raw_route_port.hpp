@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -208,6 +209,9 @@ enum class raw_reply_outcome_t
 {
     delivered,
     message_too_large,
+    no_room,     // the connection has no room now; the same reply can be submitted again
+    target_gone, // the connection ended; no later submit can succeed
+    terminated,  // the socket is closing or closed
     failed
 };
 
@@ -270,6 +274,9 @@ class raw_route_port_t
     // owner must stop waiting on this port. A closed port differs from nothing.
     bool pollin_differs (bool enabled);
     void set_pollin_enabled (bool enabled);
+    // Armed at construction. Belongs to the thread that polls, like poll().
+    // False when the poller did not take the change; the earlier setting stays.
+    bool set_pollout_enabled (bool enabled) noexcept;
     void signal_activity () noexcept;
     bool receive_if_ready (zlink::received_t &record, zlink::poll_event_flag_t revents);
     std::optional<raw_received_t> receive_if_ready (zlink::poll_event_flag_t revents);
@@ -285,6 +292,15 @@ class raw_route_port_t
     raw_reply_outcome_t reply_with_outcome (const zlink::routing_id_t &source,
                                             const zlink::reply_token_t &token,
                                             std::vector<zlink::message_t> parts);
+    // Keeps the message for another submit unless it was delivered.
+    raw_reply_outcome_t reply_with_outcome (const zlink::routing_id_t &source,
+                                            const zlink::reply_token_t &token,
+                                            zlink::message_t &message,
+                                            std::exception_ptr &error);
+    // Disconnects the peer when `route_generation` is still its selected route. False when that
+    // connection already ended or another connection of the RID took its place. Belongs to the
+    // thread that polls. Core may wait up to 10 s here; replies of other threads go on meanwhile.
+    bool disconnect_route (const zlink::routing_id_t &peer, std::uint64_t route_generation);
     void close ();
 
   private:
@@ -316,6 +332,7 @@ class raw_route_port_t
     zlink::poll_event_flag_t _receive_events;
     // The interest the poller holds now.
     bool _pollin_enabled = true;
+    bool _pollout_enabled = true;
     runtime::eventing::runtime_wake_timer_t _wake_timer;
 };
 

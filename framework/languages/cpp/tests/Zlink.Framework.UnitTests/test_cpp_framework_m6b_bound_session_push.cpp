@@ -402,8 +402,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                     == protocol::service_command_t::kBoundSessionSend);
             const auto head_bytes = record.parts ().front ().to_bytes ();
             const auto expected_bytes = golden_head (canonical.at (index));
-            service::v1::ServiceRecord actual_head;
-            service::v1::ServiceRecord expected_head;
+            ::zlink::framework::service::v1::ServiceRecord actual_head;
+            ::zlink::framework::service::v1::ServiceRecord expected_head;
             assert (actual_head.ParseFromArray (head_bytes.data (),
                                                 static_cast<int> (head_bytes.size ())));
             assert (expected_head.ParseFromArray (expected_bytes.data (),
@@ -456,7 +456,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     auto frame_bytes = std::span<const std::uint8_t> (valid_frame);
     const auto canonical_send = [&] (const nlohmann::json &sample) {
         const auto bytes = golden_head (sample);
-        service::v1::ServiceRecord record;
+        ::zlink::framework::service::v1::ServiceRecord record;
         assert (protocol::parse_service_record_head (bytes, record));
         assert (record.has_bound_session_send ());
         return protocol::read_bound_session_send (record.bound_session_send ());

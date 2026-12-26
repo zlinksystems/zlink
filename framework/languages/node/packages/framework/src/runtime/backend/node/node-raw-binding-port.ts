@@ -200,6 +200,10 @@ abstract class NodeRawSocketPort<TSocket extends Socket> implements ZLinkRawSock
     return port;
   }
 
+  protected shouldSkipEndpointDisconnectOnClose(): boolean {
+    return false;
+  }
+
   close(): void {
     this.requests.close();
     if (this.closed) return;
@@ -216,16 +220,18 @@ abstract class NodeRawSocketPort<TSocket extends Socket> implements ZLinkRawSock
         failures.push(error);
       }
     }
-    for (const value of [...this.endpoints].reverse()) {
-      const separator = value.indexOf('\0');
-      const kind = value.slice(0, separator);
-      const endpoint = value.slice(separator + 1);
-      try {
-        if (kind === 'bind') this.socket.unbind(endpoint);
-        else connectable(this.socket).disconnect(endpoint);
-      } catch (error) {
-        if (isEndpointCloseIgnorableError(error)) continue;
-        failures.push(error);
+    if (!this.shouldSkipEndpointDisconnectOnClose()) {
+      for (const value of [...this.endpoints].reverse()) {
+        const separator = value.indexOf('\0');
+        const kind = value.slice(0, separator);
+        const endpoint = value.slice(separator + 1);
+        try {
+          if (kind === 'bind') this.socket.unbind(endpoint);
+          else connectable(this.socket).disconnect(endpoint);
+        } catch (error) {
+          if (isEndpointCloseIgnorableError(error)) continue;
+          failures.push(error);
+        }
       }
     }
     if (failures.length > 0) {
@@ -293,8 +299,22 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
     disconnectSocketPeer(this.socket, this.preparedRoutingId(routingId));
   }
 
+  private lingerMs = 0;
+
+  setLingerMs(lingerMs: number): void {
+    const normalized = !Number.isFinite(lingerMs) || lingerMs < 1 ? 0 : Math.floor(lingerMs);
+    if (this.lingerMs === normalized) return;
+    this.lingerMs = normalized;
+    this.socket.options.linger = normalized;
+  }
+
+  protected override shouldSkipEndpointDisconnectOnClose(): boolean {
+    return this.lingerMs > 0;
+  }
+
   constructor(socket: RouterSocket, options?: ZLinkNodeRawRouterSocketOptions) {
     super(socket, true);
+    socket.options.linger = 0;
     socket.options.handover = true;
     socket.options.mandatory = true;
     socket.options.probe = true;

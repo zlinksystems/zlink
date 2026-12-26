@@ -28,6 +28,7 @@ export interface ZLinkRuntimeStopParts {
   readonly state: ZLinkFrameworkExecutionState;
   readonly cleanupDeadline?: SpotClosingDeadline;
   readonly listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal };
+  readonly routerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal };
   readonly shutdownSignal?: AbortSignal;
   readonly locationSnapshot: ZLinkLocationRuntimeStopSnapshot;
   readonly streamRuntime?: ZLinkStreamRuntimeManager;
@@ -69,7 +70,12 @@ export async function stopRuntimeParts(parts: ZLinkRuntimeStopParts): Promise<vo
   );
   await runShutdownStep(
     errors,
-    () => parts.spotNodeRuntime?.dispose(parts.shutdownSignal, parts.cleanupDeadline),
+    () =>
+      parts.spotNodeRuntime?.dispose(
+        parts.shutdownSignal,
+        parts.cleanupDeadline,
+        parts.routerLingerDeadline
+      ),
     'transport_cleanup.spot_nodes'
   );
   await runShutdownStep(

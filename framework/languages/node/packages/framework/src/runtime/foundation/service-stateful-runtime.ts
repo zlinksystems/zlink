@@ -1761,7 +1761,8 @@ export class ServiceStatefulRuntime {
     routeFence?: ServiceActorRouteFence,
     requestOperation?: PendingOperation<unknown>,
     receiver?: import('./operation-registry').OperationObserver<unknown, unknown>,
-    relay?: import('./service-stateful-wire-codec').ServiceActorRelay
+    relay?: import('./service-stateful-wire-codec').ServiceActorRelay,
+    preSubmitAbortSignal?: AbortSignal
   ): ServiceStatefulPendingOperation {
     const operation = relay?.operation ?? {
       high: this.nodeGeneration,
@@ -1802,7 +1803,8 @@ export class ServiceStatefulRuntime {
       'actorRequest',
       undefined,
       onAdmitted,
-      receiver
+      receiver,
+      preSubmitAbortSignal
     );
     return pending;
   }
@@ -2372,7 +2374,9 @@ export class ServiceStatefulRuntime {
     sessionRid: string,
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
-    timeoutMs: number
+    timeoutMs: number,
+    onAdmitted?: () => void,
+    preSubmitAbortSignal?: AbortSignal
   ): ServiceStatefulPendingOperation {
     const pending = this.operations.register(timeoutMs);
     const delivery = this.sessionDeliveries.get(actorKey(actor));
@@ -2408,7 +2412,11 @@ export class ServiceStatefulRuntime {
       route.targetNodeGeneration,
       [header],
       timeoutMs,
-      'streamUnbind'
+      'streamUnbind',
+      undefined,
+      onAdmitted,
+      undefined,
+      preSubmitAbortSignal
     );
     return pending;
   }
@@ -5474,7 +5482,8 @@ export class ServiceStatefulRuntime {
       | 'instanceSpotRequest',
     actor?: ServiceActorRef,
     onAdmitted?: () => void,
-    receiver?: import('./operation-registry').OperationObserver<unknown, unknown>
+    receiver?: import('./operation-registry').OperationObserver<unknown, unknown>,
+    preSubmitAbortSignal?: AbortSignal
   ): void {
     if (targetNodeRid === this.nodeRid) {
       parts = copyRetainedServiceFrames(parts);
@@ -5545,7 +5554,8 @@ export class ServiceStatefulRuntime {
         },
         (error) => completion.operationFailed(pending.id, error),
         operationKind,
-        targetNodeGeneration
+        targetNodeGeneration,
+        preSubmitAbortSignal
       );
       return;
     }
@@ -5561,7 +5571,8 @@ export class ServiceStatefulRuntime {
             undefined,
             undefined,
             onAdmitted,
-            targetNodeGeneration
+            targetNodeGeneration,
+            preSubmitAbortSignal
           );
     void reply.then(
       (reply) => this.completeRemoteReply(pending, targetNodeRid, operationKind, actor, reply),

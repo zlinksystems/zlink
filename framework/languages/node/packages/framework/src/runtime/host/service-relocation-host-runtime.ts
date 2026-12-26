@@ -995,13 +995,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     targetApplicationVersion?: bigint,
     signal?: AbortSignal,
     stopStartingSignal?: AbortSignal
-  ): Promise<void> {
+  ): Promise<{ readonly targetCommittedCount: number }> {
     const spotManager = this.options.spotManager();
     const actorManager = this.options.actorManager();
     // A stateless host has no relocation work. The corresponding managers are
     // not created for that registration, and the no-op path must still allow
     // the host relocation lifecycle to complete.
-    if (spotManager === undefined || actorManager === undefined) return;
+    if (spotManager === undefined || actorManager === undefined) {
+      return { targetCommittedCount: 0 };
+    }
     const groupedActorIds = new Set<string>();
     const shells: Array<Pick<ServiceRelocationUnit, 'id' | 'relocate'>> = [];
     const actors: typeof shells = [];
@@ -1112,7 +1114,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     const started: Array<{ readonly id: string; readonly run: Promise<void> }> = [];
     const unitCount = shells.length + actors.length + aggregates.length;
-    if (unitCount === 0) return;
+    if (unitCount === 0) return { targetCommittedCount: 0 };
     const operationSignal = signal ?? new AbortController().signal;
     const deadlineMs =
       signal === undefined
@@ -1155,7 +1157,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     let failure: unknown;
     try {
       await runBatches([shells, actors, aggregates]);
-      return;
+      return {
+        targetCommittedCount: started.filter((entry) => !skippedUnits.has(entry.id)).length
+      };
     } catch (error) {
       failure = error;
     }
@@ -1180,6 +1184,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         'Relocation units settled on both the source and the target.',
         { cause: failure }
       );
+    }
+    if (targetSide > 0 && stopStartingSignal?.aborted === true) {
+      // Preserve target-side commit evidence if stop-starting raced the final unit.
+      const shutdownSignal = this.options.shutdownSignal?.();
+      const shutdownRequested = this.options.shutdownRequested?.();
+      if (shutdownSignal?.aborted !== true && shutdownRequested?.aborted !== true) {
+        throw new ServiceRelocationAuthorityError(
+          'Relocation units settled on both the source and the target.',
+          { cause: failure }
+        );
+      }
     }
     throw failure;
   }
@@ -3135,7 +3150,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return true;
   }
 
-  private async targetProgress(
+  /** @internal */
+  async targetProgress(
     stage: LocalStage,
     authority: ZLinkAuthoritySnapshot,
     phase: 'activating' | 'activated' | 'cleaning' | 'completed',
@@ -6836,7 +6852,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return 'active';
   }
 
-  private async awaitSpotCloseDecision(
+  /** @internal */
+  async awaitSpotCloseDecision(
     meshName: string,
     spotId: RoutingId,
     signal?: AbortSignal

@@ -241,6 +241,79 @@ final class ZLinkAutoConnectReconcilerTest {
     }
 
     @Test
+    void meshNodeExecutorShutdownRemovesIntentWithoutPerPeerDisconnect() {
+        var calls = new java.util.ArrayList<String>();
+        var node =
+                (systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                getClass().getClassLoader(),
+                                new Class<?>[] {
+                                    systems.zlink.framework.runtime.internal.backend
+                                            .ZLinkInternalMeshNode.class
+                                },
+                                (proxy, method, arguments) -> {
+                                    switch (method.getName()) {
+                                        case "replacePeerConnection" -> {
+                                            calls.add("replace");
+                                            return 7L;
+                                        }
+                                        case "removePeerConnection" -> {
+                                            calls.add("removeWithDisconnect");
+                                            return null;
+                                        }
+                                        case "removePeerConnectionWithoutDisconnect" -> {
+                                            calls.add("removeWithoutDisconnect");
+                                            return null;
+                                        }
+                                        default -> {
+                                            if (method.isDefault()) {
+                                                return java.lang.reflect.InvocationHandler
+                                                        .invokeDefault(proxy, method, arguments);
+                                            }
+                                            throw new UnsupportedOperationException(
+                                                    method.getName());
+                                        }
+                                    }
+                                });
+        var resolver = new MutableResolver();
+        resolver.rows =
+                List.of(
+                        new ZLinkAutoConnectPeer(
+                                ZLinkAutoConnectType.ROUTE_MESH,
+                                "mesh",
+                                RoutingId.from("server"),
+                                ZLinkLocationRole.ROUTER,
+                                "inproc://server",
+                                100,
+                                ZLinkFrameworkRuntimeState.SERVING,
+                                9,
+                                Map.of(),
+                                List.of(),
+                                "owner-server",
+                                4,
+                                Instant.parse("2026-07-27T00:00:00Z")));
+        var reconciler =
+                new ZLinkAutoConnectReconciler(
+                        new ZLinkAutoConnectPlanner.Local(
+                                ZLinkAutoConnectType.ROUTE_MESH,
+                                "mesh",
+                                ZLinkLocationRole.ROUTER,
+                                RoutingId.from("client"),
+                                "inproc://client"),
+                        resolver,
+                        new ZLinkLocationAutoConnectHost.MeshNodeExecutor(
+                                node, java.util.Set.of(), Map.of()),
+                        new ZLinkLocationOptions(),
+                        System::nanoTime,
+                        failure -> {
+                            throw failure;
+                        });
+        reconciler.tick().toCompletableFuture().join();
+        reconciler.shutdown().toCompletableFuture().join();
+        assertEquals(List.of("replace", "removeWithoutDisconnect"), calls);
+    }
+
+    @Test
     void programmingFailureIsNotConvertedToARejectedAttempt() {
         MutableResolver resolver = new MutableResolver();
         resolver.rows = List.of(peer());

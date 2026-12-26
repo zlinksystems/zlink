@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <typeindex>
 #include <type_traits>
 #include <utility>
@@ -74,6 +75,9 @@ class message_t
                   detail::serializer_registry_access_t::request_plan (serializer)->message_name;
             return encoded;
         };
+        wrapped._content_type = [] (const serializer_registry_t &serializers) {
+            return serializers.template get<value_type> ().content_type ();
+        };
         wrapped._decode = std::make_shared<decode_state_t> ();
         return wrapped;
     }
@@ -130,11 +134,15 @@ class message_t
     friend class spot_manager_t;
     template <typename TActor> friend class spot_t;
 
+    // `content_type` is what the received header announced. A caller that does not know it leaves
+    // it empty.
     static message_t from_raw (zlink::message_t message,
-                               const serializer_registry_t *serializers = nullptr)
+                               const serializer_registry_t *serializers = nullptr,
+                               std::string_view content_type = {})
     {
         message_t wrapped;
         auto raw_payload = std::make_shared<raw_payload_state_t> ();
+        raw_payload->content_type.assign (content_type);
         raw_payload->encoded = detail::encoded_payload_from_raw (std::move (message));
         wrapped._decode = std::shared_ptr<decode_state_t> (raw_payload, &raw_payload->decode);
         wrapped._raw_payload = std::move (raw_payload);
@@ -155,6 +163,7 @@ class message_t
     {
         encoded_payload_t encoded;
         decode_state_t decode;
+        std::string content_type;
     };
 
     template <typename TValue>
@@ -251,9 +260,27 @@ class message_t
     std::shared_ptr<const void> _value;
     std::type_index _type = std::type_index (typeid (void));
     std::function<encoded_payload_t (const serializer_registry_t &, std::string *)> _encoder;
+    std::string (*_content_type) (const serializer_registry_t &) = nullptr;
     const serializer_registry_t *_serializers = nullptr;
 
     bool typed () const noexcept { return static_cast<bool> (_encoder); }
+
+    // False for a message that arrived without its content type; `content_type` then says JSON.
+    bool knows_content_type () const noexcept
+    {
+        return typed () || (_raw_payload && !_raw_payload->content_type.empty ());
+    }
+
+    // The content type of the encoded payload. The serializer that encodes a typed value names it;
+    // a type index alone cannot tell a Protobuf message from a JSON one.
+    std::string content_type (const serializer_registry_t &serializers) const
+    {
+        if (_content_type)
+            return _content_type (serializers);
+        if (_raw_payload && !_raw_payload->content_type.empty ())
+            return std::string (_raw_payload->content_type);
+        return serializers.content_type (_type);
+    }
 
     const serializer_registry_t &require_serializers () const
     {

@@ -10,6 +10,14 @@ interface ZLinkAutoConnectExecutor {
 
     boolean disconnect(ZLinkAutoConnectPlanner.Target target);
 
+    /**
+     * Cleans up peer tracking during host shutdown. Backends that close their socket immediately
+     * afterward can skip per-peer disconnect.
+     */
+    default boolean disconnectOnShutdown(ZLinkAutoConnectPlanner.Target target) {
+        return disconnect(target);
+    }
+
     default CompletionStage<Void> refreshSessionFences(
             java.util.List<ZLinkAutoConnectPeer> descriptors) {
         return CompletableFuture.completedFuture(null);

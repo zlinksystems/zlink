@@ -276,11 +276,9 @@ final class ZLinkObjectCreationConfigurationErrorTest {
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
             spots.beginDrain().toCompletableFuture().get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
-            var failure =
-                    assertThrows(
-                            ZLinkFrameworkException.class,
-                            () -> runtime.spotManager().create("room").submit());
-            assertEquals(ZLinkFrameworkErrorKind.REJECTED, failure.kind());
+            assertFailedStage(
+                    () -> runtime.spotManager().create("room").submit(),
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN);
         }
     }
 

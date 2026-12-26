@@ -886,7 +886,7 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
 
 // P6: When a Server's reply exceeds the Client's ZLINK_OPT_MAXMSGSIZE, the Server's reply submit
 // fails with EMSGSIZE and the Server must send a Rejected error reply instead of letting the
-// Client wait until timeout.
+// Client wait until timeout. The Server records the replaced reply once.
 TEST (ClientServerSingleDealer, OversizedServerReplyReturnsRejectedErrorReplyToClient)
 {
     struct big_reply_handler_t
@@ -901,8 +901,10 @@ TEST (ClientServerSingleDealer, OversizedServerReplyReturnsRejectedErrorReplyToC
 
     for (const bool use_store : {true, false}) {
         SCOPED_TRACE (use_store ? "store-server" : "manual-server");
+        const dispatch_error_capture_t errors;
         auto srv = fw::app_t::create ();
-        srv.add_zlink_framework ([use_store] (fw::zlink_framework_options_t &options) {
+        srv.add_zlink_framework ([use_store, &errors] (fw::zlink_framework_options_t &options) {
+            errors.attach (options.configure_dispatch ());
             if (use_store)
                 options.add_location_store (
                   std::make_shared<fw::runtime::in_memory_location_store_t> ());
@@ -944,6 +946,15 @@ TEST (ClientServerSingleDealer, OversizedServerReplyReturnsRejectedErrorReplyToC
         ASSERT_TRUE (decoded);
         EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
         EXPECT_EQ ("rejected", decoded.value ().error_code.value_or (""));
+
+        const auto any = [] (const fw::message_dispatch_error_event_t &) { return true; };
+        ASSERT_EQ (1u, errors.wait_for_matching (1u, any).size ());
+        const auto records = errors.wait_for_matching (2u, any, 300ms);
+        ASSERT_EQ (1u, records.size ()) << "nothing else may be recorded";
+        EXPECT_EQ (fw::dispatch_message_kind_t::response, records.front ().message_kind);
+        EXPECT_EQ (fw::dispatch_error_reason_t::reply_path_missing, records.front ().reason);
+        EXPECT_EQ (fw::dispatch_error_action_t::reply_error, records.front ().action);
+        EXPECT_TRUE (records.front ().exception) << "the error of Core has to be kept";
 
         mon.close ();
         dealer.close ();

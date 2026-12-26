@@ -121,6 +121,8 @@ zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
     _peer_max_message_bytes (0),
     _pending_peer_initial_weight (100),
     _pending_peer_initial_weight_valid (false),
+    _pending_local_advertised_peer_weight (100),
+    _pending_local_advertised_peer_weight_valid (false),
     _transport_lane (options_.transport_lane),
     _transport_pair_id (options_.transport_pair_id),
     _transport_pair_generation (options_.transport_pair_generation),
@@ -202,6 +204,15 @@ void zlink::session_base_t::set_peer_initial_weight (uint32_t weight_)
         return;
     _pending_peer_initial_weight = weight_;
     _pending_peer_initial_weight_valid = true;
+}
+
+void zlink::session_base_t::set_local_advertised_peer_weight (
+  uint32_t weight_)
+{
+    if (weight_ > max_peer_weight)
+        return;
+    _pending_local_advertised_peer_weight = weight_;
+    _pending_local_advertised_peer_weight_valid = true;
 }
 
 void zlink::session_base_t::snapshot_peer_routing_id (blob_t *routing_id_) const
@@ -707,11 +718,19 @@ void zlink::session_base_t::engine_ready ()
     if (_socket_pipe)
         _socket_pipe->set_transport_connection_id (
           _engine->get_endpoint ().connection_id);
+    const bool peer_supports_ready_weight = _pending_peer_initial_weight_valid;
     if (_socket_pipe && _pending_peer_initial_weight_valid) {
         _socket_pipe->set_initial_peer_weight (
           _pending_peer_initial_weight,
           _engine->get_endpoint ().connection_id);
         _pending_peer_initial_weight_valid = false;
+    }
+    if (_socket_pipe && _pending_local_advertised_peer_weight_valid) {
+        if (peer_supports_ready_weight)
+            _socket_pipe->set_local_advertised_peer_weight (
+              _pending_local_advertised_peer_weight,
+              _engine->get_endpoint ().connection_id);
+        _pending_local_advertised_peer_weight_valid = false;
     }
     join_lane_set ();
     if (_pipe && !_socket_pipe_bound && _socket_pipe) {
@@ -765,6 +784,8 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
             _transport_pair_owner_request_state = transport_pair_owner_idle;
     }
     release_transport_pair_owner_progress_if_held ();
+    _pending_peer_initial_weight_valid = false;
+    _pending_local_advertised_peer_weight_valid = false;
     //  Engine is dead. Let's forget about it.
     _engine = NULL;
     if (!_pipe)

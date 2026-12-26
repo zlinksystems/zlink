@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeerResolver;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreFailure;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
@@ -32,6 +33,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollo
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -45,8 +47,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /** Resolves public handles from durable authority without legacy location rows. */
@@ -79,12 +82,23 @@ public final class ZLinkStoreLocationResolvers
         }
     }
 
-    private BiConsumer<String, List<ZLinkMeshNodeDescriptor>> meshNodesListed =
-            (meshName, nodes) -> {};
+    /** Receives each complete MeshNode snapshot from discovery. */
+    public interface MeshNodesListener {
+        default long storeEpoch() {
+            return 0L;
+        }
+
+        void onListed(
+                String meshName,
+                ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity,
+                List<ZLinkMeshNodeDescriptor> nodes);
+    }
+
+    private MeshNodesListener meshNodesListed = (meshName, readIdentity, nodes) -> {};
     private Runnable routeReadAdmission = () -> {};
 
     /** Receives each complete MeshNode list that discovery read for a MeshName of this host. */
-    public void meshNodesListed(BiConsumer<String, List<ZLinkMeshNodeDescriptor>> listener) {
+    public void meshNodesListed(MeshNodesListener listener) {
         meshNodesListed = Objects.requireNonNull(listener, "listener");
     }
 
@@ -92,7 +106,32 @@ public final class ZLinkStoreLocationResolvers
         routeReadAdmission = Objects.requireNonNull(admission);
     }
 
+    private record CommunicationFailure(long sequence, long nanos) {}
+
     private final AtomicBoolean authorityStoreFailure = new AtomicBoolean();
+    private final AtomicReference<CommunicationFailure> lastAuthorityCommunicationFailure =
+            new AtomicReference<>();
+    private final AtomicBoolean backgroundRefreshInFlight = new AtomicBoolean();
+    private volatile long renewIntervalNanos;
+    private volatile Predicate<Instant> storeTimeReached = expiresAt -> false;
+    private volatile LongSupplier nanoTime = System::nanoTime;
+
+    /**
+     * Configures §7.3 route cache expiration and Store-outage retry throttling.
+     *
+     * @param renewInterval positive minimum interval between Store retries while unreachable
+     * @param storeTimeReached §5.1 check for whether confirmed Store time reached {@code ExpiresAt}
+     */
+    public void configureRouteCache(Duration renewInterval, Predicate<Instant> storeTimeReached) {
+        configureRouteCache(renewInterval, storeTimeReached, System::nanoTime);
+    }
+
+    void configureRouteCache(
+            Duration renewInterval, Predicate<Instant> storeTimeReached, LongSupplier nanoTime) {
+        this.renewIntervalNanos = boundedNanos(requirePositive(renewInterval, "renewInterval"));
+        this.storeTimeReached = Objects.requireNonNull(storeTimeReached, "storeTimeReached");
+        this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
+    }
 
     public ZLinkStoreLocationResolvers(
             ZLinkRegisteredLocationStores stores, ZLinkLocationOptions options) {
@@ -104,35 +143,72 @@ public final class ZLinkStoreLocationResolvers
         this.stores = Objects.requireNonNull(stores, "stores");
         this.liveRows = Objects.requireNonNull(liveRows, "liveRows");
         this.routeCacheMaxAge = liveRows.routeCacheMaxAge();
+        this.renewIntervalNanos =
+                boundedNanos(
+                        requirePositive(
+                                liveRows.ownerLeaseRenewInterval(), "ownerLeaseRenewInterval"));
     }
 
     public CompletionStage<SpotRoute> resolveSpot(String spotId) {
         // §5: a closed host starts no new work, whether or not it already knows the location.
         routeReadAdmission.run();
-        SpotRoute cached = cached(spotRoutes, spotId);
-        if (cached != null) {
-            return CompletableFuture.completedFuture(cached);
+        CacheLookup<SpotRoute> cached =
+                lookup(spotRoutes, spotId, nanoTime.getAsLong(), storeTimeReached);
+        if (cached.hit() != null) {
+            return CompletableFuture.completedFuture(cached.hit());
         }
+        CachedRoute<SpotRoute> stale = cached.entry();
+        if (stale != null && isAuthorityUnreachable()) {
+            maybeStartBackgroundRefresh(() -> readSpotForCache(spotId, this::isClosed));
+            return CompletableFuture.completedFuture(stale.value());
+        }
+        return readSpotForCache(spotId, () -> false)
+                .handle(
+                        (value, failure) ->
+                                fallbackOrRethrow(spotRoutes, spotId, stale, value, failure));
+    }
+
+    private CompletionStage<SpotRoute> readSpotForCache(
+            String spotId, ZLinkStoreCancellation cancellation) {
         SpotRouteRead pending = beginSpotRead(spotId);
+        long readSequence = ZLinkOwnerLeaseReadOrder.nextSequence();
         try {
             return observeAuthorityRead(
+                            readSequence,
                             stores.unifiedStore()
-                                    .read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false))
+                                    .read(ZLinkAuthorityKeyCodec.spot(spotId), cancellation))
                     .thenCompose(read -> resolveReadySpot(spotId, read, pending))
                     .whenComplete((value, failure) -> endSpotRead(spotId, pending));
         } catch (RuntimeException | Error failure) {
             endSpotRead(spotId, pending);
-            throw failure;
+            return CompletableFuture.failedFuture(failure);
         }
     }
 
     public CompletionStage<ActorRoute> resolveActor(String actorId) {
         routeReadAdmission.run();
-        ActorRoute cached = cached(actorRoutes, actorId);
-        if (cached != null) {
-            return CompletableFuture.completedFuture(cached);
+        CacheLookup<ActorRoute> cached =
+                lookup(actorRoutes, actorId, nanoTime.getAsLong(), storeTimeReached);
+        if (cached.hit() != null) {
+            return CompletableFuture.completedFuture(cached.hit());
         }
-        return readActor(actorId);
+        CachedRoute<ActorRoute> stale = cached.entry();
+        if (stale != null && isAuthorityUnreachable()) {
+            maybeStartBackgroundRefresh(() -> readActor(actorId, actorRoutes, this::isClosed));
+            return CompletableFuture.completedFuture(stale.value());
+        }
+        try {
+            return readActor(actorId, actorRoutes, () -> false)
+                    .handle(
+                            (value, failure) ->
+                                    fallbackOrRethrow(actorRoutes, actorId, stale, value, failure));
+        } catch (RuntimeException | Error failure) {
+            CachedRoute<ActorRoute> fallback = fallbackRoute(actorRoutes, actorId, stale, failure);
+            if (fallback != null) {
+                return CompletableFuture.completedFuture(fallback.value());
+            }
+            throw failure;
+        }
     }
 
     /** Reads current authority directly; a failed read preserves the positive route cache. */
@@ -185,14 +261,28 @@ public final class ZLinkStoreLocationResolvers
 
     private CompletionStage<ActorRoute> readActor(
             String actorId, Map<String, CachedRoute<ActorRoute>> cache) {
-        return readActorAuthority(actorId)
+        return readActor(actorId, cache, () -> false);
+    }
+
+    private CompletionStage<ActorRoute> readActor(
+            String actorId,
+            Map<String, CachedRoute<ActorRoute>> cache,
+            ZLinkStoreCancellation cancellation) {
+        return readActorAuthority(actorId, cancellation)
                 .thenCompose(read -> resolveReadyActor(actorId, read, cache));
     }
 
     private CompletionStage<ZLinkAuthorityReadResult> readActorAuthority(String actorId) {
+        return readActorAuthority(actorId, () -> false);
+    }
+
+    private CompletionStage<ZLinkAuthorityReadResult> readActorAuthority(
+            String actorId, ZLinkStoreCancellation cancellation) {
         routeReadAdmission.run();
+        long readSequence = ZLinkOwnerLeaseReadOrder.nextSequence();
         return observeAuthorityRead(
-                stores.unifiedStore().read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false));
+                readSequence,
+                stores.unifiedStore().read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation));
     }
 
     @Override
@@ -219,12 +309,30 @@ public final class ZLinkStoreLocationResolvers
                         return closed || cancellation.isCancellationRequested();
                     }
                 };
+        ZLinkOwnerLeaseReadOrder.ReadIdentity listIdentity =
+                ZLinkOwnerLeaseReadOrder.begin(meshNodesListed.storeEpoch());
         return listMeshNodes(stores.unifiedStore(), meshName, null, new ArrayList<>(), admission)
                 .thenCompose(
                         nodes -> {
                             if (admission.isCancellationRequested()) return stoppedPlacement();
-                            meshNodesListed.accept(meshName, nodes);
-                            return liveRows.meshNodes(nodes, admission);
+                            // A successful descriptor list read proves the Store is reachable
+                            // unless a later authority read already recorded a newer failure.
+                            clearCommunicationFailureIfNotOlder(listIdentity.sequence());
+                            // Notify execution right and peer owner tracking as soon as the
+                            // descriptor list arrives, before waiting on owner lease reads.
+                            meshNodesListed.onListed(meshName, listIdentity, nodes);
+                            return liveRows.scanMeshNodes(nodes, admission)
+                                    .thenCompose(
+                                            scan -> {
+                                                if (admission.isCancellationRequested())
+                                                    return stoppedPlacement();
+                                                if (scan.firstFailure() != null) {
+                                                    return CompletableFuture.failedFuture(
+                                                            scan.firstFailure());
+                                                }
+                                                return CompletableFuture.completedFuture(
+                                                        scan.liveNodes());
+                                            });
                         })
                 .thenCompose(
                         nodes ->
@@ -834,6 +942,8 @@ public final class ZLinkStoreLocationResolvers
         spotRouteReads.keySet().forEach(this::invalidateSpotRoute);
         spotRoutes.clear();
         actorRoutes.clear();
+        authorityStoreFailure.set(false);
+        lastAuthorityCommunicationFailure.set(null);
     }
 
     private SpotRouteRead beginSpotRead(String spotId) {
@@ -1061,19 +1171,15 @@ public final class ZLinkStoreLocationResolvers
                                                 "location owner lease is unavailable: " + ownerId));
                             }
                             if (cache != null && !routeCacheMaxAge.isZero()) {
-                                Duration remaining = lease.remaining();
-                                Duration lifetime =
-                                        remaining.compareTo(routeCacheMaxAge) < 0
-                                                ? remaining
-                                                : routeCacheMaxAge;
                                 CachedRoute<V> route =
                                         new CachedRoute<>(
                                                 value,
                                                 storeVersion,
                                                 ownerId,
                                                 ownerLeaseGeneration,
-                                                lease.sampledAtNanos(),
-                                                boundedNanos(lifetime));
+                                                nanoTime.getAsLong(),
+                                                boundedNanos(routeCacheMaxAge),
+                                                lease.leaseExpiresAt());
                                 cache.compute(
                                         key,
                                         (id, cached) -> {
@@ -1097,16 +1203,124 @@ public final class ZLinkStoreLocationResolvers
         }
     }
 
-    private static <V> V cached(Map<String, CachedRoute<V>> cache, String key) {
+    private record CacheLookup<V>(CachedRoute<V> entry, V hit) {}
+
+    private static <V> CacheLookup<V> lookup(
+            Map<String, CachedRoute<V>> cache,
+            String key,
+            long nowNanos,
+            Predicate<Instant> storeTimeReached) {
         CachedRoute<V> route = cache.get(key);
         if (route == null) {
-            return null;
+            return new CacheLookup<>(null, null);
         }
-        if (System.nanoTime() - route.storedAtNanos() >= route.lifetimeNanos()) {
+        if (storeTimeReached.test(route.leaseExpiresAt())) {
             cache.remove(key, route);
+            return new CacheLookup<>(null, null);
+        }
+        if (nowNanos - route.storedAtNanos() < route.maxAgeNanos()) {
+            return new CacheLookup<>(route, route.value());
+        }
+        // §7.3: retain an entry past RouteCacheMaxAge until a Store read settles or lease expires.
+        return new CacheLookup<>(route, null);
+    }
+
+    private boolean isAuthorityUnreachable() {
+        return lastAuthorityCommunicationFailure.get() != null;
+    }
+
+    private void clearCommunicationFailureIfNotOlder(long readSequence) {
+        lastAuthorityCommunicationFailure.updateAndGet(
+                current -> current == null || readSequence >= current.sequence() ? null : current);
+    }
+
+    private void maybeStartBackgroundRefresh(
+            java.util.function.Supplier<CompletionStage<?>> startRead) {
+        if (isClosed()) {
+            return;
+        }
+        long now = nanoTime.getAsLong();
+        CommunicationFailure last = lastAuthorityCommunicationFailure.get();
+        if (last == null || now - last.nanos() < renewIntervalNanos) {
+            return;
+        }
+        if (!backgroundRefreshInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        if (!lastAuthorityCommunicationFailure.compareAndSet(
+                last, new CommunicationFailure(last.sequence(), now))) {
+            backgroundRefreshInFlight.set(false);
+            return;
+        }
+        CompletionStage<?> stage;
+        try {
+            stage = startRead.get();
+        } catch (Throwable ignored) {
+            backgroundRefreshInFlight.set(false);
+            return;
+        }
+        stage.whenComplete((ignored, failure) -> backgroundRefreshInFlight.set(false));
+    }
+
+    private boolean isClosed() {
+        synchronized (placement) {
+            return closed;
+        }
+    }
+
+    private <V> V fallbackOrRethrow(
+            Map<String, CachedRoute<V>> cache,
+            String key,
+            CachedRoute<V> stale,
+            V value,
+            Throwable failure) {
+        if (failure == null) {
+            return value;
+        }
+        CachedRoute<V> fallback = fallbackRoute(cache, key, stale, failure);
+        if (fallback != null) {
+            return fallback.value();
+        }
+        if (failure instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        throw new java.util.concurrent.CompletionException(failure);
+    }
+
+    private <V> CachedRoute<V> fallbackRoute(
+            Map<String, CachedRoute<V>> cache,
+            String key,
+            CachedRoute<V> stale,
+            Throwable failure) {
+        if (stale == null || !isStoreCommunicationFailure(failure)) {
             return null;
         }
-        return route.value();
+        CachedRoute<V> current = cache.get(key);
+        if (current == null || storeTimeReached.test(current.leaseExpiresAt())) {
+            return null;
+        }
+        return current;
+    }
+
+    private static boolean isStoreCommunicationFailure(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof ZLinkLocationStoreFailure) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static Duration requirePositive(Duration value, String name) {
+        if (value == null || value.isZero() || value.isNegative()) {
+            throw new IllegalArgumentException(name + " must be positive.");
+        }
+        return value;
     }
 
     private static long boundedNanos(Duration value) {
@@ -1117,13 +1331,27 @@ public final class ZLinkStoreLocationResolvers
         }
     }
 
-    private <T> CompletionStage<T> observeAuthorityRead(CompletionStage<T> read) {
+    private <T> CompletionStage<T> observeAuthorityRead(
+            long readSequence, CompletionStage<T> read) {
         return read.whenComplete(
                 (ignored, failure) -> {
                     if (failure != null) {
+                        if (isStoreCommunicationFailure(failure)) {
+                            long now = nanoTime.getAsLong();
+                            lastAuthorityCommunicationFailure.updateAndGet(
+                                    current ->
+                                            current == null || readSequence >= current.sequence()
+                                                    ? new CommunicationFailure(readSequence, now)
+                                                    : current);
+                        } else {
+                            clearCommunicationFailureIfNotOlder(readSequence);
+                        }
                         authorityStoreFailure.set(true);
-                    } else if (authorityStoreFailure.compareAndSet(true, false)) {
-                        invalidateAllRoutes();
+                    } else {
+                        clearCommunicationFailureIfNotOlder(readSequence);
+                        if (authorityStoreFailure.compareAndSet(true, false)) {
+                            invalidateAllRoutes();
+                        }
                     }
                 });
     }
@@ -1199,7 +1427,8 @@ public final class ZLinkStoreLocationResolvers
             String ownerId,
             long ownerLeaseGeneration,
             long storedAtNanos,
-            long lifetimeNanos) {
+            long maxAgeNanos,
+            Instant leaseExpiresAt) {
         private boolean sameOwner(String candidateOwnerId, long candidateLeaseGeneration) {
             return ownerId.equals(candidateOwnerId)
                     && ownerLeaseGeneration == candidateLeaseGeneration;

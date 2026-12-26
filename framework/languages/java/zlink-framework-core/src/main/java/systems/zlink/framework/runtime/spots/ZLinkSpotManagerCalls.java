@@ -74,6 +74,7 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
         public void run() {
             runtime = access.get();
             if (runtime != null) {
+                runtime.requireAcceptingNewState();
                 runtime.ensureOwnerAdmissionOpen();
             }
         }
