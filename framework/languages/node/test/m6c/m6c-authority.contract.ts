@@ -3157,7 +3157,8 @@ test('Actor admission failure aborts without recording a terminal', async () => 
       ),
     (error: unknown) =>
       error instanceof ZLinkFrameworkException &&
-      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorCreateRejected
+      error.kind === ZLinkFrameworkErrorKind.Unavailable &&
+      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorRouteUnavailable
   );
 
   assert.equal(factoryCalls, 0);

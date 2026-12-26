@@ -21,7 +21,6 @@ const {
   decodeActorAuthorityIdentity
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const telemetry = require('./helpers/telemetry-log-capture');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
 const MESH = 'joined-callback-failure';
 
@@ -38,7 +37,6 @@ for (const { from, to, remote } of [
       { timeout: 40_000 },
       async () => {
         const locations = new ZLinkInMemoryProviderLocationStore();
-        const relocations = new MemoryRelocationStore();
         const apps = [];
         const events = [];
         let armed = false;
@@ -132,8 +130,7 @@ for (const { from, to, remote } of [
         async function start(name) {
           const builder = nest
             .zlinkFramework()
-            .addLocationStore(locations)
-            .addRelocationStore(relocations);
+            .addLocationStore(locations);
           builder.configureLocations().pollingIntervalMs(20);
           const mesh = builder
             .addRouteMesh(MESH)

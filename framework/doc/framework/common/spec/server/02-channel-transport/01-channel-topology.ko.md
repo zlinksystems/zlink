@@ -600,7 +600,7 @@ socket option으로 적용한다. MeshNode ROUTER에는 send timeout option이 �
 [오류 모델](../00-foundation/07-framework-error-model.ko.md)에 정의된 terminal 결과로 끝난다. Application
 handler가 payload 크기를 검사하여 이 하위 한계를 대신하지 않는다.
 
-ClientServer는 [Framework API §6](../00-foundation/06-framework-api.ko.md)가 정의하는 일반 application
+ClientServer는 [Framework API §4](../00-foundation/06-framework-api.ko.md#4-routemesh-등록)가 정의하는 일반 application
 listener의 `MaxMessageSize` 계약을 유지한다. StreamNode의 `64 KiB` 기본값이나 Core STREAM의
 방향별 규칙을 ClientServer에 적용하지 않는다. RouteMesh SS에는 별도 listener message-size
 설정이 없으며, StreamNode의 Core STREAM inbound 상한은 STREAM client connection 하나를 수락한

@@ -98,6 +98,23 @@ A stream node opens a port and takes one session type. It is a registration of i
 --8<-- "framework/languages/java/tutorial/java/Server/src/main/java/systems/zlink/tutorial/server/ServerApplication.java:stream-register"
 ```
 
+### 3.4 Receiving Large Messages {#max-message-size}
+
+One message from a client can be up to **64 KiB** by default. Above that, the server closes the connection, and the client
+sees only the close, with no error code. To receive larger data such as files or images, raise `maxMessageSize` when you
+register the stream node.
+
+```java
+var stream = options.addStreamNode("client-stream");
+stream.configureSocket().setMaxMessageSize(4 * 1024 * 1024);
+stream.bind("tcp://127.0.0.1:7521").registerSession(GameSession.class);
+```
+
+This value limits the combined header and payload size of one message from a client. `0` removes this limit. On a port open to
+the internet, set **the largest size you actually receive** instead of `0`, so that one message from a client cannot take up server
+memory without bound. The value does not apply to messages the server sends to a client. Unreliable messages and UDP connections
+have separate limits ([size limits](04-capabilities.en.md#size-limits)).
+
 ## 4. The Attaching Side — a Client Outside the Mesh
 
 !!! info "The attaching process"

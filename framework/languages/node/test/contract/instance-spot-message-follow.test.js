@@ -13,7 +13,6 @@ const nest = require('../../packages/nestjs/dist');
 const deferred = require('./helpers/deferred.cjs');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { admitRawMeshPeer, rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   encodeAuthorityKey
@@ -373,7 +372,6 @@ function committedInstanceSendScenario(scenario) {
     const callerRid = 'follow-caller';
     const key = encodeAuthorityKey('instance_spot', spotId);
     const locationStore = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const committed = deferred();
     const publish = deferred();
     const created = deferred();
@@ -406,8 +404,7 @@ function committedInstanceSendScenario(scenario) {
     async function start(rid) {
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(locationStore)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(locationStore);
       builder.configureDispatch().messageFlow('normal');
       builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1_100);
       const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);

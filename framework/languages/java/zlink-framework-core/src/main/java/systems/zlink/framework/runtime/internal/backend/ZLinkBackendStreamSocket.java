@@ -360,8 +360,7 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
             ZLinkStreamHeader header,
             List<Message> parts,
             Duration timeout,
-            CompletableFuture<Void> requestAdmission,
-            boolean failFastWhenDraining) {
+            CompletableFuture<Void> requestAdmission) {
         CompletionStage<List<Message>> reply = requestExactActor(actor, header, parts, timeout);
         if (requestAdmission != null) {
             reply.whenComplete(

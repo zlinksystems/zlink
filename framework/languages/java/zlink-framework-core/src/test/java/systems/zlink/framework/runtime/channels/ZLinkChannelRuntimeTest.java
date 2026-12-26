@@ -2319,7 +2319,7 @@ final class ZLinkChannelRuntimeTest {
                         handlers())) {
             var socket = runtime.clientServerChannel("api").configureServerSocket();
 
-            assertEquals(16_777_216L, socket.maxMessageSize());
+            assertEquals(0L, socket.maxMessageSize());
             socket.maxMessageSize(2 * 1024 * 1024L);
             assertEquals(2 * 1024 * 1024L, socket.maxMessageSize());
         }

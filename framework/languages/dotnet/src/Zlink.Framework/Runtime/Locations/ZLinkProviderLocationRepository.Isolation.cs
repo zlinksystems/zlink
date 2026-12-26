@@ -317,29 +317,45 @@ internal sealed partial class ZLinkProviderLocationRepository
         Key(IsolationPrefix + authority.Value[AuthorityCanonicalPreimagePrefix.Length..]);
 
     // A revision check already covers all participants of a bulk operation or release.
-    // For a single authority, test its marker directly without scanning the domain.
-    private static ZLinkStoreWriteRequest FenceAuthorityMutations(ZLinkStoreWriteRequest request)
+    // Otherwise test the isolation marker for every authority key referenced by
+    // conditions or mutations in the same atomic batch without scanning the domain.
+    internal static ZLinkStoreWriteRequest FenceAuthorityMutations(ZLinkStoreWriteRequest request)
     {
-        List<ZLinkStoreCondition>? conditions = null;
+        if (request.Mutations.Count == 0)
+            return request;
+        HashSet<ZLinkStoreKey>? guarded = null;
+        foreach (var condition in request.Conditions)
+        {
+            if (condition is ZLinkStoreCondition.SumAtMost)
+                continue;
+            var key = ZLinkStoreBatchKeys.ForCondition(condition)[0];
+            if (key == IsolationRevisionKey)
+                return request;
+            if (key.Value.StartsWith(AuthorityCanonicalPreimagePrefix, StringComparison.Ordinal))
+                (guarded ??= []).Add(IsolationKey(key));
+        }
         foreach (var mutation in request.Mutations)
         {
             var key = ZLinkStoreBatchKeys.ForMutation(mutation);
-            if (!key.Value.StartsWith(AuthorityCanonicalPreimagePrefix, StringComparison.Ordinal))
-                continue;
-            if (
-                conditions is null
-                && request.Conditions.Any(condition =>
-                    condition is ZLinkStoreCondition.Version version
-                        && version.Key == IsolationRevisionKey
-                    || condition is ZLinkStoreCondition.Missing missing
-                        && missing.Key == IsolationRevisionKey
-                )
-            )
-                return request;
-            conditions ??= [.. request.Conditions];
-            conditions.Add(new ZLinkStoreCondition.Missing(IsolationKey(key)));
+            if (key.Value.StartsWith(AuthorityCanonicalPreimagePrefix, StringComparison.Ordinal))
+                (guarded ??= []).Add(IsolationKey(key));
         }
-        return conditions is null ? request : request with { Conditions = conditions };
+        if (guarded is null)
+            return request;
+        foreach (var mutation in request.Mutations)
+            guarded.Remove(ZLinkStoreBatchKeys.ForMutation(mutation));
+        foreach (var condition in request.Conditions)
+        {
+            if (condition is ZLinkStoreCondition.Missing missing)
+                guarded.Remove(missing.Key);
+        }
+        if (guarded.Count == 0)
+            return request;
+        var conditions = new List<ZLinkStoreCondition>(request.Conditions.Count + guarded.Count);
+        conditions.AddRange(request.Conditions);
+        foreach (var marker in guarded)
+            conditions.Add(new ZLinkStoreCondition.Missing(marker));
+        return request with { Conditions = conditions };
     }
 
     private static bool FitsProviderBatch(ZLinkStoreWriteRequest request)

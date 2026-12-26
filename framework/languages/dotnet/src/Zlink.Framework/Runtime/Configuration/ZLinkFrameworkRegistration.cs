@@ -278,7 +278,7 @@ internal sealed class ZLinkChannelServerCapabilityRegistration
 
     public string? AdvertiseHost { get; set; }
 
-    public ZLinkSocketConfig SocketConfig { get; } = new();
+    public ZLinkSocketConfig SocketConfig { get; } = new(0);
 
     public ZLinkRouteConfig RoutingConfig { get; } = new();
 }
@@ -287,7 +287,7 @@ internal sealed class ZLinkChannelClientCapabilityRegistration
 {
     public ZLinkPeerAcquisitionMode AcquisitionMode { get; set; } = ZLinkPeerAcquisitionMode.Manual;
 
-    public ZLinkSocketConfig SocketConfig { get; } = new();
+    public ZLinkSocketConfig SocketConfig { get; } = new(0);
 
     public ZLinkOutboundRouteConfig RoutingConfig { get; } = new();
 

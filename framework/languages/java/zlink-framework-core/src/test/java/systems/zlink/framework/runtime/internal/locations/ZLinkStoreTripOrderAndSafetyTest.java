@@ -2,13 +2,16 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
@@ -779,6 +782,494 @@ final class ZLinkStoreTripOrderAndSafetyTest {
         }
     }
 
+    @Test
+    void putInvalidOwnerLeaseRereadsCurrentAuthorityForSourceTerminalAndCompareExchange()
+            throws Exception {
+        // Sub-case A: clearStandaloneSourceProgress succeeds when owner changes before lease check
+        {
+            var base = new ZLinkInMemoryLocationStore();
+            var recording = new RecordingStore(base);
+            var repo = new ZLinkProviderLocationRepository(recording);
+            var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
+
+            var srcOwner = claim(repo, "src-owner");
+            var dstOwner = claim(repo, "dst-owner");
+            var srcDesc = descriptor(SRC_RID, 1, srcOwner, "inproc://trip-src");
+            var dstDesc = descriptor(DST_RID, 2, dstOwner, "inproc://trip-dst");
+            putDescriptor(repo, srcDesc);
+            putDescriptor(repo, dstDesc);
+            var initial = reserveAndCommitActor(repo, srcOwner, srcDesc);
+
+            var relId = UUID.randomUUID();
+            var fence = ZLinkAggregateFence.markerlessRelocation(relId);
+            var expected =
+                    new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                            ACTOR_LOGICAL_KEY,
+                            initial.objectGeneration(),
+                            initial.authorityOwnerGeneration());
+            await(
+                    coordinator.prepareSource(
+                            List.of(expected),
+                            ACTOR_LOGICAL_KEY,
+                            fence,
+                            1L,
+                            ZLinkAggregateRelocationCoordinator::inventoryAuthorityPayload,
+                            OPEN));
+            await(
+                    coordinator.abortSourceProgress(
+                            expected, relId, srcOwner.ownerId(), srcOwner.leaseGeneration(), OPEN));
+
+            var srcOwnerKey = ZLinkOwnerLeaseRecordCodec.key(srcOwner.ownerId());
+            var injected = new AtomicBoolean();
+            var freshVersion = new String[1];
+            recording.clear();
+            recording.beforeRead =
+                    (key, inner) -> {
+                        if (key.equals(srcOwnerKey) && injected.compareAndSet(false, true)) {
+                            freshVersion[0] = handOffActorOwner(repo, inner, srcOwner, dstOwner);
+                        }
+                    };
+
+            await(
+                    coordinator.clearStandaloneSourceProgress(
+                            expected, relId, srcOwner.ownerId(), srcOwner.leaseGeneration(), OPEN));
+            assertTrue(injected.get(), "expected lease check read to trigger owner handoff");
+            var after = (ZLinkAuthoritySnapshot) await(repo.read(ACTOR_LOGICAL_KEY, OPEN));
+            assertEquals(freshVersion[0], after.storeVersion());
+            assertEquals(dstOwner.ownerId(), after.ownerId());
+        }
+
+        // Sub-case B: abortSourceProgress reports the refreshed owner snapshot on conflict
+        {
+            var base = new ZLinkInMemoryLocationStore();
+            var recording = new RecordingStore(base);
+            var repo = new ZLinkProviderLocationRepository(recording);
+            var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
+
+            var srcOwner = claim(repo, "src-owner");
+            var dstOwner = claim(repo, "dst-owner");
+            var srcDesc = descriptor(SRC_RID, 1, srcOwner, "inproc://trip-src");
+            var dstDesc = descriptor(DST_RID, 2, dstOwner, "inproc://trip-dst");
+            putDescriptor(repo, srcDesc);
+            putDescriptor(repo, dstDesc);
+            var initial = reserveAndCommitActor(repo, srcOwner, srcDesc);
+
+            var relId = UUID.randomUUID();
+            var fence = ZLinkAggregateFence.markerlessRelocation(relId);
+            var expected =
+                    new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                            ACTOR_LOGICAL_KEY,
+                            initial.objectGeneration(),
+                            initial.authorityOwnerGeneration());
+            await(
+                    coordinator.prepareSource(
+                            List.of(expected),
+                            ACTOR_LOGICAL_KEY,
+                            fence,
+                            1L,
+                            ZLinkAggregateRelocationCoordinator::inventoryAuthorityPayload,
+                            OPEN));
+
+            var srcOwnerKey = ZLinkOwnerLeaseRecordCodec.key(srcOwner.ownerId());
+            var injected = new AtomicBoolean();
+            var freshVersion = new String[1];
+            recording.clear();
+            recording.beforeRead =
+                    (key, inner) -> {
+                        if (key.equals(srcOwnerKey) && injected.compareAndSet(false, true)) {
+                            freshVersion[0] = handOffActorOwner(repo, inner, srcOwner, dstOwner);
+                        }
+                    };
+
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    coordinator
+                                            .abortSourceProgress(
+                                                    expected,
+                                                    relId,
+                                                    srcOwner.ownerId(),
+                                                    srcOwner.leaseGeneration(),
+                                                    OPEN)
+                                            .toCompletableFuture()
+                                            .join());
+            assertTrue(injected.get(), "expected lease check read to trigger owner handoff");
+            var conflict =
+                    assertInstanceOf(
+                            ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                            failure.getCause());
+            var observed = assertInstanceOf(ZLinkAuthoritySnapshot.class, conflict.result());
+            assertEquals(freshVersion[0], observed.storeVersion());
+            assertEquals(dstOwner.ownerId(), observed.ownerId());
+        }
+
+        // Sub-case C: direct known-path compareExchange returns fresh snapshot on invalid lease
+        {
+            var base = new ZLinkInMemoryLocationStore();
+            var repo = new ZLinkProviderLocationRepository(base);
+            var srcOwner = claim(repo, "src-owner");
+            var dstOwner = claim(repo, "dst-owner");
+            var srcDesc = descriptor(SRC_RID, 1, srcOwner, "inproc://trip-src");
+            var dstDesc = descriptor(DST_RID, 2, dstOwner, "inproc://trip-dst");
+            putDescriptor(repo, srcDesc);
+            putDescriptor(repo, dstDesc);
+            var stale = reserveAndCommitActor(repo, srcOwner, srcDesc);
+
+            var freshVersion = handOffActorOwner(repo, base, srcOwner, dstOwner);
+            var result =
+                    await(
+                            repo.compareExchange(
+                                    ACTOR_LOGICAL_KEY,
+                                    ZLinkAuthorityExpectFound.of(stale),
+                                    ZLinkAuthorityPut.relocation(stale.payload(), null),
+                                    OPEN));
+            var conflict = assertInstanceOf(ZLinkAuthorityConflict.class, result);
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, conflict.membershipFailure());
+            var current = assertInstanceOf(ZLinkAuthoritySnapshot.class, conflict.current());
+            assertEquals(freshVersion, current.storeVersion());
+            assertEquals(dstOwner.ownerId(), current.ownerId());
+        }
+    }
+
+    @Test
+    void knownPathWriteSucceedsOverLeftoverAbortedAndCommittedAggregateMarkers() throws Exception {
+        // Sub-case A: leftover aborted aggregate marker
+        {
+            var base = new ZLinkInMemoryLocationStore();
+            var recording = new RecordingStore(base);
+            var repo = new ZLinkProviderLocationRepository(recording);
+            var srcOwner = claim(repo, "src-owner");
+            var dstOwner = claim(repo, "dst-owner");
+            var srcDesc = descriptor(SRC_RID, 1, srcOwner, "inproc://trip-src");
+            var dstDesc = descriptor(DST_RID, 2, dstOwner, "inproc://trip-dst");
+            putDescriptor(repo, srcDesc);
+            putDescriptor(repo, dstDesc);
+            var spotKey = ZLinkAuthorityKeyCodec.spot(SPOT_ID);
+            var spotStoreKey = ZLinkAuthorityKeyCodec.storeKey(spotKey).value();
+            var before = reserveAndCommitSpot(repo, srcOwner, srcDesc);
+
+            var dstPayload =
+                    new ZLinkServiceAuthorityPayloadCodec()
+                            .encodeUser(
+                                    ZLinkServiceAuthorityPayloadCodec.State.READY,
+                                    SPOT_TYPE,
+                                    SPOT_ID,
+                                    dstOwner.ownerId(),
+                                    dstOwner.leaseGeneration(),
+                                    MESH,
+                                    dstDesc.rid(),
+                                    dstDesc.lifecycleGeneration());
+            var request =
+                    ZLinkAggregateCommitTestFixture.withPreparedAttempt(
+                            new ZLinkAggregatePrepareRequest(
+                                    UUID.randomUUID(),
+                                    1,
+                                    List.of(
+                                            new ZLinkAggregateParticipant(
+                                                    spotKey,
+                                                    before.objectGeneration(),
+                                                    before.authorityOwnerGeneration(),
+                                                    before.storeVersion(),
+                                                    ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                                    dstPayload,
+                                                    new byte[] {'[', ']'})),
+                                    new ZLinkMeshNodeDescriptorKey(MESH, dstDesc.rid()),
+                                    dstDesc.lifecycleGeneration(),
+                                    before.allocation().capacityBundle(),
+                                    dstOwner),
+                            before);
+            var prepared =
+                    assertInstanceOf(
+                            ZLinkAggregatePrepared.class,
+                            await(repo.prepareAggregate(request, OPEN)));
+            // Stop right after the aggregate marker transitions to aborted so the participant row
+            // still carries its leftover aggregate marker.
+            var markerKey =
+                    "zlink:v11:aggregate:"
+                            + prepared.fence().aggregateId()
+                            + ":"
+                            + prepared.fence().aggregateGeneration();
+            var markerTransitioned = new AtomicBoolean();
+            recording.clear();
+            recording.afterWrite =
+                    (req, res) -> {
+                        if (res instanceof ZLinkStoreWriteApplied
+                                && req.mutations().stream()
+                                        .anyMatch(m -> m.key().value().equals(markerKey))) {
+                            markerTransitioned.set(true);
+                        }
+                    };
+            recording.beforeRead =
+                    (key, inner) -> {
+                        if (markerTransitioned.get()) {
+                            throw new IllegalStateException("stop-after-aborted-marker");
+                        }
+                    };
+            recording.beforeWrite =
+                    (req, inner) -> {
+                        if (markerTransitioned.get()) {
+                            throw new IllegalStateException("stop-after-aborted-marker");
+                        }
+                    };
+            assertThrows(
+                    CompletionException.class,
+                    () -> repo.abortAggregate(prepared.fence(), OPEN).toCompletableFuture().join());
+            assertTrue(markerTransitioned.get(), "expected aborted marker write");
+            recording.clear();
+
+            var markerAfterAbort =
+                    (ZLinkStoreReadFound)
+                            await(base.read(new ZLinkStoreKey(markerKey), PROVIDER_OPEN));
+            assertTrue(
+                    new String(markerAfterAbort.value().bytes(), StandardCharsets.UTF_8)
+                            .contains("\"state\":\"aborted\""),
+                    "expected aggregate marker in aborted state");
+            var rawBefore =
+                    (ZLinkStoreReadFound)
+                            await(base.read(new ZLinkStoreKey(spotStoreKey), PROVIDER_OPEN));
+            assertTrue(
+                    new String(rawBefore.value().bytes(), StandardCharsets.UTF_8)
+                            .contains("\"aggregateId\""),
+                    "expected leftover aggregate marker before known-path write");
+
+            var projected = (ZLinkAuthoritySnapshot) await(repo.read(spotKey, OPEN));
+            assertEquals(0L, projected.aggregateGeneration());
+            assertEquals(srcOwner.ownerId(), projected.ownerId());
+            assertEquals(SRC_RID, projected.allocation().descriptor().rid());
+
+            recording.clear();
+            var written =
+                    assertInstanceOf(
+                            ZLinkAuthorityStored.class,
+                            await(
+                                    repo.compareExchange(
+                                            spotKey,
+                                            ZLinkAuthorityExpectFound.of(projected),
+                                            ZLinkAuthorityPut.relocation(projected.payload(), null),
+                                            OPEN)));
+            assertEquals(
+                    0,
+                    recording.readsBeforeFirstWrite(spotStoreKey),
+                    "known-path write over aborted marker must not re-read authority row; ops="
+                            + recording.ops);
+            assertEquals(
+                    0,
+                    recording.readsBeforeFirstWritePrefix("zlink:v11:aggregate:"),
+                    "known-path write over aborted marker must not read aggregate marker; ops="
+                            + recording.ops);
+            assertEquals(srcOwner.ownerId(), written.ownerId());
+            assertEquals(SRC_RID, written.allocation().descriptor().rid());
+
+            var rawAfter =
+                    (ZLinkStoreReadFound)
+                            await(base.read(new ZLinkStoreKey(spotStoreKey), PROVIDER_OPEN));
+            assertFalse(
+                    new String(rawAfter.value().bytes(), StandardCharsets.UTF_8)
+                            .contains("\"aggregateId\""),
+                    "known-path write must clear leftover aggregate marker");
+            var after = (ZLinkAuthoritySnapshot) await(repo.read(spotKey, OPEN));
+            assertEquals(written.storeVersion(), after.storeVersion());
+            assertEquals(srcOwner.ownerId(), after.ownerId());
+            assertNull(after.relocation());
+        }
+
+        // Sub-case B: leftover committed aggregate marker
+        {
+            var base = new ZLinkInMemoryLocationStore();
+            var recording = new RecordingStore(base);
+            var repo = new ZLinkProviderLocationRepository(recording);
+            var srcOwner = claim(repo, "src-owner");
+            var dstOwner = claim(repo, "dst-owner");
+            var srcDesc = descriptor(SRC_RID, 1, srcOwner, "inproc://trip-src");
+            var dstDesc = descriptor(DST_RID, 2, dstOwner, "inproc://trip-dst");
+            putDescriptor(repo, srcDesc);
+            putDescriptor(repo, dstDesc);
+            var spotKey = ZLinkAuthorityKeyCodec.spot(SPOT_ID);
+            var spotStoreKey = ZLinkAuthorityKeyCodec.storeKey(spotKey).value();
+            var before = reserveAndCommitSpot(repo, srcOwner, srcDesc);
+
+            var dstPayload =
+                    new ZLinkServiceAuthorityPayloadCodec()
+                            .encodeUser(
+                                    ZLinkServiceAuthorityPayloadCodec.State.READY,
+                                    SPOT_TYPE,
+                                    SPOT_ID,
+                                    dstOwner.ownerId(),
+                                    dstOwner.leaseGeneration(),
+                                    MESH,
+                                    dstDesc.rid(),
+                                    dstDesc.lifecycleGeneration());
+            var request =
+                    ZLinkAggregateCommitTestFixture.withPreparedAttempt(
+                            new ZLinkAggregatePrepareRequest(
+                                    UUID.randomUUID(),
+                                    1,
+                                    List.of(
+                                            new ZLinkAggregateParticipant(
+                                                    spotKey,
+                                                    before.objectGeneration(),
+                                                    before.authorityOwnerGeneration(),
+                                                    before.storeVersion(),
+                                                    ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                                    dstPayload,
+                                                    new byte[] {'[', ']'})),
+                                    new ZLinkMeshNodeDescriptorKey(MESH, dstDesc.rid()),
+                                    dstDesc.lifecycleGeneration(),
+                                    before.allocation().capacityBundle(),
+                                    dstOwner),
+                            before);
+            var prepared =
+                    assertInstanceOf(
+                            ZLinkAggregatePrepared.class,
+                            await(repo.prepareAggregate(request, OPEN)));
+            // Stop right after the aggregate marker transitions to committed so the participant row
+            // still carries its leftover aggregate marker.
+            var markerKey =
+                    "zlink:v11:aggregate:"
+                            + prepared.fence().aggregateId()
+                            + ":"
+                            + prepared.fence().aggregateGeneration();
+            var markerTransitioned = new AtomicBoolean();
+            recording.clear();
+            recording.afterWrite =
+                    (req, res) -> {
+                        if (res instanceof ZLinkStoreWriteApplied
+                                && req.mutations().stream()
+                                        .anyMatch(m -> m.key().value().equals(markerKey))) {
+                            markerTransitioned.set(true);
+                        }
+                    };
+            recording.beforeRead =
+                    (key, inner) -> {
+                        if (markerTransitioned.get()) {
+                            throw new IllegalStateException("stop-after-committed-marker");
+                        }
+                    };
+            recording.beforeWrite =
+                    (req, inner) -> {
+                        if (markerTransitioned.get()) {
+                            throw new IllegalStateException("stop-after-committed-marker");
+                        }
+                    };
+            assertThrows(
+                    CompletionException.class,
+                    () ->
+                            repo.commitAggregate(
+                                            prepared.fence(),
+                                            List.of(),
+                                            OPEN,
+                                            spotKey,
+                                            1,
+                                            before.storeVersion())
+                                    .toCompletableFuture()
+                                    .join());
+            assertTrue(markerTransitioned.get(), "expected committed marker write");
+            recording.clear();
+
+            var markerAfterCommit =
+                    (ZLinkStoreReadFound)
+                            await(base.read(new ZLinkStoreKey(markerKey), PROVIDER_OPEN));
+            assertTrue(
+                    new String(markerAfterCommit.value().bytes(), StandardCharsets.UTF_8)
+                            .contains("\"state\":\"committed\""),
+                    "expected aggregate marker in committed state");
+            var rawBefore =
+                    (ZLinkStoreReadFound)
+                            await(base.read(new ZLinkStoreKey(spotStoreKey), PROVIDER_OPEN));
+            assertTrue(
+                    new String(rawBefore.value().bytes(), StandardCharsets.UTF_8)
+                            .contains("\"aggregateId\""),
+                    "expected leftover aggregate marker before known-path write");
+
+            var projected = (ZLinkAuthoritySnapshot) await(repo.read(spotKey, OPEN));
+            assertEquals(0L, projected.aggregateGeneration());
+            assertEquals(dstOwner.ownerId(), projected.ownerId());
+            assertEquals(DST_RID, projected.allocation().descriptor().rid());
+            assertTrue(projected.authorityOwnerGeneration() > before.authorityOwnerGeneration());
+            assertEquals("committed", projected.relocation().phase());
+
+            recording.clear();
+            var activating = projected.relocation().phase("activating");
+            var written =
+                    assertInstanceOf(
+                            ZLinkAuthorityStored.class,
+                            await(
+                                    repo.compareExchange(
+                                            spotKey,
+                                            ZLinkAuthorityExpectFound.of(projected),
+                                            ZLinkAuthorityPut.relocation(
+                                                    projected.payload(), activating),
+                                            OPEN)));
+            assertEquals(
+                    0,
+                    recording.readsBeforeFirstWrite(spotStoreKey),
+                    "known-path write over committed marker must not re-read authority row; ops="
+                            + recording.ops);
+            assertEquals(
+                    0,
+                    recording.readsBeforeFirstWritePrefix("zlink:v11:aggregate:"),
+                    "known-path write over committed marker must not read aggregate marker; ops="
+                            + recording.ops);
+            assertEquals(dstOwner.ownerId(), written.ownerId());
+            assertEquals(DST_RID, written.allocation().descriptor().rid());
+            assertEquals(projected.authorityOwnerGeneration(), written.authorityOwnerGeneration());
+
+            var rawAfter =
+                    (ZLinkStoreReadFound)
+                            await(base.read(new ZLinkStoreKey(spotStoreKey), PROVIDER_OPEN));
+            assertFalse(
+                    new String(rawAfter.value().bytes(), StandardCharsets.UTF_8)
+                            .contains("\"aggregateId\""),
+                    "known-path write must clear leftover aggregate marker");
+            var after = (ZLinkAuthoritySnapshot) await(repo.read(spotKey, OPEN));
+            assertEquals(written.storeVersion(), after.storeVersion());
+            assertEquals(dstOwner.ownerId(), after.ownerId());
+            assertEquals(DST_RID, after.allocation().descriptor().rid());
+            assertEquals(projected.authorityOwnerGeneration(), after.authorityOwnerGeneration());
+            assertEquals("activating", after.relocation().phase());
+        }
+    }
+
+    private static String handOffActorOwner(
+            ZLinkProviderLocationRepository repo,
+            ZLinkLocationStore store,
+            ZLinkLocationOwnerToken oldOwner,
+            ZLinkLocationOwnerToken newOwner) {
+        assertEquals(
+                ZLinkOwnerLeaseReleaseResult.RELEASED,
+                repo.releaseOwnerLease(oldOwner).toCompletableFuture().join());
+        var rowKey = new ZLinkStoreKey(ACTOR_STORE_KEY);
+        var current =
+                (ZLinkStoreReadFound)
+                        store.read(rowKey, PROVIDER_OPEN).toCompletableFuture().join();
+        var updatedJson =
+                new String(current.value().bytes(), StandardCharsets.UTF_8)
+                        .replace(
+                                "\"ownerId\":\"" + oldOwner.ownerId() + "\"",
+                                "\"ownerId\":\"" + newOwner.ownerId() + "\"")
+                        .replace(
+                                "\"ownerLeaseGeneration\":\"" + oldOwner.leaseGeneration() + "\"",
+                                "\"ownerLeaseGeneration\":\"" + newOwner.leaseGeneration() + "\"");
+        var applied =
+                (ZLinkStoreWriteApplied)
+                        store.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(
+                                                        new ZLinkStoreVersionCondition(
+                                                                rowKey, current.value().version())),
+                                                List.of(
+                                                        new ZLinkStorePut(
+                                                                rowKey,
+                                                                updatedJson.getBytes(
+                                                                        StandardCharsets.UTF_8),
+                                                                null))),
+                                        PROVIDER_OPEN)
+                                .toCompletableFuture()
+                                .join();
+        return applied.putVersions().get(rowKey).value();
+    }
+
     private static ZLinkLocationOwnerToken claim(ZLinkLocationRepository repo, String ownerId)
             throws Exception {
         return ((ZLinkOwnerLeaseClaimed)
@@ -936,6 +1427,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
     private static final class RecordingStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner;
         final List<String> ops = new CopyOnWriteArrayList<>();
+        volatile BiConsumer<ZLinkStoreKey, ZLinkLocationStore> beforeRead;
         volatile BiConsumer<ZLinkStoreWriteRequest, ZLinkLocationStore> beforeWrite;
         volatile BiConsumer<ZLinkStoreWriteRequest, ZLinkStoreWriteResult> afterWrite;
 
@@ -945,6 +1437,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
         void clear() {
             ops.clear();
+            beforeRead = null;
             beforeWrite = null;
             afterWrite = null;
         }
@@ -958,10 +1451,21 @@ final class ZLinkStoreTripOrderAndSafetyTest {
             return count;
         }
 
+        long readsBeforeFirstWritePrefix(String prefix) {
+            long count = 0;
+            for (String op : ops) {
+                if (op.startsWith("WRITE:")) break;
+                if (op.startsWith("READ:" + prefix)) count++;
+            }
+            return count;
+        }
+
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            var hook = beforeRead;
+            if (hook != null) hook.accept(key, inner);
             ops.add("READ:" + key.value());
             return inner.read(key, cancellation);
         }

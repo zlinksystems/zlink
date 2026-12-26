@@ -440,6 +440,7 @@ final class ZLinkProviderAuthorityRepository {
                     known,
                     expected,
                     mutation,
+                    true,
                     cancellation,
                     opaqueCancellation);
         }
@@ -474,6 +475,7 @@ final class ZLinkProviderAuthorityRepository {
                                     currentSnapshot,
                                     expectation,
                                     mutation,
+                                    false,
                                     cancellation,
                                     opaqueCancellation);
                         });
@@ -487,13 +489,17 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkAuthoritySnapshot currentSnapshot,
             ZLinkAuthorityExpectation expectation,
             ZLinkAuthorityMutation mutation,
+            boolean fromKnown,
             ZLinkStoreCancellation cancellation,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation opaqueCancellation) {
         if (!(mutation instanceof ZLinkAuthorityRestore)
                 && current.allocation().state() != ZLinkPlacementAllocationState.ACTIVE) {
-            return completed(
-                    new ZLinkAuthorityConflict(
-                            currentSnapshot, ZLinkFrameworkErrorKind.UNAVAILABLE));
+            return fromKnown
+                    ? readAuthorityConflict(
+                            rowKey, ZLinkFrameworkErrorKind.UNAVAILABLE, opaqueCancellation)
+                    : completed(
+                            new ZLinkAuthorityConflict(
+                                    currentSnapshot, ZLinkFrameworkErrorKind.UNAVAILABLE));
         }
         if (!(expectation instanceof ZLinkAuthorityExpectFound expected)
                 || !version.value().equals(expected.storeVersion())) {
@@ -523,7 +529,7 @@ final class ZLinkProviderAuthorityRepository {
                     .thenCompose(
                             live -> {
                                 if (!live) {
-                                    return completed(new ZLinkAuthorityConflict(currentSnapshot));
+                                    return readAuthorityConflict(rowKey, opaqueCancellation);
                                 }
                                 var deltas = new ZLinkCapacityCounters();
                                 var allocation = current.allocation();
@@ -550,10 +556,20 @@ final class ZLinkProviderAuthorityRepository {
             if (!current.ownerId().equals(restore.expectedOwner().ownerId())
                     || current.ownerLeaseGeneration()
                             != restore.expectedOwner().leaseGeneration()) {
-                return completed(new ZLinkAuthorityConflict(currentSnapshot));
+                return fromKnown
+                        ? readAuthorityConflict(rowKey, opaqueCancellation)
+                        : completed(new ZLinkAuthorityConflict(currentSnapshot));
             }
             AuthorityRecord next = current.withPayload(restore.payload());
-            return put(rowKey, currentSnapshot, next, conditions, cancellation, key, mutation);
+            return put(
+                    rowKey,
+                    currentSnapshot,
+                    next,
+                    conditions,
+                    cancellation,
+                    key,
+                    mutation,
+                    fromKnown);
         }
         byte[] reincarnatePayload = ZLinkAuthorityMutation.reincarnatePayload(mutation);
         ZLinkLocationOwnerToken owner =
@@ -562,10 +578,10 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         live -> {
                             if (!live) {
-                                return completed(
-                                        new ZLinkAuthorityConflict(
-                                                currentSnapshot,
-                                                ZLinkFrameworkErrorKind.UNAVAILABLE));
+                                return readAuthorityConflict(
+                                        rowKey,
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        opaqueCancellation);
                             }
                             if (reincarnatePayload != null) {
                                 return nextPair(key, conditions, opaqueCancellation)
@@ -613,7 +629,8 @@ final class ZLinkProviderAuthorityRepository {
                                     conditions,
                                     cancellation,
                                     key,
-                                    mutation);
+                                    mutation,
+                                    fromKnown);
                         });
     }
 
@@ -4256,16 +4273,20 @@ final class ZLinkProviderAuthorityRepository {
             List<ZLinkStoreCondition> conditions,
             ZLinkStoreCancellation cancellation,
             String authorityKey,
-            ZLinkAuthorityMutation mutation) {
+            ZLinkAuthorityMutation mutation,
+            boolean rereadOnConflict) {
+        var opaqueCancellation = adapt(cancellation);
         return spotMembershipFailure(
                         current.decodedAuthority().actor(),
                         next.payload(),
                         conditions,
-                        adapt(cancellation))
+                        opaqueCancellation)
                 .thenCompose(
                         failure -> {
                             if (failure != null)
-                                return completed(new ZLinkAuthorityConflict(current, failure));
+                                return rereadOnConflict
+                                        ? readAuthorityConflict(key, failure, opaqueCancellation)
+                                        : completed(new ZLinkAuthorityConflict(current, failure));
                             return writeAuthority(
                                     key,
                                     current,

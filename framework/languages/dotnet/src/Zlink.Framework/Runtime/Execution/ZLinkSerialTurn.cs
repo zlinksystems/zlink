@@ -143,6 +143,23 @@ internal sealed class ZLinkSerialTurn
         }
     }
 
+    /// <summary>
+    /// Releases the execution gate for a wait that has no remaining turn work after completion.
+    /// </summary>
+    internal async ValueTask SuspendWithoutResumeAsync(
+        Func<CancellationToken, ValueTask> submit,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var operation = submit(cancellationToken);
+        if (operation.IsCompletedSuccessfully)
+            return;
+
+        SignalSuspended();
+        await operation.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     internal void SignalSuspended()
     {
         if (Interlocked.Exchange(ref _suspendSignaled, 1) == 0)

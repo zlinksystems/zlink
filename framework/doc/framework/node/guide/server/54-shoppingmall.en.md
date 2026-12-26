@@ -40,7 +40,9 @@ for requirements, message contracts, and verification criteria.
 One order is owned by an Instance Spot whose id is the `OrderId`. The API terminates HTTP, never
 changes order state itself, and only sends requests to that id. The code inside the Spot re-reads the
 event stream to learn the current step, executes exactly one next step, and records an event — there
-is no separate coordination state, scheduler or outbox layer.
+is no separate coordination state, scheduler or outbox layer. The application's event store does the outbox's job, and the
+application also retries toward inventory, payment and the read model
+([comparison table in the scenario](../../../common/sample/event/shoppingmall.en.md)).
 
 <iframe class="zlink-diagram" src="/common/diagrams/14-shoppingmall-en.html" title="ShoppingMall sample topology" loading="lazy" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/14-shoppingmall-en.html" target="_blank">↗ View larger</a></p>

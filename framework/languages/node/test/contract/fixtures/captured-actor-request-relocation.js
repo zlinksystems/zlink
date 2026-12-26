@@ -13,7 +13,6 @@ const {
 const {
   RELOCATION_REPLY_PREFIX
 } = require('../../../packages/framework/dist/runtime/locations/relocation-reply-record');
-const { MemoryRelocationStore } = require('./instance-relocation-memory-store');
 const telemetry = require('../helpers/telemetry-log-capture');
 const deferred = require('../helpers/deferred.cjs');
 
@@ -65,7 +64,6 @@ async function startCapturedActorRequestRelocation(
   const releaseCapture = deferred();
   const initialJoin = deferred();
   const deferredJoin = deferred();
-  const relocations = new MemoryRelocationStore();
   const apps = [];
   t.after(async () => {
     releaseCapture.resolve();
@@ -162,8 +160,7 @@ async function startCapturedActorRequestRelocation(
     Injectable()(Factory);
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(locations)
-      .addRelocationStore(relocations);
+      .addLocationStore(locations);
     builder.configureDispatch().messageFlow('normal');
     builder
       .configureLocations()

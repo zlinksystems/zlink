@@ -379,7 +379,7 @@ spot_relocation_ready_call_t::spot_relocation_ready_call_t (
 void spot_relocation_ready_call_t::defer ()
 {
     if (!_state) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness call is not bound to a Spot");
     }
     _state->defer_relocation_ready ();
@@ -531,13 +531,12 @@ task_t<bool> spot_context_t::close_erased ()
     const auto state = _state;
     if (!state)
         return task_t<bool> (result_t<bool>::success (false));
-    if (state->is_instance_spot () && state->state_sync ([state] {
-            return state->closed == spot_close_reason_t::relocation_out;
+    if (state->state_sync ([state] {
+            return state->is_relocation_out_close_conflict_core (
+              spot_close_reason_t::explicit_close);
         })) {
-        return task_t<bool> (detail::result_access_t::failure<bool> (detail::with_failure_code (
-          detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
-                                                   "Instance Spot owner is moving"),
-          static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING))));
+        return task_t<bool> (
+          detail::result_access_t::failure<bool> (state->make_relocation_out_close_failure ()));
     }
     state->ensure_relocation_turn_open ();
     if (state->serial_queue && state->serial_queue->is_current_lifecycle_turn ())

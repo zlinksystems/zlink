@@ -271,7 +271,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       readonly stateful?: ServiceStatefulRuntime;
     },
     private readonly diagnosticLease?: import('../../diagnostics/message-flow-delivery').ZLinkTelemetryLease,
-    private readonly entrySpotId?: string
+    private readonly entrySpotId?: string,
+    private readonly preSubmitAbortSignal?: AbortSignal
   ) {
     if (meshName.length === 0) throw new TypeError('MeshName must be non-empty.');
     if (routingId === undefined || routingId.length === 0) {
@@ -483,6 +484,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       onReceiveReady: () => this.onReadable(true, false, false),
       infrastructureTaskRunner: this.infrastructureTaskRunner,
       peerAdmissionSealed: this.peerAdmissionSealed,
+      preSubmitAbortSignal: this.preSubmitAbortSignal,
       onReceiveFlowConfigFailure: this.applicationJobReceiveFlowFailureSink,
       onMailboxReady: (domain) =>
         this.readyHandler?.(

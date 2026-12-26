@@ -65,10 +65,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             var storedFloor = await _provider
                 .ReadAsync(GenerationFloorKey, cancellationToken)
                 .ConfigureAwait(false);
-            if (storedFloor is not ZLinkStoreReadResult.Found)
-                throw new ZLinkConfigurationException(
-                    "The Location Store has no generation floor."
-                );
             floor = DecodeMigrationGeneration(storedFloor);
         }
         else

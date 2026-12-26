@@ -20,7 +20,8 @@ struct i_engine
     {
         protocol_error,
         connection_error,
-        timeout_error
+        timeout_error,
+        peer_eof
     };
 
     virtual ~i_engine () ZLINK_DEFAULT;
@@ -44,6 +45,10 @@ struct i_engine
     //  Returns false if the engine reached its terminal heap-owner release path
     //  due to an error.
     virtual bool restart_input () = 0;
+
+    //  Permanently stops reading from the transport while allowing pending
+    //  outbound writes to finish under the socket's linger rule.
+    virtual void stop_input () {}
 
     //  This method is called by the session to signalise that there
     //  are messages to send available.

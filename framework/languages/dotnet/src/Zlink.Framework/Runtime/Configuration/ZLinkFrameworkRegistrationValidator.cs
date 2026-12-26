@@ -15,7 +15,6 @@ internal static partial class ZLinkFrameworkRegistrationValidator
         ValidateLocations(registration);
         ValidateAuthenticationAdmission(registration);
         registration.AdmissionQueue = ZLinkAdmissionQueueConfiguration.Configure(registration);
-        ValidateRelocationStoreRequirement(registration);
 
         foreach (var channel in registration.Channels.Values)
             ValidateChannel(channel, registration.Locations.Enabled, handlerExposure);
@@ -156,28 +155,6 @@ internal static partial class ZLinkFrameworkRegistrationValidator
             options.ApplicationJobQueuePauseThresholdPercent,
             options.ApplicationJobQueueResumeThresholdPercent
         );
-    }
-
-    private static void ValidateRelocationStoreRequirement(ZLinkFrameworkRegistration registration)
-    {
-        var requiresRelocationStore = registration.SpotNodes.Values.Any(static node =>
-            node.InstanceSpotFactories.Count > 0
-            || node.SpotRelocations.Values.Any(static relocation =>
-                relocation.PolicyKind != ZLinkObjectRelocationRegistration.DisabledPolicy
-            )
-            || node.ActorRelocations.Values.Any(static relocation =>
-                relocation.PolicyKind != ZLinkObjectRelocationRegistration.DisabledPolicy
-            )
-        );
-        if (!requiresRelocationStore)
-            return;
-
-        if (registration.Locations.ResolveRelocationStore() is null)
-            throw new ZLinkConfigurationException(
-                "An Object Server with RecreateOnRelocation or PreserveStateWith, "
-                    + "or any Instance Spot factory, requires exactly one Relocation Store. "
-                    + "Register it via AddRelocationStore(...) before startup."
-            );
     }
 
     private static void ValidateDispatchOptions(ZLinkDispatchOptionsModel options)

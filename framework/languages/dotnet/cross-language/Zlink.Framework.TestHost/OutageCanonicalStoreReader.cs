@@ -37,6 +37,16 @@ internal static class OutageCanonicalStoreReader
     internal static ZLinkStoreKey MeshKey(string meshName, RoutingId rid) =>
         ZLinkProviderLocationRepository.MeshKey(meshName, rid);
 
+    private static readonly Lazy<MethodInfo> AuthorityIsolationKey = new(() =>
+        typeof(ZLinkProviderLocationRepository).GetMethod(
+            "IsolationKey",
+            BindingFlags.Static | BindingFlags.NonPublic
+        )!
+    );
+
+    internal static ZLinkStoreKey IsolationKey(ZLinkStoreKey authority) =>
+        (ZLinkStoreKey)AuthorityIsolationKey.Value.Invoke(null, [authority])!;
+
     internal static string MeshPrefix(string meshName) =>
         ZLinkProviderLocationRepository.MeshPrefix(meshName);
 

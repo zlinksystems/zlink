@@ -242,7 +242,9 @@ outbox.** What a web setup usually assembles from outside infrastructure — "sa
 progress point, coordinate the next step, resume a stalled task" — collapses into a single
 event stream. An idempotency key handles duplicate clicks, an expected version handles
 periods when the previous owner is still present, and an explicit resume command handles
-stalled orders. If the read model breaks, it can be rebuilt by replaying the events.
+stalled orders. If the read model breaks, it can be rebuilt by replaying the events. The outbox has not
+disappeared here: **the application's event store does its job.** The Framework does not commit an application's DB write and
+a message send as one unit.
 
 - Paired chapters: [Spot](21-spot.en.md), [12-operations](12-operations.en.md)
 - Scenario: [ShoppingMall](../../../common/sample/event/shoppingmall.en.md) · payload JSON

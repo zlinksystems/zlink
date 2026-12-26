@@ -22,7 +22,6 @@ import { PlaySessionFactory } from './Infrastructure/ZLink/Sessions/play-session
 import { AuthenticatePlaySessionHandler } from './Infrastructure/ZLink/Sessions/Handlers/authenticate-play-session-handler';
 import { PLAY_STREAM_ENDPOINT } from './play-tokens';
 import { createTicTacToeLocationStore } from '../Configuration/location-store';
-import { createTicTacToeRelocationStore } from '../Configuration/relocation-store';
 import {
   TICTACTOE_SAMPLE_CONFIG,
   createTicTacToeConfigurationModule
@@ -54,7 +53,6 @@ function createTicTacToePlayModule() {
           builder.disableImplicitHandlerAutoRegistration();
           builder.configureDispatch().messageFlow('normal');
           builder.addLocationStore(createTicTacToeLocationStore(config));
-          builder.addRelocationStore(createTicTacToeRelocationStore(config));
           // --8<-- [start:doc-ttt-play-register]
           builder
             .addStreamNode(SampleNames.playStream)

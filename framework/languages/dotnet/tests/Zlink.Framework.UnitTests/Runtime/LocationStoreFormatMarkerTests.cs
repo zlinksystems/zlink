@@ -235,6 +235,232 @@ public sealed class LocationStoreFormatMarkerTests
         }
     }
 
+    [Fact]
+    public async Task HostStartsFromSingleStoreFormatWithoutGenerationFloor()
+    {
+        var store = new RecordingStore();
+        await PutAsync(
+            store.Inner,
+            new ZLinkStoreKey(Marker),
+            Encoding.UTF8.GetBytes(CurrentFormat)
+        );
+
+        await using var host = Host(store);
+        var hosted = FrameworkHostedService(host);
+        await hosted.StartAsync(CancellationToken.None);
+        try
+        {
+            var started = await SnapshotAsync(store.Inner);
+            Assert.Equal(CurrentFormat, started.Single(row => row.Key == Marker).Value);
+            Assert.DoesNotContain(started, row => row.Key == GenerationFloor);
+            Assert.Contains(started, row => row.Key == OwnerCounter);
+            Assert.DoesNotContain(Marker, store.WrittenKeys);
+            Assert.DoesNotContain(GenerationFloor, store.WrittenKeys);
+        }
+        finally
+        {
+            await hosted.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("Actor", null, 1UL)]
+    [InlineData("UserSpot", null, 1UL)]
+    [InlineData("InstanceSpot", null, 1UL)]
+    [InlineData("Actor", "10", 10UL)]
+    [InlineData("UserSpot", "10", 10UL)]
+    [InlineData("InstanceSpot", "10", 10UL)]
+    public async Task SingleStoreUsesOptionalGenerationFloorForFirstObjects(
+        string kindName,
+        string? floorValue,
+        ulong expectedGeneration
+    )
+    {
+        var objectKind = Enum.Parse<ZLinkPlacementObjectKind>(kindName);
+        const string meshName = "store-format";
+        const string stableType = "player";
+        var store = new RecordingStore();
+        await PutAsync(
+            store.Inner,
+            new ZLinkStoreKey(Marker),
+            Encoding.UTF8.GetBytes(CurrentFormat)
+        );
+        if (floorValue is not null)
+        {
+            await PutAsync(
+                store.Inner,
+                new ZLinkStoreKey(GenerationFloor),
+                Encoding.UTF8.GetBytes(floorValue)
+            );
+        }
+
+        var repository = new ZLinkProviderLocationRepository(store);
+        Assert.IsType<ZLinkStorePreparationResult.Ready>(
+            await repository.PrepareStoreAsync(CancellationToken.None)
+        );
+        var owner = Assert
+            .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+                await repository.ClaimOwnerLeaseAsync(
+                    "generation-floor-owner",
+                    TimeSpan.FromSeconds(30)
+                )
+            )
+            .Token;
+        var descriptor = new ZLinkMeshNodeDescriptor(
+            meshName,
+            RoutingId.From("floor-node"),
+            1,
+            1,
+            "tcp://127.0.0.1:7101",
+            new Dictionary<string, int>(StringComparer.Ordinal) { [meshName] = 100 },
+            string.Empty,
+            owner.OwnerId,
+            owner.LeaseGeneration,
+            default
+        )
+        {
+            ObjectRole = ZLinkMeshNodeObjectRole.Server,
+            ObjectCapabilities =
+            [
+                new ZLinkObjectCapability(
+                    ZLinkPlacementObjectKind.Actor,
+                    stableType,
+                    ZLinkObjectMaintenancePolicyKind.Disabled,
+                    false,
+                    0
+                ),
+                new ZLinkObjectCapability(
+                    ZLinkPlacementObjectKind.UserSpot,
+                    stableType,
+                    ZLinkObjectMaintenancePolicyKind.Disabled,
+                    false,
+                    100
+                ),
+                new ZLinkObjectCapability(
+                    ZLinkPlacementObjectKind.InstanceSpot,
+                    stableType,
+                    ZLinkObjectMaintenancePolicyKind.Disabled,
+                    false,
+                    100
+                ),
+            ],
+            Capacity = new ZLinkPlacementCapacity(
+                new ZLinkPopulationCapacity(0, 0, 100),
+                new ZLinkPopulationCapacity(0, 0, 100),
+                [
+                    new ZLinkSpotTypeCapacity(
+                        ZLinkPlacementObjectKind.UserSpot,
+                        stableType,
+                        0,
+                        0,
+                        100
+                    ),
+                    new ZLinkSpotTypeCapacity(
+                        ZLinkPlacementObjectKind.InstanceSpot,
+                        stableType,
+                        0,
+                        0,
+                        100
+                    ),
+                ]
+            ),
+            EntrySpotId = $"{meshName}-entry-00000000-0000-4000-8000-000000000001",
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim)
+            ).Status
+        );
+
+        var objectId = $"floor-{objectKind}";
+        var key =
+            objectKind == ZLinkPlacementObjectKind.Actor
+                ? ZLinkAuthorityKeyCodec.EncodeActor(objectId)
+                : ZLinkAuthorityKeyCodec.EncodeSpot(objectId);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(
+                new ZLinkObjectReservationRequest(
+                    objectKind,
+                    key,
+                    stableType,
+                    ReadOnlyMemory<byte>.Empty,
+                    new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
+                    descriptor.LifecycleGeneration,
+                    owner,
+                    new byte[] { 0x11 },
+                    objectKind == ZLinkPlacementObjectKind.Actor
+                        ? new ZLinkCapacityVector(1, 0, null)
+                        : new ZLinkCapacityVector(
+                            0,
+                            1,
+                            new ZLinkSpotTypeCapacityDelta(objectKind, stableType, 1)
+                        )
+                )
+            )
+        );
+
+        Assert.Equal(expectedGeneration, reserved.Reservation.ObjectGeneration);
+        Assert.Equal(expectedGeneration, reserved.Reservation.AuthorityOwnerGeneration);
+        Assert.DoesNotContain(GenerationFloor, store.WrittenKeys);
+        Assert.DoesNotContain(Marker, store.WrittenKeys);
+        var counterKind = objectKind == ZLinkPlacementObjectKind.Actor ? "actor" : "spot";
+        var nextCounter = (expectedGeneration + 1).ToString();
+        var rows = await SnapshotAsync(store.Inner);
+        if (floorValue is null)
+            Assert.DoesNotContain(rows, row => row.Key == GenerationFloor);
+        else
+            Assert.Equal(floorValue, rows.Single(row => row.Key == GenerationFloor).Value);
+        var objectCounterKey = $"zlink:v12:object-counter\0{counterKind}\0{objectId}";
+        var ownerCounterKey = $"zlink:v12:authority-owner-counter\0{counterKind}\0{objectId}";
+        Assert.Equal(nextCounter, rows.Single(row => row.Key == objectCounterKey).Value);
+        Assert.Equal(nextCounter, rows.Single(row => row.Key == ownerCounterKey).Value);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("01")]
+    [InlineData("+1")]
+    [InlineData("1 ")]
+    [InlineData("abc")]
+    [InlineData("9223372036854775808")]
+    public async Task HostStopsOnInvalidGenerationFloor(string value) =>
+        await AssertInvalidGenerationFloorStopsAsync(Encoding.UTF8.GetBytes(value));
+
+    [Fact]
+    public async Task HostStopsOnNonUtf8GenerationFloor() =>
+        await AssertInvalidGenerationFloorStopsAsync([0xFF, 0xFE]);
+
+    private static async Task AssertInvalidGenerationFloorStopsAsync(byte[] value)
+    {
+        var store = new RecordingStore();
+        await PutAsync(
+            store.Inner,
+            new ZLinkStoreKey(Marker),
+            Encoding.UTF8.GetBytes(CurrentFormat)
+        );
+        await PutAsync(store.Inner, new ZLinkStoreKey(GenerationFloor), value);
+
+        await using var host = Host(store);
+        var error = await Assert.ThrowsAsync<ZLinkConfigurationException>(() =>
+            FrameworkHostedService(host).StartAsync(CancellationToken.None)
+        );
+        Assert.Equal(
+            "The Location Store generation counter is not canonical decimal.",
+            error.Message
+        );
+        Assert.DoesNotContain(GenerationFloor, store.WrittenKeys);
+        Assert.DoesNotContain(Marker, store.WrittenKeys);
+        Assert.DoesNotContain(OwnerCounter, store.WrittenKeys);
+        var storedFloor = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await store.Inner.ReadAsync(new ZLinkStoreKey(GenerationFloor))
+        );
+        Assert.Equal(value, storedFloor.Value.Bytes.ToArray());
+    }
+
     private static async Task<StoredRow[]> AssertStartupStopsAsync(
         RecordingStore store,
         string format
@@ -278,10 +504,18 @@ public sealed class LocationStoreFormatMarkerTests
             .GetServices<IHostedService>()
             .Single(static service => service is ZLinkFrameworkHostedService);
 
-    private static async Task PutAsync(IZLinkLocationStore store, JsonElement row)
-    {
-        var key = new ZLinkStoreKey(row.GetProperty("key").GetString()!);
-        var value = Encoding.UTF8.GetBytes(row.GetProperty("value").GetString()!);
+    private static async Task PutAsync(IZLinkLocationStore store, JsonElement row) =>
+        await PutAsync(
+            store,
+            new ZLinkStoreKey(row.GetProperty("key").GetString()!),
+            Encoding.UTF8.GetBytes(row.GetProperty("value").GetString()!)
+        );
+
+    private static async Task PutAsync(
+        IZLinkLocationStore store,
+        ZLinkStoreKey key,
+        byte[] value
+    ) =>
         Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(
                 new ZLinkStoreWriteRequest(
@@ -290,7 +524,6 @@ public sealed class LocationStoreFormatMarkerTests
                 )
             )
         );
-    }
 
     private sealed record StoredRow(string Key, string Value, string Version);
 

@@ -398,7 +398,6 @@ test('pre-cutover rollback restores the source queue and state before one-way Se
       }
     },
     authorityStore: () => ({ readAuthority: async () => authority }),
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal(
         _meshName: string,
@@ -2004,12 +2003,12 @@ test('ActorJoin without captured requests normalizes before completion and prese
     'cas',
     'route:closed',
     'queue:merged',
+    'command44',
     'onJoined',
     'sourceLeave:submit',
     'sourceLeave:warning',
     'publication:clear',
     'accepted',
-    'command44',
     'dispatch:open'
   ]);
 });
@@ -2230,10 +2229,10 @@ test('public ActorJoin profile crosses the Host Prepare READY DATA CUTOVER owner
         'raw-authority:12',
         'queue:merged:B1,B2,D1',
         'route:closed',
+        'command44',
         'onJoined',
         'sourceLeave:submit',
         'accepted:completed',
-        'command44',
         'dispatch:open',
         'replay:B1',
         'replay:B2',

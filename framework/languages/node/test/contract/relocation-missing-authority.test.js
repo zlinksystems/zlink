@@ -16,7 +16,6 @@ const {
   ZLinkStreamHeaderFlags
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 const nest = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -59,7 +58,6 @@ function holdRequest(actorHandoff, { route }) {
 async function destroyedAfterJoin(t) {
   const clock = fixedRidHostClock(t);
   const provider = new internal.ZLinkInMemoryProviderLocationStore();
-  const relocations = new MemoryRelocationStore();
   const joined = { source: deferred(), target: deferred() };
   const releaseReads = deferred();
   const cleanups = [];
@@ -133,8 +131,7 @@ async function destroyedAfterJoin(t) {
   async function start(role) {
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(provider)
-      .addRelocationStore(relocations);
+      .addLocationStore(provider);
     builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(role);
     route.channel(mesh).server();
