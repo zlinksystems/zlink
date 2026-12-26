@@ -695,7 +695,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
   std::uint64_t authority_owner_generation,
   std::uint64_t owner_lease_generation,
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
-  std::uint64_t node_generation)
+  std::uint64_t node_generation,
+  bool blocks_drain)
 {
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     ::zlink::framework::detail::test_creation_probe::actor_request_submissions.fetch_add (
@@ -776,7 +777,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
                                  claimed);
           }}
         : mesh::raw_mesh_node_owner_t::physical_receiver_t{},
-      operation.registry, deadline);
+      operation.registry, deadline, blocks_drain);
     // C1 consumes the callback synchronously at publication. The binding/readiness
     // producer now owns physical delivery even if admission later fails.
     if (!complete_public)

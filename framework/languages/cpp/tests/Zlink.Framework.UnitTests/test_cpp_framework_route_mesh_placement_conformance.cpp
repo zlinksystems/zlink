@@ -56,15 +56,6 @@ namespace zlink::framework::detail
 task_scheduler_t capture_host_continuation_scheduler (bool scope_exit_only,
                                                       completion_dispatcher_borrow_t *dispatcher);
 void check_blocking_submit_context ();
-
-runtime::mesh_node_host_service_t *app_test_access_t::mesh_host (app_t &app)
-{
-    for (const auto &service : app._state->hosted_services) {
-        if (auto *mesh = dynamic_cast<runtime::mesh_node_host_service_t *> (service.get ()))
-            return mesh;
-    }
-    return nullptr;
-}
 }
 
 namespace
