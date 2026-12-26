@@ -437,6 +437,22 @@ void verify_memory_accepted_record_authority ()
       .result ()
       .value ();
     (void) reader.poll_mesh_sources (source.mesh_name).result ().value ();
+    // Location §4.1: removing only the descriptor while the peer owner lease stays valid
+    // keeps the remembered value for an already-connected peer until lease invalidation.
+    const auto still_remembered =
+      reader.request_source (source.mesh_name, source.node_routing_id, source.lifecycle_generation)
+        .result ()
+        .value ();
+    assert (still_remembered && still_remembered->owner_id == original->owner_id);
+    (void) store
+      ->release_owner_lease ({source_descriptor.owner_id, source_descriptor.lease_generation})
+      .result ()
+      .value ();
+    const auto tracker = reader.peer_owner_tracker ();
+    const auto lease_read_id = runtime::owner_lease_read_order_t::begin (tracker->store_epoch ());
+    tracker->on_owner_lease_read (
+      source_descriptor.owner_id, lease_read_id,
+      store->read_owner_lease (source_descriptor.owner_id).result ().value ());
     assert (
       !reader.request_source (source.mesh_name, source.node_routing_id, source.lifecycle_generation)
          .result ()
