@@ -112,9 +112,14 @@ export function admitServiceRequest(
     lifecycleFailure(error);
     pending.fail(error);
   };
+  // An explicit caller preSubmitAbortSignal (distinct from the port signal)
+  // owns the pre-submit abort error kind regardless of which signal fires
+  // first or listener registration order. Otherwise, a framework error carried
+  // by port.preSubmitAbortSignal governs so host shutdown and draining
+  // publication produce the same result.
   const preSubmitAborted = () => {
     if (submitted) return;
-    if (callerPreSubmitAbortSignal?.aborted === true) {
+    if (callerPreSubmitAbortSignal !== undefined) {
       unavailable('Request peer route is not ready during host shutdown.');
       return;
     }
