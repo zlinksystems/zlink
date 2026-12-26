@@ -2027,9 +2027,9 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
         if (revalidating
             && route_cache_policy_t::is_communication_failure (
               detail::failure_kind (snapshot_result))) {
-            record_route_retry_failed (_spot_routes, spot_id, lookup.handle);
             retry_settled = true;
-            co_return lookup.value;
+            if (record_route_retry_failed (_spot_routes, spot_id, lookup.handle))
+                co_return lookup.value;
         }
         co_return detail::propagate_failure<std::optional<spot_address_t>> (
           snapshot_result, "spot authority lookup failed");
@@ -2093,9 +2093,9 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
                 co_return detail::propagate_failure<std::optional<spot_address_t>> (
                   authority_result, "spot owner lease lookup failed");
             }
-            record_route_retry_failed (_spot_routes, spot_id, lookup.handle);
             retry_settled = true;
-            co_return lookup.value;
+            if (record_route_retry_failed (_spot_routes, spot_id, lookup.handle))
+                co_return lookup.value;
         }
         co_return detail::propagate_failure<std::optional<spot_address_t>> (
           authority_result, "spot owner lease lookup failed");
@@ -2130,11 +2130,22 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
         }
         address.authority_state = *authority->spot_state;
         if (address.authority_state == user_spot_authority_state_t::ready) {
-            co_await cache_ready_route (
+            const bool cached = co_await cache_ready_route (
               _spot_routes, spot_id, address, authority->owner_lease_expires_at,
               start_recovery_generation, read_sequence,
               revalidating ? std::optional<route_revalidation_handle_t>{lookup.handle}
                            : std::nullopt);
+            if (!cached) {
+                if (revalidating)
+                    retry_settled = true;
+                if (const auto current = find_cached_route (_spot_routes, spot_id))
+                    co_return current;
+                co_return result_t<std::optional<spot_address_t>>::failure (
+                  framework_error_kind_t::unavailable,
+                  "spot route was invalidated during resolution");
+            }
+            if (revalidating)
+                retry_settled = true;
         } else {
             observe_route_version (_spot_routes, spot_id, start_recovery_generation, std::nullopt,
                                    read_sequence);
@@ -2209,9 +2220,9 @@ store_location_resolvers_t::resolve_actor_address (std::string actor_id)
         if (revalidating
             && route_cache_policy_t::is_communication_failure (
               detail::failure_kind (read_result))) {
-            record_route_retry_failed (_actor_routes, actor_id, lookup.handle);
             retry_settled = true;
-            co_return lookup.value;
+            if (record_route_retry_failed (_actor_routes, actor_id, lookup.handle))
+                co_return lookup.value;
         }
         co_return detail::propagate_failure<std::optional<spot_address_t>> (
           read_result, "actor authority lookup failed");
@@ -2248,9 +2259,9 @@ store_location_resolvers_t::resolve_actor_address (std::string actor_id)
                 co_return detail::propagate_failure<std::optional<spot_address_t>> (
                   resolved_result, "actor owner lease lookup failed");
             }
-            record_route_retry_failed (_actor_routes, actor_id, lookup.handle);
             retry_settled = true;
-            co_return lookup.value;
+            if (record_route_retry_failed (_actor_routes, actor_id, lookup.handle))
+                co_return lookup.value;
         }
         co_return detail::propagate_failure<std::optional<spot_address_t>> (
           resolved_result, "actor owner lease lookup failed");
@@ -2275,10 +2286,20 @@ store_location_resolvers_t::resolve_actor_address (std::string actor_id)
         }
         co_return std::optional<spot_address_t>{};
     }
-    co_await cache_ready_route (
+    const bool cached = co_await cache_ready_route (
       _actor_routes, actor_id, resolved->address, resolved->owner_lease_expires_at,
       start_recovery_generation, read_sequence,
       revalidating ? std::optional<route_revalidation_handle_t>{lookup.handle} : std::nullopt);
+    if (!cached) {
+        if (revalidating)
+            retry_settled = true;
+        if (const auto current = find_cached_route (_actor_routes, actor_id))
+            co_return current;
+        co_return result_t<std::optional<spot_address_t>>::failure (
+          framework_error_kind_t::unavailable, "actor route was invalidated during resolution");
+    }
+    if (revalidating)
+        retry_settled = true;
     co_return std::optional<spot_address_t>{std::move (resolved->address)};
 }
 
@@ -2314,9 +2335,19 @@ store_location_resolvers_t::resolve_actor_session_binding_address (actor_ref_t a
     }
     if (!resolved || !matches_actor (resolved->address))
         co_return std::nullopt;
-    co_await cache_ready_route (_actor_routes, actor_id, resolved->address,
-                                resolved->owner_lease_expires_at, start_recovery_generation,
-                                read_sequence);
+    const bool cached = co_await cache_ready_route (_actor_routes, actor_id, resolved->address,
+                                                    resolved->owner_lease_expires_at,
+                                                    start_recovery_generation, read_sequence);
+    if (!cached) {
+        if (const auto current = find_cached_route (_actor_routes, actor_id);
+            current && current->object_generation == actor.object_generation ()
+            && matches_actor (*current)) {
+            co_return current;
+        }
+        throw framework_exception_t (
+          framework_error_kind_t::unavailable,
+          "Actor session binding route was invalidated during resolution");
+    }
     co_return std::optional<spot_address_t>{std::move (resolved->address)};
 }
 
@@ -2379,13 +2410,29 @@ store_location_resolvers_t::lookup_route (route_cache_table_t<spot_address_t> &r
       .get ();
 }
 
-void store_location_resolvers_t::record_route_retry_failed (
+std::optional<spot_address_t>
+store_location_resolvers_t::find_cached_route (route_cache_table_t<spot_address_t> &routes,
+                                               std::string_view key)
+{
+    if (_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
+        return std::nullopt;
+    const auto confirmed = _store->confirmed_store_time ();
+    const auto now = std::chrono::steady_clock::now ();
+    return _lane
+      .run ([&] () -> std::optional<spot_address_t> {
+          return routes.find_live_value (key, now, _options, current_recovery_generation_owned (),
+                                         confirmed);
+      })
+      .get ();
+}
+
+bool store_location_resolvers_t::record_route_retry_failed (
   route_cache_table_t<spot_address_t> &routes,
   std::string_view key,
   const route_revalidation_handle_t &handle)
 {
     const auto now = std::chrono::steady_clock::now ();
-    _lane.run ([&] { (void) routes.record_retry_failed (key, handle, now); }).get ();
+    return _lane.run ([&] { return routes.record_retry_failed (key, handle, now); }).get ();
 }
 
 void store_location_resolvers_t::release_route_retry (route_cache_table_t<spot_address_t> &routes,
@@ -2426,7 +2473,7 @@ void store_location_resolvers_t::observe_route_version (
       .get ();
 }
 
-task_t<void> store_location_resolvers_t::cache_ready_route (
+task_t<bool> store_location_resolvers_t::cache_ready_route (
   route_cache_table_t<spot_address_t> &routes,
   std::string key,
   spot_address_t address,
@@ -2437,17 +2484,17 @@ task_t<void> store_location_resolvers_t::cache_ready_route (
 {
     const auto max_age = _options.route_cache_max_age;
     if (max_age <= std::chrono::milliseconds::zero ())
-        co_return;
+        co_return true;
     if (address.store_version.empty () || address.object_generation == 0
         || address.authority_owner_generation == 0 || address.owner.owner_id.empty ()
         || address.owner.lease_generation <= 0 || !owner_lease_expires_at) {
-        co_return;
+        co_return true;
     }
     const auto now = std::chrono::steady_clock::now ();
-    _lane
+    co_return _lane
       .run ([&] {
           auto store_version = address.store_version;
-          (void) routes.commit (std::move (key), std::move (address), now, max_age,
+          return routes.commit (std::move (key), std::move (address), now, max_age,
                                 owner_lease_expires_at, std::move (store_version),
                                 start_recovery_generation, current_recovery_generation_owned (),
                                 read_sequence, expected_handle);

@@ -535,12 +535,12 @@ class actor_client_impl_t final : public actor_client_t,
         (void) owned_store;
     }
 
-    void record_retry_failed (const std::string &actor_id,
+    bool record_retry_failed (const std::string &actor_id,
                               const route_revalidation_handle_t &handle)
     {
         const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
-        (void) _route_cache.record_retry_failed (actor_id, handle, now);
+        return _route_cache.record_retry_failed (actor_id, handle, now);
     }
 
     void release_retry (const std::string &actor_id,
@@ -556,9 +556,12 @@ class actor_client_impl_t final : public actor_client_t,
                                 std::uint64_t read_sequence,
                                 const route_revalidation_handle_t *evict_handle = nullptr)
     {
+        const auto current_recovery_generation = _store->store_recovery_generation ();
+        if (recovery_generation != current_recovery_generation)
+            return false;
         std::lock_guard lock (_route_cache_gate);
-        const bool evicted =
-          _route_cache.observe_version (actor_id, recovery_generation, version, read_sequence);
+        const bool evicted = _route_cache.observe_version (actor_id, current_recovery_generation,
+                                                           version, read_sequence);
         if (!evicted && evict_handle && version
             && route_cache_policy_t::store_versions_equal (evict_handle->store_version, *version)) {
             return _route_cache.evict_if_matches (actor_id, *evict_handle);
@@ -568,8 +571,14 @@ class actor_client_impl_t final : public actor_client_t,
 
     std::optional<resolved_actor_t> find_cached_route (const std::string &actor_id)
     {
+        if (_location_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
+            return std::nullopt;
+        const auto current_recovery_generation = _store->store_recovery_generation ();
+        const auto confirmed = _store->confirmed_store_time ();
+        const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
-        return _route_cache.find_value (actor_id);
+        return _route_cache.find_live_value (actor_id, now, _location_options,
+                                             current_recovery_generation, confirmed);
     }
 
     bool store_cached_route (
@@ -599,31 +608,11 @@ class actor_client_impl_t final : public actor_client_t,
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable, "actor lookup requires a running MeshNode");
         }
-        std::optional<resolved_actor_t> retained;
-        route_revalidation_handle_t handle;
-        bool revalidating = false;
-        const auto start_recovery_generation = _store->store_recovery_generation ();
-        if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()) {
-            const auto confirmed = _store->confirmed_store_time ();
-            const auto now = std::chrono::steady_clock::now ();
-            std::lock_guard lock (_route_cache_gate);
-            const auto lookup = _route_cache.lookup (actor_id, now, _location_options,
-                                                     start_recovery_generation, confirmed);
-            if (lookup.action == route_cache_action_t::hit
-                || lookup.action == route_cache_action_t::use_retained_during_outage) {
-                co_return result_t<resolved_actor_t>::success (*lookup.value);
-            }
-            if (lookup.action == route_cache_action_t::revalidate && lookup.value) {
-                retained = std::move (*lookup.value);
-                handle = lookup.handle;
-                revalidating = true;
-            }
-        }
         struct fg_revalidation_guard_t
         {
             actor_client_impl_t *self;
             const std::string &actor_id;
-            const route_revalidation_handle_t &handle;
+            route_revalidation_handle_t handle;
             bool settled;
 
             ~fg_revalidation_guard_t () noexcept
@@ -631,7 +620,33 @@ class actor_client_impl_t final : public actor_client_t,
                 if (!settled && handle)
                     self->release_retry (actor_id, handle);
             }
-        } guard{this, actor_id, handle, !revalidating};
+        } guard{this, actor_id, {}, true};
+
+        std::optional<resolved_actor_t> retained;
+        bool revalidating = false;
+        const auto start_recovery_generation = _store->store_recovery_generation ();
+        if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()) {
+            const auto confirmed = _store->confirmed_store_time ();
+            const auto now = std::chrono::steady_clock::now ();
+            std::lock_guard lock (_route_cache_gate);
+            auto lookup = _route_cache.lookup (actor_id, now, _location_options,
+                                               start_recovery_generation, confirmed);
+            if (lookup.action == route_cache_action_t::hit
+                || lookup.action == route_cache_action_t::use_retained_during_outage) {
+                co_return result_t<resolved_actor_t>::success (std::move (*lookup.value));
+            }
+            if (lookup.action == route_cache_action_t::revalidate) {
+                // Move handle into the outer guard before touching lookup.value so the attempt is
+                // released after unlocking even if a subsequent move/copy throws.
+                guard.handle = std::move (lookup.handle);
+                guard.settled = false;
+                if (lookup.value) {
+                    retained = std::move (*lookup.value);
+                    revalidating = true;
+                }
+            }
+        }
+        const auto &handle = guard.handle;
 
         if (revalidating && background_retry) {
             guard.settled = true;
@@ -661,9 +676,9 @@ class actor_client_impl_t final : public actor_client_t,
         if (!read) {
             if (revalidating
                 && route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
-                record_retry_failed (actor_id, handle);
                 guard.settled = true;
-                co_return result_t<resolved_actor_t>::success (std::move (*retained));
+                if (record_retry_failed (actor_id, handle))
+                    co_return result_t<resolved_actor_t>::success (std::move (*retained));
             }
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "actor authority lookup failed");
@@ -719,9 +734,9 @@ class actor_client_impl_t final : public actor_client_t,
                     co_return detail::propagate_failure<resolved_actor_t> (
                       lease_result, "actor owner lease lookup failed");
                 }
-                record_retry_failed (actor_id, handle);
                 guard.settled = true;
-                co_return result_t<resolved_actor_t>::success (std::move (*retained));
+                if (record_retry_failed (actor_id, handle))
+                    co_return result_t<resolved_actor_t>::success (std::move (*retained));
             }
             co_return detail::propagate_failure<resolved_actor_t> (
               lease_result, "actor owner lease lookup failed");
@@ -740,6 +755,8 @@ class actor_client_impl_t final : public actor_client_t,
                                  start_recovery_generation, read_sequence,
                                  revalidating ? std::optional<route_revalidation_handle_t>{handle}
                                               : std::nullopt)) {
+            if (revalidating)
+                guard.settled = true;
             if (start_recovery_generation != _store->store_recovery_generation ()) {
                 co_return result_t<resolved_actor_t>::failure (
                   framework_error_kind_t::unavailable,
@@ -750,6 +767,8 @@ class actor_client_impl_t final : public actor_client_t,
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable, "actor route was invalidated during resolution");
         }
+        if (revalidating)
+            guard.settled = true;
         co_return result_t<resolved_actor_t>::success (std::move (resolved));
     }
 

@@ -6,6 +6,7 @@
 #include <zlink/framework/contracts/errors/error.hpp>
 #include <zlink/framework/contracts/locations/options.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -15,6 +16,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace zlink::framework::runtime
@@ -202,7 +205,8 @@ template <typename TValue> class route_cache_table_t final
             std::uint64_t current_recovery_generation,
             const std::optional<std::chrono::system_clock::time_point> &confirmed_store_time)
     {
-        sync_recovery_generation (current_recovery_generation);
+        if (!sync_recovery_generation (current_recovery_generation))
+            return {};
         if (options.route_cache_max_age <= std::chrono::milliseconds::zero ())
             return {};
         const auto found = _entries.find (key);
@@ -214,24 +218,41 @@ template <typename TValue> class route_cache_table_t final
             erase_entry_keeping_sequence (found);
             return {};
         }
-        // Copy value and store_version before mutating active_attempt_id so a copy exception
-        // cannot leave an entry permanently marked in flight with no returned handle.
+        // Copy value and store_version and register attempt protection before mutating
+        // active_attempt_id so an exception cannot leave an entry permanently marked in flight.
         std::optional<TValue> value_copy = found->second.value;
         route_revalidation_handle_t handle;
         if (action == route_cache_action_t::revalidate) {
             std::string version_copy = found->second.meta.store_version;
-            const auto attempt_id = route_cache_policy_t::record_retry_started (found->second.meta);
+            const auto attempt_id = route_cache_policy_t::next_attempt_id ();
+            _in_flight_attempts.emplace (attempt_id, std::string (key));
+            found->second.meta.active_attempt_id = attempt_id;
             handle = {current_recovery_generation, found->second.meta.entry_id, attempt_id,
                       std::move (version_copy)};
         }
         return {action, std::move (value_copy), std::move (handle)};
     }
 
-    std::optional<TValue> find_value (std::string_view key) const
+    std::optional<TValue> find_live_value (
+      std::string_view key,
+      std::chrono::steady_clock::time_point now,
+      const location_options_t &options,
+      std::uint64_t current_recovery_generation,
+      const std::optional<std::chrono::system_clock::time_point> &confirmed_store_time)
     {
+        if (!sync_recovery_generation (current_recovery_generation))
+            return std::nullopt;
+        if (options.route_cache_max_age <= std::chrono::milliseconds::zero ())
+            return std::nullopt;
         const auto found = _entries.find (key);
         if (found == _entries.end ())
             return std::nullopt;
+        if (route_cache_policy_t::evaluate (found->second.meta, now, options,
+                                            current_recovery_generation, confirmed_store_time)
+            == route_cache_action_t::evict) {
+            erase_entry_keeping_sequence (found);
+            return std::nullopt;
+        }
         return found->second.value;
     }
 
@@ -239,6 +260,7 @@ template <typename TValue> class route_cache_table_t final
                               const route_revalidation_handle_t &handle,
                               std::chrono::steady_clock::time_point now) noexcept
     {
+        erase_in_flight_attempt (handle);
         const auto found = _entries.find (key);
         if (found == _entries.end ()
             || !route_cache_policy_t::matches_attempt (
@@ -251,6 +273,7 @@ template <typename TValue> class route_cache_table_t final
 
     bool release_retry (std::string_view key, const route_revalidation_handle_t &handle) noexcept
     {
+        erase_in_flight_attempt (handle);
         const auto found = _entries.find (key);
         if (found == _entries.end ()
             || !route_cache_policy_t::matches_attempt (
@@ -279,10 +302,17 @@ template <typename TValue> class route_cache_table_t final
                           const std::optional<std::string> &observed_version,
                           std::optional<std::uint64_t> read_sequence)
     {
-        sync_recovery_generation (current_recovery_generation);
+        if (!sync_recovery_generation (current_recovery_generation))
+            return false;
         const auto found = _entries.find (key);
-        const auto latest_seq = latest_sequence_for (key, found);
+        const auto obs = _observed.find (key);
+        const auto latest_seq = latest_sequence_for (found, obs);
         if (read_sequence) {
+            if (obs == _observed.end () && found == _entries.end ()
+                && _pruned_sequence_watermark != 0
+                && *read_sequence <= _pruned_sequence_watermark) {
+                return false;
+            }
             if (!owner_lease_read_order_t::should_apply (latest_seq, *read_sequence))
                 return false;
             record_observed (key, *read_sequence, observed_version);
@@ -321,26 +351,36 @@ template <typename TValue> class route_cache_table_t final
             || start_recovery_generation != current_recovery_generation) {
             return false;
         }
-        sync_recovery_generation (current_recovery_generation);
+        if (!sync_recovery_generation (current_recovery_generation))
+            return false;
         const auto found = _entries.find (key);
         const auto obs = _observed.find (key);
         const bool self_observed =
           obs != _observed.end () && obs->second.sequence == read_sequence && obs->second.version
           && route_cache_policy_t::store_versions_equal (*obs->second.version, store_version);
         if (obs != _observed.end ()) {
-            if (read_sequence < obs->second.sequence)
+            if (read_sequence < obs->second.sequence
+                || (read_sequence == obs->second.sequence && !self_observed)) {
+                if (expected_handle)
+                    erase_in_flight_attempt (*expected_handle);
                 return false;
-            if (read_sequence == obs->second.sequence && !self_observed)
-                return false;
+            }
+        } else if (found == _entries.end () && _pruned_sequence_watermark != 0
+                   && read_sequence <= _pruned_sequence_watermark) {
+            if (expected_handle)
+                erase_in_flight_attempt (*expected_handle);
+            return false;
         }
         if (expected_handle && *expected_handle) {
             if (found != _entries.end ()) {
                 if (!route_cache_policy_t::matches_attempt (
                       found->second.meta, expected_handle->recovery_generation,
                       expected_handle->entry_id, expected_handle->attempt_id)) {
+                    erase_in_flight_attempt (*expected_handle);
                     return false;
                 }
             } else if (!self_observed) {
+                erase_in_flight_attempt (*expected_handle);
                 return false;
             }
         }
@@ -349,6 +389,8 @@ template <typename TValue> class route_cache_table_t final
                                                       std::move (store_version),
                                                       current_recovery_generation, read_sequence);
         _entries.insert_or_assign (std::move (key), entry_t{std::move (value), std::move (meta)});
+        if (expected_handle)
+            erase_in_flight_attempt (*expected_handle);
         return true;
     }
 
@@ -363,7 +405,8 @@ template <typename TValue> class route_cache_table_t final
 
     void insert_unchecked (std::string key, TValue value, route_cache_entry_meta_t meta)
     {
-        sync_recovery_generation (meta.store_recovery_generation);
+        if (!sync_recovery_generation (meta.store_recovery_generation))
+            return;
         record_observed (key, meta.read_sequence, meta.store_version);
         _entries.insert_or_assign (std::move (key), entry_t{std::move (value), std::move (meta)});
     }
@@ -379,6 +422,8 @@ template <typename TValue> class route_cache_table_t final
     {
         _entries.clear ();
         _observed.clear ();
+        _in_flight_attempts.clear ();
+        _pruned_sequence_watermark = 0;
     }
     bool contains (std::string_view key) const { return _entries.contains (key); }
     entry_t &at_for_test (const std::string &key) { return _entries.at (key); }
@@ -395,24 +440,32 @@ template <typename TValue> class route_cache_table_t final
     using entries_map_t = std::map<std::string, entry_t, std::less<>>;
     using observed_map_t = std::map<std::string, observed_state_t, std::less<>>;
 
-    void sync_recovery_generation (std::uint64_t current_recovery_generation) noexcept
+    bool sync_recovery_generation (std::uint64_t current_recovery_generation) noexcept
     {
-        if (current_recovery_generation != _recovery_generation) {
+        if (current_recovery_generation < _recovery_generation)
+            return false;
+        if (current_recovery_generation > _recovery_generation) {
             _entries.clear ();
             _observed.clear ();
+            _in_flight_attempts.clear ();
+            _pruned_sequence_watermark = 0;
             _recovery_generation = current_recovery_generation;
         }
+        return true;
     }
 
-    std::uint64_t latest_sequence_for (std::string_view key,
-                                       typename entries_map_t::const_iterator found) const noexcept
+    void erase_in_flight_attempt (const route_revalidation_handle_t &handle) noexcept
     {
-        std::uint64_t seq = found != _entries.end () ? found->second.meta.read_sequence : 0;
-        if (const auto obs = _observed.find (key);
-            obs != _observed.end () && obs->second.sequence > seq) {
-            seq = obs->second.sequence;
-        }
-        return seq;
+        if (handle.attempt_id != 0)
+            _in_flight_attempts.erase (handle.attempt_id);
+    }
+
+    std::uint64_t latest_sequence_for (typename entries_map_t::const_iterator found,
+                                       typename observed_map_t::const_iterator obs) const noexcept
+    {
+        return std::max (found != _entries.end () ? found->second.meta.read_sequence
+                                                  : std::uint64_t{0},
+                         obs != _observed.end () ? obs->second.sequence : std::uint64_t{0});
     }
 
     void erase_entry_keeping_sequence (typename entries_map_t::iterator found) noexcept
@@ -438,24 +491,39 @@ template <typename TValue> class route_cache_table_t final
             return;
         }
         if (_observed.size () >= k_max_observed_sequences) {
+            std::unordered_set<std::string_view> protected_keys;
+            if (!_in_flight_attempts.empty ()) {
+                protected_keys.reserve (_in_flight_attempts.size ());
+                for (const auto &[attempt_id, attempt_key] : _in_flight_attempts) {
+                    (void) attempt_id;
+                    protected_keys.emplace (attempt_key);
+                }
+            }
             auto oldest_tombstone = _observed.end ();
             for (auto it = _observed.begin (); it != _observed.end (); ++it) {
-                if (_entries.contains (it->first))
+                if (_entries.contains (it->first)
+                    || (!protected_keys.empty () && protected_keys.contains (it->first))) {
                     continue;
+                }
                 if (oldest_tombstone == _observed.end ()
                     || it->second.sequence < oldest_tombstone->second.sequence) {
                     oldest_tombstone = it;
                 }
             }
-            if (oldest_tombstone != _observed.end ())
+            if (oldest_tombstone != _observed.end ()) {
+                if (oldest_tombstone->second.sequence > _pruned_sequence_watermark)
+                    _pruned_sequence_watermark = oldest_tombstone->second.sequence;
                 _observed.erase (oldest_tombstone);
+            }
         }
         _observed.emplace (std::string (key), observed_state_t{sequence, std::move (version)});
     }
 
     std::uint64_t _recovery_generation = 0;
+    std::uint64_t _pruned_sequence_watermark = 0;
     entries_map_t _entries;
     observed_map_t _observed;
+    std::unordered_map<std::uint64_t, std::string> _in_flight_attempts;
 };
 
 } // namespace zlink::framework::runtime

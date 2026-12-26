@@ -137,7 +137,10 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
 
     route_lookup_t lookup_route (route_cache_table_t<spot_address_t> &routes, std::string_view key);
 
-    void record_route_retry_failed (route_cache_table_t<spot_address_t> &routes,
+    std::optional<spot_address_t> find_cached_route (route_cache_table_t<spot_address_t> &routes,
+                                                     std::string_view key);
+
+    bool record_route_retry_failed (route_cache_table_t<spot_address_t> &routes,
                                     std::string_view key,
                                     const route_revalidation_handle_t &handle);
 
@@ -156,7 +159,7 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                                 std::uint64_t read_sequence,
                                 const route_revalidation_handle_t *evict_handle = nullptr);
 
-    task_t<void>
+    task_t<bool>
     cache_ready_route (route_cache_table_t<spot_address_t> &routes,
                        std::string key,
                        spot_address_t address,

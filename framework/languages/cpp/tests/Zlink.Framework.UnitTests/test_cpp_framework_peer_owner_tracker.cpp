@@ -1249,13 +1249,166 @@ TEST (PeerOwnerTracker, RouteCache_ConcurrentInitialSpotMissDoesNotResurrectAfte
     const auto lookup_2 = resolvers.resolve_spot_address ("mesh-a", "spot-race").result ().value ();
     EXPECT_FALSE (lookup_2.has_value ());
 
-    // Complete lookup 1's lease read; it must NOT resurrect "1" into the cache.
+    // Complete lookup 1's lease read; it must NOT resurrect "1" into the cache or return A.
     hang_lease->complete (result_t<owner_lease_read_result_t>::success (
       owner_lease_found_t{owner, at_sec (60), at_sec (10)}));
-    (void) lookup_1.result ();
+    const auto first = lookup_1.result ();
+    EXPECT_FALSE (first.has_value ());
 
     store.authority_reads.store (0, std::memory_order_relaxed);
     const auto after = resolvers.resolve_spot_address ("mesh-a", "spot-race").result ().value ();
     EXPECT_FALSE (after.has_value ());
     EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+}
+
+TEST (PeerOwnerTracker, RouteCacheTable_PrunedTombstoneBlocksLateInitialAndProtectsInFlight)
+{
+    location_options_t options;
+    options.route_cache_max_age = 100ms;
+    options.owner_lease_renew_interval = 500ms;
+    const auto t0 = std::chrono::steady_clock::now ();
+
+    // 1. Sequence 1 (A lease pending) + sequence 2 (Missing) + 16,384 other Missing keys trigger
+    // pruning; late sequence 1 commit/observe must NOT resurrect A.
+    route_cache_table_t<std::string> table;
+    EXPECT_FALSE (table.observe_version ("k", 0, std::nullopt, 2));
+    for (std::size_t i = 0; i < route_cache_table_t<std::string>::k_max_observed_sequences; ++i) {
+        EXPECT_FALSE (
+          table.observe_version ("other-" + std::to_string (i), 0, std::nullopt, 3 + i));
+    }
+    EXPECT_FALSE (
+      table.commit ("k", "A", t0, options.route_cache_max_age, at_sec (60), "vA", 0, 0, 1));
+    EXPECT_FALSE (table.contains ("k"));
+    EXPECT_FALSE (table.observe_version ("k", 0, "vA", 1));
+
+    // 2. An in-flight revalidation that self-observed B must stay protected when pruning raises
+    // the watermark past B's sequence, so B still commits cleanly.
+    route_cache_table_t<std::string> reval_table;
+    ASSERT_TRUE (
+      reval_table.commit ("r", "A", t0, options.route_cache_max_age, at_sec (60), "vA", 0, 0, 1));
+    const auto lookup_r = reval_table.lookup ("r", t0 + 150ms, options, 0, at_sec (10));
+    ASSERT_EQ (lookup_r.action, route_cache_action_t::revalidate);
+    ASSERT_TRUE (lookup_r.handle);
+    EXPECT_TRUE (reval_table.observe_version ("r", 0, "vB", 10));
+    EXPECT_FALSE (reval_table.contains ("r"));
+    for (std::size_t i = 0; i < route_cache_table_t<std::string>::k_max_observed_sequences; ++i) {
+        EXPECT_FALSE (
+          reval_table.observe_version ("prune-" + std::to_string (i), 0, std::nullopt, 11 + i));
+    }
+    EXPECT_TRUE (reval_table.commit ("r", "B", t0 + 200ms, options.route_cache_max_age, at_sec (60),
+                                     "vB", 0, 0, 10, lookup_r.handle));
+    ASSERT_TRUE (reval_table.contains ("r"));
+    EXPECT_EQ (reval_table.at_for_test ("r").value, "B");
+
+    // 3. find_live_value enforces confirmed Store-time lease expiry and evicts expired entries.
+    EXPECT_TRUE (
+      reval_table.find_live_value ("r", t0 + 210ms, options, 0, at_sec (10)).has_value ());
+    EXPECT_FALSE (
+      reval_table.find_live_value ("r", t0 + 210ms, options, 0, at_sec (60)).has_value ());
+    EXPECT_FALSE (reval_table.contains ("r"));
+}
+
+TEST (PeerOwnerTracker, RouteCache_RecoveryGenerationNeverRegressesAndKeepsNewerActorHit)
+{
+    location_options_t options;
+    options.route_cache_max_age = 10s;
+    options.owner_lease_renew_interval = 500ms;
+    const auto t0 = std::chrono::steady_clock::now ();
+
+    // Table-level regression check: older generation calls must not clear newer generation entries.
+    route_cache_table_t<std::string> table;
+    ASSERT_TRUE (
+      table.commit ("k1", "v1", t0, options.route_cache_max_age, at_sec (60), "1", 0, 0, 1));
+    ASSERT_TRUE (
+      table.commit ("k2", "v2-gen1", t0, options.route_cache_max_age, at_sec (60), "2", 1, 1, 2));
+    EXPECT_FALSE (table.observe_version ("k1", 0, std::nullopt, 3));
+    EXPECT_EQ (table.lookup ("k2", t0 + 10ms, options, 0, at_sec (10)).action,
+               route_cache_action_t::evict);
+    EXPECT_FALSE (table.commit ("k1", "v1-late", t0 + 10ms, options.route_cache_max_age,
+                                at_sec (60), "1", 0, 0, 4));
+    EXPECT_FALSE (table.find_live_value ("k2", t0 + 10ms, options, 0, at_sec (10)).has_value ());
+    const auto gen1_hit = table.lookup ("k2", t0 + 10ms, options, 1, at_sec (10));
+    EXPECT_EQ (gen1_hit.action, route_cache_action_t::hit);
+    ASSERT_TRUE (gen1_hit.value);
+    EXPECT_EQ (*gen1_hit.value, "v2-gen1");
+
+    // Resolver-level Actor check: K1 held in gen 0 -> Store replaced (gen 1) -> K2 cached in gen 1
+    // -> K1 old-gen Missing completes -> Store outage -> K2 remains a gen 1 cache hit.
+    controlled_repository_t store;
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-gen", 60s).result ().value ())
+                         .token;
+    in_memory_location_repository_test_access_t::seed (
+      store, actor_authority_key ("actor-k1"),
+      make_ready_actor_authority ("actor-k1", "spot-k1", owner, "1"));
+    in_memory_location_repository_test_access_t::seed (
+      store, actor_authority_key ("actor-k2"),
+      make_ready_actor_authority ("actor-k2", "spot-k2", owner, "2"));
+
+    auto hang_k1 = std::make_shared<task_completion_source_t<authority_read_result_t>> ();
+    store.on_read_authority = [hang_k1] (authority_key_t key) {
+        if (key.value == actor_authority_key ("actor-k1").value)
+            return hang_k1->task ();
+        return task_t<authority_read_result_t> (result_t<authority_read_result_t>::failure (
+          framework_error_kind_t::unavailable, "unexpected read"));
+    };
+
+    store_location_resolvers_t resolvers (store, options);
+    auto k1_pending = resolvers.resolve_actor_address ("actor-k1");
+    resolvers.invalidate_all_routes_after_store_recovery ();
+
+    store.on_read_authority = nullptr;
+    const auto k2_initial = resolvers.resolve_actor_address ("actor-k2").result ().value ();
+    ASSERT_TRUE (k2_initial);
+    EXPECT_EQ (k2_initial->store_version, "2");
+
+    hang_k1->complete (
+      result_t<authority_read_result_t>::success (authority_missing_t{at_sec (10)}));
+    const auto k1_done = k1_pending.result ().value ();
+    EXPECT_FALSE (k1_done.has_value ());
+
+    store.on_read_authority = [] (authority_key_t) {
+        return task_t<authority_read_result_t> (result_t<authority_read_result_t>::failure (
+          framework_error_kind_t::unavailable, "simulated outage"));
+    };
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    const auto k2_hit = resolvers.resolve_actor_address ("actor-k2").result ().value ();
+    ASSERT_TRUE (k2_hit);
+    EXPECT_EQ (k2_hit->store_version, "2");
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 0);
+}
+
+TEST (PeerOwnerTracker, RouteCache_EvictedExpiredSpotDoesNotReturnRetainedOnCommunicationFailure)
+{
+    controlled_repository_t store;
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-evict", 60s).result ().value ())
+                         .token;
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-evict"),
+      make_ready_spot_authority ("spot-evict", owner, "1"));
+
+    location_options_t options;
+    options.route_cache_max_age = 30ms;
+    options.owner_lease_renew_interval = 10s;
+    store_location_resolvers_t resolvers (store, options);
+
+    const auto initial = resolvers.resolve_spot_address ("mesh-a", "spot-evict").result ().value ();
+    ASSERT_TRUE (initial);
+    EXPECT_EQ (initial->store_version, "1");
+
+    std::this_thread::sleep_for (60ms);
+    auto hang_read = std::make_shared<task_completion_source_t<authority_read_result_t>> ();
+    store.on_read_authority = [hang_read] (authority_key_t) { return hang_read->task (); };
+
+    auto reval_pending = resolvers.resolve_spot_address ("mesh-a", "spot-evict");
+    // Evict A via a newer Missing observation before the hung read fails with unavailable.
+    const auto missing_seq = owner_lease_read_order_t::begin (0).sequence;
+    resolvers.observe_authority_version (spot_authority_key ("spot-evict"), std::nullopt,
+                                         missing_seq);
+
+    hang_read->complete (result_t<authority_read_result_t>::failure (
+      framework_error_kind_t::unavailable, "simulated outage"));
+    const auto reval_res = reval_pending.result ();
+    EXPECT_FALSE (reval_res.has_value ());
 }
