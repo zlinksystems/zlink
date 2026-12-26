@@ -11,7 +11,8 @@ internal readonly record struct ZLinkCommittedActorAuthority(
     ulong AuthorityOwnerGeneration,
     ZLinkMeshName MeshName,
     ulong NodeGeneration,
-    ulong OwnerLeaseGeneration
+    ulong OwnerLeaseGeneration,
+    ZLinkAuthoritySnapshot Snapshot
 );
 
 internal enum ZLinkActorClaimStatus
@@ -229,12 +230,55 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         CancellationToken cancellationToken = default
     )
     {
-        var read = await runtime
-            .Store.ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value),
-                cancellationToken
-            )
+        var (disposed, backgroundStopping, stopToken) = await _lane
+            .RunAsync(() => (_disposed, _backgroundStopping, _reconciliationStop.Token))
             .ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            stopToken
+        );
+        var readToken = linked.Token;
+        var owner = runtime.OwnerToken;
+        var delay =
+            runtime.PollingInterval > TimeSpan.Zero
+                ? runtime.PollingInterval
+                : TimeSpan.FromMilliseconds(50);
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
+        ZLinkAuthorityReadResult read;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (backgroundStopping || stopToken.IsCancellationRequested)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    $"Actor '{actorId}' authority adoption stopped because the runtime is shutting down.",
+                    ZLinkRetryAdvice.DoNotRetry
+                );
+            if (!runtime.IsOwnerLeaseValid(owner))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Actor '{actorId}' owner lease is no longer valid during committed authority adoption.",
+                    ZLinkRetryAdvice.DoNotRetry
+                );
+            try
+            {
+                read = await runtime.Store.ReadAuthorityAsync(key, readToken).ConfigureAwait(false);
+                break;
+            }
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsTransientReadFailure(error, readToken))
+            {
+                if (!runtime.IsOwnerLeaseValid(owner))
+                    throw;
+                await Task.Delay(delay, readToken).ConfigureAwait(false);
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
+            }
+        }
         if (read is not ZLinkAuthorityReadResult.Found found)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
@@ -556,7 +600,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 snapshot.AuthorityOwnerGeneration,
                 ZLinkMeshName.FromBoundary(authority.MeshName, nameof(authority.MeshName)),
                 authority.NodeGeneration,
-                authority.OwnerLeaseGeneration
+                authority.OwnerLeaseGeneration,
+                snapshot
             );
         }
 
@@ -684,7 +729,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     stored.Snapshot.AuthorityOwnerGeneration,
                     meshName,
                     target.LifecycleGeneration,
-                    checked((ulong)targetOwner.LeaseGeneration)
+                    checked((ulong)targetOwner.LeaseGeneration),
+                    stored.Snapshot
                 );
 
             case ZLinkAuthorityCompareExchangeResult.Conflict { MembershipFailure: { } failure }:
@@ -726,7 +772,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                             nameof(currentAuthority.MeshName)
                         ),
                         currentAuthority.NodeGeneration,
-                        currentAuthority.OwnerLeaseGeneration
+                        currentAuthority.OwnerLeaseGeneration,
+                        currentSnapshot
                     );
                 }
                 //  The message says the authority changed but not how, so

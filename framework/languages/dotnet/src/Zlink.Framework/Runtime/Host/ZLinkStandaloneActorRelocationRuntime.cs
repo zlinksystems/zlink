@@ -1685,7 +1685,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                                 remoteJoinRecovery,
                                 stage.PreviousMembership,
                                 stage.TargetAuthorityOwnerGeneration,
-                                cutoverToken
+                                cutoverToken,
+                                committed
                             )
                             .ConfigureAwait(false);
                         if (!lifecycleCompleted)

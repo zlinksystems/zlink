@@ -100,10 +100,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             }
             catch (Exception error)
                 when (!IsTargetFenceError(error)
-                    && (
-                        ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
-                        || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
-                    )
+                    && ZLinkLocationStoreFailure.IsTransientReadFailure(error, cancellationToken)
                 )
             {
                 if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
