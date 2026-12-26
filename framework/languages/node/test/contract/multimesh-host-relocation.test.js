@@ -714,3 +714,110 @@ test('multi-mesh host relocation finishes as ShutdownRequested when shutdown sta
   });
   assert.equal(host.status.state, ZLinkFrameworkRuntimeState.Stopped);
 });
+
+for (const scenario of [
+  {
+    name: 'shorter shutdown deadline',
+    relocateDeadlineMs: 10_000,
+    shutdownOffsetMs: 100,
+    shutdownDeadlineMs: 300,
+    disposeOffsetMs: 150,
+    expectedLingerMs: 250
+  },
+  {
+    name: 'longer shutdown deadline',
+    relocateDeadlineMs: 200,
+    shutdownOffsetMs: 50,
+    shutdownDeadlineMs: 5_000,
+    disposeOffsetMs: 100,
+    expectedLingerMs: 1_000
+  }
+]) {
+  test(`shutdown overlapping relocation computes mesh router linger from its own deadline (${scenario.name})`, async (t) => {
+    const { host } = await startTwoMeshHost(t);
+    const baseNow = Date.now();
+    const basePerf = 1_000;
+    let mockNow = baseNow;
+    let mockPerf = basePerf;
+    t.mock.method(Date, 'now', () => mockNow);
+    t.mock.method(performance, 'now', () => mockPerf);
+
+    const meshACommitted = deferred();
+    const meshBStopObserved = deferred();
+    const releaseMeshB = deferred();
+    const observedLingerMs = [];
+    const observedDisposeWallTimes = [];
+
+    for (const meshName of [MESH_A, MESH_B]) {
+      const node = host.spotNodeRuntime.meshNode(meshName);
+      const originalShutdown = node.shutdown.bind(node);
+      t.mock.method(node, 'shutdown', async (timeoutMs, computeLingerMs) => {
+        observedLingerMs.push(computeLingerMs?.());
+        return await originalShutdown(timeoutMs, computeLingerMs);
+      });
+    }
+
+    const originalDispose = host.spotNodeRuntime.dispose.bind(host.spotNodeRuntime);
+    t.mock.method(
+      host.spotNodeRuntime,
+      'dispose',
+      async (signal, deadline, routerLingerDeadline) => {
+        mockNow = baseNow + scenario.disposeOffsetMs;
+        mockPerf = basePerf + scenario.disposeOffsetMs;
+        observedDisposeWallTimes.push(routerLingerDeadline?.wallTime?.getTime());
+        return await originalDispose(signal, deadline, routerLingerDeadline);
+      }
+    );
+
+    t.mock.method(
+      host.serviceRelocation,
+      'relocateMesh',
+      async (meshName, _targetVersion, _signal, stopStartingSignal) => {
+        if (meshName === MESH_A) {
+          meshACommitted.resolve();
+          return { targetCommittedCount: 1 };
+        }
+        const onAbort = () => meshBStopObserved.resolve();
+        if (stopStartingSignal?.aborted === true) onAbort();
+        else stopStartingSignal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          await meshBStopObserved.promise;
+          await releaseMeshB.promise;
+          return { targetCommittedCount: 1 };
+        } finally {
+          stopStartingSignal?.removeEventListener('abort', onAbort);
+        }
+      }
+    );
+
+    const relocating = host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: scenario.relocateDeadlineMs
+    });
+
+    await meshACommitted.promise;
+    mockNow = baseNow + scenario.shutdownOffsetMs;
+    mockPerf = basePerf + scenario.shutdownOffsetMs;
+    const expectedShutdownDeadlineMs = mockNow + scenario.shutdownDeadlineMs;
+    const shuttingDown = host.shutdown({ deadlineMs: scenario.shutdownDeadlineMs });
+    assert.equal(host.status.deadline?.getTime(), expectedShutdownDeadlineMs);
+
+    await meshBStopObserved.promise;
+    releaseMeshB.resolve();
+
+    const relocateResult = await relocating;
+    assert.equal(host.status.deadline?.getTime(), expectedShutdownDeadlineMs);
+    const shutdownResult = await shuttingDown;
+
+    assert.equal(relocateResult.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(relocateResult.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
+    assert.deepEqual(shutdownResult, {
+      outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+      reason: ZLinkFrameworkTerminationReason.None
+    });
+    assert.equal(host.status.state, ZLinkFrameworkRuntimeState.Stopped);
+    assert.equal(host.status.deadline, undefined);
+    assert.deepEqual(observedDisposeWallTimes, [expectedShutdownDeadlineMs]);
+    assert.deepEqual(observedLingerMs, [scenario.expectedLingerMs, scenario.expectedLingerMs]);
+  });
+}
