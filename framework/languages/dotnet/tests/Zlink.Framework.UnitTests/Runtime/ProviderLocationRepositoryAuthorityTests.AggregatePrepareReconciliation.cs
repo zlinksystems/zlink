@@ -20,11 +20,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
             .Snapshot;
         var authority = new LostAggregatePrepareReplyStore(repository, replaced);
-        var relocation = new InMemoryRelocationStore();
         var coordinator = new ZLinkAggregateRelocationCoordinator(
             new AuditRuntimeFailureReporter(),
-            authority,
-            relocation
+            authority
         );
         var request = new ZLinkAggregateRelocationRequest(
             aggregate.AggregateId,
@@ -68,10 +66,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var fence = new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration);
         if (replaced)
         {
-            Assert.Contains(
-                relocation.Payloads.Values,
-                static payload => payload.AsSpan().StartsWith("ZLTM"u8)
-            );
             Assert.Equal(
                 ZLinkAggregateCommitResult.Committed,
                 await repository.CommitAggregateAsync(fence, [], default, new(participant.Key, 2))
@@ -82,10 +76,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(
                 ZLinkAggregateAbortResult.AlreadyAborted,
                 await repository.AbortAggregateAsync(fence)
-            );
-            Assert.DoesNotContain(
-                relocation.Payloads.Values,
-                static payload => payload.AsSpan().StartsWith("ZLTM"u8)
             );
         }
     }

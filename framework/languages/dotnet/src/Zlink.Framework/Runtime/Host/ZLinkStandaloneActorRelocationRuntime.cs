@@ -123,11 +123,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             ?? throw new ZLinkConfigurationException(
                 "Standalone Actor relocation requires a Location Store."
             );
-        var relocationStore =
-            registration.Locations.ResolveRelocationStore()
-            ?? throw new ZLinkConfigurationException(
-                "Standalone Actor relocation requires a Relocation Store."
-            );
         var read = await authorityStore
             .ReadAuthorityAsync(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
@@ -185,7 +180,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var settlementStarted = false;
         var sourceTerminalized = false;
         ZLinkActorBoundSession? sealedSession = null;
-        ZLinkPreparedRelocation? initialPrepared = null;
         IZLinkBackendCanonicalRelocation? canonical = null;
         ZLinkServiceWireCodec.RelocationPrepareRecord? prepare = null;
         var precommit = new ZLinkStandaloneActorRelocationPrecommitCoordinator(authorityStore);
@@ -223,15 +217,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         //  before the cutover submission or a confirmed source Preserve.
         async ValueTask RestoreSourceAsync()
         {
-            var cleanup = new ZLinkRelocationPublicationCoordinator(
-                runtime.ErrorSink,
-                authorityStore,
-                relocationStore
-            );
-            if (initialPrepared is not null)
-                await cleanup
-                    .DiscardPreparedAsync(initialPrepared, stopDeadline)
-                    .ConfigureAwait(false);
             if (stopDeadline.IsCancellationRequested)
                 throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
                     sourcePreserved: settled == ZLinkSourceSettlement.SourcePreserved
@@ -345,20 +330,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 initialEnvelope,
                 registration.Locations.Options.RelocationPayloadChunkLimit
             );
-            initialPrepared = new ZLinkPreparedRelocation(
-                new ZLinkRelocationStored(
-                    string.Empty,
-                    transferPayload.ChecksumCrc32c,
-                    default,
-                    default
-                ),
-                initialEnvelope
-            )
-            {
-                LogicalLength = transferPayload.TotalLength,
-                LogicalChecksumCrc32c = transferPayload.ChecksumCrc32c,
-                ChunkCount = transferPayload.ChunkCount,
-            };
             precommitSnapshot = await precommit
                 .CaptureAsync(
                     precommitSnapshot,
@@ -2597,8 +2568,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var progress = new ZLinkStandaloneActorRelocationProgressCoordinator(
             registration.Locations.ResolveStore()
                 ?? throw new ZLinkConfigurationException("Location Store is not registered."),
-            registration.Locations.ResolveRelocationStore()
-                ?? throw new ZLinkConfigurationException("Relocation Store is not registered."),
             new ZLinkStandaloneActorRelocationTargetFence(
                 stage.Envelope.AggregateId,
                 stage.Prepare.TargetAttemptGeneration,
@@ -4166,10 +4135,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             Registration.Locations.ResolveStore()
                 ?? throw new ZLinkConfigurationException(
                     "Standalone Actor relocation requires a Location Store."
-                ),
-            Registration.Locations.ResolveRelocationStore()
-                ?? throw new ZLinkConfigurationException(
-                    "Standalone Actor relocation requires a Relocation Store."
                 ),
             new ZLinkStandaloneActorRelocationTargetFence(
                 relocationId,
