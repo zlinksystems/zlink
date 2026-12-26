@@ -709,7 +709,10 @@ test('STREAM node start failure leaves no readable poller undisposed', async () 
   assert.equal(pollers.disposed, pollers.created);
 });
 
-test('Object role requires a Location Store and relocatable or Instance Spot factories require a Relocation Store', () => {
+test('Object role requires a Location Store and relocatable or Instance Spot factories start without a Relocation Store', () => {
+  class EntrySpot {}
+  class PlayerActor {}
+  class PlayerAdapter {}
   class RoomSpot {}
   class RoomInstanceSpot {}
   class RoomAdapter {}
@@ -752,20 +755,18 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
     (factory) => factory.recreateOnRelocation(),
     (factory) => factory.preserveStateWith(RoomAdapter)
   ]) {
-    assert.throws(
-      () =>
-        framework.createFrameworkRegistration(
-          framework.createFrameworkOptions((builder) => {
-            builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
-            builder
-              .addRouteMesh('game')
-              .listen('inproc://relocatable-room')
-              .objects()
-              .server()
-              .addSpotFactory('room', RoomSpot, configure);
-          })
-        ),
-      /requires exactly one Relocation Store/
+    assert.doesNotThrow(() =>
+      framework.createFrameworkRegistration(
+        framework.createFrameworkOptions((builder) => {
+          builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+          builder
+            .addRouteMesh('game')
+            .listen('inproc://relocatable-room')
+            .objects()
+            .server()
+            .addSpotFactory('room', RoomSpot, configure);
+        })
+      )
     );
     assert.doesNotThrow(() =>
       framework.createFrameworkRegistration(
@@ -783,8 +784,32 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
     );
   }
 
-  assert.throws(
-    () =>
+  for (const configure of [
+    (factory) => factory.recreateOnRelocation(),
+    (factory) => factory.preserveStateWith(PlayerAdapter)
+  ]) {
+    assert.doesNotThrow(() =>
+      framework.createFrameworkRegistration(
+        framework.createFrameworkOptions((builder) => {
+          builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+          builder
+            .addRouteMesh('game')
+            .listen('inproc://relocatable-actor')
+            .objects()
+            .server()
+            .addEntrySpot(EntrySpot, 'player')
+            .addActorFactory('player', PlayerActor, configure);
+        })
+      )
+    );
+  }
+
+  for (const configure of [
+    (factory) => factory.disableRelocation(),
+    (factory) => factory.recreateOnRelocation(),
+    (factory) => factory.preserveStateWith(RoomAdapter)
+  ]) {
+    assert.doesNotThrow(() =>
       framework.createFrameworkRegistration(
         framework.createFrameworkOptions((builder) => {
           builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
@@ -793,13 +818,12 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
             .listen('inproc://instance-room')
             .objects()
             .server()
-            .addInstanceSpotFactory('room', RoomInstanceSpot, (factory) =>
-              factory.disableRelocation()
-            );
+            .addInstanceSpotFactory('room', RoomInstanceSpot, configure);
         })
-      ),
-    /requires exactly one Relocation Store/
-  );
+      )
+    );
+  }
+
   assert.doesNotThrow(() =>
     framework.createFrameworkRegistration(
       framework.createFrameworkOptions((builder) => {
