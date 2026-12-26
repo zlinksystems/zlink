@@ -140,21 +140,8 @@ internal sealed class ZLinkDeferredActorJoin(
 
     public void Activate()
     {
-        if (
-            ZLinkBoundSessionDispatchScope.TryDefer(
-                actorState.ActorId,
-                ScheduleAfterBoundSessionTerminalAsync
-            )
-        )
-            return;
-        Schedule();
-    }
-
-    private ValueTask ScheduleAfterBoundSessionTerminalAsync(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        Schedule();
-        return ValueTask.CompletedTask;
+        if (!ZLinkBoundSessionDispatchScope.TryDeferJoin(actorState.ActorId, Schedule))
+            Schedule();
     }
 
     private void Schedule()

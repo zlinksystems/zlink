@@ -1,0 +1,351 @@
+using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Runtime;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Codecs;
+using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Handlers;
+using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Streams;
+
+namespace Zlink.Framework.UnitTests.Runtime;
+
+public sealed partial class EntrySpotActorDispatchTests
+{
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task DeferredJoin_ActorReplyTurn(bool replay, bool expires)
+    {
+        var node = new CapturingSpotNode();
+        var time = new ControllableTimeProvider();
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node, joinTimeProvider: time);
+        try
+        {
+            runtime.Services.GetRequiredService<FlowJoinProbe>().TargetSpotId = "missing-spot";
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var completions = 0;
+            actor.JoinCompletionCallback = () =>
+            {
+                Interlocked.Increment(ref completions);
+                return ValueTask.CompletedTask;
+            };
+            var replies = 0;
+            node.BeforeNoBindReply = _ =>
+            {
+                Assert.False(actor.JoinCompletion.Task.IsCompleted);
+                if (expires)
+                    time.Advance(TimeSpan.FromSeconds(6));
+                if (Interlocked.Increment(ref replies) == 1)
+                    throw new InvalidOperationException("reply");
+            };
+            var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+                ZLinkApplicationJobOrigin.Remote,
+                runtime,
+                CreateActorRequestParts(
+                    actorRef,
+                    "flow-join",
+                    "join",
+                    43,
+                    1,
+                    sourceSessionRid: null
+                )
+            );
+            var pipeline = new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            );
+            if (replay)
+                await state.ExecuteDispatchAsync(
+                    ct => new ValueTask(pipeline.DispatchOwnedFrameAsync(frames, null, ct)),
+                    CancellationToken.None
+                );
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                    await pipeline.DispatchAsync(frames, CancellationToken.None)
+                );
+            Assert.Equal(replay ? 2 : 1, Volatile.Read(ref replies));
+            var result = await actor.JoinCompletion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(result);
+            if (expires)
+                Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failed.Kind);
+            await state
+                .ExecuteDispatchAsync(static _ => ValueTask.CompletedTask, CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, Volatile.Read(ref completions));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("deadline")]
+    [InlineData("lookup")]
+    [InlineData("submit")]
+    [InlineData("cancel")]
+    [InlineData("operation")]
+    public async Task DeferredJoin_SessionTerminal(string boundary)
+    {
+        var time = new ControllableTimeProvider();
+        var submitted = false;
+        var node = new CanonicalJoinSpotNode
+        {
+            CanonicalActorJoinHandler = (_, _) =>
+            {
+                submitted = true;
+                throw new InvalidOperationException();
+            },
+        };
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            node,
+            includeSpotRoute: true,
+            actorRelocationEnabled: true,
+            joinTimeProvider: time
+        );
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var calls = 0;
+            actor.JoinCompletionCallback = () =>
+            {
+                Interlocked.Increment(ref calls);
+                return ValueTask.CompletedTask;
+            };
+            var session = ZLinkBoundSessionDispatchScope.Enter(actor.ActorId);
+            var target = boundary == "submit" ? "spot-ready" : "missing-spot";
+            async Task DispatchAsync()
+            {
+                await using (session)
+                {
+                    if (boundary == "operation")
+                        Assert.True(
+                            ZLinkBoundSessionDispatchScope.TryDefer(
+                                actor.ActorId,
+                                static _ => throw new OperationCanceledException()
+                            )
+                        );
+                    using (var handler = ZLinkDeferredActorJoinHandlerScope.Open())
+                    {
+                        actor.Context.JoinSpot(target, ZLinkMessage.Empty).Defer();
+                        handler.Complete();
+                    }
+                    Assert.False(actor.JoinCompletion.Task.IsCompleted);
+                    if (boundary == "deadline")
+                        time.Advance(TimeSpan.FromSeconds(6));
+                    if (boundary == "cancel")
+                        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                            session.DrainAsync(new CancellationToken(true)).AsTask()
+                        );
+                    else if (boundary != "operation")
+                        await session.DrainAsync(CancellationToken.None);
+                }
+            }
+            if (boundary == "operation")
+                await Assert.ThrowsAsync<OperationCanceledException>(DispatchAsync);
+            else
+                await DispatchAsync();
+            var result = await actor.JoinCompletion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(result);
+            Assert.Equal(boundary == "submit", submitted);
+            if (boundary == "deadline")
+                Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failed.Kind);
+            await runtime
+                .GetOrCreateActorState(actor.ActorId)
+                .ExecuteDispatchAsync(static _ => ValueTask.CompletedTask, CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, Volatile.Read(ref calls));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task DeferredJoin_IndependentActorTurns()
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var first = RegisterProbeActor(runtime, actorRef);
+            var second = RegisterProbeActor(
+                runtime,
+                actorRef with
+                {
+                    ActorId = "sibling",
+                    Generation = actorRef.Generation + 1,
+                }
+            );
+            first.JoinCompletionCallback = () => new ValueTask(release.Task);
+            using (var handler = ZLinkDeferredActorJoinHandlerScope.Open())
+            {
+                first.Context.JoinSpot("first", ZLinkMessage.Empty).Defer();
+                second.Context.JoinSpot("second", ZLinkMessage.Empty).Defer();
+                handler.Complete();
+            }
+            await Task.WhenAll(first.JoinCompletion.Task, second.JoinCompletion.Task)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task DeferredJoin_BoundSessionCapacity()
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            await using var session = ZLinkBoundSessionDispatchScope.Enter(actor.ActorId);
+            for (var i = 0; i < 4096; i++)
+                Assert.True(
+                    ZLinkBoundSessionDispatchScope.TryDefer(
+                        actor.ActorId,
+                        static _ => ValueTask.CompletedTask
+                    )
+                );
+            using (var handler = ZLinkDeferredActorJoinHandlerScope.Open())
+            {
+                actor.Context.JoinSpot("target", ZLinkMessage.Empty).Defer();
+                handler.Complete();
+            }
+            await session.DrainAsync(CancellationToken.None);
+            await actor.JoinCompletion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "ok")]
+    [InlineData(true, "ok")]
+    [InlineData(true, "reject")]
+    [InlineData(true, "throw")]
+    public async Task DeferredJoin_SpotReplyBoundary(bool encode, string transport)
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            await using var session = ZLinkBoundSessionDispatchScope.Enter(actor.ActorId);
+            using var services = new ServiceCollection()
+                .AddSingleton<IZLinkActor>(actor)
+                .BuildServiceProvider();
+            await using var instances = new ZLinkScopedHandlerInstanceOwner(services);
+            var spot = new JoinSpotProbe();
+            var packets = new ZLinkSpotPacketRegistry();
+            packets.Add(typeof(JoinRequestHandler));
+            packets.Bind(spot);
+            var codecs = new ZLinkCodecRegistryBuilder();
+            var invoker = new ZLinkSpotHandlerInvoker(instances, spot, codecs, null);
+            var dispatcher = new ZLinkSpotRouteDispatcher(
+                "route",
+                "target-spot",
+                packets,
+                () => invoker,
+                codecs,
+                new ZLinkDispatchErrorReporter(new ZLinkDispatchOptionsModel())
+            );
+            var parts = ZLinkEnvelopeCodec.EncodeParts(
+                new ZLinkEnvelopeHeader(
+                    ZLinkMessageKind.Request,
+                    "route",
+                    nameof(JoinRequest),
+                    ZLinkEnvelopeCodec.DefaultContentType,
+                    "correlation",
+                    null,
+                    null,
+                    null,
+                    null
+                ),
+                new JoinRequest(encode),
+                typeof(JoinRequest),
+                null
+            );
+            ZLinkEnvelopeHeader? header = null;
+            var received = new ZLinkBackendRouteReceived(
+                parts,
+                sourceNodeRid: RoutingId.From("route-source"),
+                spotId: "target-spot",
+                requestSeq: 1UL,
+                reply: reply =>
+                {
+                    header = ZLinkEnvelopeCodec.DecodeHeader(reply);
+                    return transport switch
+                    {
+                        "reject" => SubmitResult.NotConnected,
+                        "throw" => throw new InvalidOperationException(),
+                        _ => SubmitResult.Ok,
+                    };
+                }
+            );
+            Task DispatchAsync() =>
+                dispatcher.DispatchAsync(received, CancellationToken.None).AsTask();
+            if (transport == "throw")
+                await Assert.ThrowsAsync<InvalidOperationException>(DispatchAsync);
+            else if (transport == "reject")
+                await Assert.ThrowsAsync<ZlinkSubmitException>(DispatchAsync);
+            else
+                await DispatchAsync();
+            Assert.Equal(encode ? ZLinkMessageKind.Response : ZLinkMessageKind.Error, header?.Kind);
+            Assert.Equal(encode, state.Handoff.CapturesSourceIngress);
+            await session.DrainAsync(CancellationToken.None);
+            if (encode)
+                await actor.JoinCompletion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await state
+                .ExecuteDispatchAsync(static _ => ValueTask.CompletedTask, CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(encode, actor.JoinCompletion.Task.IsCompleted);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class JoinSpotProbe : IZLinkSpot
+    {
+        public IZLinkSpotContext Context => throw new NotSupportedException();
+    }
+
+    private sealed record JoinRequest(bool Encode);
+
+    private sealed record JoinResponse(bool Encode)
+    {
+        public int Value => Encode ? 1 : throw new InvalidOperationException();
+    }
+
+    private sealed class JoinRequestHandler(IZLinkActor actor)
+        : IZLinkSpotRequestHandler<JoinSpotProbe, JoinRequest, JoinResponse>
+    {
+        public ValueTask<JoinResponse> HandleAsync(
+            JoinSpotProbe spot,
+            IZLinkMessageContext context,
+            JoinRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            actor.Context.JoinSpot("target", ZLinkMessage.Empty).Defer();
+            return ValueTask.FromResult(new JoinResponse(request.Encode));
+        }
+    }
+}

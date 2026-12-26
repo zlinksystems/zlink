@@ -16,6 +16,7 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     private readonly SemaphoreSlim _drainGate = new(1, 1);
     private readonly ZLinkBoundSessionDispatchScope? _previous;
     private bool _drained;
+    private Action? _activateJoin;
     private readonly TaskCompletionSource _disposed = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -35,8 +36,10 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         }
         finally
         {
+            var activate = await _lane.RunAsync(TakeJoin).ConfigureAwait(false);
             CurrentScope.Value = _previous;
             _disposed.TrySetResult();
+            activate?.Invoke();
             await _lane.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -51,6 +54,33 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         && string.Equals(scope._actorId, actorId, StringComparison.Ordinal)
             ? scope._disposed.Task
             : null;
+
+    internal static bool TryDeferJoin(string actorId, Action activate)
+    {
+        if (CurrentEnd(actorId) is not { IsCompleted: false })
+            return false;
+        var scope = CurrentScope.Value!;
+
+        // The Actor already owns its membership barrier. Its single pending Join
+        // belongs to the reply boundary, independently of one-way submissions.
+        return AwaitStateLane(
+            scope._lane.RunAsync(() =>
+            {
+                if (scope._drained)
+                    return false;
+                scope._activateJoin = activate;
+                return true;
+            })
+        );
+    }
+
+    private Action? TakeJoin()
+    {
+        _drained = true;
+        var activate = _activateJoin;
+        _activateJoin = null;
+        return activate;
+    }
 
     public static bool TryDefer(
         string actorId,
@@ -95,7 +125,11 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
             {
                 var operation = await _lane.RunAsync(PrepareDrain).ConfigureAwait(false);
                 if (operation is null)
+                {
+                    var activate = await _lane.RunAsync(TakeJoin).ConfigureAwait(false);
+                    activate?.Invoke();
                     return;
+                }
 
                 await operation(cancellationToken).ConfigureAwait(false);
                 await _lane.RunAsync(() => CompleteDrain(operation)).ConfigureAwait(false);
