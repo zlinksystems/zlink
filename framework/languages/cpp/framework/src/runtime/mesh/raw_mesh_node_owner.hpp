@@ -641,7 +641,6 @@ class raw_mesh_node_owner_t
         std::optional<result_t<zlink::submit_result_t>> immediate_result;
         std::shared_ptr<task_t<zlink::submit_result_t>> pending_completion;
     };
-    struct send_completion_state_t;
     send_start_result_t start_send (std::span<const std::uint8_t> target_routing_id,
                                     std::span<zlink::message_t> parts,
                                     bool needs_public_completion,

@@ -77,6 +77,7 @@ rt::mesh::raw_mesh_node_options_t make_owner_options (const std::string &mesh_na
     options.descriptor.mesh_name = mesh_name;
     options.descriptor.node_routing_id = zlink::routing_id_t::from (rid).to_bytes ();
     options.descriptor.lifecycle_generation = 1;
+    options.descriptor.descriptor_revision = 1;
     options.descriptor.advertised_endpoint = endpoint;
     options.runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ();
     return options;
@@ -205,9 +206,10 @@ bool finish_mesh_linger_host (scoped_mesh_linger_host_t &host, std::chrono::mill
 {
     if (!host.thread.joinable ())
         return host.state->exited.load (std::memory_order_acquire);
-    const bool exited = wait_for_host_exit (*host.state, timeout)
-                        || ((void) host.state->app.shutdown (0ms).result_for (timeout),
-                            wait_for_host_exit (*host.state, timeout));
+    const bool exited =
+      wait_for_host_exit (*host.state, timeout)
+      || ((void) host.state->app.shutdown (std::max (1ms, timeout)).result_for (timeout),
+          wait_for_host_exit (*host.state, timeout));
     if (exited) {
         host.thread.join ();
         return true;
@@ -479,7 +481,8 @@ void run_two_host_linger_case (bool force_stop, std::chrono::milliseconds shutdo
 
     scoped_mesh_linger_host_t host (force_stop);
     wait_until_ready (host.state->app, 5s);
-    auto &owner = host.state->node->native_node ().transport ();
+    const auto native = host.state->node->native_node ().shared_from_this ();
+    auto &owner = native->transport ();
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     auto linger_at_close_ms = std::make_shared<std::atomic<std::int64_t>> (-1);
     rt::mesh::raw_mesh_node_owner_test_access_t::set_before_router_close (
@@ -694,7 +697,8 @@ TEST (MeshRouterShutdownLinger, HostServicePropagatesDrainDeadlineAndForceStop)
         rt::mesh_node_host_service_t service (failures, {state}, serializers);
         auto node = service.nodes ().front ();
         node->start ().result ().value ();
-        auto &owner = node->native_node ().transport ();
+        const auto native = node->native_node ().shared_from_this ();
+        auto &owner = native->transport ();
         EXPECT_EQ (0ms, access_t::router_linger (owner));
         std::chrono::milliseconds at_close{-1};
         access_t::set_before_router_close (owner, [&at_close] (zlink::router_socket_t &router) {
