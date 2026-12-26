@@ -1889,6 +1889,7 @@ void verify_source_reserved_cancel_preserves_queued_messages ()
 int main (int, char **)
 {
     zlink::framework::runtime::install_host_context_hooks ();
+    zlink::framework::completion_owner_t completion_owner;
     verify_single_owner_race_cancel_wins ();
     verify_single_owner_race_submit_wins ();
     verify_already_sent_request_completes_during_draining ();
