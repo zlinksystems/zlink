@@ -608,13 +608,6 @@ class ZoneSpot(
                     Messages.UpdatePositionMsg(actor.actorId, targetX, targetY, actor.isBot),
                 )
                 .await()
-            if (!actor.isBot)
-                kotlinActors
-                    .sendToActor(
-                        actor.actorId,
-                        Messages.DeliverZoneStateMsg(context.spotId(), tickValue, statePlayers()),
-                    )
-                    .await()
             return
         }
         // --8<-- [start:doc-zw-zone-change]

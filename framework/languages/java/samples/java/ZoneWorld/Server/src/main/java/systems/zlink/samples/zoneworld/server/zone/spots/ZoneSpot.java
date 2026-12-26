@@ -292,19 +292,12 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
         if (!decision.zoneChanged()) {
             actor.updatePosition(targetX, targetY);
             census.record(context.spotId(), residents.size());
-            CompletionStage<Void> submitted =
-                    context.outbound()
-                            .sendToSpot(
-                                    context.spotId(),
-                                    new Messages.UpdatePositionMsg(
-                                            actor.actorId(), targetX, targetY, actor.isBot()))
-                            .submit();
-            if (actor.isBot()) return submitted;
-            return submitted.thenCompose(
-                    ignored ->
-                            actor.send(
-                                    new Messages.ZoneStateNotify(
-                                            context.spotId(), tick, statePlayers())));
+            return context.outbound()
+                    .sendToSpot(
+                            context.spotId(),
+                            new Messages.UpdatePositionMsg(
+                                    actor.actorId(), targetX, targetY, actor.isBot()))
+                    .submit();
         }
         // --8<-- [end:doc-zw-move]
 
