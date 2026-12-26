@@ -327,74 +327,6 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public void RelocationTreeChunkBounds_KeepExact64MiBAnd256GiBLimits()
-    {
-        Assert.Equal(
-            1,
-            ZLinkRelocationTreeStore.CalculateChunkCount(ZLinkRelocationTreeStore.ChunkBytes)
-        );
-        Assert.Equal(
-            2,
-            ZLinkRelocationTreeStore.CalculateChunkCount(ZLinkRelocationTreeStore.ChunkBytes + 1UL)
-        );
-        Assert.Equal(
-            ZLinkRelocationTreeStore.MaxChunks,
-            ZLinkRelocationTreeStore.CalculateChunkCount(ZLinkRelocationTreeStore.MaxLogicalBytes)
-        );
-        Assert.Throws<InvalidOperationException>(() =>
-            ZLinkRelocationTreeStore.CalculateChunkCount(
-                ZLinkRelocationTreeStore.MaxLogicalBytes + 1
-            )
-        );
-    }
-
-    [Fact]
-    public async Task RelocationTreeReader_DecodesProtobufManifestAndChunk()
-    {
-        var chunk = GeneratedRelocationCodecConformanceTests.ReadCanonicalDurableGolden(
-            "relocation-data-chunk-v2"
-        );
-        var manifest = GeneratedRelocationCodecConformanceTests.ReadCanonicalDurableGolden(
-            "relocation-manifest-v2"
-        );
-        var store = new RecordingRelocationStore();
-        store.Seed("chunk-0", chunk);
-        store.Seed("manifest", manifest);
-
-        var read = await ZLinkRelocationTreeStore.ReadAsync(
-            store,
-            "manifest",
-            GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(manifest),
-            CancellationToken.None
-        );
-
-        Assert.Equal(ReadCanonicalRelocationGolden().Length, read.LogicalLength);
-        Assert.Equal(1, read.ChunkCount);
-        Assert.Equal(
-            Enumerable.Range(0, 32).Select(static value => (byte)value),
-            read.Envelope.InventoryDigest.ToArray()
-        );
-
-        var writer = new RecordingRelocationStore();
-        var stored = await ZLinkRelocationTreeStore.PutAsync(
-            writer,
-            read.Envelope,
-            TimeSpan.FromHours(24),
-            CancellationToken.None
-        );
-        var rewritten = await ZLinkRelocationTreeStore.ReadAsync(
-            writer,
-            stored.Root.Reference,
-            stored.Root.ChecksumCrc32c,
-            CancellationToken.None
-        );
-        Assert.Equal(
-            read.Envelope.CanonicalLogicalStream.ToArray(),
-            rewritten.Envelope.CanonicalLogicalStream.ToArray()
-        );
-    }
-
-    [Fact]
     public void CanonicalRelocationEnvelopeProjectsSavedWorkAndTimers()
     {
         var logical = ReadCanonicalRelocationGolden();
@@ -726,33 +658,6 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task CanonicalTreeRoundTripPreservesFrozenLogicalStream()
-    {
-        var logical = ReadCanonicalRelocationGolden();
-        var canonical = ZLinkRelocationEnvelopeCodec.DecodeOwned(
-            logical,
-            expectedStream: GeneratedRelocationCodecConformanceTests.LogicalGoldenManifest
-        );
-        var store = new RecordingRelocationStore();
-
-        var stored = await ZLinkRelocationTreeStore.PutAsync(
-            store,
-            canonical,
-            TimeSpan.FromHours(24),
-            CancellationToken.None
-        );
-        var restored = await ZLinkRelocationTreeStore.GetAsync(
-            store,
-            stored.Root.Reference,
-            stored.Root.ChecksumCrc32c,
-            CancellationToken.None
-        );
-
-        Assert.Equal(logical, restored.CanonicalLogicalStream.ToArray());
-        Assert.Equal(logical, ZLinkRelocationEnvelopeCodec.Encode(restored));
-    }
-
-    [Fact]
     public void CanonicalEnvelopeDoesNotSerializePrivateParticipantRecovery()
     {
         var recovery = ZLinkCanonicalParticipantRecoveryCodec.Encode(
@@ -885,89 +790,6 @@ public sealed partial class RelocationRuntimeTests
 
     private static byte[] ReadCanonicalRelocationGolden() =>
         GeneratedRelocationCodecConformanceTests.ReadLogicalGolden();
-
-    [Fact]
-    public async Task RelocationTreeStore_AwaitsAsyncOnlyStoreWithoutLargeEagerBuffer()
-    {
-        var store = new AsyncOnlyRelocationStore();
-        var envelope = CreateEnvelope();
-
-        var stored = await ZLinkRelocationTreeStore.PutAsync(
-            store,
-            envelope,
-            TimeSpan.FromHours(24),
-            CancellationToken.None
-        );
-        var restored = await ZLinkRelocationTreeStore.GetAsync(
-            store,
-            stored.Root.Reference,
-            stored.Root.ChecksumCrc32c,
-            CancellationToken.None
-        );
-
-        Assert.Equal(envelope.Participants.Count, stored.ChunkCount);
-        Assert.True(store.YieldCount >= 4);
-        Assert.Equal(
-            ZLinkRelocationEnvelopeCodec.ComputeEncodedSha256(envelope),
-            ZLinkRelocationEnvelopeCodec.ComputeEncodedSha256(restored)
-        );
-        Assert.All(
-            store.PayloadSizes,
-            static size => Assert.InRange(size, 1, ZLinkRelocationTreeStore.ChunkBytes + 64 * 1024)
-        );
-    }
-
-    [Fact]
-    public async Task RelocationTreeRenew_RejectsPartialProviderRenew()
-    {
-        var store = new AsyncOnlyRelocationStore();
-        var stored = await ZLinkRelocationTreeStore.PutAsync(
-            store,
-            CreateEnvelope(),
-            TimeSpan.FromHours(24),
-            CancellationToken.None
-        );
-        store.FailRenewAt = 2;
-
-        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
-            ZLinkRelocationTreeStore
-                .RenewTreeAsync(
-                    store,
-                    stored.Root.Reference,
-                    stored.Root.ChecksumCrc32c,
-                    TimeSpan.FromHours(24),
-                    CancellationToken.None
-                )
-                .AsTask()
-        );
-    }
-
-    [Fact]
-    public async Task RelocationTreeReadTreatsMissingAcceptedDataAsDataLoss()
-    {
-        var store = new RecordingRelocationStore();
-        var stored = await ZLinkRelocationTreeStore.PutAsync(
-            store,
-            CreateEnvelope(),
-            TimeSpan.FromHours(24),
-            CancellationToken.None
-        );
-        var chunkReference = store.Payloads.Keys.First(reference =>
-            reference != stored.Root.Reference
-        );
-        store.Payloads.Remove(chunkReference);
-
-        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
-            ZLinkRelocationTreeStore
-                .GetAsync(
-                    store,
-                    stored.Root.Reference,
-                    stored.Root.ChecksumCrc32c,
-                    CancellationToken.None
-                )
-                .AsTask()
-        );
-    }
 
     [Fact]
     public void ActorRelocationAuthorityPhase_PreservesStoredRouteAndHidesIngress()
@@ -1576,16 +1398,14 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task NormalizationResponseLossRetriesFinalRootDeletion()
+    public async Task NormalizationFailureDoesNotSignalTerminalUntilConfirmed()
     {
         var stage = CreateTargetStageForHeldJournal();
-        stage.RememberFinalRoot("completed-root", 17);
         var authorityNormalized = false;
-        var deleted = new List<string>();
 
         await Assert.ThrowsAsync<IOException>(() =>
             ZLinkSpotRetireTargetRuntime
-                .ReleaseFinalRootAfterNormalizationAsync(
+                .NormalizeAndSignalTerminalAsync(
                     stage,
                     () =>
                     {
@@ -1593,11 +1413,6 @@ public sealed partial class RelocationRuntimeTests
                         return ValueTask.FromException(
                             new IOException("normalization response lost")
                         );
-                    },
-                    reference =>
-                    {
-                        deleted.Add(reference);
-                        return ValueTask.CompletedTask;
                     }
                 )
                 .AsTask()
@@ -1605,60 +1420,33 @@ public sealed partial class RelocationRuntimeTests
 
         Assert.True(authorityNormalized);
         Assert.False(stage.Terminal.Task.IsCompleted);
-        Assert.Empty(deleted);
 
-        await ZLinkSpotRetireTargetRuntime.ReleaseFinalRootAfterNormalizationAsync(
+        await ZLinkSpotRetireTargetRuntime.NormalizeAndSignalTerminalAsync(
             stage,
-            static () => ValueTask.CompletedTask,
-            reference =>
-            {
-                Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
-                deleted.Add(reference);
-                return ValueTask.CompletedTask;
-            }
+            static () => ValueTask.CompletedTask
         );
 
-        Assert.Equal(["completed-root"], deleted);
-        Assert.Equal(("completed-root", 17U), stage.GetFinalRoot());
+        Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
     }
 
     [Fact]
-    public void TargetStageTracksTheLatestVerifiedSuccessorRoot()
+    public async Task NormalizationGenerationExhaustionDoesNotSignalTerminal()
     {
         var stage = CreateTargetStageForHeldJournal();
-
-        stage.RememberFinalRoot("completed-root-1", 17);
-        stage.RememberFinalRoot("completed-root-2", 23);
-
-        Assert.Equal(("completed-root-2", 23U), stage.GetFinalRoot());
-    }
-
-    [Fact]
-    public async Task NormalizationGenerationExhaustionPreservesFinalRoot()
-    {
-        var stage = CreateTargetStageForHeldJournal();
-        stage.RememberFinalRoot("completed-root", 17);
-        var deleted = false;
 
         await Assert.ThrowsAsync<ZLinkAuthorityGenerationExhaustedException>(() =>
             ZLinkSpotRetireTargetRuntime
-                .ReleaseFinalRootAfterNormalizationAsync(
+                .NormalizeAndSignalTerminalAsync(
                     stage,
                     static () =>
                         ValueTask.FromException(
                             new ZLinkAuthorityGenerationExhaustedException("normalizing authority")
-                        ),
-                    _ =>
-                    {
-                        deleted = true;
-                        return ValueTask.CompletedTask;
-                    }
+                        )
                 )
                 .AsTask()
         );
 
-        Assert.False(deleted);
-        Assert.Equal(("completed-root", 17U), stage.GetFinalRoot());
+        Assert.False(stage.Terminal.Task.IsCompleted);
     }
 
     [Fact]
@@ -3603,7 +3391,7 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public void InstanceSpotFactoryRequiresRelocationStoreBeforeRuntimeStartup()
+    public void InstanceSpotFactoryDoesNotRequireRelocationStoreBeforeRuntimeStartup()
     {
         var registration = NewObjectServerRegistration(out var server);
         var options = new ZLinkFrameworkOptionsBuilder(registration);
@@ -3613,15 +3401,11 @@ public sealed partial class RelocationRuntimeTests
             factory => factory.DisableRelocation()
         );
 
-        var failure = Assert.Throws<ZLinkConfigurationException>(() =>
-            ZLinkFrameworkRegistrationValidator.Validate(registration)
-        );
-
-        Assert.Contains("requires exactly one Relocation Store", failure.Message);
+        ZLinkFrameworkRegistrationValidator.Validate(registration);
     }
 
     [Fact]
-    public void RecreateAndSnapshotPoliciesRequireRelocationStoreButDisabledDoesNot()
+    public void RecreateAndSnapshotPoliciesDoNotRequireRelocationStore()
     {
         var disabled = NewObjectServerRegistration(out var disabledServer);
         var disabledOptions = new ZLinkFrameworkOptionsBuilder(disabled);
@@ -3648,10 +3432,7 @@ public sealed partial class RelocationRuntimeTests
                 }
             );
 
-            var failure = Assert.Throws<ZLinkConfigurationException>(() =>
-                ZLinkFrameworkRegistrationValidator.Validate(registration)
-            );
-            Assert.Contains("requires exactly one Relocation Store", failure.Message);
+            ZLinkFrameworkRegistrationValidator.Validate(registration);
         }
     }
 
@@ -4049,12 +3830,10 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task AggregateRelocationPublishesWholeSpotParticipantsWithOneCommit()
     {
-        var relocation = new RecordingRelocationStore();
         var authority = new RecordingAuthorityStore();
         var coordinator = new ZLinkAggregateRelocationCoordinator(
             new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
-            authority,
-            relocation
+            authority
         );
         var envelope = CreateEnvelope();
         var request = new ZLinkAggregateRelocationRequest(
@@ -4113,17 +3892,11 @@ public sealed partial class RelocationRuntimeTests
                 read.Snapshot.Payload.ToArray()
             );
         }
-        var ordered = relocation
-            .Events.Concat(authority.Events)
-            .OrderBy(static item => item.Sequence)
-            .ToArray();
-        var prepareSequence = ordered.Single(static item => item.Name == "prepare").Sequence;
-        Assert.All(
-            ordered.Where(static item => item.Name == "put"),
-            item => Assert.True(item.Sequence < prepareSequence)
-        );
+        var prepareSequence = authority
+            .Events.Single(static item => item.Name == "prepare")
+            .Sequence;
         Assert.True(
-            ordered.Single(static item => item.Name == "commit").Sequence > prepareSequence
+            authority.Events.Single(static item => item.Name == "commit").Sequence > prepareSequence
         );
         Assert.Equal(
             ZLinkAggregateInventoryDigest.Compute(request.Participants),
@@ -4134,12 +3907,10 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task AggregateRelocationCoordinatorPublishesTenThousandParticipants()
     {
-        var relocation = new RecordingRelocationStore();
         var authority = new RecordingAuthorityStore();
         var coordinator = new ZLinkAggregateRelocationCoordinator(
             new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
-            authority,
-            relocation
+            authority
         );
         var envelope = CreateLargeEnvelope(10_000);
         var request = new ZLinkAggregateRelocationRequest(
@@ -4175,15 +3946,13 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task AggregatePrepareGenerationExhaustionIsImmediateAndStable()
     {
-        var relocation = new RecordingRelocationStore();
         var authority = new RecordingAuthorityStore
         {
             AggregatePrepareResult = new ZLinkAggregatePrepareResult.GenerationExhausted(),
         };
         var coordinator = new ZLinkAggregateRelocationCoordinator(
             new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
-            authority,
-            relocation
+            authority
         );
 
         await Assert.ThrowsAsync<ZLinkAuthorityGenerationExhaustedException>(() =>
@@ -4192,21 +3961,19 @@ public sealed partial class RelocationRuntimeTests
 
         Assert.Equal(1, authority.Events.Count(static item => item.Name == "prepare"));
         Assert.Equal(0, authority.PublishedCount);
-        Assert.Equal("delete", relocation.Events[^1].Name);
+        Assert.Contains(authority.Events, static item => item.Name == "abort");
     }
 
     [Fact]
     public async Task AggregateCommitGenerationExhaustionDoesNotRetry()
     {
-        var relocation = new RecordingRelocationStore();
         var authority = new RecordingAuthorityStore
         {
             AggregateCommitResult = ZLinkAggregateCommitResult.GenerationExhausted,
         };
         var coordinator = new ZLinkAggregateRelocationCoordinator(
             new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
-            authority,
-            relocation
+            authority
         );
         await Assert.ThrowsAsync<ZLinkAuthorityGenerationExhaustedException>(() =>
             coordinator.PublishAsync(CreateAggregateRelocationRequest(CreateEnvelope())).AsTask()

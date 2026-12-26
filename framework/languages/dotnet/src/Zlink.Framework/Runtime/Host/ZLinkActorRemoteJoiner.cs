@@ -868,11 +868,6 @@ internal sealed class ZLinkActorRemoteJoiner(
                 )
                 .ConfigureAwait(false);
             var committedFrames = actorState.Handoff.SnapshotFrames();
-            var relocationStore =
-                registration.Locations.ResolveRelocationStore()
-                ?? throw new ZLinkConfigurationException(
-                    "Cross-node Actor relocation requires a Relocation Store."
-                );
             var relocationId = Guid.ParseExact(handoffId, "N");
             var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId);
             // The immutable root cannot contain its own reference, checksum, or

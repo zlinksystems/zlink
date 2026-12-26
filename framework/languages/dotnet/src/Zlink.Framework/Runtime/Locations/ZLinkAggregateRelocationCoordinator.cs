@@ -40,8 +40,7 @@ internal sealed class ZLinkAuthorityGenerationExhaustedException(string operatio
 
 internal sealed class ZLinkAggregateRelocationCoordinator(
     IZLinkRuntimeFailureReporter failureReporter,
-    IZLinkLocationRepository authorityStore,
-    IZLinkRelocationRepository relocationStore
+    IZLinkLocationRepository authorityStore
 )
 {
     private sealed record PublicationState(
@@ -53,26 +52,19 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
     );
 
     private const int MaxPublicationProbeConcurrency = 64;
-    private static readonly TimeSpan Retention = TimeSpan.FromHours(24);
 
     internal async ValueTask<ZLinkAggregateRelocationPublished> PublishAsync(
         ZLinkAggregateRelocationRequest request,
-        CancellationToken cancellationToken = default,
-        ZLinkRelocationStored? acceptedRelocation = null
+        CancellationToken cancellationToken = default
     )
     {
-        var publication = await PreparePublicationAsync(
-                request,
-                acceptedRelocation,
-                cancellationToken
-            )
+        var publication = await PreparePublicationAsync(request, cancellationToken)
             .ConfigureAwait(false);
         return await CommitPublicationAsync(publication, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<PublicationState> PreparePublicationAsync(
         ZLinkAggregateRelocationRequest request,
-        ZLinkRelocationStored? acceptedRelocation,
         CancellationToken cancellationToken
     )
     {
@@ -111,39 +103,10 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
             Convert.ToHexString(inventoryDigest).ToLowerInvariant(),
             checked((ulong)envelope.CanonicalApplicationVersion)
         );
-        var ownsStoredRoot = acceptedRelocation is null;
-        var stored =
-            acceptedRelocation
-            ?? (
-                await ZLinkRelocationTreeStore
-                    .PutAsync(relocationStore, envelope, Retention, cancellationToken)
-                    .ConfigureAwait(false)
-            ).Root;
+        var stored = new ZLinkRelocationStored(string.Empty, 0, default, default);
         var fence = new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration);
         try
         {
-            var restored = await ZLinkRelocationTreeStore
-                .GetAsync(
-                    relocationStore,
-                    stored.Reference,
-                    stored.ChecksumCrc32c,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (
-                restored.AggregateId != envelope.AggregateId
-                || (
-                    envelope.CanonicalLogicalStream.IsEmpty
-                        ? restored.AggregateGeneration != envelope.AggregateGeneration
-                        : restored.CanonicalApplicationVersion
-                            != envelope.CanonicalApplicationVersion
-                )
-                || !restored.InventoryDigest.Span.SequenceEqual(inventoryDigest.AsSpan())
-            )
-                throw new ZLinkRelocationDataLostException(
-                    "Relocation Store did not preserve the aggregate root."
-                );
-
             var publicationParticipants = request
                 .Participants.Select(participant => new ZLinkAggregateParticipant(
                     participant.Envelope.AuthorityKey,
@@ -201,33 +164,22 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                 throw;
 
             // Prepare may fail after the provider has claimed the aggregate
-            // staging row or installed participant fences. The local
-            // The absence of a returned prepare result does not prove that
-            // no authority state changed.
-            // Delete the immutable payload only after the authority provider
-            // confirms that the deterministic aggregate fence was aborted.
-            var safeToDelete = false;
+            // staging row or installed participant fences. The absence of a
+            // returned prepare result does not prove that no authority state
+            // changed, so abort the deterministic aggregate fence.
             try
             {
-                var abort = await authorityStore
+                _ = await authorityStore
                     .AbortAggregateAsync(fence, cancellationToken)
                     .ConfigureAwait(false);
-                safeToDelete =
-                    abort
-                        is ZLinkAggregateAbortResult.Aborted
-                            or ZLinkAggregateAbortResult.AlreadyAborted;
             }
             catch (Exception exception)
             {
-                // An ambiguous authority state keeps the immutable root
-                // available for provider reconciliation and recovery.
                 failureReporter.ReportRuntimeTaskException(
                     nameof(PreparePublicationAsync),
                     exception
                 );
             }
-            if (safeToDelete && ownsStoredRoot)
-                await DeleteOrphanAsync(stored.Reference).ConfigureAwait(false);
             throw;
         }
     }
@@ -240,15 +192,6 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            await ZLinkRelocationTreeStore
-                .RenewTreeAsync(
-                    relocationStore,
-                    publication.Relocation.Reference,
-                    publication.Relocation.ChecksumCrc32c,
-                    Retention,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
             var commit = await authorityStore
                 .CommitAggregateAsync(
                     publication.Fence,
@@ -476,20 +419,6 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
 
         internal static AggregatePublicationProbeResult NotPublished { get; } =
             new(AggregatePublicationProbe.NotPublished);
-    }
-
-    private async ValueTask DeleteOrphanAsync(string reference)
-    {
-        try
-        {
-            await ZLinkRelocationTreeStore
-                .DeleteTreeAsync(relocationStore, reference, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            failureReporter.ReportRuntimeTaskException(nameof(DeleteOrphanAsync), exception);
-        }
     }
 
     private static void Validate(ZLinkAggregateRelocationRequest request)

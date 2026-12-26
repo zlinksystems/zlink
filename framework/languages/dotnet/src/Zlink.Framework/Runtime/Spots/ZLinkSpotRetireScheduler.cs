@@ -171,7 +171,6 @@ internal sealed record ZLinkPreparedSpotRetireStaging(
 /// </summary>
 internal sealed class ZLinkSpotRetireScheduler(
     IZLinkLocationRepository authorityStore,
-    IZLinkRelocationRepository relocationStore,
     IZLinkSpotRetireTarget target,
     ZLinkFrameworkRuntime runtime,
     IZLinkBackendSpotNode sourceNode
@@ -711,13 +710,12 @@ internal sealed class ZLinkSpotRetireScheduler(
                     inventory.SourceNodeRid,
                     sourceDescriptor.ApplicationVersion
                 );
-                var stagingRoot = await new ZLinkRelocationPublicationCoordinator(
-                    runtime.ErrorSink,
-                    authorityStore,
-                    relocationStore
-                )
-                    .PrepareAsync(stagingEnvelope, cancellationToken)
-                    .ConfigureAwait(false);
+                // Direct transfer: the encoded envelope stays in memory and is
+                // sent directly to the target without writing to a Relocation Store.
+                var stagingRoot = new ZLinkPreparedRelocation(
+                    new ZLinkRelocationStored(string.Empty, 0, default, default),
+                    stagingEnvelope
+                );
                 staging = new ZLinkPreparedSpotRetireStaging(stagingRoot, participants);
                 await WriteSourceProgressAsync(
                         preparingAuthority,
@@ -1284,19 +1282,10 @@ internal sealed class ZLinkSpotRetireScheduler(
                         .ConfigureAwait(false);
             }
 
-            async ValueTask DiscardStagingAsync()
+            ValueTask DiscardStagingAsync()
             {
-                if (staging is null)
-                    return;
-                var discard = staging;
                 staging = null;
-                await new ZLinkRelocationPublicationCoordinator(
-                    runtime.ErrorSink,
-                    authorityStore,
-                    relocationStore
-                )
-                    .DiscardPreparedAsync(discard.Root)
-                    .ConfigureAwait(false);
+                return ValueTask.CompletedTask;
             }
         }
         finally

@@ -227,8 +227,7 @@ public sealed partial class RelocationRuntimeTests
 
             if (publication == StagedAuthorityPublication.Complete)
             {
-                // The live cutover owns its verified root while source completion is absent.
-                stage.RememberFinalRoot("published-root", 37);
+                // The live cutover proceeds while source completion is absent.
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                     target
                         .PublishInboundAsync(
@@ -239,7 +238,6 @@ public sealed partial class RelocationRuntimeTests
                         .AsTask()
                 );
                 Assert.Equal(1, Volatile.Read(ref stage.AuthorityPublished));
-                Assert.Equal(("published-root", 37U), stage.GetFinalRoot());
                 Assert.Equal(
                     committed.AuthorityOwnerGeneration,
                     stage.TargetAuthorityOwnerGeneration

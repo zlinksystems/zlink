@@ -1212,13 +1212,6 @@ public sealed class StandaloneActorRelocationRuntimeTests
             ),
             applicationVersion: 7
         );
-        var relocationStore = new ProgressRelocationStore();
-        var stored = await ZLinkRelocationTreeStore.PutAsync(
-            relocationStore,
-            identity,
-            TimeSpan.FromHours(24),
-            CancellationToken.None
-        );
         var participant = Assert.Single(identity.Participants);
         var target = TargetDescriptor();
         var targetAuthority = SourceActorAuthority() with
@@ -1254,8 +1247,8 @@ public sealed class StandaloneActorRelocationRuntimeTests
                 target.Rid.ToHex(),
                 target.LifecycleGeneration,
                 4,
-                stored.Root.Reference,
-                stored.Root.ChecksumCrc32c,
+                ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
+                0,
                 7
             )
             {
@@ -1295,7 +1288,6 @@ public sealed class StandaloneActorRelocationRuntimeTests
         var owner = new ZLinkLocationOwnerToken(target.OwnerId, target.LeaseGeneration);
         var coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
             authorityStore,
-            relocationStore,
             new ZLinkStandaloneActorRelocationTargetFence(
                 relocationId,
                 1,
@@ -1314,7 +1306,6 @@ public sealed class StandaloneActorRelocationRuntimeTests
         Assert.Equal((byte)LegacyPhase.Activating, activating.Canonical!.Phase);
         coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
             authorityStore,
-            relocationStore,
             new ZLinkStandaloneActorRelocationTargetFence(
                 relocationId,
                 1,
@@ -1389,7 +1380,6 @@ public sealed class StandaloneActorRelocationRuntimeTests
                 .Snapshot.StoreVersion;
             var stale = new ZLinkStandaloneActorRelocationProgressCoordinator(
                 authorityStore,
-                relocationStore,
                 staleFence
             );
             var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
@@ -1407,7 +1397,6 @@ public sealed class StandaloneActorRelocationRuntimeTests
         }
         coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
             authorityStore,
-            relocationStore,
             new ZLinkStandaloneActorRelocationTargetFence(
                 relocationId,
                 1,
