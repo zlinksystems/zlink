@@ -14,6 +14,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/actor_transfer_coordinator.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -242,6 +243,26 @@ void verify_already_sent_request_completes_during_draining ()
     target.close ();
 }
 
+protocol::instance_spot_activation_header_t
+make_activation_header (const mesh::service_node_descriptor_t &local,
+                        const mesh::service_node_descriptor_t &remote,
+                        std::string spot_id,
+                        std::uint64_t seq)
+{
+    return {.target = {.target_node_routing_id = remote.node_routing_id,
+                       .target_node_generation = remote.lifecycle_generation,
+                       .spot_id = std::move (spot_id),
+                       .object_generation = 1,
+                       .authority_owner_generation = 1,
+                       .owner_id = "owner-u",
+                       .owner_lease_generation = 1,
+                       .store_version = "v1"},
+            .source_node_generation = local.lifecycle_generation,
+            .source_node_routing_id = local.node_routing_id,
+            .request = true,
+            .operation = {local.lifecycle_generation, seq}};
+}
+
 void verify_all_preconnect_paths_cancel_with_shutting_down ()
 {
     mesh::raw_mesh_node_owner_t source (make_options ('p'));
@@ -255,6 +276,7 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
     const protocol::application_payload_t payload{
       "Ping", "application/json", {std::uint8_t{'{'}, std::uint8_t{'}'}}};
     const auto future_deadline = foundation::operation_registry_t::clock_t::now () + 15s;
+    const auto deadline_unix_ms = runtime::messaging::request_deadline_unix_ms (future_deadline);
 
     auto node_term = std::make_shared<recorded_terminal_t> ();
     auto node_task = source.request_to_node (remote.node_routing_id, payload, 15s,
@@ -294,8 +316,8 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       local.lifecycle_generation,
       "spot-new",
       "spot-type",
-      {"res-1", "v1", 1, 1, remote.node_routing_id, remote.lifecycle_generation, "owner-u", 1, 0},
-      0};
+      {"res-1", "v1", 1, 1, remote.node_routing_id, remote.lifecycle_generation, "owner-u", 1, 1},
+      deadline_unix_ms};
     auto spot_create_task = source.request_user_spot_create (
       remote.node_routing_id, spot_create, 15s,
       foundation::completion_sink_t::with_reply (
@@ -311,7 +333,7 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       local.node_routing_id,
       local.lifecycle_generation,
       {"spot-1", 1, remote.node_routing_id, remote.lifecycle_generation, 1, "v1"},
-      0};
+      deadline_unix_ms};
     auto spot_close_task = source.request_user_spot_close (
       remote.node_routing_id, spot_close, future_deadline,
       foundation::completion_sink_t::with_reply (
@@ -328,8 +350,8 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       local.lifecycle_generation,
       "actor-new",
       "actor-type",
-      {"res-2", "v1", 1, 1, remote.node_routing_id, remote.lifecycle_generation, "owner-u", 1, 0},
-      0};
+      {"res-2", "v1", 1, 1, remote.node_routing_id, remote.lifecycle_generation, "owner-u", 1, 1},
+      deadline_unix_ms};
     auto actor_create_task =
       source.request_actor_create (remote.node_routing_id, actor_create, 15s,
                                    foundation::completion_sink_t::with_reply (
@@ -339,17 +361,7 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
                                      }));
 
     auto activation_term = std::make_shared<recorded_terminal_t> ();
-    const protocol::instance_spot_activation_header_t activation{
-      {remote.node_routing_id, remote.lifecycle_generation, "inst-1", "mesh", "inst-type", "v1", 0,
-       1, 1},
-      local.lifecycle_generation,
-      local.node_routing_id,
-      std::nullopt,
-      true,
-      {local.lifecycle_generation, 504},
-      0,
-      false,
-      0};
+    const auto activation = make_activation_header (local, remote, "inst-1", 504);
     auto activation_task = source.request_instance_spot_activation (
       remote.node_routing_id, activation, std::nullopt, payload, 15s,
       foundation::completion_sink_t::with_reply (
@@ -403,7 +415,7 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       0,
       0,
       1,
-      0};
+      deadline_unix_ms};
     auto prepare_task = source.request_relocation_prepare (remote.node_routing_id, prepare, 15s);
 
     // Pre-submit local reservation (actor_client pattern before resolve completes).
@@ -427,6 +439,23 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       },
       runtime::mesh_request_surface_t::none, true));
 
+    // Infrastructure requests return once scheduled. A codec failure can leave a registry
+    // entry even though the task has already failed.
+    const auto scheduled = [] (auto &task) {
+        const auto result = task.result_for (2s);
+        return result && *result && result->value ();
+    };
+    assert (scheduled (spot_create_task));
+    assert (scheduled (spot_close_task));
+    assert (scheduled (actor_create_task));
+    assert (scheduled (session_bind_task));
+    assert (!node_task.await_ready ());
+    assert (!spot_task.await_ready ());
+    assert (!actor_task.await_ready ());
+    assert (!activation_task.await_ready ());
+    assert (!session_close_task.await_ready ());
+    assert (!join_task.await_ready ());
+    assert (!prepare_task.await_ready ());
     wait_until ([&] { return source.pending_operation_count () == 13u; }, [] {});
 
     const auto started = std::chrono::steady_clock::now ();
@@ -511,10 +540,6 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
     (void) node_task.result_for (2s);
     (void) spot_task.result_for (2s);
     (void) actor_task.result_for (2s);
-    (void) spot_create_task.result_for (2s);
-    (void) spot_close_task.result_for (2s);
-    (void) actor_create_task.result_for (2s);
-    (void) session_bind_task.result_for (2s);
 
     assert (source.pending_operation_count () == 0u);
     source.close ();
@@ -555,22 +580,6 @@ void verify_instance_spot_activation_shutting_down_both_orders ()
 {
     const protocol::application_payload_t payload{
       "Activate", "application/json", {std::uint8_t{'{'}, std::uint8_t{'}'}}};
-    const auto make_activation_header = [] (const mesh::service_node_descriptor_t &local,
-                                            const mesh::service_node_descriptor_t &remote,
-                                            std::uint64_t seq) {
-        return protocol::instance_spot_activation_header_t{
-          {remote.node_routing_id, remote.lifecycle_generation, "inst-race", "mesh", "inst-type",
-           "v1", 0, 1, 1},
-          local.lifecycle_generation,
-          local.node_routing_id,
-          std::nullopt,
-          true,
-          {local.lifecycle_generation, seq},
-          0,
-          false,
-          0};
-    };
-
     // Order A: drain wins before register_operation.
     {
         mesh::raw_mesh_node_owner_t source (make_options ('a'));
@@ -584,8 +593,8 @@ void verify_instance_spot_activation_shutting_down_both_orders ()
 
         auto term = std::make_shared<recorded_terminal_t> ();
         auto activation_task = source.request_instance_spot_activation (
-          remote.node_routing_id, make_activation_header (local, remote, 701), std::nullopt,
-          payload, 15s,
+          remote.node_routing_id, make_activation_header (local, remote, "inst-race", 701),
+          std::nullopt, payload, 15s,
           foundation::completion_sink_t::with_reply (
             [term] (foundation::operation_terminal_t terminal, foundation::completion_payload_t) {
                 term->record (terminal);
@@ -614,8 +623,8 @@ void verify_instance_spot_activation_shutting_down_both_orders ()
 
         auto term = std::make_shared<recorded_terminal_t> ();
         auto activation_task = source.request_instance_spot_activation (
-          remote.node_routing_id, make_activation_header (local, remote, 702), std::nullopt,
-          payload, 15s,
+          remote.node_routing_id, make_activation_header (local, remote, "inst-race", 702),
+          std::nullopt, payload, 15s,
           foundation::completion_sink_t::with_reply (
             [term] (foundation::operation_terminal_t terminal, foundation::completion_payload_t) {
                 term->record (terminal);
