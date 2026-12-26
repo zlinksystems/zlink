@@ -857,8 +857,8 @@ Actor creation callback의 결과는 다음과 같다.
 | Callback exception | `Failed`로 구분한다 |
 | Recovery cleanup | terminal을 만들지 않는 `Abort`로 구분한다 |
 
-Creating을 기다린 서로 다른 operation은 Ready가 되면 `Existing`을
-반환하고, rejection·failure cleanup으로 Missing이 되면 새 reservation을 경쟁한다.
+Creating을 기다린 서로 다른 operation은 Ready가 되면 `GetOrCreate`는 `Existing`을 반환하고
+`Create`는 already-exists 오류로 끝난다. Rejection·failure cleanup으로 Missing이 되면 새 reservation을 경쟁한다.
 앞선 attempt의 application reply를 공유하지 않는다.
 
 같은 source Node RID·lifecycle

@@ -1510,10 +1510,10 @@ in the table below apply only to a record whose owner lease is valid.
 | Current record | `Create` | `GetOrCreate` |
 |---|---|---|
 | `Ready` of the same type | `AlreadyExists` | existing ref |
-| `Creating` of the same type | `AlreadyExists` | waits for the in-progress creation result. |
+| `Creating` of the same type | An Actor waits for the in-progress creation result, then follows [Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate). A User Spot gets `AlreadyExists`. | waits for the in-progress creation result. |
 | `Closing` of the same type | `AlreadyExists` | For Actors and User Spots, follows the authority-change wait and subsequent steps in [Spot address messaging §3.2](../03-spot-actor/06-spot-address-messaging.en.md#32-convergence-of-concurrent-requests). When called in the turn that destroyed that Actor, it ends with the error in [Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate) before the Store is read. |
 | A different Actor type | `TypeMismatch` | `TypeMismatch` |
-| A different Spot kind or type | `TypeMismatch` | `TypeMismatch` |
+| A different Spot kind or type | A User Spot gets `AlreadyExists`. The Framework issues the ID, so types are not compared. | `TypeMismatch` |
 
 If the deadline passes while waiting without the creation-completion condition being met,
 it's [`DeadlineExceeded`](../00-foundation/02-glossary.en.md#deadlineexceeded). The next call re-reads
@@ -2729,7 +2729,8 @@ store record golden fixture. Each item maps to one test.
 - When the first candidate has no room, the source creates on the next candidate, and no reservation or pending capacity
   stays on the first.
 - When `Reserve` fails because of another request's authority record, the candidate isn't excluded and the record is read
-  again: `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`.
+  again. If it is `Ready` with the same type, `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`. If it is
+  `Creating`, the table in §7 applies.
 - When the connection breaks before the deadline and only command 20 is lost for an Actor or User Spot, the source gets the
   stored `Created` or `Rejected` and doesn't send the request again.
 - When command 20 is lost and the Store does not answer, the call ends with the original failure if the renew timeout expires

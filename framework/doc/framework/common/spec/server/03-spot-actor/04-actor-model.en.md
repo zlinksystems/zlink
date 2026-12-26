@@ -507,7 +507,11 @@ implemented by exposing the Actor as Ready and then destroying it.
 
 Running exclusive `Create` when a Ready Actor of the same type already exists
 ends with `AlreadyExists`. If an Actor of a different type exists, it ends
-with `TypeMismatch`.
+with `TypeMismatch`. If an Actor of the same type is Creating, the call waits for the result of that
+creation. A rejected or failed creation leaves no Actor, so Creating alone doesn't mean that the Actor
+already exists. Once it is Ready the call ends with `AlreadyExists`, and once the authority is gone the
+call competes for a new creation within the remaining deadline. If a destroy is in progress, the call
+ends with `AlreadyExists` without waiting for it.
 
 An Actor record whose owner has ended (for example, by a forced termination) follows the release rule of [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
 
@@ -779,7 +783,10 @@ Gate, Yield, Actor-claim, and self-request observations reference
   waits for the same attempt's completion.
 - A different operation observing Creating receives `Existing` after Ready,
   and competes for a new reservation after rejection/failure cleanup,
-  without sharing an earlier application reply.
+  without sharing an earlier application reply. `Create` receives
+  `AlreadyExists` after Ready instead of `Existing`.
+- `Create` for an Actor that another turn or another node is destroying ends
+  with `AlreadyExists` without waiting.
 - A create resent with the same source Node RID, lifecycle generation and
   `OperationId` receives the same semantic result as the first attempt
   (`Created`, `Rejected`, `Failed` and the optional reply) within 5 minutes
