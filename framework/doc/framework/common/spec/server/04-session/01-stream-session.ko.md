@@ -278,7 +278,14 @@ Session reader가 다음 frame을 읽기 전에 host의 application job permit�
 idle 기한을 판정하지 않는다. 기다리는 원인이 peer가 아니라 host이기 때문이다. Permit을 받으면 두 기한을 그 시각부터
 다시 잰다. 기다리는 동안에도 서버의 heartbeat ping 송신은 interval대로 계속한다. (#5583)
 
-무수신 기한과 idle 기한의 만료는 그 session의 frame을 읽는 reader가 확정한다. Timer는 기한이 된 것을 reader에 알리기만 하고 session을 직접 닫지 않는다. Reader는 판정 시점에 이미 수신해 처리할 수 있는 완전한 frame을 먼저 반영한 뒤 만료를 확정하므로, host 지연 때문에 아직 읽지 않은 ping이나 packet이 있는 session을 무수신으로 닫지 않는다. 이 반영은 현재 수신 회전 하나까지이며 회전 상한은 [application job queue §4](../01-execution/04-application-job-queue-and-backpressure.ko.md#4-소켓에서-여러-건-읽기-구현)의 건수 한도(회전 하나당 64개)를 따른다. 따라서 다른 session의 연속 입력이 한 session의 만료 확정을 한 회전보다 오래 미루지 않는다. 일부만 도착한 frame은 기한을 갱신하지 않는다. (#5637)
+무수신 기한과 idle 기한의 만료는 그 session의 frame을 읽는 reader가 확정한다. Timer는 기한이 된 것을 reader에 알리기만 하고 session을 직접 닫지 않는다. Reader는 이미 도착한 완전한 frame을 먼저 읽어 기한에 반영하고, 그래도 기한이 지나 있는 session만 닫는다. Host가 늦어서 아직 읽지 않은 ping이나 packet이 있는 session은, 아래 상한에 닿기 전에는 만료로 닫지 않는다. 일부만 도착한 frame은 기한을 갱신하지 않는다. (#5637)
+
+기한이 지난 session의 만료는 다음 둘 가운데 먼저 온 때에 확정한다.
+
+- **빈 소켓을 확인했을 때:** 기한이 지난 뒤에 시작한 수신 시도가 더 읽을 완전한 frame이 없다고 답한 때다. 기한이 지나기 전에 시작한 수신 시도는 근거로 쓰지 않는다. 수신 회전의 한도에 닿아 읽기를 멈춘 것도 빈 소켓이 아니다. 기한이 되었다는 알림을 받은 reader는 새 입력이 오기를 기다리지 않고 이 수신 시도를 한다.
+- **읽은 건수가 상한에 닿았을 때:** 소켓이 비지 않은 채로, 기한이 지난 뒤에 이 Stream node가 읽은 완전한 frame의 수가 기한이 된 때의 연결 수에 64를 곱한 값에 이른 때다. 어느 session의 frame이든 센다. 수신 회전 하나의 한도는 [application job queue §4](../01-execution/04-application-job-queue-and-backpressure.ko.md#4-소켓에서-여러-건-읽기-구현)를 그대로 따른다.
+
+이 상한은 다른 session의 입력이 끊이지 않아도 응답이 없는 session을 끝내기 위한 것이다. 그래서 소켓이 계속 바쁘면 만료 확정이 기한보다 늦어질 수 있다. 상한을 시간으로 두지 않는 것은, reader가 실행되지 못한 시간만으로 session을 닫지 않기 위해서다. Core는 읽을 것이 있는 연결을 돌아가며 꺼내므로, 이미 도착한 frame은 보통 상한에 닿기 훨씬 전에 읽힌다. 만료 확정을 기다리는 session이 많아도 수신 회전마다 그 모두를 다시 검사하지 않는다.
 Session마다 ping 시각은 연결이 성립한 시각에 interval의 배수를 더한 시각이다. 첫 ping은 연결 시각 + interval에 보낸다. 실행이 늦어 여러 시각을 지나쳤으면 ping을 한 번만 보내고, 다음 ping은 같은 배수 위의 다음 미래 시각에 보낸다.
 
 애플리케이션 유휴 종료는 Stream node의 idle timeout을 양수로 설정했을 때만 동작한다. 기본값은 0이며 0은 유휴 종료를 하지 않음을 뜻한다. 켜면 마지막 애플리케이션 packet을 받은 뒤 idle timeout이 지난 session을 `idle_timeout`으로 닫는다. Heartbeat control frame은 애플리케이션 활동으로 세지 않는다. 무수신 기한과 idle 기한이 함께 지났으면 `heartbeat_timeout`으로 닫는다.
@@ -387,6 +394,13 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
   `session-closing`을 차례로 받고, 공개 종료 사유로 `ServerDrain`을 본다. TCP, TLS, WS, WSS에서 같다.
 - 다른 작업이 끝난 host의 `Shutdown`을 충분한 deadline으로 호출해 반환까지 잰다. Client가 없을 때와, 읽지도 닫지도 않는
   client가 100개 연결되어 있을 때 모두 `Stopped`/`None`으로 끝나고, 걸린 시간의 차이는 2초를 넘지 않는다.
+- 시계를 조절하는 시험으로 [§7](#7-오류-경계)의 만료 확정을 확인한다. 연결은 2개이므로 상한은 128건이다. 앞의 두 항목에서는
+  소켓이 비지 않게 한다.
+  - 기한이 지난 뒤 다른 session의 frame 65건을 읽고 66번째로 읽은 것이 heartbeat인 session은 무수신으로 닫히지 않는다.
+  - 아무것도 보내지 않는 session은 다른 session의 frame을 127건 읽을 때까지 닫히지 않고, 128번째를 읽으면
+    `heartbeat_timeout`으로 닫힌다.
+  - 기한 뒤에 시작한 수신 시도가 소켓이 빈 것을 확인하면 상한 전이라도 닫힌다.
+  - Idle 기한은 heartbeat를 읽어도 늘어나지 않는다.
 
 **등록**
 
