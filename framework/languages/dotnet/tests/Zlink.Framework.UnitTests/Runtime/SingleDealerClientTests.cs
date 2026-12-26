@@ -2590,9 +2590,9 @@ public sealed class SingleDealerClientTests
             var services = new ServiceCollection();
             configure(port, services);
             var provider = services.BuildServiceProvider();
-            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
             try
             {
+                var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
                 await runtime.StartAsync(CancellationToken.None);
                 return (port, provider, runtime);
             }
