@@ -303,23 +303,37 @@ public sealed class CreationCommitSettlementTests
     {
         var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
         await using var host = await SettlementHost.StartAsync(kind, time);
+        var committed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         host.Store.OnReadyCommit = async (apply, _) =>
         {
             var applied = await apply();
-            await host.StartStoreOutageAsync();
-            await host.LoseLeaseAndReclaimAsync();
+            committed.SetResult();
+            await release.Task;
             return applied;
         };
+
+        var first = host.GetOrCreateAsync();
+        try
+        {
+            await committed.Task.WaitAsync(TestTimeouts.Hang);
+            await host.StartStoreOutageAsync();
+            await host.LoseLeaseAndReclaimAsync();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
 
         if (kind == Instance)
             Assert.Equal(
                 ZLinkFrameworkErrorKind.ShuttingDown,
-                (
-                    await Assert.ThrowsAsync<ZLinkFrameworkException>(() => host.GetOrCreateAsync())
-                ).Kind
+                (await Assert.ThrowsAsync<ZLinkFrameworkException>(() => first)).Kind
             );
         else
-            Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+            Assert.Equal(CreatedAs.Created, await first);
 
         await host.DrainDiscardedAsync();
         Assert.False(host.HasLocalObject);
@@ -806,10 +820,16 @@ internal sealed class SettlementHost : IAsyncDisposable
     /// <summary>One renewal fails. The Store answers again after it.</summary>
     internal async Task StartStoreOutageAsync()
     {
-        Store.FailOwnerLease = true;
-        Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
-        Store.FailOwnerLease = false;
-        Assert.False(_locations.IsStoreReachable);
+        Store.Unavailable = true;
+        try
+        {
+            Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
+            Assert.False(_locations.IsStoreReachable);
+        }
+        finally
+        {
+            Store.Unavailable = false;
+        }
     }
 
     /// <summary>
@@ -890,7 +910,7 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
     private ReadyCommit? _onReadyCommit;
     private ReadyCommit? _onReserve;
     private TaskCompletionSource? _nextAuthorityRead;
-    private volatile bool _failOwnerLease;
+    private volatile bool _unavailable;
     private int _terminalReadsToFail;
     private readonly SemaphoreSlim _failedTerminalReads = new(0);
 
@@ -917,14 +937,14 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
     /// <summary>Runs after each read, before its caller has the answer.</summary>
     internal Action<ZLinkStoreKey>? OnRead { get; set; }
 
-    internal bool FailOwnerLease
+    internal bool Unavailable
     {
-        set => _failOwnerLease = value;
+        set => _unavailable = value;
     }
 
-    private void ThrowIfOwnerLeaseFails(ZLinkStoreKey key)
+    private void ThrowIfUnavailable()
     {
-        if (_failOwnerLease && key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+        if (_unavailable)
             throw new TimeoutException("The Store is unavailable.");
     }
 
@@ -953,7 +973,7 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
             _failedTerminalReads.Release();
             throw new TimeoutException("The Store read was lost.");
         }
-        ThrowIfOwnerLeaseFails(key);
+        ThrowIfUnavailable();
         if (
             BeforeAuthorityRead is { } before
             && key.Value.StartsWith("authority\0", StringComparison.Ordinal)
@@ -971,9 +991,7 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
         CancellationToken cancellationToken = default
     )
     {
-        foreach (var mutation in request.Mutations)
-            if (mutation is ZLinkStoreMutation.Put put)
-                ThrowIfOwnerLeaseFails(put.Key);
+        ThrowIfUnavailable();
         // Two writes keep the authority and change capacity. Reserve only takes capacity, and Ready
         // gives the reserved part back.
         var capacity = request.Mutations.OfType<ZLinkStoreMutation.Add>().ToArray();
@@ -1000,5 +1018,9 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
     public ValueTask<ZLinkStoreScanResult> ScanAsync(
         ZLinkStoreScanRequest request,
         CancellationToken cancellationToken = default
-    ) => inner.ScanAsync(request, cancellationToken);
+    )
+    {
+        ThrowIfUnavailable();
+        return inner.ScanAsync(request, cancellationToken);
+    }
 }
