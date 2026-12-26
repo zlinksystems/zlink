@@ -172,6 +172,7 @@ class spot_node_builder_state_t
         std::uint64_t object_generation = 0;
         // Queue resource only; the existing preparation operation owns application admission.
         std::weak_ptr<spot_context_state_t> context;
+        std::uint64_t creation_sequence = runtime::next_local_object_sequence ();
     };
     std::map<std::string, pending_spot_creation_t> pending_spot_creations_by_id;
     std::uint64_t next_pending_spot_creation_reservation = 1;
@@ -206,6 +207,8 @@ class spot_node_builder_state_t
     runtime::location_lifecycle_t *location_lifecycle = nullptr;
     std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)>
       discarded_authority_cleanup;
+    // The cleanup of each isolated ID. An ID counts as unfinished only while its cleanup exists.
+    std::map<std::string, std::weak_ptr<const void>> isolated_cleanups;
     std::shared_ptr<runtime::spot_address_resolver_t> spot_location_resolver;
     std::optional<service_provider_t> root_services;
     std::shared_ptr<std::atomic_bool> drain_flag;
@@ -225,6 +228,7 @@ class spot_node_builder_state_t
     std::uint64_t next_actor_membership_epoch = 1;
     std::map<std::string, std::uint64_t> actor_membership_epochs;
     std::map<std::string, std::uint64_t> actor_generations;
+    std::map<std::string, std::uint64_t> actor_creation_sequences;
     std::map<std::string, runtime::protocol::actor_route_fence_t> actor_authority_fences;
     // A remote Actor PREPARE owns its target Context before user lifecycle
     // work leaves the node lane.  The reservation contributes to actor_count
@@ -618,11 +622,14 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
         runtime::serial_submission_id_t id = 0;
     };
 
-    spot_serial_executor_t (std::shared_ptr<runtime::offload_executor_t> worker_executor,
-                            runtime::state_lane_t &state_lane,
-                            runtime::serial_lane_policy_t spot_policy,
-                            queue_ptr_t spot_queue = {},
-                            queue_t::execution_admission_t execution_admission = {});
+    spot_serial_executor_t (
+      std::shared_ptr<runtime::offload_executor_t> worker_executor,
+      runtime::state_lane_t &state_lane,
+      runtime::serial_lane_policy_t spot_policy,
+      queue_ptr_t spot_queue = {},
+      queue_t::execution_admission_t execution_admission = {},
+      // Gives the admission of an Actor queue created now.
+      std::function<queue_t::execution_admission_t ()> new_actor_admission = {});
 
     struct preparation_t
     {
@@ -797,6 +804,7 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     runtime::serial_lane_policy_t _spot_policy;
     queue_ptr_t _spot_queue;
     queue_t::execution_admission_t _execution_admission;
+    std::function<queue_t::execution_admission_t ()> _new_actor_admission;
     std::shared_ptr<preparation_t> _preparation;
     // The node lane owns writes. Dispatch retains an executor under the map
     // lock and releases the lock before calling the queue.
@@ -804,6 +812,11 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     std::map<std::string, actor_executor_ptr_t> _actor_executors;
     std::map<std::string, queue_ptr_t> _timer_queues;
 };
+
+// The execution admission of a Spot created now, and what gives it to a later Actor queue.
+std::pair<spot_serial_executor_t::queue_t::execution_admission_t,
+          std::function<spot_serial_executor_t::queue_t::execution_admission_t ()>>
+spot_execution_admission (const spot_node_builder_state_t *node, bool entry_spot);
 
 class spot_timer_registry_t
 {
@@ -991,6 +1004,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     spot_id_t spot_id;
     std::uint64_t object_generation = 1;
     std::uint64_t authority_owner_generation = 1;
+    std::uint64_t creation_sequence = runtime::next_local_object_sequence ();
     std::string spot_name;
     user_spot_execution_mode_t execution_mode = user_spot_execution_mode_t::spot_wide;
     spot_relocation_coordination_mode_t relocation_coordination_mode =
@@ -1213,6 +1227,9 @@ inline void record_actor_generation_unlocked (spot_node_builder_state_t &state,
     const auto destroy = state.destroying_actors.find (key);
     if (destroy != state.destroying_actors.end () && destroy->second->generation != generation)
         state.destroying_actors.erase (destroy);
+    const auto previous = state.actor_generations.find (key);
+    if (previous == state.actor_generations.end () || previous->second != generation)
+        state.actor_creation_sequences[key] = runtime::next_local_object_sequence ();
     state.actor_generations[key] = generation;
 }
 
@@ -1410,8 +1427,12 @@ class spot_node_runtime_t
     void bind_location_lifecycle (runtime::location_lifecycle_t &lifecycle);
     void resume_location_execution ();
     task_t<void> request_location_execution_discard (
-      runtime::serial_execution_queue_t::execution_admission_t allowed,
-      isolated_authorities_t isolated = {});
+      runtime::serial_execution_queue_t::execution_admission_t allowed);
+    // Location runtime §3.5: completes when the admission of every isolated ID is closed and
+    // returns the IDs whose cleanup has not ended. The next heartbeat asks again.
+    task_t<std::set<std::string>>
+    isolate_location_execution (isolated_authorities_t isolated,
+                                runtime::isolation_attempt_t attempt = {});
     void observe_location_authority (authority_key_t key,
                                      authority_snapshot_t snapshot,
                                      std::string expected_owner);

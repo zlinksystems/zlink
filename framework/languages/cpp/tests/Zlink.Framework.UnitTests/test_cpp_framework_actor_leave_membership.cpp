@@ -6,6 +6,7 @@
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/host_lifecycle_wait.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -333,7 +334,8 @@ class ActorLeaveMembership : public testing::Test
               }
           });
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto mesh = options.add_route_mesh (mesh_name);

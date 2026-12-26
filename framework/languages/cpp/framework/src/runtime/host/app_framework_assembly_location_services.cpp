@@ -47,6 +47,9 @@ void app_state_t::framework_assembly_t::register_location_services (
                         resolver->observe_authority_version (key, std::move (version));
                     });
                   runtime->bind_monitoring (monitoring);
+                  runtime->on_store_replaced ([resolver] {
+                      (void) resolver->invalidate_all_routes_after_store_recovery_async ();
+                  });
                   return runtime;
               },
               service_lifetime_t::singleton);

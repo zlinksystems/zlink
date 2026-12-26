@@ -205,6 +205,8 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         run_transport_turns (role);
         // Spec 03-client-server-channel.ko.md:512-523 (S6):
         // Enforce fencing deadline independently of hung Store calls (reconcile/publish).
+        // Keep this as the sole set_fenced_task() caller so concurrent tasks cannot overwrite
+        // a newer unfence with a stale lease-usability sample.
         try {
             if (_locations && !_servers.empty () && !_stopping.load (std::memory_order_acquire)) {
                 const bool usable = _locations->owner_lease_usable ();
@@ -358,14 +360,13 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         // publish or reconcile task is pending, so fencing fires on time if the Store hangs.
         if (_locations && !_servers.empty () && !_stopping.load (std::memory_order_acquire)
             && role.last_lease_usable.value_or (true)) {
-            if (const auto fence_at = _locations->owner_lease_observation ()) {
-                if (*fence_at <= after_pump) {
-                    if (!_locations->owner_lease_usable ())
-                        continue;
-                    wake_at = std::min (wake_at, after_pump + std::chrono::milliseconds (1));
-                } else {
-                    wake_at = std::min (wake_at, *fence_at);
-                }
+            const auto fence_at = _locations->execution_valid_until ();
+            if (fence_at <= after_pump) {
+                if (!_locations->owner_lease_usable ())
+                    continue;
+                wake_at = std::min (wake_at, after_pump + std::chrono::milliseconds (1));
+            } else {
+                wake_at = std::min (wake_at, fence_at);
             }
         }
         const bool pending_ready =
@@ -425,12 +426,7 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
 {
     if (!_locations)
         co_return true;
-    const bool usable = _locations->owner_lease_usable ();
-    for (auto &[_, server] : _servers) {
-        if (const auto raw = server->owner.lock ())
-            co_await raw->set_fenced_task (!usable);
-    }
-    const auto owner = co_await _locations->current_owner_token_task ();
+    const auto owner = _locations->descriptor_publication_owner ();
     if (!owner) {
         co_return std::none_of (_servers.begin (), _servers.end (), [] (const auto &entry) {
             return entry.second->published_descriptor.has_value ();
@@ -817,18 +813,16 @@ client_server_location_runtime_t::run_worker_turn ()
         return result;
     });
     if (_locations && !snapshot.servers.empty ()) {
-        const bool usable = _locations->owner_lease_usable ();
         const auto state = client_server_service_state (current_state (*_locations));
         for (const auto &[channel_name, server] : snapshot.servers) {
-            co_await server->set_fenced_task (!usable);
             if (const auto weight_override =
                   _channel_runtime.server_peer_weight_override (channel_name)) {
                 (void) co_await server->revise_descriptor_task (
                   state, static_cast<std::uint32_t> (*weight_override));
             }
         }
-        if (usable)
-            snapshot.fencing_deadline = _locations->owner_lease_observation ();
+        if (_locations->owner_lease_usable ())
+            snapshot.fencing_deadline = _locations->execution_valid_until ();
     }
     _client_pump_snapshot = std::move (snapshot.client_channels);
     snapshot.servers.clear ();

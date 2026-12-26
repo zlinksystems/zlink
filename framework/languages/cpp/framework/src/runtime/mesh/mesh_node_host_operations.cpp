@@ -94,6 +94,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             current.allocation.target.node_rid, current.allocation.stable_type,
             std::string (actor_id.value ()), current.object_generation)});
     };
+    // The terminal lookup below also serves submitted work, so it has no admission check of its own.
+    _location_store->require_admission ();
     const auto terminal = co_await _location_store->read_creation_terminal (operation);
     live_location_reader_t reader (*_location_store);
     const auto authority_key = actor_authority_key (actor_id.value ());
@@ -232,6 +234,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         return select_target ();
     };
     while (std::chrono::steady_clock::now () < deadline) {
+        const auto attempt =
+          _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
         auto pending_reservation = _location_store->reserve (reserve);
         const auto reservation = co_await observe_until (
           std::move (pending_reservation), deadline, {}, std::chrono::steady_clock::now,
@@ -344,7 +348,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             }
             co_return co_await create_reserved_local_actor (
               target_runtime, target, actor_id, stable_type, *winner->creating.pending_creation,
-              timeout, reserve.key, winner->fence, operation, operation_deadline);
+              timeout, reserve.key, winner->fence, operation, operation_deadline, attempt);
         }
         if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
             co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (

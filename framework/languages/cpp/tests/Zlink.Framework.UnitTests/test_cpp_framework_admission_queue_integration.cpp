@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include "../support/stream_wire_peer.hpp"
 
 #include "runtime/host/app_test_access.hpp"
@@ -99,7 +100,8 @@ class host_t
         auto &locations = options.configure_locations ();
         locations.polling_interval = 10ms;
         locations.owner_lease_renew_interval = 10ms;
-        locations.owner_lease_fencing_margin = 1ms;
+        locations.owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         if (std::getenv ("ZLINK_CPP_ADMISSION_TEST_TRACE")) {
             auto &dispatch = options.configure_dispatch ();
             dispatch.message_flow (fw::message_flow_log_mode_t::normal);

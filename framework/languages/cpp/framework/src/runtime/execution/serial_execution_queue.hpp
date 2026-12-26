@@ -263,6 +263,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     };
     void cancel_pending (execution_status_t status = execution_status_t::stopped) noexcept;
     task_t<void> cancel_pending_async (execution_status_t status = execution_status_t::stopped);
+    // Completes when every handler this queue has started has ended, also after the queue closed.
+    task_t<void> started_handlers_ended ();
 
     std::size_t pending_count () const;
     std::size_t pending_count (serial_work_lane_t lane) const;
@@ -285,18 +287,12 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     using execution_admission_t =
       std::function<execution_status_t (const serial_execution_queue_t &)>;
     void set_execution_policy (execution_admission_t policy);
-    using execution_operation_t =
-      std::pair<execution_status_t, std::chrono::steady_clock::time_point>;
-    void set_execution_operation (task_t<execution_operation_t> operation);
     void execution_operation_changed ();
-    std::optional<task_t<execution_operation_t>> pending_execution_operation () const;
     using ready_confirmation_t = std::function<void (std::chrono::steady_clock::time_point)>;
     ready_confirmation_t ready_confirmation () const;
     void confirm_execution_ready (std::chrono::steady_clock::time_point at);
     void invalidate_execution_ready ();
     std::optional<std::chrono::steady_clock::time_point> execution_ready_at () const;
-    // Keeps the last confirmed Ready time while a verification is in flight.
-    std::optional<std::chrono::steady_clock::time_point> confirmed_execution_ready_at () const;
     execution_status_t execution_status () const;
     bool fence_execution ();
     bool execution_allowed () const;
@@ -439,7 +435,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
                                  std::function<void ()> work);
     // Counts a saved record again when the head can run. Returns the job queue that counted it;
     // the caller publishes that queue's pressure after it releases the FIFO lock.
-    std::shared_ptr<application_job_queue_t> prepare_application_head_owned ();
+    std::shared_ptr<application_job_queue_t>
+    prepare_application_head_owned (runtime::handler_entry_t *detached = nullptr);
     std::pair<runtime::handler_entry_t, std::function<void ()>>
     accept_application_locked (work_item_t &item, bool tail_blocks) noexcept;
     bool application_tail_blocks () const noexcept;
@@ -529,29 +526,13 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     {
         explicit execution_policy_t (execution_admission_t admit) : admit (std::move (admit)) {}
         const execution_admission_t admit;
-        std::shared_ptr<task_t<execution_operation_t>> operation;
-        execution_status_t status (const serial_execution_queue_t &queue) const
-        {
-            const auto base = admit (queue);
-            if (base != execution_status_t::allowed)
-                return base;
-            const auto at = ready_at.load (std::memory_order_acquire);
-            if (at == verifying || at == failed)
-                return execution_status_t::stopped;
-            return at == lost ? execution_status_t::ownership_lost : base;
-        }
         static constexpr auto unready =
           std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ();
-        static constexpr auto verifying = unready + 1;
-        static constexpr auto failed = unready + 2;
-        static constexpr auto lost = unready + 3;
-        // Only lifecycle writers serialize here; turn selection reads ready_at directly.
+        // Only lifecycle writers serialize here.
         std::mutex ready_mutex;
         std::shared_ptr<const unsigned char> incarnation =
           std::make_shared<const unsigned char> (0);
-        std::atomic<std::chrono::steady_clock::rep> ready_at{
-          std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ()};
-        std::atomic<std::chrono::steady_clock::rep> confirmed_ready_at{unready};
+        std::atomic<std::chrono::steady_clock::rep> ready_at{unready};
     };
     // Published entries remain valid until queue destruction, including during replacement.
     // Ready callbacks independently retain the entry they were issued for.

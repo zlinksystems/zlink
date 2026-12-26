@@ -2,6 +2,7 @@
 
 #include "runtime/utils/available_processor_count.hpp"
 #include <zlink/json.hpp>
+#include "../support/owner_lease_options.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -697,7 +698,7 @@ TEST (SpotSubscriptionMembership, EntryActivationRejectsUnjoinedChannelBeforeHos
             options.configure_locations ().owner_lease_renew_interval =
               std::chrono::milliseconds (10);
             options.configure_locations ().owner_lease_fencing_margin =
-              std::chrono::milliseconds (1);
+              zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (
               std::make_shared<fw::runtime::in_memory_location_store_t> ());
             auto mesh = options.add_route_mesh ("membership");

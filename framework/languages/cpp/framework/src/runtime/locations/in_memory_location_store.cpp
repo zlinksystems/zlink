@@ -59,7 +59,7 @@ in_memory_location_repository_t::update_mesh_node (mesh_node_descriptor_t descri
     if (!valid_mesh_node_descriptor (descriptor))
         throw std::invalid_argument ("mesh node descriptor is incomplete");
     return _lane.run_task ([this, descriptor = std::move (descriptor), intent] () mutable {
-        const auto now = clock_t::now ();
+        const auto now = _store_now ();
         const auto key = mesh_node_key (descriptor.mesh_name, descriptor.rid);
         const auto found = _mesh_nodes.find (key);
         const auto token = location_owner_token_t{descriptor.owner_id, descriptor.lease_generation};
@@ -70,28 +70,29 @@ in_memory_location_repository_t::update_mesh_node (mesh_node_descriptor_t descri
         if (found != _mesh_nodes.end ()
             && ((intent == location_write_intent_t::new_claim
                  || intent == location_write_intent_t::fixed_rid_new_claim)
-                || intent == location_write_intent_t::renew)
-            && same_mesh_node_descriptor (found->second, descriptor)) {
-            retain_reclaim_observation ("mesh:" + key);
+                || intent == location_write_intent_t::renew
+                || intent == location_write_intent_t::rejoin)
+            && same_mesh_node_descriptor (found->second, descriptor))
             return completed (location_write_result_t::stored (
               static_cast<std::int64_t> (found->second.descriptor_revision),
               found->second.updated_at));
-        }
 
         if ((intent == location_write_intent_t::new_claim
              || intent == location_write_intent_t::fixed_rid_new_claim)) {
-            const location_owner_token_t previous =
-              found == _mesh_nodes.end ()
-                ? location_owner_token_t{}
-                : location_owner_token_t{found->second.owner_id, found->second.lease_generation};
-            const bool live = found != _mesh_nodes.end () && owner_token_is_live (previous, now);
-            const bool elapsed = intent != location_write_intent_t::fixed_rid_new_claim
-                                 || reclaim_wait_elapsed ("mesh:" + key, previous, live);
-            if (live)
-                return completed (
-                  location_write_result_t{location_write_status_t::rejected_conflict, 0, {}});
-            if (!elapsed)
-                return completed (location_write_result_t{location_write_status_t::waiting, 0, {}});
+            if (found != _mesh_nodes.end ()) {
+                const location_owner_token_t previous{found->second.owner_id,
+                                                      found->second.lease_generation};
+                if (owner_token_is_live (previous, now))
+                    return completed (
+                      location_write_result_t{location_write_status_t::rejected_conflict, 0, {}});
+                // §6.1: this process replacing the owner of its own execution generation does
+                // not wait.
+                if (intent == location_write_intent_t::fixed_rid_new_claim
+                    && found->second.lifecycle_generation != descriptor.lifecycle_generation
+                    && !release_wait_elapsed (previous, now))
+                    return completed (
+                      location_write_result_t{location_write_status_t::waiting, 0, {}});
+            }
         } else if (intent == location_write_intent_t::renew) {
             if (found == _mesh_nodes.end () || found->second.owner_id != descriptor.owner_id
                 || found->second.lease_generation > descriptor.lease_generation
@@ -104,14 +105,15 @@ in_memory_location_repository_t::update_mesh_node (mesh_node_descriptor_t descri
             if (descriptor.descriptor_revision == found->second.descriptor_revision)
                 return completed (
                   location_write_result_t{location_write_status_t::rejected_conflict, 0, {}});
-        } else {
+        } else if (intent != location_write_intent_t::rejoin
+                   || (found != _mesh_nodes.end ()
+                       && found->second.lifecycle_generation != descriptor.lifecycle_generation)) {
             return completed (
               location_write_result_t{location_write_status_t::rejected_conflict, 0, {}});
         }
 
         descriptor.updated_at = now;
         _mesh_nodes[key] = descriptor;
-        retain_reclaim_observation ("mesh:" + key);
         return completed (location_write_result_t::stored (
           static_cast<std::int64_t> (descriptor.descriptor_revision), now));
     });
@@ -124,15 +126,10 @@ in_memory_location_repository_t::remove_mesh_node (mesh_node_descriptor_key_t ke
     return _lane
       .run ([&] {
           const auto found = _mesh_nodes.find (mesh_node_key (key.mesh_name, key.rid));
-          if (found == _mesh_nodes.end ()) {
-              remove_reclaim_observation ("mesh:" + mesh_node_key (key.mesh_name, key.rid), owner);
-              return completed (location_write_status_t::ignored_stale);
-          }
-          if (found->second.owner_id != owner.owner_id
+          if (found == _mesh_nodes.end () || found->second.owner_id != owner.owner_id
               || found->second.lease_generation != owner.lease_generation)
               return completed (location_write_status_t::ignored_stale);
           _mesh_nodes.erase (found);
-          remove_reclaim_observation ("mesh:" + mesh_node_key (key.mesh_name, key.rid), owner);
           return completed (location_write_status_t::stored);
       })
       .get ();
@@ -142,10 +139,23 @@ task_t<location_page_t<mesh_node_descriptor_t>>
 in_memory_location_repository_t::list_mesh_nodes_core (std::string mesh_name,
                                                        location_page_request_t page)
 {
+    return list_mesh_nodes_of (std::move (mesh_name), std::move (page));
+}
+
+task_t<location_page_t<mesh_node_descriptor_t>>
+in_memory_location_repository_t::list_all_mesh_nodes_core (location_page_request_t page)
+{
+    return list_mesh_nodes_of (std::nullopt, std::move (page));
+}
+
+task_t<location_page_t<mesh_node_descriptor_t>>
+in_memory_location_repository_t::list_mesh_nodes_of (std::optional<std::string> mesh_name,
+                                                     location_page_request_t page)
+{
     return _lane.run_task ([this, mesh_name = std::move (mesh_name), page = std::move (page)] {
         std::vector<mesh_node_descriptor_t> matched;
         for (const auto &[_, descriptor] : _mesh_nodes) {
-            if (descriptor.mesh_name == mesh_name) {
+            if (!mesh_name || descriptor.mesh_name == *mesh_name) {
                 auto projected = descriptor;
                 apply_capacity_projection (projected);
                 matched.push_back (std::move (projected));
@@ -173,7 +183,7 @@ in_memory_location_repository_t::update_client_server (client_server_server_desc
         throw std::invalid_argument ("ClientServer descriptor is incomplete");
     return _lane
       .run ([&] {
-          const auto now = clock_t::now ();
+          const auto now = _store_now ();
           const auto key = client_server_key (descriptor.channel_name, descriptor.server_rid);
           const auto found = _client_servers.find (key);
           const auto token =
@@ -274,7 +284,7 @@ in_memory_location_repository_t::update_fanout_publisher (fanout_publisher_descr
     if (!valid_fanout_descriptor (descriptor))
         throw std::invalid_argument ("fanout publisher descriptor is incomplete");
     return _lane.run_task ([this, descriptor = std::move (descriptor), intent] () mutable {
-        const auto now = clock_t::now ();
+        const auto now = _store_now ();
         const auto key = fanout_key (descriptor.channel_name, descriptor.publisher_rid);
         const auto found = _fanout_publishers.find (key);
         const auto token = location_owner_token_t{descriptor.owner_id, descriptor.lease_generation};
@@ -387,7 +397,7 @@ in_memory_location_repository_t::claim_owner_lease (std::string owner_id,
         throw std::invalid_argument ("owner lease claim is incomplete");
     return _lane
       .run ([&] {
-          const auto now = clock_t::now ();
+          const auto now = _store_now ();
           const auto existing = _leases.find (owner_id);
           if (existing != _leases.end () && existing->second.lease_expires_at > now)
               return completed (owner_lease_claim_result_t{owner_lease_conflict_t{}});
@@ -414,7 +424,7 @@ in_memory_location_repository_t::read_owner_lease (std::string owner_id,
     if (cancellation.stop_requested ())
         return cancelled<owner_lease_read_result_t> ();
     return _lane.run_task ([this, owner_id = std::move (owner_id)] () mutable {
-        const auto now = clock_t::now ();
+        const auto now = _store_now ();
         const auto lease = _leases.find (owner_id);
         const auto generation = _active_lease_generations.find (owner_id);
         if (lease == _leases.end () || generation == _active_lease_generations.end ()
@@ -437,7 +447,7 @@ in_memory_location_repository_t::renew_owner_lease (location_owner_token_t token
         throw std::invalid_argument ("owner lease TTL must be positive");
     return _lane
       .run ([&] {
-          const auto now = clock_t::now ();
+          const auto now = _store_now ();
           const auto lease = _leases.find (token.owner_id);
           if (!owner_token_is_live (token, now))
               return completed (owner_lease_renew_result_t{owner_lease_stale_t{}});
@@ -454,7 +464,7 @@ in_memory_location_repository_t::release_owner_lease (location_owner_token_t tok
 {
     return _lane
       .run ([&] {
-          const auto now = clock_t::now ();
+          const auto now = _store_now ();
           if (!owner_token_is_live (token, now))
               return completed (owner_lease_release_result_t{owner_lease_stale_t{}});
           _leases.erase (token.owner_id);
@@ -471,7 +481,7 @@ in_memory_location_repository_t::read_authority_core (authority_key_t key,
     if (cancellation.stop_requested ())
         return cancelled<authority_read_result_t> ();
     return _lane.run_task ([this, key = std::move (key)] () mutable {
-        const auto now = clock_t::now ();
+        const auto now = _store_now ();
         const auto found = _authorities.find (key.value);
         if (found == _authorities.end ())
             return completed (authority_read_result_t{authority_missing_t{now}});
@@ -500,7 +510,7 @@ in_memory_location_repository_t::compare_exchange_authority_core (
               result_t<authority_compare_exchange_result_t>::failure (
                 framework_error_kind_t::deadline_exceeded,
                 "Actor membership operation deadline expired"));
-        const auto now = clock_t::now ();
+        const auto now = _store_now ();
         auto found = _authorities.find (key.value);
         if (found == _authorities.end () || found->second.store_version != expected_store_version) {
             authority_read_result_t current = found == _authorities.end ()
@@ -688,7 +698,7 @@ in_memory_location_repository_t::list_authorities (std::string prefix,
     if (limit == 0 || limit > location_page_item_limit)
         throw std::invalid_argument ("authority scan limit must be between 1 and 1000");
     return _lane.run_task ([this, prefix = std::move (prefix), cursor = std::move (cursor), limit] {
-        const auto now = clock_t::now ();
+        const auto now = _store_now ();
         cleanup_scans (now);
 
         std::string scan_id;
@@ -750,7 +760,7 @@ in_memory_location_repository_t::read_creation_terminal (creation_operation_iden
       .run ([&] {
           const auto key = creation_operation_key (operation);
           const auto found = _creation_terminals.find (key);
-          if (found == _creation_terminals.end () || found->second.expires_at <= clock_t::now ()) {
+          if (found == _creation_terminals.end () || found->second.expires_at <= _store_now ()) {
               if (found != _creation_terminals.end ())
                   _creation_terminals.erase (found);
               return completed (std::optional<creation_terminal_record_t>{});
@@ -774,7 +784,7 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
     const auto expires_at = publication.operation_deadline + creation_terminal_retention;
     return _lane
       .run ([&] {
-          const auto now = clock_t::now ();
+          const auto now = _store_now ();
           if (expires_at <= now)
               throw std::invalid_argument ("creation terminal expiry is not in the future");
           const auto terminal_key = creation_operation_key (publication.operation);
@@ -870,7 +880,7 @@ task_t<bool> in_memory_location_repository_t::release_ended_reservation (
               throw framework_exception_t (framework_error_kind_t::type_mismatch,
                                            "Object type does not match the current authority");
           return completed (release_ended_reservation_on_lane (
-            key.value, current->second, clock_t::now (), request ? &*request : nullptr,
+            key.value, current->second, _store_now (), request ? &*request : nullptr,
             discarded ? &*discarded : nullptr));
       });
 }
@@ -885,7 +895,7 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
         throw std::invalid_argument ("object reservation payload exceeds 1 MiB");
     try {
         return _lane.run_task ([this, request = std::move (request)] () mutable {
-            const auto now = clock_t::now ();
+            const auto now = _store_now ();
             if (request.operation_deadline != std::chrono::system_clock::time_point{}
                 && std::chrono::system_clock::now () >= request.operation_deadline)
                 throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
@@ -908,7 +918,7 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
             }
             const auto target_descriptor = live_target_descriptor (
               request.target, request.key.kind, request.intent.stable_type, now, true);
-            if (!target_descriptor)
+            if (!target_descriptor || !writing_owner_is_live (now))
                 return completed (
                   object_reserve_result_t{object_reserve_conflict_t{authority_missing_t{now}}});
             if (!bundle_matches_object (request.capacity_bundle, request.key.kind,
@@ -990,9 +1000,9 @@ task_t<object_commit_result_t> in_memory_location_repository_t::commit_core (
             || authority->second.store_version != request.fence.expected_store_version)
             return completed (object_commit_result_t{object_commit_conflict_t{
               authority == _authorities.end ()
-                ? authority_read_result_t{authority_missing_t{clock_t::now ()}}
+                ? authority_read_result_t{authority_missing_t{_store_now ()}}
                 : authority_read_result_t{authority->second}}});
-        const auto now = clock_t::now ();
+        const auto now = _store_now ();
         const auto descriptor =
           live_target_descriptor (request.fence.target, reservation->second.request.key.kind,
                                   reservation->second.request.intent.stable_type, now, false);
@@ -1052,7 +1062,7 @@ in_memory_location_repository_t::abort (object_abort_request_t request,
             || authority->second.store_version != request.fence.expected_store_version)
             return completed (object_abort_result_t{object_abort_conflict_t{
               authority == _authorities.end ()
-                ? authority_read_result_t{authority_missing_t{clock_t::now ()}}
+                ? authority_read_result_t{authority_missing_t{_store_now ()}}
                 : authority_read_result_t{authority->second}}});
         release_pending (authority->second);
         _authorities.erase (authority);
@@ -1142,10 +1152,11 @@ in_memory_location_repository_t::prepare_aggregate_core (aggregate_prepare_reque
             request.target_descriptor.mesh_name,
             node_rid_t::from_string (request.target_descriptor.rid.to_string ()),
             request.target_descriptor_lifecycle_generation, request.target_owner};
-          const auto target_descriptor = live_target_descriptor (
-            target, placement_object_kind_t::user_spot,
-            request.capacity_bundle.spot_type->stable_type, clock_t::now (), true);
-          if (!target_descriptor
+          const auto now = _store_now ();
+          const auto target_descriptor =
+            live_target_descriptor (target, placement_object_kind_t::user_spot,
+                                    request.capacity_bundle.spot_type->stable_type, now, true);
+          if (!target_descriptor || !writing_owner_is_live (now)
               || !capacity_available (*target_descriptor, target, request.capacity_bundle))
               return completed (aggregate_prepare_result_t{aggregate_prepare_conflict_t{}});
 
@@ -1211,7 +1222,7 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
             }));
           if (!store_revisions_available (aggregate->second.request.participants.size ()))
               return completed (aggregate_commit_result_t::generation_exhausted);
-          const auto now = clock_t::now ();
+          const auto now = _store_now ();
           for (const auto &participant : aggregate->second.request.participants) {
               const auto authority = _authorities.find (participant.key.value);
               if (authority == _authorities.end ()
@@ -1341,10 +1352,14 @@ task_t<bool> in_memory_location_repository_t::seal_relocation_inventory (
     return _lane
       .run ([&] {
           // §8.3: one sealed source inventory per (relocationId, 1); a reseal must be identical.
-          const auto [sealed, inserted] =
-            _sealed_inventories.try_emplace (aggregate_inventory::key_suffix (fence),
-                                             sealed_inventory_t{digest, std::move (participants)});
-          return completed (inserted || sealed->second.digest == digest);
+          const auto key = aggregate_inventory::key_suffix (fence);
+          if (const auto sealed = _sealed_inventories.find (key);
+              sealed != _sealed_inventories.end ())
+              return completed (sealed->second.digest == digest);
+          if (!writing_owner_is_live (_store_now ()))
+              return completed (false);
+          _sealed_inventories.emplace (key, sealed_inventory_t{digest, std::move (participants)});
+          return completed (true);
       })
       .get ();
 }
@@ -1402,7 +1417,7 @@ in_memory_location_repository_t::remove_all_by_owner (location_owner_token_t own
 {
     return _lane
       .run ([&] {
-          if (!owner_token_is_live (owner, clock_t::now ()))
+          if (!owner_token_is_live (owner, _store_now ()))
               return completed (std::int64_t{0});
           std::int64_t removed = 0;
           for (auto it = _authorities.begin (); it != _authorities.end ();) {
@@ -1524,13 +1539,13 @@ bool in_memory_location_repository_t::release_ended_reservation_on_lane (
                                              "Instance Spot is not steady Ready");
         }
     }
+    // §6.1: only another host's steady Ready record waits. An ended reservation, a Closing Actor and
+    // an object this process recorded as discarded do not.
     const bool wait_elapsed =
-      !active || closing_actor || authority_release_wait_elapsed (snapshot.owner);
+      !active || closing_actor || discarded || release_wait_elapsed (snapshot.owner, now);
     if (!discarded && active
         && snapshot.allocation.object_kind == placement_object_kind_t::user_spot)
         members = ended_spot_members_on_lane (key, snapshot, *request, now);
-    if (discarded && !wait_elapsed)
-        return false;
     if (!wait_elapsed)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Owner lease release observation is still waiting");
@@ -1593,7 +1608,7 @@ std::vector<std::string> in_memory_location_repository_t::ended_spot_members_on_
         if (owner_token_is_live (authority.owner, now))
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "User Spot still has a member with a live owner lease");
-        if (!authority_release_wait_elapsed (authority.owner))
+        if (!release_wait_elapsed (authority.owner, now))
             wait_elapsed = false;
         members.push_back (member_key);
         batch_keys.insert ("authority:" + member_key);
@@ -1616,6 +1631,12 @@ bool in_memory_location_repository_t::owner_token_is_live (const location_owner_
     const auto generation = _active_lease_generations.find (token.owner_id);
     return lease != _leases.end () && generation != _active_lease_generations.end ()
            && lease->second.lease_expires_at > now && generation->second == token.lease_generation;
+}
+
+bool in_memory_location_repository_t::writing_owner_is_live (clock_t::time_point now) const
+{
+    const auto owner = writing_owner ();
+    return !owner || owner_token_is_live (*owner, now);
 }
 
 // MeshNode §5.1: placement weight 0 excludes the node only from a new target selection

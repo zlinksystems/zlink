@@ -2,6 +2,7 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -562,7 +563,8 @@ class EmptyProtobufPayload : public testing::Test
               });
         }
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.add_relocation_store (relocations);
         auto mesh = options.add_route_mesh (mesh_name);

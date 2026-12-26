@@ -701,7 +701,13 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
                                                      std::uint64_t authority_owner_generation)
 {
     // State lanes §blocking boundary (06:211-226): this internal coroutine awaits its lane turns.
+    std::optional<std::uint64_t> discarded_generation;
     co_await _state->spot_state->lane.run_task ([&] {
+        const auto cleanup_key = actor_type + ":" + actor_id;
+        if (const auto cleanup = _state->spot_state->actor_cleanups.find (cleanup_key);
+            cleanup != _state->spot_state->actor_cleanups.end ()
+            && cleanup->second.generation < object_generation)
+            discarded_generation = cleanup->second.generation;
         _state->spot_state->actor_types_by_id[actor_id] = actor_type;
         _state->spot_state->mesh_runtime_owned_native_actor_ids.insert (actor_id);
     });
@@ -709,6 +715,10 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
     try {
         if (!_node)
             throw configuration_error ("MeshNode has not started");
+        // Finish native cleanup for a discarded older incarnation before reserving the new one.
+        if (discarded_generation)
+            (void) co_await _node->destroy_application_actor_async (actor_id,
+                                                                    *discarded_generation);
         const auto &descriptor = _node->transport ().startup_descriptor ();
         auto native = co_await _node->create_reserved_actor_async (
           actor_type, runtime::stateful::object_ref_t{

@@ -51,9 +51,9 @@ TEST_P (NewOwnerRecoveryTest, SourceDescriptorAndLeaseDoNotOwnTargetCommit)
 {
     creation_terminal_failure_store_t store;
     provider_location_repository_t provider (store);
-    provider.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory;
-    memory.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory.configure_release_wait (std::chrono::milliseconds::zero ());
     location_repository_t &repository = std::get<0> (GetParam ())
                                           ? static_cast<location_repository_t &> (provider)
                                           : static_cast<location_repository_t &> (memory);
@@ -316,7 +316,7 @@ TEST (CppFrameworkOpaqueLocationStore,
 {
     aggregate_marker_contention_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto source_claim =
       repository.claim_owner_lease ("aggregate-race-source-owner", 30s).result ().value ();
     const auto *source_owner = std::get_if<owner_lease_claimed_t> (&source_claim);
@@ -459,7 +459,7 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitRechecksFenceAfterTransien
         SCOPED_TRACE (static_cast<int> (phase));
         aggregate_commit_contention_store_t provider;
         provider_location_repository_t repository (provider);
-        repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        repository.configure_release_wait (std::chrono::milliseconds::zero ());
         const auto claim =
           repository.claim_owner_lease ("aggregate-contention-owner", 30s).result ().value ();
         const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
@@ -585,7 +585,7 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitUsesBoundedBatches)
 {
     in_memory_location_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     // This bounded-batch stress test commits 2050 participants through the
     // in-memory fixture store, which takes tens of seconds; the owner-lease TTL
     // must outlast the whole prepare/commit flow so the terminal CAS still finds

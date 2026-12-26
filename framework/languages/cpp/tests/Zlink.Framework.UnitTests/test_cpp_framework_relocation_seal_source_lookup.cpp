@@ -13,9 +13,12 @@
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
+#include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -37,6 +40,7 @@
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
 #include "../support/in_memory_location_repository_test_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 
 using namespace framework_relocation_seal_fixture;
 
@@ -174,5 +178,30 @@ TEST (FrameworkRelocationSealContract, unavailable_source_read_keeps_unavailable
         .value ();
     EXPECT_EQ (error, stateful::stateful_error_t::unavailable);
     EXPECT_FALSE (authority);
+    host->close ();
+}
+
+TEST (FrameworkRelocationSealContract, closed_admission_leaves_committed_target_to_next_poll)
+{
+    runtime::in_memory_location_repository_t store;
+    runtime::in_memory_relocation_store_t blobs;
+    auto host = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = test_descriptor ("closed-target-finish"),
+        .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+    host->configure_relocation (
+      std::make_shared<stateful::public_authority_store_adapter_t> (store),
+      std::make_shared<stateful::public_relocation_store_adapter_t> (
+        std::make_shared<runtime::provider_relocation_repository_t> (blobs)));
+    auto access = std::make_shared<location_repository_t::access_t> ();
+    access->admit = [] { return false; };
+    store.configure_access (std::move (access));
+    const stateful::object_ref_t target{
+      stateful::object_kind_t::actor, "actor", 1, 2, "mesh", "target"};
+    const auto finished =
+      host::public_host_runtime_test_access_t::finish_relocation_target (*host, target);
+    // A thrown failure would be reported as a runtime failure on every poll.
+    ASSERT_TRUE (finished);
+    EXPECT_FALSE (finished.value ());
     host->close ();
 }

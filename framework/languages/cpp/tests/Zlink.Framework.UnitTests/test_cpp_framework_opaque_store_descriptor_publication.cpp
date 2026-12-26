@@ -110,7 +110,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, DescriptorLostReplyIsConfirmedBySameKe
 {
     lost_descriptor_reply_store_t store;
     provider_location_repository_t repository (store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<owner_lease_claimed_t> (
                          repository.claim_owner_lease ("lost-reply-owner", 30s).result ().value ())
                          .token;
@@ -153,7 +153,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, NewClaimLostReplyAndReadFailureIsIdemp
 {
     lost_descriptor_reply_store_t store;
     provider_location_repository_t repository (store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<owner_lease_claimed_t> (
                          repository.claim_owner_lease ("lost-claim-owner", 30s).result ().value ())
                          .token;
@@ -188,9 +188,9 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, NewClaimReplayPreservesDescriptorAcros
 {
     in_memory_location_store_t provider;
     provider_location_repository_t provider_repository (provider);
-    provider_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory_repository;
-    memory_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     for (location_repository_t *repository :
          {static_cast<location_repository_t *> (&provider_repository),
           static_cast<location_repository_t *> (&memory_repository)}) {
@@ -229,7 +229,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, NewClaimReplayPreservesDescriptorAcros
             return repository->update_mesh_node (std::move (descriptor),
                                                  location_write_intent_t::fixed_rid_new_claim);
         });
-        repository->configure_reclaim_margin (5s);
+        repository->configure_release_wait (35s);
         client_server_server_descriptor_t server;
         server.channel_name = "replay-server";
         server.server_rid = zlink::routing_id_t::from ("replay-server");
@@ -252,9 +252,9 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, RepeatedMeshWriteConfirmsEitherIntentW
 {
     lost_descriptor_reply_store_t provider;
     provider_location_repository_t provider_repository (provider);
-    provider_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory_repository;
-    memory_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     for (location_repository_t *repository :
          {static_cast<location_repository_t *> (&provider_repository),
           static_cast<location_repository_t *> (&memory_repository)}) {
@@ -321,9 +321,9 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, RepeatedMeshWriteRejectsOtherDescripto
 {
     lost_descriptor_reply_store_t provider;
     provider_location_repository_t provider_repository (provider);
-    provider_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory_repository;
-    memory_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     for (location_repository_t *repository :
          {static_cast<location_repository_t *> (&provider_repository),
           static_cast<location_repository_t *> (&memory_repository)}) {
@@ -393,18 +393,20 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, NewClaimWaitsAfterPreviousOwnerLeaseGe
 {
     in_memory_location_store_t provider;
     provider_location_repository_t provider_repository (provider);
-    provider_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory_repository;
-    memory_repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory_repository.configure_release_wait (std::chrono::milliseconds::zero ());
     for (location_repository_t *repository :
          {static_cast<location_repository_t *> (&provider_repository),
           static_cast<location_repository_t *> (&memory_repository)}) {
         SCOPED_TRACE (repository == &provider_repository ? "provider" : "in-memory");
         location_reclaim_test_access_t clock;
         clock.bind (*repository);
-        const auto first = std::get<owner_lease_claimed_t> (
-                             repository->claim_owner_lease ("reused-owner", 30s).result ().value ())
-                             .token;
+        clock.bind (provider);
+        const auto first =
+          std::get<owner_lease_claimed_t> (
+            repository->claim_owner_lease ("reused-owner", 600s).result ().value ())
+            .token;
         mesh_node_descriptor_t descriptor;
         descriptor.mesh_name = "reused-owner-mesh";
         descriptor.rid = zlink::routing_id_t::from ("reused-owner-node");
@@ -420,12 +422,12 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, NewClaimWaitsAfterPreviousOwnerLeaseGe
             .result ()
             .value ()
             .status);
-        repository->configure_reclaim_margin (5s);
+        repository->configure_release_wait (35s);
         ASSERT_TRUE (std::holds_alternative<owner_lease_released_t> (
           repository->release_owner_lease (first).result ().value ()));
         const auto replacement =
           std::get<owner_lease_claimed_t> (
-            repository->claim_owner_lease (first.owner_id, 30s).result ().value ())
+            repository->claim_owner_lease (first.owner_id, 600s).result ().value ())
             .token;
         ASSERT_GT (replacement.lease_generation, first.lease_generation);
         descriptor.lease_generation = replacement.lease_generation;
@@ -435,7 +437,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, NewClaimWaitsAfterPreviousOwnerLeaseGe
             .result ();
         ASSERT_TRUE (waiting);
         EXPECT_EQ (waiting.value ().status, location_write_status_t::waiting);
-        clock.advance (15s);
+        clock.advance (35s);
         EXPECT_EQ (
           location_write_status_t::stored,
           repository->update_mesh_node (descriptor, location_write_intent_t::fixed_rid_new_claim)
@@ -454,7 +456,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, UnansweredDescriptorPublicationEndsAtR
         unanswered_descriptor_store_t provider (phase);
         provider_location_repository_t repository (provider);
         location_runtime_t runtime (repository, {}, "publication-deadline-owner");
-        repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        repository.configure_release_wait (std::chrono::milliseconds::zero ());
         runtime.renew_owner_lease_once ();
         const auto owner = runtime.current_owner_token ();
         ASSERT_TRUE (owner.has_value ());
@@ -513,7 +515,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ProviderCompletionAfterDeadlineCannotC
     unanswered_descriptor_store_t provider (unanswered_descriptor_store_t::phase_t::write);
     provider_location_repository_t repository (provider);
     location_runtime_t runtime (repository, {}, "late-publication-owner");
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     release_descriptor_on_exit_t release_on_exit{provider.release};
     runtime.renew_owner_lease_once ();
     const auto owner = runtime.current_owner_token ();
