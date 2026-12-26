@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
@@ -10,6 +11,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
@@ -20,6 +22,7 @@ public sealed class HostRelocationDisabledPreflightTests
 {
     private const string MeshName = "disabled-preflight";
     private const string RelocatableActorType = "relocatable-actor";
+    private const string PostBlockActorType = "post-block-actor";
     private const string DisabledActorType = "disabled-actor";
     private const string DisabledUserSpotType = "disabled-user-spot";
     private const string DisabledInstanceSpotType = "disabled-instance-spot";
@@ -47,7 +50,8 @@ public sealed class HostRelocationDisabledPreflightTests
             "source",
             rawStore,
             roots,
-            registerDisabledFactories: true
+            registerDisabledFactories: true,
+            registerPostBlockFactory: true
         );
         // Create on source before starting target so placement is guaranteed local.
         _ = await source.CreateDisabledObjectAsync(kind);
@@ -55,20 +59,27 @@ public sealed class HostRelocationDisabledPreflightTests
             "target",
             rawStore,
             roots,
-            registerDisabledFactories: false
+            registerDisabledFactories: false,
+            registerPostBlockFactory: false
         );
         await WaitForPeersAsync(source, target);
 
-        using var observer = source.StartStateObserver();
+        await using var observer = await source.StartStateObserverAsync(Wait);
 
         var result = await source.RelocateAsync().WaitAsync(Wait);
+        await observer.WaitForResultAsync(result, Wait);
 
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationDisabled, result.Reason);
         Assert.Equal(ZLinkFrameworkRuntimeState.Serving, source.State);
+        Assert.Equal(ZLinkDrainOwner.None, source.Runtime.DrainAdmission.DrainOwner);
+        Assert.False(source.Runtime.DrainAdmission.IsDraining);
         Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, observer.States);
-        Assert.True(source.Store.DescriptorWritesFor(source.DescriptorKey) > 0);
-        Assert.False(source.Store.PublishedRelocatingFor(source.DescriptorKey));
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, observer.LifecycleTransitions);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, observer.States[^1]);
+        AssertDescriptorWritesServingOnly(source);
+
+        await AssertSourceOwnedCreationSucceedsAsync(source);
     }
 
     [Theory]
@@ -86,7 +97,8 @@ public sealed class HostRelocationDisabledPreflightTests
             "source",
             rawStore,
             roots,
-            registerDisabledFactories: true
+            registerDisabledFactories: true,
+            registerPostBlockFactory: true
         );
         // Keep one relocatable actor on source so open preflight clears Spot checks
         // and enters the actor target scan before admission closes.
@@ -95,55 +107,109 @@ public sealed class HostRelocationDisabledPreflightTests
             "target",
             rawStore,
             roots,
-            registerDisabledFactories: false
+            registerDisabledFactories: false,
+            registerPostBlockFactory: false
         );
         await WaitForPeersAsync(source, target);
 
         var scanEntered = Signal();
         var releaseScan = Signal();
 
-        using var observer = source.StartStateObserver();
-        var preflight = source.Store.RunWithScanHold(
-            scanEntered,
-            releaseScan,
-            () =>
-                source
-                    .Runtime.PreflightRetireAsync(
-                        ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                        source.Runtime.Registration.ApplicationVersion,
-                        CancellationToken.None
-                    )
-                    .AsTask()
-        );
+        await using var observer = await source.StartStateObserverAsync(Wait);
+        source.Store.ArmPreflightScanHold(scanEntered, releaseScan);
+        var relocateTask = source.RelocateAsync();
         try
         {
             await scanEntered.Task.WaitAsync(Wait);
-            Assert.False(preflight.IsCompleted);
+            Assert.False(relocateTask.IsCompleted);
+            Assert.Equal(ZLinkDrainOwner.None, source.Runtime.DrainAdmission.DrainOwner);
+            Assert.False(source.Runtime.DrainAdmission.IsDraining);
 
-            using (source.Store.BypassScanHold())
-                _ = await source.CreateDisabledObjectAsync(kind);
+            _ = await source.CreateDisabledObjectAsync(kind);
+            Assert.False(relocateTask.IsCompleted);
 
-            Assert.False(preflight.IsCompleted);
+            // Hold one accepted admission lease so the closed relocation stage pauses
+            // after closing admission and before re-evaluating preflight blockers.
+            using (source.Runtime.DrainAdmission.EnterSpotAdmission())
+            {
+                releaseScan.TrySetResult();
+                await WaitUntilAsync(
+                    () =>
+                        source.Runtime.DrainAdmission.IsDraining
+                        && source.Runtime.DrainAdmission.DrainOwner == ZLinkDrainOwner.Relocation
+                        && !relocateTask.IsCompleted,
+                    Wait,
+                    "Expected relocation to enter the closed admission stage."
+                );
+            }
         }
         finally
         {
             releaseScan.TrySetResult();
         }
 
-        var reason = await preflight.WaitAsync(Wait);
+        var result = await relocateTask.WaitAsync(Wait);
+        await observer.WaitForResultAsync(result, Wait);
 
-        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationDisabled, reason);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationDisabled, result.Reason);
         Assert.Equal(ZLinkFrameworkRuntimeState.Serving, source.State);
+        Assert.Equal(ZLinkDrainOwner.None, source.Runtime.DrainAdmission.DrainOwner);
+        Assert.False(source.Runtime.DrainAdmission.IsDraining);
         Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, observer.States);
-        Assert.True(source.Store.DescriptorWritesFor(source.DescriptorKey) > 0);
-        Assert.False(source.Store.PublishedRelocatingFor(source.DescriptorKey));
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, observer.LifecycleTransitions);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, observer.States[^1]);
+        AssertDescriptorWritesServingOnly(source);
 
-        // Admission reopens after Blocked so subsequent object creation succeeds.
-        _ = await source.CreateRelocatableActorAsync();
+        await AssertSourceOwnedCreationSucceedsAsync(source);
+    }
+
+    private static void AssertDescriptorWritesServingOnly(DisabledPreflightHost source)
+    {
+        var appliedStates = source.Store.AppliedDescriptorStatesFor(source.DescriptorKey);
+        Assert.NotEmpty(appliedStates);
+        Assert.Contains(ZLinkFrameworkRuntimeState.Serving, appliedStates);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, appliedStates);
+    }
+
+    private static async Task AssertSourceOwnedCreationSucceedsAsync(DisabledPreflightHost source)
+    {
+        var created = await source.CreatePostBlockSourceActorAsync();
+        Assert.Equal(source.NodeRid, created.NodeRid);
+
+        var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(created.ActorId);
+        var locationStore = source
+            .Runtime.Services.GetRequiredService<ZLinkLocationRuntime>()
+            .Store;
+        var read = await locationStore.ReadAuthorityAsync(authorityKey).AsTask().WaitAsync(Wait);
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(read);
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecode(
+                found.Snapshot.Payload.Span,
+                out var authority
+            )
+        );
+        Assert.Equal(ZLinkActorAuthorityState.Ready, authority.State);
+        Assert.Equal(source.NodeRid, authority.NodeRid);
     }
 
     private static TaskCompletionSource Signal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static async Task WaitUntilAsync(
+        Func<bool> condition,
+        TimeSpan timeout,
+        string failureMessage
+    )
+    {
+        using var deadline = new CancellationTokenSource(timeout);
+        while (!condition())
+        {
+            if (deadline.IsCancellationRequested)
+                Assert.Fail(failureMessage);
+            await Task.Delay(5, deadline.Token);
+        }
+    }
 
     private static async Task WaitForPeersAsync(
         DisabledPreflightHost first,
@@ -158,37 +224,144 @@ public sealed class HostRelocationDisabledPreflightTests
             await Task.Delay(10, deadline.Token);
     }
 
-    private sealed class StateObserver : IDisposable
+    private sealed class StateObserver : IAsyncDisposable
     {
-        private readonly CancellationTokenSource _stop = new();
+        private readonly CancellationTokenSource _stop;
+        private readonly IAsyncEnumerator<
+            ZLinkObservedStatus<ZLinkFrameworkRuntimeStatus>
+        > _enumerator;
+        private readonly ZLinkFrameworkHostLifecycleState _lifecycle;
         private readonly Task _pump;
         private readonly ConcurrentQueue<ZLinkFrameworkRuntimeState> _states = new();
+        private readonly ConcurrentQueue<ZLinkFrameworkRuntimeState> _lifecycleTransitions = new();
+        private readonly ulong _initialSequence;
+        private readonly object _waitLock = new();
+        private ZLinkFrameworkRelocationResult? _expectedResult;
+        private bool _observedMatchingResult;
+        private readonly TaskCompletionSource _resultObserved = Signal();
 
-        internal StateObserver(IZLinkFrameworkRuntime framework)
+        private StateObserver(
+            CancellationTokenSource stop,
+            IAsyncEnumerator<ZLinkObservedStatus<ZLinkFrameworkRuntimeStatus>> enumerator,
+            ZLinkFrameworkHostLifecycleState lifecycle,
+            ZLinkFrameworkRuntimeStatus initialStatus
+        )
         {
-            _states.Enqueue(framework.Status.State);
-            _pump = Task.Run(async () =>
-            {
-                try
-                {
-                    await foreach (var observed in framework.ObserveAsync(_stop.Token))
-                        _states.Enqueue(observed.Status.State);
-                }
-                catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
-            });
+            _stop = stop;
+            _enumerator = enumerator;
+            _lifecycle = lifecycle;
+            _initialSequence = initialStatus.Sequence;
+            _states.Enqueue(initialStatus.State);
+            _lifecycle.Changed += OnLifecycleChanged;
+            _pump = Task.Run(PumpAsync);
         }
 
         internal IReadOnlyList<ZLinkFrameworkRuntimeState> States => _states.ToArray();
 
-        public void Dispose()
+        internal IReadOnlyList<ZLinkFrameworkRuntimeState> LifecycleTransitions =>
+            _lifecycleTransitions.ToArray();
+
+        internal static async Task<StateObserver> StartAsync(
+            IZLinkFrameworkRuntime framework,
+            ZLinkFrameworkHostLifecycleState lifecycle,
+            TimeSpan timeout
+        )
         {
+            var stop = new CancellationTokenSource();
+            var enumerator = framework.ObserveAsync(stop.Token).GetAsyncEnumerator(stop.Token);
+            try
+            {
+                // Awaiting the first item ensures ObserveAsync registered its subscription
+                // and delivered the initial state before relocation begins.
+                var hasInitial = await enumerator.MoveNextAsync().AsTask().WaitAsync(timeout);
+                Assert.True(hasInitial, "ObserveAsync ended before emitting initial status.");
+                return new StateObserver(stop, enumerator, lifecycle, enumerator.Current.Status);
+            }
+            catch
+            {
+                stop.Cancel();
+                await enumerator.DisposeAsync();
+                stop.Dispose();
+                throw;
+            }
+        }
+
+        internal async Task WaitForResultAsync(
+            ZLinkFrameworkRelocationResult expectedResult,
+            TimeSpan timeout
+        )
+        {
+            lock (_waitLock)
+            {
+                _expectedResult = expectedResult;
+                if (_observedMatchingResult)
+                    _resultObserved.TrySetResult();
+            }
+            var completed = await Task.WhenAny(_resultObserved.Task, _pump).WaitAsync(timeout);
+            if (ReferenceEquals(completed, _pump))
+            {
+                await _pump;
+                Assert.True(
+                    _resultObserved.Task.IsCompletedSuccessfully,
+                    "ObserveAsync ended before emitting the relocation result."
+                );
+            }
+            await _resultObserved.Task.WaitAsync(timeout);
+        }
+
+        private void OnLifecycleChanged(ZLinkFrameworkRuntimeState state) =>
+            _lifecycleTransitions.Enqueue(state);
+
+        private async Task PumpAsync()
+        {
+            try
+            {
+                while (await _enumerator.MoveNextAsync().ConfigureAwait(false))
+                {
+                    var status = _enumerator.Current.Status;
+                    _states.Enqueue(status.State);
+                    if (
+                        status.Sequence > _initialSequence
+                        && status.RelocationResult is { } observedResult
+                    )
+                    {
+                        lock (_waitLock)
+                        {
+                            if (_expectedResult is null || observedResult == _expectedResult.Value)
+                            {
+                                _observedMatchingResult = true;
+                                if (
+                                    _expectedResult is not null
+                                    && observedResult == _expectedResult.Value
+                                )
+                                    _resultObserved.TrySetResult();
+                            }
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _lifecycle.Changed -= OnLifecycleChanged;
             _stop.Cancel();
             try
             {
-                _pump.Wait(TimeSpan.FromSeconds(5));
+                await _pump.WaitAsync(TimeSpan.FromSeconds(5));
             }
-            catch (AggregateException) { }
-            _stop.Dispose();
+            finally
+            {
+                try
+                {
+                    await _enumerator.DisposeAsync();
+                }
+                finally
+                {
+                    _stop.Dispose();
+                }
+            }
         }
     }
 
@@ -202,6 +375,7 @@ public sealed class HostRelocationDisabledPreflightTests
             Store = store;
             Runtime = app.Services.GetRequiredService<ZLinkFrameworkRuntime>();
             Framework = app.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            HostLifecycle = app.Services.GetRequiredService<ZLinkFrameworkHostLifecycleState>();
             Actors = app.Services.GetRequiredService<IZLinkActorManager>();
             Spots = app.Services.GetRequiredService<IZLinkSpotManager>();
             SpotClient = app.Services.GetRequiredService<IZLinkSpotClient>();
@@ -212,6 +386,7 @@ public sealed class HostRelocationDisabledPreflightTests
         internal ObservingStore Store { get; }
         internal ZLinkFrameworkRuntime Runtime { get; }
         internal IZLinkFrameworkRuntime Framework { get; }
+        internal ZLinkFrameworkHostLifecycleState HostLifecycle { get; }
         internal IZLinkActorManager Actors { get; }
         internal IZLinkSpotManager Spots { get; }
         internal IZLinkSpotClient SpotClient { get; }
@@ -219,13 +394,15 @@ public sealed class HostRelocationDisabledPreflightTests
         internal ZLinkStoreKey DescriptorKey { get; }
         internal ZLinkFrameworkRuntimeState State => Framework.Status.State;
 
-        internal StateObserver StartStateObserver() => new(Framework);
+        internal Task<StateObserver> StartStateObserverAsync(TimeSpan timeout) =>
+            StateObserver.StartAsync(Framework, HostLifecycle, timeout);
 
         internal static async Task<DisabledPreflightHost> StartAsync(
             string nodeName,
             IZLinkLocationStore rawStore,
             IZLinkRelocationStore relocationStore,
-            bool registerDisabledFactories
+            bool registerDisabledFactories,
+            bool registerPostBlockFactory
         )
         {
             var store = new ObservingStore(rawStore);
@@ -251,6 +428,13 @@ public sealed class HostRelocationDisabledPreflightTests
                         RelocatableActorType,
                         static factory => factory.RecreateOnRelocation()
                     );
+                if (registerPostBlockFactory)
+                {
+                    server.AddActorFactory<PostBlockActor, PostBlockActorFactory>(
+                        PostBlockActorType,
+                        static factory => factory.RecreateOnRelocation()
+                    );
+                }
                 if (registerDisabledFactories)
                 {
                     server
@@ -271,9 +455,49 @@ public sealed class HostRelocationDisabledPreflightTests
                         );
                 }
             });
+            ReplaceMaintenanceRuntimeWithPreflightScanScope(builder.Services, store);
             var app = builder.Build();
             await app.StartAsync();
             return new DisabledPreflightHost(app, store);
+        }
+
+        private static void ReplaceMaintenanceRuntimeWithPreflightScanScope(
+            IServiceCollection services,
+            ObservingStore store
+        )
+        {
+            var descriptor = services.Single(static service =>
+                service.ServiceType == typeof(ZLinkFrameworkMaintenanceRuntime)
+            );
+            services.Remove(descriptor);
+            services.AddSingleton<ZLinkFrameworkMaintenanceRuntime>(provider =>
+            {
+                var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+                return new ZLinkFrameworkMaintenanceRuntime(
+                    runtime.ErrorSink,
+                    provider.GetRequiredService<ZLinkDrainCoordinator>(),
+                    provider.GetRequiredService<ZLinkFrameworkHostLifecycleState>(),
+                    async (mode, targetVersion, cancellationToken) =>
+                    {
+                        using (store.EnterPreflightScanHoldScope())
+                            return await runtime
+                                .PreflightRetireAsync(mode, targetVersion, cancellationToken)
+                                .ConfigureAwait(false);
+                    },
+                    runtime.PublishRetiringAsync,
+                    (kind, name) => runtime.GetListenerStatus(kind, name),
+                    runtime.Registration.ApplicationVersion,
+                    acceptingWorkSnapshot: () => runtime.IsAcceptingApplicationWork,
+                    capacitySnapshot: () => runtime.GetHostCapacityStatus(),
+                    resetCapacityMetrics: () => runtime.ResetCapacityMetrics(),
+                    logger: provider.GetService<ILogger<ZLinkFrameworkMaintenanceRuntime>>(),
+                    safeToShutdownSnapshot: () => runtime.SafeToShutdown,
+                    subscribeSafeToShutdownChanged: handler =>
+                        runtime.SafeToShutdownChanged += handler,
+                    flowCaptureEnabled: () => runtime.Flow.CaptureEnabled,
+                    telemetrySubmission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
+                );
+            });
         }
 
         internal async Task<ActorRef> CreateRelocatableActorAsync() =>
@@ -287,6 +511,17 @@ public sealed class HostRelocationDisabledPreflightTests
                 )
                 .Actor;
 
+        internal async Task<ActorRef> CreatePostBlockSourceActorAsync() =>
+            Assert
+                .IsType<ZLinkActorCreateResult.Created>(
+                    await Actors
+                        .GetOrCreate($"post-block-{Guid.NewGuid():N}", PostBlockActorType)
+                        .InMesh(MeshName)
+                        .Timeout(Wait)
+                        .Async()
+                )
+                .Actor;
+
         internal async Task<string> CreateDisabledObjectAsync(DisabledObjectKind kind)
         {
             switch (kind)
@@ -294,13 +529,14 @@ public sealed class HostRelocationDisabledPreflightTests
                 case DisabledObjectKind.Actor:
                 {
                     var actorId = $"disabled-actor-{Guid.NewGuid():N}";
-                    _ = Assert.IsType<ZLinkActorCreateResult.Created>(
+                    var created = Assert.IsType<ZLinkActorCreateResult.Created>(
                         await Actors
                             .GetOrCreate(actorId, DisabledActorType)
                             .InMesh(MeshName)
                             .Timeout(Wait)
                             .Async()
                     );
+                    Assert.Equal(NodeRid, created.Actor.NodeRid);
                     return actorId;
                 }
                 case DisabledObjectKind.UserSpot:
@@ -310,6 +546,7 @@ public sealed class HostRelocationDisabledPreflightTests
                         .InMesh(MeshName)
                         .Timeout(Wait)
                         .Async();
+                    Assert.Equal(NodeRid, spot.Spot.NodeRid);
                     return spot.Spot.SpotId;
                 }
                 case DisabledObjectKind.InstanceSpot:
@@ -321,6 +558,10 @@ public sealed class HostRelocationDisabledPreflightTests
                         .InMesh(MeshName)
                         .Timeout(Wait)
                         .Async<DisabledPreflightPong>();
+                    Assert.Contains(
+                        Runtime.GetMeshNodeRuntime(MeshName).Spots,
+                        activation => activation.SpotId == spotId
+                    );
                     return spotId;
                 }
                 default:
@@ -360,42 +601,35 @@ public sealed class HostRelocationDisabledPreflightTests
     private sealed class ObservingStore(IZLinkLocationStore inner) : IZLinkLocationStore
     {
         private readonly AsyncLocal<bool> _holdScanContext = new();
-        private readonly AsyncLocal<bool> _bypassScanHold = new();
-        private readonly ConcurrentQueue<(ZLinkStoreKey Key, bool Relocating)> _descriptorWrites =
-            new();
+        private readonly ConcurrentQueue<(
+            ZLinkStoreKey Key,
+            ZLinkFrameworkRuntimeState State
+        )> _appliedDescriptorWrites = new();
         private TaskCompletionSource? _scanEntered;
         private TaskCompletionSource? _releaseScan;
 
-        internal int DescriptorWritesFor(ZLinkStoreKey key) =>
-            _descriptorWrites.Count(entry => entry.Key == key);
+        internal IReadOnlyList<ZLinkFrameworkRuntimeState> AppliedDescriptorStatesFor(
+            ZLinkStoreKey key
+        ) =>
+            _appliedDescriptorWrites
+                .Where(entry => entry.Key == key)
+                .Select(entry => entry.State)
+                .ToArray();
 
-        internal bool PublishedRelocatingFor(ZLinkStoreKey key) =>
-            _descriptorWrites.Any(entry => entry.Key == key && entry.Relocating);
-
-        internal Task<T> RunWithScanHold<T>(
+        internal void ArmPreflightScanHold(
             TaskCompletionSource scanEntered,
-            TaskCompletionSource releaseScan,
-            Func<Task<T>> start
+            TaskCompletionSource releaseScan
         )
         {
             _scanEntered = scanEntered;
             _releaseScan = releaseScan;
-            _holdScanContext.Value = true;
-            try
-            {
-                return start();
-            }
-            finally
-            {
-                _holdScanContext.Value = false;
-            }
         }
 
-        internal IDisposable BypassScanHold()
+        internal IDisposable EnterPreflightScanHoldScope()
         {
-            var previous = _bypassScanHold.Value;
-            _bypassScanHold.Value = true;
-            return new RestoreScope(_bypassScanHold, previous);
+            var previous = _holdScanContext.Value;
+            _holdScanContext.Value = true;
+            return new ActionScope(() => _holdScanContext.Value = previous);
         }
 
         internal void Reset()
@@ -410,18 +644,24 @@ public sealed class HostRelocationDisabledPreflightTests
             CancellationToken cancellationToken = default
         ) => inner.ReadAsync(key, cancellationToken);
 
-        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
             ZLinkStoreWriteRequest request,
             CancellationToken cancellationToken = default
         )
         {
             var descriptorPrefix = ZLinkProviderLocationRepository.MeshPrefix(MeshName);
-            foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
+            var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            if (result is ZLinkStoreWriteResult.Applied)
             {
-                if (put.Key.Value.StartsWith(descriptorPrefix, StringComparison.Ordinal))
-                    _descriptorWrites.Enqueue((put.Key, WritesRelocatingState(put.Bytes)));
+                foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
+                {
+                    if (put.Key.Value.StartsWith(descriptorPrefix, StringComparison.Ordinal))
+                        _appliedDescriptorWrites.Enqueue(
+                            (put.Key, ParseDescriptorState(put.Bytes))
+                        );
+                }
             }
-            return inner.WriteAsync(request, cancellationToken);
+            return result;
         }
 
         public async ValueTask<ZLinkStoreScanResult> ScanAsync(
@@ -431,7 +671,6 @@ public sealed class HostRelocationDisabledPreflightTests
         {
             if (
                 _holdScanContext.Value
-                && !_bypassScanHold.Value
                 && _releaseScan is not null
                 && Interlocked.Exchange(ref _releaseScan, null) is { } release
             )
@@ -442,35 +681,43 @@ public sealed class HostRelocationDisabledPreflightTests
             return await inner.ScanAsync(request, cancellationToken);
         }
 
-        private static bool WritesRelocatingState(ReadOnlyMemory<byte> bytes)
+        private static ZLinkFrameworkRuntimeState ParseDescriptorState(ReadOnlyMemory<byte> bytes)
         {
-            try
+            using var document = JsonDocument.Parse(bytes);
+            var target = document.RootElement;
+            if (target.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException(
+                    "Location Store descriptor payload must be a JSON object."
+                );
+            if (
+                TryGetPropertyIgnoreCase(target, "descriptor", out var descriptor)
+                && descriptor.ValueKind == JsonValueKind.Object
+            )
+                target = descriptor;
+            if (!TryGetPropertyIgnoreCase(target, "state", out var stateElement))
+                throw new InvalidDataException(
+                    "Location Store descriptor payload is missing a state field."
+                );
+
+            var state = stateElement.ValueKind switch
             {
-                using var document = JsonDocument.Parse(bytes);
-                var target = document.RootElement;
-                if (
-                    TryGetPropertyIgnoreCase(target, "descriptor", out var descriptor)
-                    && descriptor.ValueKind == JsonValueKind.Object
-                )
-                    target = descriptor;
-                if (!TryGetPropertyIgnoreCase(target, "state", out var stateElement))
-                    return false;
-                return stateElement.ValueKind switch
-                {
-                    JsonValueKind.Number => stateElement.TryGetInt32(out var value)
-                        && value == (int)ZLinkFrameworkRuntimeState.Relocating,
-                    JsonValueKind.String => string.Equals(
+                JsonValueKind.Number when stateElement.TryGetInt32(out var value) =>
+                    (ZLinkFrameworkRuntimeState)value,
+                JsonValueKind.String
+                    when Enum.TryParse<ZLinkFrameworkRuntimeState>(
                         stateElement.GetString(),
-                        nameof(ZLinkFrameworkRuntimeState.Relocating),
-                        StringComparison.OrdinalIgnoreCase
-                    ),
-                    _ => false,
-                };
-            }
-            catch (JsonException)
-            {
-                return false;
-            }
+                        ignoreCase: true,
+                        out var parsed
+                    ) => parsed,
+                _ => throw new InvalidDataException(
+                    $"Location Store descriptor state has an invalid value: {stateElement}."
+                ),
+            };
+            if (!Enum.IsDefined(state))
+                throw new InvalidDataException(
+                    $"Location Store descriptor state is undefined: {stateElement}."
+                );
+            return state;
         }
 
         private static bool TryGetPropertyIgnoreCase(
@@ -491,9 +738,11 @@ public sealed class HostRelocationDisabledPreflightTests
             return false;
         }
 
-        private sealed class RestoreScope(AsyncLocal<bool> target, bool previous) : IDisposable
+        private sealed class ActionScope(Action onDispose) : IDisposable
         {
-            public void Dispose() => target.Value = previous;
+            private Action? _onDispose = onDispose;
+
+            public void Dispose() => Interlocked.Exchange(ref _onDispose, null)?.Invoke();
         }
     }
 
@@ -512,6 +761,24 @@ public sealed class HostRelocationDisabledPreflightTests
             IZLinkActorContext context,
             CancellationToken cancellationToken = default
         ) => ValueTask.FromResult(new RelocatableActor(context));
+
+        async ValueTask<IZLinkActor> IZLinkActorFactory.CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken
+        ) => await CreateAsync(context, cancellationToken);
+    }
+
+    private sealed class PostBlockActor(IZLinkActorContext context) : IZLinkActor
+    {
+        public IZLinkActorContext Context { get; } = context;
+    }
+
+    private sealed class PostBlockActorFactory : IZLinkActorFactory<PostBlockActor>
+    {
+        public ValueTask<PostBlockActor> CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken = default
+        ) => ValueTask.FromResult(new PostBlockActor(context));
 
         async ValueTask<IZLinkActor> IZLinkActorFactory.CreateAsync(
             IZLinkActorContext context,

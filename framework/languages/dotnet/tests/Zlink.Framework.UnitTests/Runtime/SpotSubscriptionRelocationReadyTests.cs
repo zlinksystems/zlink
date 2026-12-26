@@ -21,7 +21,9 @@ public sealed class SpotSubscriptionRelocationReadyTests
 {
     private const string MeshName = "sub-relocation-ready";
     private const string Topic = "step";
+    private const string OtherSignaledTopic = "step-other";
     private const string SignaledSpotType = "sub-signaled-spot";
+    private const string OtherSignaledSpotType = "sub-other-signaled-spot";
     private const string FrameworkManagedSpotType = "sub-managed-spot";
     private const string PerActorSpotType = "sub-per-actor-spot";
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
@@ -146,20 +148,18 @@ public sealed class SpotSubscriptionRelocationReadyTests
 
         await using var host = await SubReadyHost.StartAsync("single", rawStore, roots, probe);
 
-        _ = await host.CreateSpotAsync(SignaledSpotType);
+        var signaledSpotRef = await host.CreateSpotAsync(SignaledSpotType);
         var managedSpotRef = await host.CreateSpotAsync(FrameworkManagedSpotType);
         var perActorSpotRef = await host.CreateSpotAsync(PerActorSpotType);
+        await WaitForSpotReadyAsync(host, signaledSpotRef.SpotId);
         await WaitForSpotReadyAsync(host, managedSpotRef.SpotId);
         await WaitForSpotReadyAsync(host, perActorSpotRef.SpotId);
 
-        probe.TryDeferOtherSpot = true;
-        await host.PublishAsync(new SubStepEvent("check-contexts"));
+        await host.PublishAsync(new SubStepEvent("check-modes"));
         await probe.Exited.Task.WaitAsync(Wait);
         await probe.ManagedDeferError.Task.WaitAsync(Wait);
         await probe.PerActorDeferError.Task.WaitAsync(Wait);
 
-        // Inside the signaled Spot's subscription handler, targeting a different Spot fails.
-        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, probe.OtherSpotDeferError);
         // Inside FrameworkManaged and PerActor subscription handlers, Defer fails.
         Assert.Equal(
             ZLinkFrameworkErrorKind.InvalidOperation,
@@ -175,6 +175,51 @@ public sealed class SpotSubscriptionRelocationReadyTests
             probe.SignaledSpot!.Context.RelocationReady().Defer()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, outsideError.Kind);
+    }
+
+    [Fact]
+    public async Task Subscription_handler_defer_targeting_other_application_signaled_spot_returns_invalid_operation()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var probe = new SubReadyProbe();
+
+        await using var host = await SubReadyHost.StartAsync(
+            "two-signaled",
+            rawStore,
+            roots,
+            probe
+        );
+
+        var spotARef = await host.CreateSpotAsync(SignaledSpotType);
+        var spotBRef = await host.CreateSpotAsync(OtherSignaledSpotType);
+        Assert.NotEqual(spotARef.SpotId, spotBRef.SpotId);
+        await WaitForSpotReadyAsync(host, spotARef.SpotId);
+        await WaitForSpotReadyAsync(host, spotBRef.SpotId);
+
+        // First verify Spot B accepts Defer inside its own subscription handler turn.
+        await host.PublishToTopicAsync(OtherSignaledTopic, new SubStepEvent("own-turn"));
+        await probe.OtherSignaledExited.Task.WaitAsync(Wait);
+        Assert.Null(probe.OtherSignaledOwnDeferError);
+        Assert.Equal(
+            ZLinkSpotRelocationReadyOutcome.Continued,
+            await probe.OtherSignaledCompletedOutcome.Task.WaitAsync(Wait)
+        );
+        Assert.Equal(1, probe.OtherSignaledCompletedCount);
+
+        // Then verify Spot A cannot target Spot B from Spot A's subscription handler turn.
+        probe.TryDeferOtherSignaledSpot = true;
+        await host.PublishToTopicAsync(Topic, new SubStepEvent("cross-spot"));
+        await probe.Exited.Task.WaitAsync(Wait);
+
+        Assert.Equal(spotARef.SpotId, probe.SignaledSpot!.Context.SpotId);
+        Assert.Equal(spotBRef.SpotId, probe.OtherSignaledSpot!.Context.SpotId);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.InvalidOperation,
+            probe.OtherSignaledCrossTurnDeferError
+        );
+        Assert.Equal(1, probe.OtherSignaledCompletedCount);
+        Assert.Equal(0, probe.SignaledCompletedCount);
     }
 
     private static async Task WaitForSpotReadyAsync(SubReadyHost host, string spotId)
@@ -247,6 +292,16 @@ public sealed class SpotSubscriptionRelocationReadyTests
                                 )
                                 .RecreateOnRelocation()
                     )
+                    .AddSpotFactory<OtherSignaledSubSpot>(
+                        OtherSignaledSpotType,
+                        static factory =>
+                            factory
+                                .ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide)
+                                .RelocationCoordinationMode(
+                                    ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+                                )
+                                .RecreateOnRelocation()
+                    )
                     .AddSpotFactory<ManagedSubSpot>(
                         FrameworkManagedSpotType,
                         static factory =>
@@ -273,8 +328,10 @@ public sealed class SpotSubscriptionRelocationReadyTests
         internal async Task<SpotRef> CreateSpotAsync(string spotType) =>
             (await Spots.Create(spotType).InMesh(MeshName).Timeout(Wait).Async()).Spot;
 
-        internal Task PublishAsync(SubStepEvent message) =>
-            SpotPublisher.Publish(MeshName, Topic, message).Async().AsTask().WaitAsync(Wait);
+        internal Task PublishAsync(SubStepEvent message) => PublishToTopicAsync(Topic, message);
+
+        internal Task PublishToTopicAsync(string topic, SubStepEvent message) =>
+            SpotPublisher.Publish(MeshName, topic, message).Async().AsTask().WaitAsync(Wait);
 
         public async ValueTask DisposeAsync()
         {
@@ -299,28 +356,48 @@ public sealed class SpotSubscriptionRelocationReadyTests
     {
         private int _holdBeforeDefer;
         private int _holdAfterDefer;
+        private int _signaledCompletedCount;
+        private int _otherSignaledCompletedCount;
 
         internal bool DeferBeforeAwait { get; init; }
-        internal bool TryDeferOtherSpot { get; set; }
+        internal bool TryDeferOtherSignaledSpot { get; set; }
         internal SignaledSubSpot? SignaledSpot { get; set; }
-        internal ManagedSubSpot? ManagedSpot { get; set; }
+        internal OtherSignaledSubSpot? OtherSignaledSpot { get; set; }
 
         internal TaskCompletionSource Entered { get; } = Signal();
         internal TaskCompletionSource ChecksCompleted { get; } = Signal();
         internal TaskCompletionSource Exited { get; } = Signal();
+        internal TaskCompletionSource OtherSignaledExited { get; } = Signal();
         internal TaskCompletionSource ReleaseBeforeDefer { get; } = Signal();
         internal TaskCompletionSource ReleaseAfterDefer { get; } = Signal();
         internal TaskCompletionSource<ZLinkSpotRelocationReadyOutcome> CompletedOutcome { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<ZLinkSpotRelocationReadyOutcome> OtherSignaledCompletedOutcome { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<ZLinkFrameworkErrorKind> ManagedDeferError { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<ZLinkFrameworkErrorKind> PerActorDeferError { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        internal int SignaledCompletedCount => Volatile.Read(ref _signaledCompletedCount);
+        internal int OtherSignaledCompletedCount => Volatile.Read(ref _otherSignaledCompletedCount);
         internal ZLinkFrameworkErrorKind? DeferError { get; set; }
         internal ZLinkFrameworkErrorKind? OutboundAfterDeferError { get; set; }
         internal ZLinkFrameworkErrorKind? SecondDeferError { get; set; }
-        internal ZLinkFrameworkErrorKind? OtherSpotDeferError { get; set; }
+        internal ZLinkFrameworkErrorKind? OtherSignaledOwnDeferError { get; set; }
+        internal ZLinkFrameworkErrorKind? OtherSignaledCrossTurnDeferError { get; set; }
+
+        internal void RecordSignaledCompleted(ZLinkSpotRelocationReadyOutcome outcome)
+        {
+            Interlocked.Increment(ref _signaledCompletedCount);
+            CompletedOutcome.TrySetResult(outcome);
+        }
+
+        internal void RecordOtherSignaledCompleted(ZLinkSpotRelocationReadyOutcome outcome)
+        {
+            Interlocked.Increment(ref _otherSignaledCompletedCount);
+            OtherSignaledCompletedOutcome.TrySetResult(outcome);
+        }
 
         internal bool ShouldHoldBeforeDefer => Volatile.Read(ref _holdBeforeDefer) != 0;
         internal bool ShouldHoldAfterDefer => Volatile.Read(ref _holdAfterDefer) != 0;
@@ -360,7 +437,7 @@ public sealed class SpotSubscriptionRelocationReadyTests
             CancellationToken cancellationToken
         )
         {
-            _probe.CompletedOutcome.TrySetResult(completion.Outcome);
+            _probe.RecordSignaledCompleted(completion.Outcome);
             return ValueTask.CompletedTask;
         }
     }
@@ -377,7 +454,7 @@ public sealed class SpotSubscriptionRelocationReadyTests
         {
             probe.Entered.TrySetResult();
 
-            if (probe.TryDeferOtherSpot && probe.ManagedSpot is { } other)
+            if (probe.TryDeferOtherSignaledSpot && probe.OtherSignaledSpot is { } other)
             {
                 try
                 {
@@ -385,7 +462,7 @@ public sealed class SpotSubscriptionRelocationReadyTests
                 }
                 catch (ZLinkFrameworkException error)
                 {
-                    probe.OtherSpotDeferError = error.Kind;
+                    probe.OtherSignaledCrossTurnDeferError = error.Kind;
                 }
                 probe.Exited.TrySetResult();
                 return;
@@ -447,15 +524,58 @@ public sealed class SpotSubscriptionRelocationReadyTests
         }
     }
 
-    private sealed class ManagedSubSpot : IZLinkSpot
+    private sealed class OtherSignaledSubSpot : IZLinkSpot
     {
-        public ManagedSubSpot(IZLinkSpotContext context, SubReadyProbe probe)
+        private readonly SubReadyProbe _probe;
+
+        public OtherSignaledSubSpot(IZLinkSpotContext context, SubReadyProbe probe)
         {
             Context = context;
-            probe.ManagedSpot ??= this;
+            _probe = probe;
+            probe.OtherSignaledSpot ??= this;
         }
 
         public IZLinkSpotContext Context { get; }
+
+        public void Configure() =>
+            Context.Handlers.AddSubscribe<OtherSignaledSubHandler>(MeshName, OtherSignaledTopic);
+
+        public ValueTask OnRelocationReadyCompletedAsync(
+            ZLinkSpotRelocationReadyCompletion completion,
+            CancellationToken cancellationToken
+        )
+        {
+            _probe.RecordOtherSignaledCompleted(completion.Outcome);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class OtherSignaledSubHandler(SubReadyProbe probe)
+        : IZLinkSpotSubscriptionHandler<OtherSignaledSubSpot, SubStepEvent>
+    {
+        public ValueTask HandleAsync(
+            OtherSignaledSubSpot spot,
+            SubStepEvent message,
+            ZLinkPublishMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            try
+            {
+                spot.Context.RelocationReady().Defer();
+            }
+            catch (ZLinkFrameworkException error)
+            {
+                probe.OtherSignaledOwnDeferError = error.Kind;
+            }
+            probe.OtherSignaledExited.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ManagedSubSpot(IZLinkSpotContext context) : IZLinkSpot
+    {
+        public IZLinkSpotContext Context { get; } = context;
 
         public void Configure() =>
             Context.Handlers.AddSubscribe<ManagedSubHandler>(MeshName, Topic);

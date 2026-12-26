@@ -11,6 +11,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 
@@ -34,11 +35,27 @@ public sealed class SourceLeaveTurnSerializationTests
         var leaveTask = scene.LeaveActorAsync();
         await scene.Probe.LeaveEntered.Task.WaitAsync(Wait);
 
+        // Wait until the Spot handler is queued and has notified the occupied shared gate.
+        var handlerPendingBefore = scene.Queue.ApplicationPendingCount;
+        var notifiesBeforeHandler = scene.GateMonitor.NotifyCount;
         var handlerTask = scene.RequestSpotPingAsync("after-leave");
-        scene.AdvanceTimer();
+        await scene.GateMonitor.WaitForAsync(
+            () =>
+                scene.Queue.ApplicationPendingCount >= handlerPendingBefore + 1
+                && scene.GateMonitor.NotifyCount >= notifiesBeforeHandler + 1,
+            Wait
+        );
 
-        // Give the runtime a brief window to surface any concurrent execution.
-        await Task.Delay(100);
+        // Wait until the timer callback is also queued and has notified the occupied shared gate.
+        var timerPendingBefore = scene.Queue.ApplicationPendingCount;
+        var notifiesBeforeTimer = scene.GateMonitor.NotifyCount;
+        scene.AdvanceTimer();
+        await scene.GateMonitor.WaitForAsync(
+            () =>
+                scene.Queue.ApplicationPendingCount >= timerPendingBefore + 1
+                && scene.GateMonitor.NotifyCount >= notifiesBeforeTimer + 1,
+            Wait
+        );
 
         Assert.False(handlerTask.IsCompleted);
         Assert.False(scene.Probe.HandlerEntered.Task.IsCompleted);
@@ -66,9 +83,16 @@ public sealed class SourceLeaveTurnSerializationTests
         var handlerTask = scene.RequestSpotPingAsync("hold-handler");
         await scene.Probe.HandlerEntered.Task.WaitAsync(Wait);
 
+        // Wait until the leave callback is queued and has notified the occupied shared gate.
+        var lifecyclePendingBefore = scene.Queue.LifecyclePendingCount;
+        var notifiesBeforeLeave = scene.GateMonitor.NotifyCount;
         var leaveTask = scene.LeaveActorAsync();
-
-        await Task.Delay(100);
+        await scene.GateMonitor.WaitForAsync(
+            () =>
+                scene.Queue.LifecyclePendingCount >= lifecyclePendingBefore + 1
+                && scene.GateMonitor.NotifyCount >= notifiesBeforeLeave + 1,
+            Wait
+        );
 
         Assert.False(scene.Probe.LeaveEntered.Task.IsCompleted);
         Assert.Equal(0, scene.Probe.Overlaps);
@@ -93,9 +117,16 @@ public sealed class SourceLeaveTurnSerializationTests
         scene.AdvanceTimer();
         await scene.Probe.TimerEntered.Task.WaitAsync(Wait);
 
+        // Wait until the leave callback is queued and has notified the occupied shared gate.
+        var lifecyclePendingBefore = scene.Queue.LifecyclePendingCount;
+        var notifiesBeforeLeave = scene.GateMonitor.NotifyCount;
         var leaveTask = scene.LeaveActorAsync();
-
-        await Task.Delay(100);
+        await scene.GateMonitor.WaitForAsync(
+            () =>
+                scene.Queue.LifecyclePendingCount >= lifecyclePendingBefore + 1
+                && scene.GateMonitor.NotifyCount >= notifiesBeforeLeave + 1,
+            Wait
+        );
 
         Assert.False(scene.Probe.LeaveEntered.Task.IsCompleted);
         Assert.Equal(0, scene.Probe.Overlaps);
@@ -141,16 +172,22 @@ public sealed class SourceLeaveTurnSerializationTests
             IHost app,
             ControllableTimeProvider time,
             SerializationProbe probe,
-            string roomId
+            string roomId,
+            ZLinkSerialExecutionQueue queue,
+            GateWaitMonitor gateMonitor
         )
         {
             _app = app;
             _time = time;
             Probe = probe;
             _roomId = roomId;
+            Queue = queue;
+            GateMonitor = gateMonitor;
         }
 
         internal SerializationProbe Probe { get; }
+        internal ZLinkSerialExecutionQueue Queue { get; }
+        internal GateWaitMonitor GateMonitor { get; }
 
         internal static async Task<Scene> StartAsync()
         {
@@ -187,7 +224,6 @@ public sealed class SourceLeaveTurnSerializationTests
             await app.StartAsync();
             var roomId = "serial-room:" + Guid.NewGuid().ToString("N");
             var actorId = "serial-actor:" + Guid.NewGuid().ToString("N");
-            var scene = new Scene(app, time, probe, roomId);
 
             await app
                 .Services.GetRequiredService<IZLinkSpotManager>()
@@ -210,7 +246,17 @@ public sealed class SourceLeaveTurnSerializationTests
             Assert.Equal("joined", joinReply.Text);
             await probe.Joined.Task.WaitAsync(Wait);
             await probe.TimerRegistered.Task.WaitAsync(Wait);
-            return scene;
+
+            var roomActivation = app
+                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetMeshNodeRuntime("leave-serial")
+                .Spots.Single(spot => spot.SpotId == roomId);
+            var queue =
+                roomActivation._serial.ActorIngressOwner
+                ?? throw new InvalidOperationException(
+                    "Expected SpotWide room activation to expose a shared execution queue."
+                );
+            return new Scene(app, time, probe, roomId, queue, new GateWaitMonitor(queue));
         }
 
         internal void AdvanceTimer() => _time.Advance(TimerPeriod);
@@ -230,10 +276,58 @@ public sealed class SourceLeaveTurnSerializationTests
         public async ValueTask DisposeAsync()
         {
             Probe.ReleaseAll();
+            GateMonitor.Dispose();
             using var deadline = new CancellationTokenSource(Wait);
             await _app.StopAsync(deadline.Token);
             _app.Dispose();
         }
+    }
+
+    private sealed class GateWaitMonitor : IDisposable
+    {
+        private readonly ZLinkSerialExecutionQueue _queue;
+        private readonly Action<ZLinkSerialGateOperation>? _previous;
+        private int _notifyCount;
+        private TaskCompletionSource _signal = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        internal GateWaitMonitor(ZLinkSerialExecutionQueue queue)
+        {
+            _queue = queue;
+            _previous = queue.GateOperation;
+            queue.GateOperation = OnGateOperation;
+        }
+
+        internal int NotifyCount => Volatile.Read(ref _notifyCount);
+
+        internal async Task WaitForAsync(Func<bool> condition, TimeSpan timeout)
+        {
+            using var deadline = new CancellationTokenSource(timeout);
+            while (true)
+            {
+                var currentSignal = Volatile.Read(ref _signal);
+                if (condition())
+                    return;
+                await currentSignal.Task.WaitAsync(deadline.Token);
+            }
+        }
+
+        private void OnGateOperation(ZLinkSerialGateOperation operation)
+        {
+            _previous?.Invoke(operation);
+            if (operation == ZLinkSerialGateOperation.Notify)
+            {
+                Interlocked.Increment(ref _notifyCount);
+                var completed = Interlocked.Exchange(
+                    ref _signal,
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                );
+                completed.TrySetResult();
+            }
+        }
+
+        public void Dispose() => _queue.GateOperation = _previous;
     }
 
     private sealed record SerialJoin(string RoomId);
