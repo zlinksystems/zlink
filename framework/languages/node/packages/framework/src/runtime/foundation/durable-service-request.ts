@@ -64,7 +64,8 @@ export function admitServiceRequest(
   start: (remainingMs: number, finished: () => void) => void,
   failed: (error: unknown) => void,
   operationKind = 'Request',
-  targetNodeGeneration?: bigint | (() => bigint | undefined)
+  targetNodeGeneration?: bigint | (() => bigint | undefined),
+  preSubmitAbortSignal?: AbortSignal
 ): void {
   let baseline: PeerRouteObservation | undefined;
   let submitted = false;
@@ -77,6 +78,7 @@ export function admitServiceRequest(
     unobserveRoute();
     unobserveIntent();
     port.requestStopSignal?.removeEventListener('abort', stopped);
+    preSubmitAbortSignal?.removeEventListener('abort', preSubmitAborted);
     if (pending.promise === undefined) pending.clearFailureDispatcher(cleanup);
   };
   const fail = (error: unknown) => {
@@ -106,6 +108,10 @@ export function admitServiceRequest(
     lifecycleFailure(error);
     pending.fail(error);
   };
+  const preSubmitAborted = () => {
+    if (submitted) return;
+    unavailable('Request peer route is not ready during host shutdown.');
+  };
   const check = (): boolean => {
     if (disposed || submitted) return true;
     if (port.requestStopSignal?.aborted === true) {
@@ -114,6 +120,10 @@ export function admitServiceRequest(
     }
     if (!pending.isPending()) {
       cleanup();
+      return true;
+    }
+    if (preSubmitAbortSignal?.aborted === true) {
+      preSubmitAborted();
       return true;
     }
     try {
@@ -169,6 +179,7 @@ export function admitServiceRequest(
       if (observation.ready) {
         submitted = true;
         unobserveRoute();
+        preSubmitAbortSignal?.removeEventListener('abort', preSubmitAborted);
         start(remaining, cleanup);
         return true;
       }
@@ -202,7 +213,9 @@ export function admitServiceRequest(
       else cleanup();
     });
   port.requestStopSignal?.addEventListener('abort', stopped, { once: true });
+  preSubmitAbortSignal?.addEventListener('abort', preSubmitAborted, { once: true });
   if (port.requestStopSignal?.aborted === true) stopped();
+  else if (preSubmitAbortSignal?.aborted === true) preSubmitAborted();
   else check();
 }
 
@@ -216,7 +229,8 @@ export function requestDurableService(
   signal?: AbortSignal,
   onSubmitted?: (signal: AbortSignal) => Promise<void>,
   onAdmitted?: () => void,
-  targetNodeGeneration?: bigint | (() => bigint | undefined)
+  targetNodeGeneration?: bigint | (() => bigint | undefined),
+  preSubmitAbortSignal?: AbortSignal
 ): Promise<readonly Buffer[]> {
   const stop = new AbortController();
   const cancellation = AbortSignal.any([
@@ -278,7 +292,8 @@ export function requestDurableService(
         reject(error);
       },
       operationKind,
-      targetNodeGeneration
+      targetNodeGeneration,
+      preSubmitAbortSignal
     );
   });
 }

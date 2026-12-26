@@ -198,7 +198,7 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
        static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)},
       std::nullopt, true);
     assert (!decode (failure_bytes).binding);
-    service::v1::ServiceRecord failure;
+    ::zlink::framework::service::v1::ServiceRecord failure;
     assert (protocol::parse_service_record_head (failure_bytes, failure));
     auto *binding = failure.mutable_reply ()->mutable_tail ()->mutable_case_3 ();
     binding->set_binding_generation (19);

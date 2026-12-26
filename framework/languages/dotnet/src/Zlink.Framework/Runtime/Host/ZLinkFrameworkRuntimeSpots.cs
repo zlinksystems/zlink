@@ -198,16 +198,10 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask<bool> CloseCurrentSpotAsync(
         ZLinkSpotActivation activation,
-        CancellationToken cancellationToken,
-        ZLinkSerialTurn? callerTurn = null
+        CancellationToken cancellationToken
     )
     {
-        return _spots.CloseFromContextAsync(
-            GetOrStartState(),
-            activation,
-            cancellationToken,
-            callerTurn
-        );
+        return _spots.CloseFromContextAsync(GetOrStartState(), activation, cancellationToken);
     }
 
     private static string RequireSpotType(string value)

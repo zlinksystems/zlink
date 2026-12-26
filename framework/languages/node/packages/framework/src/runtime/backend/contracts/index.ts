@@ -150,9 +150,10 @@ export interface ZLinkBackendMeshNode {
       'kind'
     >
   ): Promise<boolean>;
-  shutdown(timeoutMs: number): Promise<RequestResult>;
+  shutdown(timeoutMs: number, computeLingerMs?: () => number): Promise<RequestResult>;
   publishDraining?(): Promise<void>;
-  close(): Promise<void>;
+  setLingerMs?(lingerMs: number): void;
+  close(computeLingerMs?: () => number): Promise<void>;
   addChannelName(name: string): void;
   setChannelWeight(name: string, weight: number): Promise<void>;
   setPlacementWeight(weight: number): Promise<void>;
@@ -495,6 +496,7 @@ export interface ZLinkBackendMeshNode {
       readonly requestOperation?: PendingOperation<unknown>;
       applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
+      preSubmitAbortSignal?: AbortSignal;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
       boundSession?: Omit<
         import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource,

@@ -62,6 +62,8 @@ typealias BingoStateNotify = Messages.BingoStateNotify
 
 typealias BingoGameEndedNotify = Messages.BingoGameEndedNotify
 
+typealias BingoObservationStateNotify = Messages.BingoObservationStateNotify
+
 typealias BingoRewardAnnouncedNotify = Messages.BingoRewardAnnouncedNotify
 
 typealias BingoRewardAcquiredEvent = Messages.BingoRewardAcquiredEvent

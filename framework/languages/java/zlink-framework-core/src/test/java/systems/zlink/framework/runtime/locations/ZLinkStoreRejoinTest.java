@@ -292,11 +292,15 @@ final class ZLinkStoreRejoinTest {
                                                         mutation instanceof ZLinkStorePut put
                                                                 && put.key().equals(formatKey));
                         var result = backing.write(request, cancellation);
-                        if (isFormat && holdFormat.compareAndSet(true, false)) {
+                        if (isFormat && holdFormat.get()) {
                             return result.thenCompose(
                                     written -> {
-                                        formatCommitted.complete(null);
-                                        return releaseFormat.thenApply(ignored -> written);
+                                        if (written instanceof ZLinkStoreWriteApplied
+                                                && holdFormat.compareAndSet(true, false)) {
+                                            formatCommitted.complete(null);
+                                            return releaseFormat.thenApply(ignored -> written);
+                                        }
+                                        return CompletableFuture.completedFuture(written);
                                     });
                         }
                         return result;

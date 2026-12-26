@@ -230,6 +230,7 @@ import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
 import { MeshRouterResolver } from './mesh-router-resolver';
 import {
   type ZLinkDrainForceReason,
+  type ZLinkMeshDrainOutcome,
   ZLinkDrainingStatePublishError,
   ZLinkRetiringRollbackError,
   ZLinkRouteMeshRuntimeCoordinator
@@ -311,6 +312,7 @@ export class ZLinkFrameworkRuntimeHost
   private relocationOperationKey?: string;
   private relocationOperationStartedAt?: number;
   private shutdownOperation?: Promise<ZLinkFrameworkTerminationResult>;
+  private shutdownForced = false;
   private teardown = new RuntimeDisposal();
   private readonly ownedStores: ReturnType<typeof registeredRuntimeStores>;
   private shutdownOperationStartedAt?: number;
@@ -572,12 +574,14 @@ export class ZLinkFrameworkRuntimeHost
       },
       relay: (actor, header, payload, binding) =>
         this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload, binding),
-      notifyDisconnected: (actor, signal, binding, authorityFence) =>
+      shutdownSignal: () => this.shutdownRequested.signal,
+      notifyDisconnected: (actor, signal, binding, authorityFence, shutdownSignal) =>
         this.boundSessionRelay.actorPackets.notifyBoundActorDisconnected(
           actor,
           signal,
           binding,
-          authorityFence
+          authorityFence,
+          shutdownSignal
         )
     });
     this.actorHandoff = new ZLinkActorHandoffCoordinator({
@@ -1372,6 +1376,21 @@ export class ZLinkFrameworkRuntimeHost
         remainingDeadlineMs(),
         stopStartingSignal
       );
+      // Host relocation flow §14: once shutdown starts, committed units stay on
+      // the target, the host remains Draining, and relocate reports ShutdownRequested.
+      if (
+        this.isRelocationShutdownRequested(stopStartingSignal) ||
+        this.shutdownOperation !== undefined
+      ) {
+        this.clearRetiringPrepared();
+        return this.resetBlockedRelocation(
+          blockedRelocation(
+            mode,
+            effectiveTargetApplicationVersion,
+            ZLinkFrameworkRelocationReason.ShutdownRequested
+          )
+        );
+      }
       if (drained.kind === 'forceStopped') {
         // Settled authority on both sides or an expired source owner lease
         // ends the host in Error (spec 30 §13).
@@ -1388,11 +1407,9 @@ export class ZLinkFrameworkRuntimeHost
           blockedRelocation(
             mode,
             effectiveTargetApplicationVersion,
-            this.isRelocationShutdownRequested(stopStartingSignal)
-              ? ZLinkFrameworkRelocationReason.ShutdownRequested
-              : drained.error instanceof ZLinkRelocationStateIncompatibleError
-                ? ZLinkFrameworkRelocationReason.StateIncompatible
-                : relocationReason(drained.reason)
+            drained.error instanceof ZLinkRelocationStateIncompatibleError
+              ? ZLinkFrameworkRelocationReason.StateIncompatible
+              : relocationReason(drained.reason)
           )
         );
       }
@@ -1494,11 +1511,14 @@ export class ZLinkFrameworkRuntimeHost
                 this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
               );
               await unscopedStreamDrain;
-              if (drain.kind === 'forceStopped' && drain.error !== undefined) {
-                this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
-                  'host shutdown',
-                  drain.error
-                );
+              if (drain.kind === 'forceStopped') {
+                this.shutdownForced = true;
+                if (drain.error !== undefined) {
+                  this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
+                    'host shutdown',
+                    drain.error
+                  );
+                }
               }
             }
           } finally {
@@ -1605,7 +1625,7 @@ export class ZLinkFrameworkRuntimeHost
     ) {
       (this.admission as ZLinkRuntimeAdmissionGate | undefined)?.openMembershipAdmission();
     }
-    this.runtimeDeadline = undefined;
+    if (!shuttingDown) this.runtimeDeadline = undefined;
     this.relocationTargetApplicationVersion = undefined;
     this.relocationOperation = undefined;
     this.relocationOperationKey = undefined;
@@ -1841,6 +1861,7 @@ export class ZLinkFrameworkRuntimeHost
     );
     this.teardown = new RuntimeDisposal();
     this.shutdownOperation = undefined;
+    this.shutdownForced = false;
     this.shutdownOperationStartedAt = undefined;
     this.shutdownRequested = new AbortController();
     messageFlowDelivery();
@@ -2138,14 +2159,21 @@ export class ZLinkFrameworkRuntimeHost
     this.removeOwnerLeaseRecoveryPublication();
     const locationSnapshot = this.locationOwner.clearForStop();
     this.lifecycleSink?.push('framework:stop');
+    const lingerDeadline = this.shutdownForced ? undefined : this.streamLingerDeadline();
     await stopRuntimeParts({
       state,
       locationSnapshot,
       cleanupDeadline: {
-        wallTime: this.runtimeDeadline!,
+        wallTime:
+          this.runtimeDeadline ??
+          new Date(
+            Date.now() + Math.max(0, Math.ceil(this.shutdownDeadline!.at - performance.now()))
+          ),
         signal: this.shutdownDeadline!.controller.signal
       },
-      listenerLingerDeadline: this.streamLingerDeadline(),
+      listenerLingerDeadline: lingerDeadline,
+      routerLingerDeadline:
+        lingerDeadline !== undefined && !lingerDeadline.signal.aborted ? lingerDeadline : undefined,
       shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,
@@ -2447,8 +2475,8 @@ export class ZLinkFrameworkRuntimeHost
     meshName: string,
     signal: AbortSignal,
     stopStartingSignal?: AbortSignal
-  ): Promise<void> {
-    await this.serviceRelocation.relocateMesh(
+  ): Promise<ZLinkMeshDrainOutcome> {
+    return this.serviceRelocation.relocateMesh(
       meshName,
       this.relocationTargetApplicationVersion,
       signal,
@@ -2813,29 +2841,30 @@ export class ZLinkFrameworkRuntimeHost
           },
           signal
         )) ?? false,
-      placementCreate: async (actorId, actorType, createOnly, call, signal) => {
-        const placement = this.actorPlacement;
-        if (placement === undefined) {
-          throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
-        }
-        const requestPayload = encodeOutboundCreationPayload(
-          call.request,
-          this.options.registration.messageSerializers,
-          this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
-          ZLinkDispatchErrorSurface.SpotActor,
-          actorId,
-          call.meshName
-        );
-        return await placement.create(
-          actorId,
-          actorType,
-          createOnly,
-          call.meshName,
-          requestPayload,
-          call.timeoutMs,
-          signal
-        );
-      }
+      placementCreate: async (actorId, actorType, createOnly, call, signal) =>
+        await this.admission.runMembershipOperation('Actor create', async () => {
+          const placement = this.actorPlacement;
+          if (placement === undefined) {
+            throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
+          }
+          const requestPayload = encodeOutboundCreationPayload(
+            call.request,
+            this.options.registration.messageSerializers,
+            this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
+            ZLinkDispatchErrorSurface.SpotActor,
+            actorId,
+            call.meshName
+          );
+          return await placement.create(
+            actorId,
+            actorType,
+            createOnly,
+            call.meshName,
+            requestPayload,
+            call.timeoutMs,
+            signal
+          );
+        })
     };
   }
 

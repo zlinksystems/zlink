@@ -837,6 +837,13 @@ Session once with the same terminal as the seal timeout and cleans up the bindin
 and seal state. The target authority is already committed, so it doesn't revert to the source route
 or prepare the source-side route again.
 
+The target submits the command 44 commit without waiting for lifecycle callbacks or the dispatch opening
+([Spot and Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node)).
+If that Actor becomes unusable after the submission and before dispatch opens, the relocation and the
+binding route aren't reverted. The physical Session and the binding stay, and a request to that Actor
+ends with `Unavailable`. A one-way message that the target already accepted doesn't run and is recorded once
+in the flow of that message, like the held one-way relay above.
+
 Cutover and command 44 are one-way, so they don't create a response-loss
 state. Server-to-server delivery during the short handoff relies on TCP
 ordering and retransmission. `send` adds no separate application ACK, and
@@ -1297,6 +1304,13 @@ here.
   messages aren't delivered.
 - A command 44 arriving after the timeout, or a duplicate one, doesn't
   change the route again and only leaves a Warning.
+- The Session owner's route changes to the target even when the target's `OnJoinedActor` or Join
+  completion callback hasn't finished yet. A message sent from the Session after that runs once, after
+  the callbacks finish and dispatch opens, behind the work moved by the relocation. In `SpotWide` and
+  `PerActor` User Spot relocation and host `Relocate`, the route update doesn't wait for the dispatch
+  opening either.
+- If the target Actor becomes unusable after the route change and before dispatch opens, the client
+  connection stays and a request sent to that Actor ends with `Unavailable`.
 - While a binding is sealed for Actor relocation, an Actor-to-Session push that passes the
   current binding check is submitted to the STREAM session without waiting for route update
   or seal release.

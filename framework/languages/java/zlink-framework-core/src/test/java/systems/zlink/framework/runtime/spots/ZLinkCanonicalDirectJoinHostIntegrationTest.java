@@ -1416,7 +1416,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 assertEquals(TARGET_RID, moved.get(4, TimeUnit.SECONDS).targetActor().nodeRid());
                 assertEquals(1, targetCommits.get());
                 assertEquals(1, EVENTS.stream().filter("target.completion"::equals).count());
-                assertBefore("target.completion", "command44");
+                assertBefore("command44", "target.joined");
+                assertBefore("command44", "target.completion");
                 assertBefore("command44", "target.open");
                 ZLinkTelemetryTestFence.awaitIdle();
                 assertTrue(
@@ -1457,7 +1458,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 assertEquals(TARGET_RID, moved.get(4, TimeUnit.SECONDS).targetActor().nodeRid());
                 assertEquals(1, targetCommits.get(), "postcommit failure must preserve authority");
                 assertEquals(1, EVENTS.stream().filter("target.completion"::equals).count());
-                assertBefore("target.completion", "command44");
+                assertBefore("command44", "target.joined");
+                assertBefore("command44", "target.completion");
                 assertBefore("command44", "target.open");
                 return;
             }
@@ -1622,6 +1624,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertBefore("prefix.admitted", "target.joined");
             assertBefore("prefix.admitted", "target.open");
             assertBefore("prefix.admitted", "command44");
+            assertBefore("command44", "target.joined");
+            assertBefore("command44", "client.push.submitted");
             assertBefore("command44", "client.push.terminal");
             link.checkCanonicalBindingRetries().toCompletableFuture().get(1, TimeUnit.SECONDS);
             assertTrue(EVENTS.contains("route.duplicate.noop"));
@@ -2681,12 +2685,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                             .SessionRelocationRouteAction.COMMIT,
                                                     route.action());
                                             EVENTS.add("command44");
-                                            yield PUSH_TERMINAL
-                                                    .get()
-                                                    .thenRun(
-                                                            () ->
-                                                                    EVENTS.add(
-                                                                            "client.push.terminal"));
+                                            yield CompletableFuture.completedFuture(null);
                                         }
                                         case "sendActorLeft" -> {
                                             EVENTS.add("leave.submit");
@@ -2970,7 +2969,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                             .allMatch(frame -> frame.size() > 0));
                                             EVENTS.add("client.push.submitted");
                                             PUSH_SUBMITTED.get().complete(null);
-                                            yield CompletableFuture.completedFuture(null);
+                                            yield PUSH_TERMINAL
+                                                    .get()
+                                                    .thenRun(
+                                                            () ->
+                                                                    EVENTS.add(
+                                                                            "client.push.terminal"));
                                         }
                                         case "toString" -> "push-spot-node";
                                         default -> defaultValue(method.getReturnType());

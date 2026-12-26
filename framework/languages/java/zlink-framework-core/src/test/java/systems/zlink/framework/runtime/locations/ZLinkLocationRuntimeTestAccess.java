@@ -12,19 +12,24 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 public final class ZLinkLocationRuntimeTestAccess {
     private ZLinkLocationRuntimeTestAccess() {}
 
-    /** The product resolver on a clock that decides when its caches expire. */
+    /** The product resolver using confirmed Store time (§5.1) for owner lease expiry. */
     public static ZLinkMeshPeerAuthorityResolver peerAuthorityResolver(
-            ZLinkLocationRepository store, Duration pollingInterval, LongSupplier nanoTime) {
-        return new ZLinkMeshPeerAuthorityResolver(store, pollingInterval, nanoTime);
+            ZLinkLocationRepository store, Predicate<Instant> storeTimeReached) {
+        return new ZLinkMeshPeerAuthorityResolver(store, storeTimeReached);
+    }
+
+    /** The product resolver backed by a local {@link ZLinkLocationRuntime}. */
+    public static ZLinkMeshPeerAuthorityResolver peerAuthorityResolver(
+            ZLinkLocationRepository store, ZLinkLocationRuntime localRuntime) {
+        return new ZLinkMeshPeerAuthorityResolver(store, localRuntime);
     }
 
     /** The authority that {@code owner} would have committed for a Ready Actor or User Spot. */
@@ -76,6 +81,14 @@ public final class ZLinkLocationRuntimeTestAccess {
                                         : ZLinkPlacementCapacityBundle.spot(kind, "room", 1)),
                         Instant.EPOCH)
                 .snapshot(key);
+    }
+
+    public static void runOnStateLane(ZLinkLocationRuntime runtime, Runnable work) {
+        runtime.stateLane.awaitResult(
+                () -> {
+                    work.run();
+                    return null;
+                });
     }
 
     public static CompletionStage<CompletionStage<Void>> ownerLeaseRecoveryCompletion(

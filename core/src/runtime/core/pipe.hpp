@@ -364,6 +364,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                                uint64_t *rcv_bytes_) const;
     bool peer_weight (uint32_t *weight_out_) const;
     bool initial_peer_weight (uint32_t *weight_out_) const;
+    bool local_advertised_peer_weight (uint32_t *weight_out_) const;
     uint64_t get_snd_pending_msgs () const;
     uint64_t get_rcv_pending_msgs_approx () const;
     uint64_t get_snd_pending_bytes () const;
@@ -676,6 +677,9 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Initial peer weight advertised in ZMP READY metadata before attach.
     void set_initial_peer_weight (uint32_t weight_, uint64_t connection_id_);
+    //  Local peer weight written into ZMP READY metadata for this connection.
+    void set_local_advertised_peer_weight (uint32_t weight_,
+                                           uint64_t connection_id_);
 
     // send command to peer for notify the change of hwm
     void send_hwms_to_peer (uint64_t inhwm_, uint64_t outhwm_);
@@ -1207,6 +1211,8 @@ class pipe_t ZLINK_FINAL : public object_t,
     std::atomic<uint32_t> _peer_weight;
     std::atomic<uint64_t> _initial_peer_weight_connection_id;
     std::atomic<uint32_t> _initial_peer_weight;
+    std::atomic<uint64_t> _local_advertised_peer_weight_connection_id;
+    std::atomic<uint32_t> _local_advertised_peer_weight;
     std::atomic<uint64_t> _transport_disconnected_event_connection_id;
 
     // Disconnect msg

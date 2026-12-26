@@ -134,6 +134,7 @@ struct actor_control_t
 {
     lifecycle_kind_t kind = lifecycle_kind_t::joined;
     actor_ref_t current_actor;
+    std::string content_type;
 };
 
 struct send_ready_data_t

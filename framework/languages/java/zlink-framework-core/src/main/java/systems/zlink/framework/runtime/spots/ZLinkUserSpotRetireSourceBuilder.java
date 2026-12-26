@@ -1569,20 +1569,30 @@ final class ZLinkUserSpotRetireSourceBuilder {
             }
         }
 
-        private void clearStagedRelocationForwards() {
+        private Map<String, Long> expectedTargetOwnerGenerations() {
             Map<String, Long> targetOwnerGenerations = new LinkedHashMap<>();
             for (var participant : stageRequest.participants()) {
                 targetOwnerGenerations.put(
                         participant.authorityKey(), participant.sourceAuthorityOwnerGeneration());
             }
-            if (relocationReplies != null) {
-                Owned spot = captured.inventory().spot();
-                relocationReplies
-                        .nodeByRid(stageRequest.sourceNodeRid())
-                        .clearStagedRelocationSpotForward(
-                                spotRoute(spot, false, targetOwnerGenerations),
-                                spotRoute(spot, true, targetOwnerGenerations));
+            return targetOwnerGenerations;
+        }
+
+        private void clearStagedSpotRelocationForward() {
+            if (relocationReplies == null) {
+                return;
             }
+            Map<String, Long> targetOwnerGenerations = expectedTargetOwnerGenerations();
+            Owned spot = captured.inventory().spot();
+            relocationReplies
+                    .nodeByRid(stageRequest.sourceNodeRid())
+                    .clearStagedRelocationSpotForward(
+                            spotRoute(spot, false, targetOwnerGenerations),
+                            spotRoute(spot, true, targetOwnerGenerations));
+        }
+
+        private void clearStagedActorRelocationForwards() {
+            Map<String, Long> targetOwnerGenerations = expectedTargetOwnerGenerations();
             for (Owned actor : captured.inventory().actors()) {
                 actors.abortRelocationMessageFollow(
                         actorRoute(actor, false, targetOwnerGenerations),
@@ -1695,7 +1705,11 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                 terminal = true;
                                 return null;
                             })
-                    .thenRun(this::clearStagedRelocationForwards)
+                    .thenRun(
+                            () -> {
+                                clearStagedSpotRelocationForward();
+                                clearStagedActorRelocationForwards();
+                            })
                     .thenCompose(ignored -> discardRetained());
         }
 
@@ -1788,13 +1802,20 @@ final class ZLinkUserSpotRetireSourceBuilder {
                     () -> false);
         }
 
-        /** Returns the sealed work to the source, then sends command 44 (Location Runtime §9.4). */
+        /**
+         * Clears staged Actor routes, restores the sealed work, then clears the staged Spot route
+         * before sending command 44 (Location Runtime §9.4).
+         */
         private CompletionStage<Void> restoreSource() {
             return retained()
                     .thenCompose(
                             retained -> {
-                                clearStagedRelocationForwards();
-                                return restoreQueues(retained);
+                                clearStagedActorRelocationForwards();
+                                return ZLinkHandlerStages.fromStageSupplier(
+                                                () -> restoreQueues(retained))
+                                        .whenComplete(
+                                                (ignored, failure) ->
+                                                        clearStagedSpotRelocationForward());
                             })
                     .thenRun(
                             () -> {
@@ -1893,7 +1914,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
             } catch (RuntimeException failure) {
                 return failed(failure);
             }
-            clearStagedRelocationForwards();
+            clearStagedSpotRelocationForward();
+            clearStagedActorRelocationForwards();
             CompletionStage<Void> unavailable = discardRetained();
             if (relocationReplies != null) {
                 Owned spot = captured.inventory().spot();

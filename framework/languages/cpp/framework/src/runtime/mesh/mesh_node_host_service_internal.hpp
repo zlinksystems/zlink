@@ -64,7 +64,14 @@ location_write_intent_t mesh_new_claim_intent (
 std::vector<std::byte> encode_creation_intent (const std::string &content_type,
                                                std::vector<std::uint8_t> body);
 
-std::optional<std::vector<std::byte>> decode_creation_intent (const std::vector<std::byte> &stored);
+struct decoded_creation_intent_t
+{
+    std::string content_type;
+    std::vector<std::byte> body;
+};
+
+std::optional<decoded_creation_intent_t>
+decode_creation_intent (const std::vector<std::byte> &stored);
 
 task_t<std::optional<pending_object_creation_t>>
 read_actor_creation_reservation (location_repository_t &store,

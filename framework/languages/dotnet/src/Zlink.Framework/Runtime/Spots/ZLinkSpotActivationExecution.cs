@@ -538,15 +538,12 @@ internal abstract partial class ZLinkSpotActivation
             return ZLinkCompletionDispatcher.DeliverLifecycle(
                 _runtime.CloseCurrentSpotAsync(this, cancellationToken)
             );
-        if (
-            ZLinkApplicationExecutionContext.Current is null
-            || ZLinkSerialTurn.Current is not { } turn
-        )
+        if (ZLinkApplicationExecutionContext.Current is null || ZLinkSerialTurn.Current is null)
             throw new InvalidOperationException(
                 "Spot context Close requires a handler or timer turn."
             );
         return ZLinkCompletionDispatcher.DeliverLifecycle(
-            _runtime.CloseCurrentSpotAsync(this, cancellationToken, turn)
+            _runtime.CloseCurrentSpotAsync(this, cancellationToken)
         );
     }
 

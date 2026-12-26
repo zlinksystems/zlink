@@ -143,6 +143,7 @@ raw_client_server_server_t::raw_client_server_server_t (
         return runtime::state_lane_t ();
     }()),
     _context (context ? std::move (context) : std::make_shared<zlink::context_t> ()),
+    _replies (reply_hooks ()),
     _mailbox (_options.descriptor.channel_name)
 {
     if (!_options.runtime_failures)
@@ -199,6 +200,8 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
                        + " peer_weight=" + std::to_string (initial_weight);
             });
         }
+        // 03-client-server-channel.ko.md §5.4: a reply without room waits in _replies.
+        _router->options ().send_timeout (std::chrono::milliseconds::zero ());
         if (!_options.descriptor.server_routing_id.empty ())
             _router->set_routing_id (
               zlink::routing_id_t::from (_options.descriptor.server_routing_id));
@@ -272,6 +275,7 @@ void raw_client_server_server_t::signal_activity () noexcept
 void raw_client_server_server_t::close (
   std::optional<std::chrono::steady_clock::time_point> deadline)
 {
+    finish_replies ();
     auto resources = _lane
                        .run_checked ([this, deadline] {
                            _receive_flow_registration.close ();
@@ -700,17 +704,18 @@ bool raw_client_server_server_t::accept_manual_inbound (
         return true;
     }
     if (validated.error_reply && validated.reply_context && received.reply_token ()
-        && received.routing_id () && _router && _router->valid ()) {
+        && received.routing_id ()) {
         try {
             zlink::framework::detail::channel_reply_writer_t writer;
             auto parts = writer.reply_error_record (channel_name, *validated.reply_context,
                                                     *validated.error_reply);
-            auto wire_reply = parts[0];
-            _router->reply (*received.routing_id (), *received.reply_token ())
-              .message (wire_reply)
-              .submit ();
+            (void) issue_reply (
+              {*received.routing_id (), received.route_generation ()}, *received.reply_token (),
+              std::move (std::move (parts).take_items ().front ()),
+              [&header = *validated.reply_context] { return header; }, request_receipt_t::now ());
         }
         catch (...) {
+            _options.runtime_failures->report_diagnostic (std::current_exception ());
         }
     }
     return false;
@@ -752,6 +757,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
         auto rejected = mesh::service_mailbox_record_t::from_received (
           channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
         rejected.envelope_header = std::move (*validated.reply_context);
+        rejected.receipt = request_receipt_t::now ();
         (void) co_await reply (rejected, *validated.error_reply);
     }
     co_return client_server_pump_result_t::protocol_error;
@@ -797,6 +803,10 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
 {
     if (records.empty ())
         co_return client_server_pump_result_t::no_data;
+    // One reading for the batch: the deadline of a request does not depend on when it is read.
+    const auto receipt = request_receipt_t::now ();
+    for (auto &received : records)
+        received.record.receipt = receipt;
     auto results = co_await _lane.run_task ([this, &records, dispatch_options] {
         std::vector<client_server_pump_result_t> results;
         results.reserve (records.size ());
@@ -908,32 +918,21 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
         throw std::invalid_argument ("ClientServer reply requires request context");
     }
     const auto &request_header = request.envelope_header;
-    const auto port = _port;
-    if (!port)
-        co_return false;
     zlink::framework::detail::channel_reply_writer_t writer;
     auto header = writer.create_reply_header (messaging::message_kind_t::response,
                                               request_header.channel_name, request_header);
     header.content_type = std::move (content_type);
-    std::vector<zlink::message_t> parts;
-    parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
-    const auto outcome =
-      port->reply_with_outcome (request.source_rid (), *request.reply_token (), std::move (parts));
-    if (outcome == detail::backend::raw_reply_outcome_t::message_too_large) {
-        // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
-        // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
-        const framework_exception_t rejected (framework_error_kind_t::rejected,
-                                              "ClientServer reply exceeds client max_message_size");
-        co_return co_await reply (request, rejected);
-    }
-    const bool delivered = outcome == detail::backend::raw_reply_outcome_t::delivered;
+    const bool issued = issue_reply (
+      {request.source_rid (), request.route_generation ()}, *request.reply_token (),
+      messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()),
+      [&request_header] { return request_header; }, request.receipt);
     trace_client_server_lazy ("server-reply", [&] {
         return "channel=" + request_header.channel_name + " packet=" + request_header.message_name
                + " client=" + routing_id_label (request.source_routing_id) + " reply_token="
                + (request.reply_token () ? std::string ("present") : std::string ("-"))
-               + " delivered=" + (delivered ? "true" : "false");
+               + " issued=" + (issued ? "true" : "false");
     });
-    co_return delivered;
+    co_return issued;
 }
 
 task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_record_t &request,
@@ -945,13 +944,180 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
         throw std::invalid_argument ("ClientServer reply requires request context");
     }
     const auto &decoded_header = request.envelope_header;
-    const auto port = _port;
-    if (!port)
-        co_return false;
     zlink::framework::detail::channel_reply_writer_t writer;
     auto parts = writer.reply_error_record (decoded_header.channel_name, decoded_header, error);
-    co_return port->reply (request.source_rid (), *request.reply_token (),
-                           std::move (parts).take_items ());
+    co_return issue_reply (
+      {request.source_rid (), request.route_generation ()}, *request.reply_token (),
+      std::move (std::move (parts).take_items ().front ()),
+      [&decoded_header] { return decoded_header; }, request.receipt);
+}
+
+bool raw_client_server_server_t::issue_reply (const reply_connection_t &connection,
+                                              const zlink::reply_token_t &token,
+                                              zlink::message_t message,
+                                              const request_header_t &request,
+                                              const request_receipt_t &receipt)
+{
+    return _replies.issue (connection, token, std::move (message), request, receipt)
+           != reply_issue_t::dropped;
+}
+
+std::optional<std::chrono::steady_clock::time_point>
+raw_client_server_server_t::send_waiting_replies () noexcept
+{
+    client_server_reply_queue_t::retry_t retry;
+    if (_replies.waiting () != 0) {
+        try {
+            _replies.flush (std::chrono::steady_clock::now ());
+            retry = _replies.retry (std::chrono::steady_clock::now ());
+        }
+        catch (...) {
+            _options.runtime_failures->report_diagnostic (std::current_exception ());
+            retry.at =
+              std::chrono::steady_clock::now () + client_server_reply_queue_t::retry_interval;
+        }
+    }
+    // A change that failed is tried again in the next turn; until then retry.at paces the replies.
+    if (_port && _watching_pollout != retry.watch_pollout
+        && _port->set_pollout_enabled (retry.watch_pollout))
+        _watching_pollout = retry.watch_pollout;
+    return retry.at;
+}
+
+bool raw_client_server_server_t::wait_for_replies_until (
+  std::chrono::steady_clock::time_point deadline)
+{
+    return _replies.wait_empty_until (deadline);
+}
+
+void raw_client_server_server_t::finish_replies ()
+{
+    _replies.finish ();
+}
+
+client_server_reply_queue_t::hooks_t raw_client_server_server_t::reply_hooks ()
+{
+    const auto jobs = _options.reply_jobs ? _options.reply_jobs : _options.application_jobs;
+    return {
+      .submit = [this] (const auto &connection, const auto &token, auto &message,
+                        auto &error) { return submit_reply (connection, token, message, error); },
+      .now = [] { return std::chrono::steady_clock::now (); },
+      .wake =
+        [this] {
+            if (_options.wake_receiver)
+                _options.wake_receiver ();
+            else
+                signal_activity ();
+        },
+      .charge_memory =
+        [jobs] (std::uint64_t bytes) {
+            if (jobs)
+                jobs->charge_waiting_reply (bytes);
+        },
+      .release_memory =
+        [jobs] (std::uint64_t bytes) {
+            if (jobs)
+                jobs->release_waiting_reply (bytes);
+        },
+      .disconnect =
+        [this] (const auto &connection) { return disconnect_stalled_client (connection); },
+      .report = [this] (const auto &request, auto event,
+                        const auto &error) { report_reply (request, event, error); }};
+}
+
+reply_submit_t raw_client_server_server_t::submit_reply (const reply_connection_t &connection,
+                                                         const zlink::reply_token_t &token,
+                                                         zlink::message_t &message,
+                                                         std::exception_ptr &error)
+{
+    using detail::backend::raw_reply_outcome_t;
+    if (!_port)
+        return reply_submit_t::terminated;
+    switch (_port->reply_with_outcome (connection.client, token, message, error)) {
+        case raw_reply_outcome_t::delivered:
+            return reply_submit_t::sent;
+        case raw_reply_outcome_t::no_room:
+            return reply_submit_t::no_room;
+        case raw_reply_outcome_t::target_gone:
+            return reply_submit_t::target_gone;
+        case raw_reply_outcome_t::terminated:
+            return reply_submit_t::terminated;
+        case raw_reply_outcome_t::message_too_large:
+            return reply_submit_t::too_large;
+        case raw_reply_outcome_t::failed:
+            break;
+    }
+    return reply_submit_t::failed;
+}
+
+// 03-client-server-channel.ko.md#reply-wait-stall
+bool raw_client_server_server_t::disconnect_stalled_client (
+  const reply_connection_t &connection) noexcept
+{
+    bool ended = false;
+    try {
+        const auto address = lookup_peer_remote_addr (connection.client);
+        const bool disconnected =
+          _port->disconnect_route (connection.client, connection.route_generation);
+        ended = true;
+        if (!disconnected)
+            return true;
+        std::vector<log_field_t> fields;
+        fields.reserve (3);
+        detail::diagnostic_event_sink_t::append_field (fields, "server_channel",
+                                                       _options.descriptor.channel_name);
+        detail::diagnostic_event_sink_t::append_field (fields, "client_rid",
+                                                       connection.client.to_string ());
+        detail::diagnostic_event_sink_t::append_field (fields, "client_address", address);
+        detail::diagnostic_event_sink_t::log_if_configured (
+          _options.diagnostics_logger, log_level_t::error,
+          "zlink.runtime.client_server.reply_wait_stalled", std::move (fields));
+    }
+    catch (...) {
+        _options.runtime_failures->report_diagnostic (std::current_exception ());
+    }
+    return ended;
+}
+
+void raw_client_server_server_t::report_reply (const messaging::envelope_header_t &request,
+                                               reply_event_t event,
+                                               const std::exception_ptr &error) const noexcept
+{
+    if (!_options.dispatch_options)
+        return;
+    detail::dispatch_error_reporter_t (*_options.dispatch_options).report_lazy ([&] {
+        const auto reason = [event] {
+            switch (event) {
+                case reply_event_t::target_gone:
+                    return dispatch_error_reason_t::stale_target;
+                case reply_event_t::shutdown:
+                    return dispatch_error_reason_t::shutdown;
+                case reply_event_t::expired:
+                    return dispatch_error_reason_t::backpressure;
+                default:
+                    return dispatch_error_reason_t::reply_path_missing;
+            }
+        }();
+        const bool dropped =
+          event == reply_event_t::target_gone || event == reply_event_t::shutdown;
+        message_dispatch_error_event_t record{dispatch_error_surface_t::channel,
+                                              dispatch_message_kind_t::response,
+                                              reason,
+                                              dropped ? dispatch_error_action_t::drop
+                                                      : dispatch_error_action_t::reply_error,
+                                              std::string (request.message_name),
+                                              _options.descriptor.channel_name,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::string (request.correlation_id),
+                                              error};
+        if (request.flow_id)
+            record.flow_id = std::string (*request.flow_id);
+        record.flow_origin = request.flow_origin;
+        return record;
+    });
 }
 
 bool raw_client_server_server_t::byte_vector_less_t::operator() (

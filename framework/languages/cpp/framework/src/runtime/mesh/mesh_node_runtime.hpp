@@ -52,8 +52,11 @@ std::string canonical_actor_join_handoff_id (const std::vector<std::uint8_t> &so
                                              std::uint64_t source_actor_node_generation,
                                              std::uint64_t correlation);
 
-std::optional<runtime::protocol::application_payload_t> canonical_actor_join_application_payload (
-  const std::string &packet_name, const std::string &content_type, const zlink::message_t &payload);
+// The payload of an actorJoin command, for a User Spot and an Entry Spot alike. `content_type` is
+// empty when there is no request or its codec is unknown.
+std::optional<runtime::protocol::application_payload_t>
+canonical_actor_join_application_payload (const std::string &content_type,
+                                          const zlink::message_t &request);
 
 std::vector<std::uint8_t> unwrap_canonical_actor_join_application_reply (
   const runtime::protocol::application_payload_t &payload);
@@ -363,6 +366,7 @@ class mesh_node_runtime_t
       actor_ref_t actor,
       mesh_node_descriptor_t target,
       zlink::message_t request,
+      std::string content_type,
       std::chrono::milliseconds timeout,
       bool completion_requested,
       std::optional<zlink::routing_id_t> bound_session_node_rid = {},
@@ -373,7 +377,8 @@ class mesh_node_runtime_t
                                               zlink::message_t request,
                                               std::chrono::milliseconds timeout,
                                               host::pending_operation_t &operation,
-                                              actor_join_completion_t completion);
+                                              actor_join_completion_t completion,
+                                              std::string content_type = {});
 
     void settle_application_actor_creation (const actor_ref_t &actor, bool ready);
 
@@ -385,7 +390,6 @@ class mesh_node_runtime_t
       std::chrono::milliseconds timeout,
       std::optional<zlink::routing_id_t> bound_session_node_rid = std::nullopt,
       std::optional<zlink::routing_id_t> bound_session_rid = std::nullopt,
-      std::string application_packet_name = {},
       std::string application_content_type = {});
     result_t<std::shared_ptr<deferred_barrier_t>>
     reserve_application_actor_join_barrier (const actor_ref_t &actor);
@@ -589,10 +593,13 @@ class mesh_node_runtime_t
     task_t<void>
     finalize_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state,
                                             actor_ref_t target_actor);
+    // `reply` is the application reply the target carried, or nullopt when it carried none. A
+    // reply may have 0 bytes, so `joined.reply` alone cannot tell the two apart.
     task_t<result_t<void>> deliver_actor_join (actor_ref_t actor,
                                                std::uint64_t operation_high,
                                                std::uint64_t operation_low,
-                                               const result_t<actor_join_reply_t> &joined);
+                                               const result_t<actor_join_reply_t> &joined,
+                                               std::optional<zlink::message_t> reply);
     void assign_remote_actor_join_operation_id (remote_actor_join_state_t &state);
     task_t<actor_join_reply_t> fail_remote_actor_join (const remote_actor_join_state_t &state,
                                                        const result_t<actor_join_reply_t> &failed,

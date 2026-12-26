@@ -1174,7 +1174,7 @@ export class DefaultZLinkSpotManager {
   ): Promise<ZLinkLocalSpotCreateResult> {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
-    this.options.admission?.requireRequest('SPOT create', meshName);
+    this.options.admission?.requireSpotCreate('SPOT create', meshName);
     const spotId = this.activations.allocateSpotId(meshName);
     return await this.createActivation(
       meshName,
@@ -1234,7 +1234,11 @@ export class DefaultZLinkSpotManager {
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
     try {
       throwIfAborted(args.signal);
-      this.options.admission?.requireRequest('SPOT create', meshName);
+      if (authority === undefined) {
+        this.options.admission?.requireSpotCreate('SPOT create', meshName);
+      } else {
+        this.options.admission?.requireRequest('SPOT create', meshName);
+      }
     } catch (error) {
       if (authority === undefined) throw error;
       throw creationPreparationError(error);
@@ -1399,7 +1403,8 @@ export class DefaultZLinkSpotManager {
     return undefined;
   }
 
-  private closeFromContext(
+  /** @internal */
+  closeFromContext(
     activation: ZLinkSpotActivation,
     objectGeneration: bigint,
     signal?: AbortSignal

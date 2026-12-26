@@ -437,10 +437,11 @@ void record_timer_failure (const std::shared_ptr<spot_context_state_t> &context,
     timer_failure_event_t failure{state->name, state->handler_type, state->delivery_index, stopped,
                                   std::move (message)};
     append_observation (state->failure_events, failure);
-    if (context && context->node && context->node->monitoring) {
-        monitoring_runtime_t (context->node->monitoring)
-          .publish_timer_failure (context->node->snapshot.name, context->spot_id,
-                                  std::move (failure));
+    if (context) {
+        if (const auto owner = context->state_lane_owner (); owner && owner->monitoring) {
+            monitoring_runtime_t (owner->monitoring)
+              .publish_timer_failure (owner->snapshot.name, context->spot_id, std::move (failure));
+        }
     }
     if (stopped)
         (void) cancel_timer (state);

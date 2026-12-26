@@ -364,6 +364,7 @@ void decrement_actor_count_unlocked (detail::spot_context_state_t &state)
 void erase_actor_route_unlocked (detail::spot_node_builder_state_t &state, const std::string &key)
 {
     state.actor_spot_ids.erase (key);
+    state.actor_membership_epochs.erase (key);
     state.actor_routes.erase (key);
     state.actor_generations.erase (key);
     state.actor_authority_fences.erase (key);

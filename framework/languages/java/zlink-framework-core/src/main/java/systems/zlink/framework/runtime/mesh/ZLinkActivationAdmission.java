@@ -49,20 +49,49 @@ public final class ZLinkActivationAdmission {
     }
 
     /**
+     * Maps shutdown and relocation admission closure flags to the public error kind. Shutdown takes
+     * precedence over relocation (Host relocation §7, §15; error model §2, §5).
+     */
+    public static ZLinkFrameworkErrorKind closedKind(boolean shuttingDown, boolean relocating) {
+        if (shuttingDown) {
+            return ZLinkFrameworkErrorKind.SHUTTING_DOWN;
+        }
+        if (relocating) {
+            return ZLinkFrameworkErrorKind.UNAVAILABLE;
+        }
+        return null;
+    }
+
+    /** Returns the refusal exception for the given closure flags, or {@code null} when open. */
+    public static ZLinkFrameworkException closedException(
+            boolean shuttingDown, boolean relocating, String operation) {
+        ZLinkFrameworkErrorKind kind = closedKind(shuttingDown, relocating);
+        if (kind == null) {
+            return null;
+        }
+        return new ZLinkFrameworkException(
+                kind,
+                kind == ZLinkFrameworkErrorKind.SHUTTING_DOWN
+                        ? "Activation is refused while the host is shutting down: " + operation
+                        : "Activation is refused while the host relocates: " + operation);
+    }
+
+    /**
+     * Checks the given closure flags using the same kind mapping as {@link #requireOpen(String)}.
+     */
+    public static void requireOpen(boolean shuttingDown, boolean relocating, String operation) {
+        ZLinkFrameworkException refusal = closedException(shuttingDown, relocating, operation);
+        if (refusal != null) {
+            throw refusal;
+        }
+    }
+
+    /**
      * Checks that neither shutdown nor relocation has closed admission, under the same lock that
      * orders {@link #acquire}, {@link #beginRelocation} and {@link #beginShutdown}.
      */
     public synchronized void requireOpen(String operation) {
-        if (shuttingDown) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                    "Activation is refused while the host is shutting down: " + operation);
-        }
-        if (relocating) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    "Activation is refused while the host relocates: " + operation);
-        }
+        requireOpen(shuttingDown, relocating, operation);
     }
 
     /**

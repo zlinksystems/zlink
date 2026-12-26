@@ -94,6 +94,7 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
         public void run() {
             runtime = access.get();
             if (runtime != null) {
+                runtime.requireCreationAdmissionOpen(actorId);
                 runtime.locations.ensureOwnerAdmissionOpen();
             }
         }
@@ -161,7 +162,7 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
             }
             if (runtime != null) {
                 CompletionStage<ZLinkActorCreateResult> rejected =
-                        runtime.rejectionIfNotAcceptingCreation();
+                        runtime.rejectionIfNotAcceptingCreation(actorId);
                 if (rejected != null) {
                     return rejected;
                 }

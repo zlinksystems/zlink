@@ -814,6 +814,182 @@ final class ZLinkJavaDurableRequestTest {
         assertSame(cause, framework.getCause());
     }
 
+    @Test
+    void failFastWhenDrainingEndsInFlightReconnectWaitWithUnavailable() throws Exception {
+        var draining = new AtomicBoolean(false);
+        var route =
+                new java.util.concurrent.atomic.AtomicReference<>(
+                        new PeerRouteObservation(1, false));
+        var submitted = new AtomicBoolean(false);
+        var observerClosed = new CompletableFuture<Void>();
+        var listener = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        var admission = new CompletableFuture<Void>();
+        try (var operations =
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry(
+                        new IllegalStateException("closed"))) {
+            var caller =
+                    systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
+                            .<List<byte[]>>prepareOperation(
+                                    systems.zlink.framework.runtime.internal.service
+                                            .ZLinkServiceOperationIds.next());
+            var result =
+                    ZLinkJavaDurableRequest.<List<byte[]>, List<byte[]>>request(
+                                    () -> List.of(new byte[] {1}),
+                                    (frames, remaining, reqAdmission, terminal) -> {
+                                        submitted.set(true);
+                                        return new CompletableFuture<List<byte[]>>();
+                                    },
+                                    route::get,
+                                    (changed, ended) -> {
+                                        listener.set(changed);
+                                        return () -> observerClosed.complete(null);
+                                    },
+                                    action -> {
+                                        action.run();
+                                        return CompletableFuture.completedStage(null);
+                                    },
+                                    Duration.ofSeconds(30),
+                                    operations,
+                                    admission,
+                                    List::of,
+                                    caller,
+                                    null,
+                                    draining::get)
+                            .toCompletableFuture();
+            assertFalse(result.isDone());
+            assertFalse(admission.isDone());
+            assertNotNull(listener.get());
+
+            draining.set(true);
+            listener.get().run();
+
+            var failure = assertThrows(CompletionException.class, result::join);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            var admissionFailure = assertThrows(CompletionException.class, admission::join);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, admissionFailure.getCause())
+                            .kind());
+            assertFalse(submitted.get());
+            observerClosed.get(1, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void failFastWhenDrainingStopsSendWhenPeerDropsRightBeforeSubmit() {
+        var route =
+                new java.util.concurrent.atomic.AtomicReference<>(
+                        new PeerRouteObservation(1, true));
+        var submitted = new AtomicBoolean(false);
+        var observed = new AtomicBoolean(false);
+        var abandoned = new AtomicBoolean(false);
+        var admission = new CompletableFuture<Void>();
+        try (var operations =
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry(
+                        new IllegalStateException("closed"))) {
+            var caller =
+                    systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
+                            .<List<byte[]>>prepareOperation(
+                                    systems.zlink.framework.runtime.internal.service
+                                            .ZLinkServiceOperationIds.next());
+            operations.<List<byte[]>>submitTerminal(
+                    caller.id(),
+                    Duration.ofSeconds(30),
+                    terminal -> {
+                        ZLinkJavaDurableRequest.<List<byte[]>, List<byte[]>>attempt(
+                                () -> {
+                                    // Peer disconnects between initial ready() check and submit().
+                                    route.set(new PeerRouteObservation(1, false));
+                                    return List.of(new byte[] {1});
+                                },
+                                (frames, remaining, reqAdmission, completed) -> {
+                                    submitted.set(true);
+                                    return new CompletableFuture<List<byte[]>>();
+                                },
+                                route::get,
+                                List::of,
+                                (changed, ended) -> {
+                                    observed.set(true);
+                                    return () -> {};
+                                },
+                                action -> {
+                                    action.run();
+                                    return CompletableFuture.completedStage(null);
+                                },
+                                operations,
+                                caller,
+                                terminal,
+                                admission,
+                                () -> abandoned.set(true),
+                                null,
+                                () -> true);
+                        return null;
+                    },
+                    ignored -> {},
+                    caller);
+
+            var failure = assertThrows(CompletionException.class, caller::join);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            var admissionFailure = assertThrows(CompletionException.class, admission::join);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, admissionFailure.getCause())
+                            .kind());
+            assertFalse(submitted.get());
+            assertFalse(observed.get());
+            assertTrue(abandoned.get());
+        }
+    }
+
+    @Test
+    void markServiceDrainingEndsInFlightUnbindWaitOnDisconnectedPeerImmediately() throws Exception {
+        try (var context = systems.zlink.contracts.core.Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            node.setRoutingId(RoutingId.from("drain-failfast-local"));
+            node.setBind("inproc://drain-failfast-local-" + System.nanoTime());
+            node.start();
+            RoutingId peer = RoutingId.from("drain-failfast-peer");
+            node.connectPeer("inproc://drain-failfast-missing-" + System.nanoTime(), peer);
+            var admission = new CompletableFuture<Void>();
+            var actor = new ZLinkBackendActorRef(peer, "actor-1", 1);
+            var unbind =
+                    node.bindRemoteStreamSession(
+                                    RoutingId.from("session-1"),
+                                    actor,
+                                    1L,
+                                    1L,
+                                    1L,
+                                    false,
+                                    Duration.ofSeconds(30),
+                                    admission)
+                            .toCompletableFuture();
+            assertFalse(unbind.isDone());
+            assertFalse(admission.isDone());
+
+            node.markServiceDraining();
+
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> unbind.get(2, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            var admissionFailure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> admission.get(2, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, admissionFailure.getCause())
+                            .kind());
+        }
+    }
+
     private static List<byte[]> encode(Operation operation) throws java.io.IOException {
         RoutingId source = RoutingId.from("source");
         RoutingId target = RoutingId.from("target");

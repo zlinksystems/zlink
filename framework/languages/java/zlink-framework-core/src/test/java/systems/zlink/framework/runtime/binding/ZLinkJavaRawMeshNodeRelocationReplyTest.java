@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
@@ -631,7 +632,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
             var movedFailure =
                     assertThrows(java.util.concurrent.CompletionException.class, movedResult::join);
             assertTrue(
-                    ZLinkSerialExecutionQueue.RelocatedOwnerException.matches(movedFailure),
+                    ZLinkRelocatedOwnerFailure.matches(movedFailure),
                     "relocated detach must report RelocatedOwnerException");
             assertEquals(1, movedPart.refCount(), "relocated detach must not close message parts");
             movedReceived.close();
@@ -654,7 +655,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
             var closedFailure =
                     assertThrows(
                             java.util.concurrent.CompletionException.class, closedResult::join);
-            assertFalse(ZLinkSerialExecutionQueue.RelocatedOwnerException.matches(closedFailure));
+            assertFalse(ZLinkRelocatedOwnerFailure.matches(closedFailure));
             assertInstanceOf(IllegalStateException.class, closedFailure.getCause());
             assertEquals(0, closedPart.refCount(), "normal detach must close message parts once");
         }

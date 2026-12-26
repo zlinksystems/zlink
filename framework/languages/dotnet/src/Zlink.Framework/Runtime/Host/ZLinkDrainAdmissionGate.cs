@@ -62,6 +62,7 @@ internal sealed class ZLinkDrainAdmissionGate
     private TaskCompletionSource? _actorAdmissionsDrained;
     private int _draining;
     private CancellationTokenSource _shutdownRequested = new();
+    private CancellationTokenSource _shutdownStarted = new();
 
     // Owner and seal share one atomic publication; readers never combine different turns.
     private int _admissionState;
@@ -157,11 +158,15 @@ internal sealed class ZLinkDrainAdmissionGate
                 RollbackLease: current,
                 CancelShutdown: terminalOwner == ZLinkDrainOwner.Shutdown
                     ? _shutdownRequested
+                    : null,
+                ShutdownStarted: terminalOwner == ZLinkDrainOwner.Shutdown
+                    ? Volatile.Read(ref _shutdownStarted)
                     : null
             );
         });
         result.RollbackLease?.Invalidate();
         CancelShutdown(result.CancelShutdown);
+        CancelShutdown(result.ShutdownStarted);
     }
 
     private static void CancelShutdown(CancellationTokenSource? shutdown)
@@ -177,6 +182,8 @@ internal sealed class ZLinkDrainAdmissionGate
             // Shutdown state is already published; cancellation callbacks must not interrupt it.
         }
     }
+
+    internal CancellationToken ShutdownStartedToken => Volatile.Read(ref _shutdownStarted).Token;
 
     public bool IsSealed => (Volatile.Read(ref _admissionState) & SealedBit) != 0;
 
@@ -231,6 +238,7 @@ internal sealed class ZLinkDrainAdmissionGate
             _rollbackLease = null;
             if (_shutdownRequested.IsCancellationRequested)
                 _shutdownRequested = new CancellationTokenSource();
+            Volatile.Write(ref _shutdownStarted, new CancellationTokenSource());
         });
     }
 

@@ -2766,6 +2766,18 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await bounded;
     }
 
+    private static async Task WaitForHostStateAsync(
+        IZLinkFrameworkRuntime host,
+        ZLinkFrameworkRuntimeState expected
+    )
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await foreach (var observed in host.ObserveAsync(timeout.Token))
+            if (observed.Status.State == expected)
+                return;
+        Assert.Equal(expected, host.Status.State);
+    }
+
     private static IHostedService FrameworkHostedService(IServiceProvider services) =>
         services
             .GetServices<IHostedService>()
@@ -5026,6 +5038,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var loserHosted = FrameworkHostedService(loserServices);
         var winnerRuntime = winnerServices.GetRequiredService<ZLinkFrameworkRuntime>();
         var loserRuntime = loserServices.GetRequiredService<ZLinkFrameworkRuntime>();
+        var winnerHost = winnerServices.GetRequiredService<IZLinkFrameworkRuntime>();
         var loserHost = loserServices.GetRequiredService<IZLinkFrameworkRuntime>();
         try
         {
@@ -5052,18 +5065,22 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 loserFailure.TrySetResult(exception);
             };
 
+            // Both hosts can compete on their next heartbeat renewal after advancing past
+            // FixedRidReleaseWait; hold loser's descriptor read until winner is Serving so
+            // the claim order is deterministic rather than decided by renewal timing.
+            loserStore.HoldNextDescriptorRead();
             time.Advance(FixedRidReleaseWait);
+            await WaitForHostStateAsync(winnerHost, ZLinkFrameworkRuntimeState.Serving);
             var winnerLocationRuntime = winnerServices.GetRequiredService<ZLinkLocationRuntime>();
-            Assert.True(await winnerLocationRuntime.RenewOwnerLeaseOnceAsync());
-            await winnerStore.SecondDescriptorWritten.WaitAsync(TimeSpan.FromSeconds(5));
             var winnerDescriptor = Assert.Single(
                 (await seedRepository.ListMeshNodesAsync(meshName, default)).Items
             );
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, winnerDescriptor.State);
+            Assert.Equal(winnerLocationRuntime.OwnerToken.OwnerId, winnerDescriptor.OwnerId);
 
+            loserStore.ReleaseDescriptorRead();
             var loserLocationRuntime = loserServices.GetRequiredService<ZLinkLocationRuntime>();
-            Assert.True(await loserLocationRuntime.RenewOwnerLeaseOnceAsync());
-            var failure = await loserFailure.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var failure = await loserFailure.Task.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.IsType<Zlink.Framework.Contracts.Errors.ZLinkConfigurationException>(failure);
             Assert.Equal(0, loserStore.DescriptorWriteCount);
 
@@ -5084,6 +5101,116 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
         finally
         {
+            loserStore.ReleaseDescriptorRead();
+            await loserHosted.StopAsync(CancellationToken.None);
+            await winnerHosted.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task FixedRidClaimConflictWithLiveWinnerBecomesTerminalOnRetry()
+    {
+        const string meshName = "play";
+        var fixedRid = RoutingId.From("fixed-rid-race-conflict");
+        var time = new ManualTimeProvider();
+        var backingStore = new ZLinkInMemoryProviderLocationStore(time);
+        var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
+        var previousOwner = await ClaimAsync(
+            seedRepository,
+            "fixed-rid-race-conflict-previous-owner",
+            TimeSpan.FromSeconds(1)
+        );
+        var previousDescriptor = new ZLinkMeshNodeDescriptor(
+            meshName,
+            fixedRid,
+            1,
+            1,
+            "tcp://127.0.0.1:7102",
+            new Dictionary<string, int>(StringComparer.Ordinal),
+            string.Empty,
+            previousOwner.OwnerId,
+            previousOwner.LeaseGeneration,
+            time.GetUtcNow()
+        )
+        {
+            ObjectRole = ZLinkMeshNodeObjectRole.Client,
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        await PublishAsync(seedRepository, previousDescriptor, ZLinkLocationWriteIntent.NewClaim);
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        var descriptorKey = ZLinkProviderLocationRepository.MeshKey(meshName, fixedRid);
+        var winnerStore = new FixedRidTrackingLocationStore(backingStore, descriptorKey);
+        var loserStore = new FixedRidTrackingLocationStore(backingStore, descriptorKey);
+        await using var winnerServices = CreateFixedRidHostServices(
+            time,
+            winnerStore,
+            meshName,
+            fixedRid
+        );
+        await using var loserServices = CreateFixedRidHostServices(
+            time,
+            loserStore,
+            meshName,
+            fixedRid
+        );
+        var winnerHosted = FrameworkHostedService(winnerServices);
+        var loserHosted = FrameworkHostedService(loserServices);
+        var loserRuntime = loserServices.GetRequiredService<ZLinkFrameworkRuntime>();
+        var winnerHost = winnerServices.GetRequiredService<IZLinkFrameworkRuntime>();
+        var loserHost = loserServices.GetRequiredService<IZLinkFrameworkRuntime>();
+        try
+        {
+            await winnerHosted.StartAsync(CancellationToken.None);
+            await loserHosted.StartAsync(CancellationToken.None);
+
+            var loserFailure = new TaskCompletionSource<Exception>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var loserFailureCount = 0;
+            loserRuntime.ErrorSink.UnhandledCallbackException += exception =>
+            {
+                Interlocked.Increment(ref loserFailureCount);
+                loserFailure.TrySetResult(exception);
+            };
+
+            // Hold winner until loser has read the expired predecessor and paused right
+            // before its CAS write, then let winner claim first so loser's delayed CAS
+            // hits Conflict -> IgnoredStale.
+            winnerStore.HoldNextDescriptorRead();
+            loserStore.HoldNextDescriptorWrite();
+            time.Advance(FixedRidReleaseWait);
+            await loserStore.DescriptorWriteEntered.WaitAsync(TimeSpan.FromSeconds(30));
+
+            winnerStore.ReleaseDescriptorRead();
+            await WaitForHostStateAsync(winnerHost, ZLinkFrameworkRuntimeState.Serving);
+
+            loserStore.ReleaseDescriptorWrite();
+            await loserStore.DescriptorWriteCompleted.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(0, loserStore.DescriptorWriteCount);
+
+            var winnerLocationRuntime = winnerServices.GetRequiredService<ZLinkLocationRuntime>();
+            // Wait for the next real background heartbeat renewal to resume the deferred
+            // start and confirm the conflict against the live winner.
+            var failure = await loserFailure.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.IsType<Zlink.Framework.Contracts.Errors.ZLinkConfigurationException>(failure);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Error, loserHost.Status.State);
+            Assert.Equal(0, loserStore.DescriptorWriteCount);
+
+            await loserHosted.StopAsync(CancellationToken.None);
+            Assert.Equal(1, Volatile.Read(ref loserFailureCount));
+            Assert.Equal(
+                winnerLocationRuntime.OwnerToken.OwnerId,
+                Assert
+                    .Single((await seedRepository.ListMeshNodesAsync(meshName, default)).Items)
+                    .OwnerId
+            );
+        }
+        finally
+        {
+            winnerStore.ReleaseDescriptorRead();
+            loserStore.ReleaseDescriptorWrite();
+            await loserHosted.StopAsync(CancellationToken.None);
             await winnerHosted.StopAsync(CancellationToken.None);
         }
     }
@@ -10902,16 +11029,49 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         private readonly TaskCompletionSource _secondDescriptorWritten = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        private readonly TaskCompletionSource _descriptorWriteEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _descriptorWriteCompleted = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private TaskCompletionSource? _descriptorReadGate;
+        private TaskCompletionSource? _descriptorWriteGate;
         private int _descriptorWriteCount;
 
         internal Task DescriptorWritten => _descriptorWritten.Task;
         internal Task SecondDescriptorWritten => _secondDescriptorWritten.Task;
+        internal Task DescriptorWriteEntered => _descriptorWriteEntered.Task;
+        internal Task DescriptorWriteCompleted => _descriptorWriteCompleted.Task;
         internal int DescriptorWriteCount => Volatile.Read(ref _descriptorWriteCount);
 
-        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+        internal void HoldNextDescriptorRead() =>
+            Volatile.Write(
+                ref _descriptorReadGate,
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            );
+
+        internal void ReleaseDescriptorRead() =>
+            Interlocked.Exchange(ref _descriptorReadGate, null)?.TrySetResult();
+
+        internal void HoldNextDescriptorWrite() =>
+            Volatile.Write(
+                ref _descriptorWriteGate,
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            );
+
+        internal void ReleaseDescriptorWrite() =>
+            Interlocked.Exchange(ref _descriptorWriteGate, null)?.TrySetResult();
+
+        public async ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
             CancellationToken cancellationToken = default
-        ) => inner.ReadAsync(key, cancellationToken);
+        )
+        {
+            if (key == descriptorKey && Volatile.Read(ref _descriptorReadGate) is { } readGate)
+                await readGate.Task.WaitAsync(cancellationToken);
+            return await inner.ReadAsync(key, cancellationToken);
+        }
 
         public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
             ZLinkStoreWriteRequest request,
@@ -10921,13 +11081,22 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             var writesDescriptor = request
                 .Mutations.OfType<ZLinkStoreMutation.Put>()
                 .Any(mutation => mutation.Key == descriptorKey);
-            var result = await inner.WriteAsync(request, cancellationToken);
-            if (writesDescriptor && result is ZLinkStoreWriteResult.Applied)
+            if (writesDescriptor && Volatile.Read(ref _descriptorWriteGate) is { } writeGate)
             {
-                var count = Interlocked.Increment(ref _descriptorWriteCount);
-                _descriptorWritten.TrySetResult();
-                if (count == 2)
-                    _secondDescriptorWritten.TrySetResult();
+                _descriptorWriteEntered.TrySetResult();
+                await writeGate.Task.WaitAsync(cancellationToken);
+            }
+            var result = await inner.WriteAsync(request, cancellationToken);
+            if (writesDescriptor)
+            {
+                if (result is ZLinkStoreWriteResult.Applied)
+                {
+                    var count = Interlocked.Increment(ref _descriptorWriteCount);
+                    _descriptorWritten.TrySetResult();
+                    if (count == 2)
+                        _secondDescriptorWritten.TrySetResult();
+                }
+                _descriptorWriteCompleted.TrySetResult();
             }
             return result;
         }

@@ -939,14 +939,21 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return callFactories.create(actorId, actorType);
     }
 
-    CompletionStage<ZLinkActorCreateResult> rejectionIfNotAcceptingCreation() {
-        return draining || relocating
-                ? CompletableFuture.failedFuture(
-                        new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.REJECTED,
-                                "Actor creation is rejected while relocation or shutdown admission"
-                                        + " is sealed"))
-                : null;
+    CompletionStage<ZLinkActorCreateResult> rejectionIfNotAcceptingCreation(String actorId) {
+        ZLinkFrameworkException closed = closedForCreation(actorId);
+        return closed != null ? CompletableFuture.failedFuture(closed) : null;
+    }
+
+    void requireCreationAdmissionOpen(String actorId) {
+        ZLinkFrameworkException closed = closedForCreation(actorId);
+        if (closed != null) {
+            throw closed;
+        }
+    }
+
+    private ZLinkFrameworkException closedForCreation(String actorId) {
+        return ZLinkActivationAdmission.closedException(
+                draining || localCreations.isShuttingDown(), relocating, "Actor '" + actorId + "'");
     }
 
     CompletionStage<ZLinkActorCreateResult> submitCreate(
@@ -956,6 +963,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             boolean getOrCreate,
             String selectedMesh,
             Duration timeout) {
+        requireActorId(actorId);
+        ZLinkFrameworkException closed = closedForCreation(actorId);
+        if (closed != null) {
+            return CompletableFuture.failedFuture(closed);
+        }
         if (selectedMesh != null && !selectedMesh.equals(meshName)) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -982,8 +994,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                         .INVALID_OPERATION
                                                                 : ZLinkFrameworkErrorKind
                                                                         .ALREADY_EXISTS,
-                                                        "Actor was destroyed in this turn and can be"
-                                                                + " created after the turn ends: "
+                                                        "Actor was destroyed in this turn and can"
+                                                            + " be created after the turn ends: "
                                                                 + actorId))
                                         : submitAdmittedCreate(
                                                 actorId,
@@ -1101,10 +1113,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkLocationWriteIntent intent,
             Consumer<ZLinkActorCreateResponse> responseSink) {
         requireActorId(actorId);
-        locations.ensureOwnerAdmissionOpen();
-        if ((draining || relocating) && intent != ZLinkLocationWriteIntent.TAKEOVER) {
-            return localCreationRejected();
+        if (intent != ZLinkLocationWriteIntent.TAKEOVER) {
+            ZLinkFrameworkException closed = closedForCreation(actorId);
+            if (closed != null) {
+                return CompletableFuture.failedFuture(closed);
+            }
         }
+        locations.ensureOwnerAdmissionOpen();
         if (createRequest == null) {
             throw new ZLinkConfigurationException("createRequest is required");
         }
@@ -1119,8 +1134,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkActivationAdmission.Permit creation;
         try {
             creation = localCreations.acquire("Actor '" + actorId + "'");
-        } catch (ZLinkFrameworkException relocationStarted) {
-            return localCreationRejected();
+        } catch (ZLinkFrameworkException refused) {
+            return CompletableFuture.failedFuture(refused);
         }
         CompletionStage<ZLinkActor> stage;
         try {
@@ -1138,13 +1153,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw failure;
         }
         return ZLinkActivationAdmission.releaseWhenDone(creation, stage);
-    }
-
-    private static <T> CompletionStage<T> localCreationRejected() {
-        return CompletableFuture.failedFuture(
-                new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.REJECTED,
-                        "actor creation is rejected while the node is draining"));
     }
 
     private CompletionStage<ZLinkActor> claimAndActivateLocalActor(
@@ -2745,7 +2753,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                             throw new ZLinkFrameworkException(
                                                                     ZLinkFrameworkErrorKind
                                                                             .UNAVAILABLE,
-                                                                    "Actor is sealed for relocation: "
+                                                                    "Actor is sealed for"
+                                                                        + " relocation: "
                                                                             + actorId);
                                                         }
                                                         context.state.closeDestroyAdmission(
@@ -3936,8 +3945,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                         ZLinkFrameworkErrorKind
                                                                                 .UNAVAILABLE,
                                                                         target == null
-                                                                                ? "Message Follow has no current first-target route"
-                                                                                : "Message Follow loop detected"));
+                                                                                ? "Message Follow"
+                                                                                      + " has no"
+                                                                                      + " current"
+                                                                                      + " first-target"
+                                                                                      + " route"
+                                                                                : "Message Follow"
+                                                                                      + " loop"
+                                                                                      + " detected"));
                                                     }
                                                     return spotNode.forwardMessageFollowActor(
                                                             header, target, parts);
@@ -5243,7 +5258,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     null,
                                     CompletableFuture.failedFuture(
                                             new IllegalStateException(
-                                                    "relocation source Actor context is unavailable: "
+                                                    "relocation source Actor context is"
+                                                        + " unavailable: "
                                                             + actorId)))
                             : new RelocationSourceCheck(actor, context, null);
                 });

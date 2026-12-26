@@ -448,6 +448,29 @@ can be kept up to the deadline. This connection isn't included in new target sel
 When terminating, the liveness timer, transport monitor subscription, and
 pending callback are finished before the connection is closed.
 
+<a id="mesh-close-linger"></a>
+**Messages sent before the close.** When a normal `Shutdown` closes a RouteMesh `ROUTER` socket, it gives
+the peers time to receive the replies and notifications that Core accepted before the close. The framework
+leaves this wait to Core by setting the linger of the socket to the following value. It doesn't wait or
+resend on its own.
+
+| When | Linger of the RouteMesh `ROUTER` socket |
+|---|---|
+| From socket creation, while the host runs | 0 |
+| Just before a normal `Shutdown` closes the socket | The shorter of 1 second and the remaining [deadline](../00-foundation/02-glossary.en.md#drain-deadline) |
+| The deadline has passed, the stop is forced, or startup failed | 0 |
+
+- A normal `Shutdown` doesn't disconnect the peers one by one. It cleans up the logical state of the peers
+  and then closes the socket. The connection registrations go away with the socket, so the disconnect for an
+  intent removed while the host runs ([MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md#71-peer-connection)) isn't called here.
+- It computes the time left until the same host deadline again for each socket, just before it closes that
+  socket. Less than 1 ms counts as 0.
+- This time doesn't guarantee delivery. If a peer doesn't receive within it, the remaining messages can be
+  discarded.
+- The limit is 1 second so that a peer that doesn't respond can't hold the stop of the host for long.
+- The socket of a ClientServer Server follows [ClientServer channel §6](03-client-server-channel.en.md#6-drain),
+  and the STREAM socket follows [STREAM session §4.1](../04-session/01-stream-session.en.md#close-linger).
+
 ## 8. A Liveness Determination Does Not Change Authority
 
 The public behavior is defined by
@@ -497,7 +520,8 @@ publishing its route; this ordering is the same for `running` and `paused`.
 Only using the public surface (`livenessProbe`/`livenessAck`/liveness beacon wire format, the
 value reaching an application message handler, the state a connection/runtime snapshot shows,
 and the error a Channel call returns), the following is confirmed. Each item ties to one
-contract test.
+contract test. Values that the public surface doesn't show are listed separately at the end, under
+"Verified inside the runtime".
 
 **Bidirectional check**
 
@@ -576,7 +600,20 @@ contract test.
   completes exactly once. Verify resubmission against
   [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 - No liveness timer, subscription, or callback remains after `Relocate`/`Shutdown`.
+- Between two nodes with no other traffic, where the peer keeps its connection and keeps reading and at least
+  1 second is left until the deadline, the small messages that a normal `Shutdown` sent just before it closed
+  the socket reach the peer. The peer's request that waited for the reply succeeds, and the Session disconnect
+  notification of the current binding runs the callback of the peer's Actor once.
+- A normal `Shutdown` ends with `Stopped/None` within the deadline even when messages remain for a peer that
+  doesn't respond.
 - C++/.NET/JVM/Node.js provide the same fixed times and observed results.
+
+**Verified inside the runtime**
+
+- The linger of the RouteMesh `ROUTER` socket matches the table in [§7](#mesh-close-linger) while the host runs,
+  in a normal `Shutdown` with more than 1 second left, in a normal `Shutdown` with less than 1 second left, after
+  the deadline has passed, in a forced stop, and after a failed startup.
+- A normal `Shutdown` doesn't call disconnect for each peer before it closes the socket.
 
 ---
 

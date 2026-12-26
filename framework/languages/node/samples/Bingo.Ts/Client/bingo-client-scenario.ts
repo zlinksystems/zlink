@@ -11,6 +11,7 @@ import {
   BingoGameEndedNotify,
   BingoGameStartedNotify,
   BingoNumberDrawnNotify,
+  BingoObservationStateNotify,
   BingoRewardAnnouncedNotify,
   MatchBingoReq,
   MatchBingoRes,
@@ -108,17 +109,30 @@ class BingoClientScenario {
     );
 
     // 3. The third client observes rewards through a local BingoRoom on SessionB's Play node.
-    const observed = await observer
-      .request(new ObserveBingoEventsReq({ roomId: client1MatchRes.roomId }))
-      .packetName(PacketNames.observeBingoEventsReq)
-      .submit(ObserveBingoEventsRes, signal);
-    zlinkStreamAssert.ensure(observed.subscribed, 'Sample scenario assertion failed.');
+    // Register observer waits before subscribing so the join snapshot and reward push cannot race.
+    const observationStateTask = waitForNotification(
+      observer,
+      PacketNames.observationStateNotify,
+      BingoObservationStateNotify,
+      signal,
+      (message) => stateOf(message).roomId === client1MatchRes.roomId
+    );
     const observerRewardTask = waitForNotification(
       observer,
       PacketNames.rewardAnnouncedNotify,
       BingoRewardAnnouncedNotify,
       signal,
       (message) => message.roomId === client1MatchRes.roomId
+    );
+    const observed = await observer
+      .request(new ObserveBingoEventsReq({ roomId: client1MatchRes.roomId }))
+      .packetName(PacketNames.observeBingoEventsReq)
+      .submit(ObserveBingoEventsRes, signal);
+    zlinkStreamAssert.ensure(observed.subscribed, 'Sample scenario assertion failed.');
+    const observationState = await observationStateTask;
+    zlinkStreamAssert.ensure(
+      stateOf(observationState.payload).roomId === client1MatchRes.roomId,
+      'Sample scenario assertion failed.'
     );
 
     // 4-6. player-2 joins the same room; player-1 observes join and both clients observe start.

@@ -863,7 +863,8 @@ Fanout publisher의 endpoint, identity와 실행 세대를 Store에 게시한 �
 2. Current authority를 가진 source만 owner와 이동 대상 record를 다음 상태로 바꾸거나
    제거한다.
 3. MeshNode, ClientServer server와 fanout publisher descriptor와 owner lease를 해제한다.
-4. Peer connection, listener, executor와 binding transport를 닫는다.
+4. Peer connection, listener, executor와 binding transport를 닫는다. RouteMesh socket을 닫을 때 남은 message를 기다리는 시간은
+   [Transport liveness §7](../02-channel-transport/05-transport-liveness.ko.md#mesh-close-linger)이 정한다.
 
 표준 cooperative cancellation을 지원하는 언어는 Spot closing callback에 남은 deadline을
 나타내는 정리용 cancellation signal을 전달한다. 이미 수락한 handler의 token은 재사용하지
