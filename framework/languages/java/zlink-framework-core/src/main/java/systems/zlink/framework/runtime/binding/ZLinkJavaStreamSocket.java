@@ -967,11 +967,43 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId) {
-        return timeout -> {
-            BindingKey key = new BindingKey(sessionRid, actorId);
-            SessionBinding binding = requireBinding(sessionRid, actorId);
-            CompletionStage<Void> unbound = unbindBinding(sessionRid, binding, timeout);
-            return unbound.whenComplete((ignored, failure) -> bindings.remove(key, binding));
+        return new ZLinkBackendActorUnbindOperation() {
+            @Override
+            public CompletionStage<Void> submit(Duration timeout) {
+                return submit(timeout, null);
+            }
+
+            @Override
+            public CompletionStage<Void> submit(
+                    Duration timeout, CompletableFuture<Void> requestAdmission) {
+                BindingKey key = new BindingKey(sessionRid, actorId);
+                SessionBinding binding = requireBinding(sessionRid, actorId);
+                CompletableFuture<Void> unbound =
+                        unbindBinding(sessionRid, binding, timeout, requestAdmission)
+                                .toCompletableFuture();
+                CompletableFuture<Void> result =
+                        new CompletableFuture<>() {
+                            @Override
+                            public boolean cancel(boolean mayInterruptIfRunning) {
+                                boolean cancelled = super.cancel(mayInterruptIfRunning);
+                                if (cancelled) {
+                                    bindings.remove(key, binding);
+                                    unbound.cancel(false);
+                                }
+                                return cancelled;
+                            }
+                        };
+                unbound.whenComplete(
+                        (ignored, failure) -> {
+                            bindings.remove(key, binding);
+                            if (failure == null) {
+                                result.complete(null);
+                            } else {
+                                result.completeExceptionally(failure);
+                            }
+                        });
+                return result;
+            }
         };
     }
 
@@ -1136,6 +1168,17 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkStreamHeader header,
             List<Message> parts,
             Duration timeout) {
+        return requestExactActor(actor, header, parts, timeout, null, false);
+    }
+
+    @Override
+    public CompletionStage<List<Message>> requestExactActor(
+            ZLinkBackendActorRef actor,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission,
+            boolean failFastWhenDraining) {
         Message encodedHeader = null;
         try {
             long requestSequence = allocateBoundSessionRequestSequence();
@@ -1157,7 +1200,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             prepend(encodedHeader, parts),
                             SendFlags.DONT_WAIT,
                             timeout,
-                            null);
+                            requestAdmission,
+                            failFastWhenDraining);
         } finally {
             if (encodedHeader != null) {
                 encodedHeader.close();
@@ -1379,13 +1423,34 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     private CompletionStage<Void> unbindBinding(
-            RoutingId sessionRid, SessionBinding binding, Duration timeout) {
-        return boundSessionLifecycle == null
-                ? rawSpotNode()
-                        .unbindStreamSession(
-                                sessionRid, binding.actor(), binding.generation(), this, timeout)
-                : boundSessionLifecycle.unbind(
+            RoutingId sessionRid,
+            SessionBinding binding,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission) {
+        if (boundSessionLifecycle == null) {
+            return rawSpotNode()
+                    .unbindStreamSession(
+                            sessionRid,
+                            binding.actor(),
+                            binding.generation(),
+                            this,
+                            timeout,
+                            requestAdmission);
+        }
+        CompletionStage<Void> unbound =
+                boundSessionLifecycle.unbind(
                         sessionRid, binding.actor(), binding.generation(), timeout);
+        if (requestAdmission != null) {
+            unbound.whenComplete(
+                    (ignored, failure) -> {
+                        if (failure == null) {
+                            requestAdmission.complete(null);
+                        } else {
+                            requestAdmission.completeExceptionally(failure);
+                        }
+                    });
+        }
+        return unbound;
     }
 
     private void requireSessionRuntime() {

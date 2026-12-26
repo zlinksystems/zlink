@@ -503,6 +503,22 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         return runtime;
     }
 
+    public static Duration meshCloseLinger(ZLinkFrameworkRuntime runtime) {
+        return runtime.meshCloseLinger();
+    }
+
+    public static systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline
+            replaceStopDeadline(
+                    ZLinkFrameworkRuntime runtime,
+                    systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline
+                            deadline) {
+        return runtime.hostStop.deadline.getAndSet(deadline);
+    }
+
+    public static void forceStopForTest(ZLinkFrameworkRuntime runtime) {
+        runtime.hostStop.forced().complete(new IllegalStateException("forced stop test"));
+    }
+
     /** The Java STREAM backend needs its own MeshNode type, so it receives the undecorated node. */
     public static ZLinkBackendAdapterProvider withMeshNodeDecorator(
             ZLinkBackendAdapterProvider delegate,
