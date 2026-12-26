@@ -1212,10 +1212,6 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
           value => ({ value }), error => ({ error }));
         break;
       case 'completed': {
-        if (args['outage-order'] === 'after-expiry') {
-          assert.equal(probeExecutionsByInstance.get(outageStore.expiredInstanceId) ?? 0,
-            outageStore.expiredProbeExecutions, 'expired actor handled a probe after lease expiry');
-        }
         const result = await join;
         if (result.error) throw result.error;
         assert.equal(result.value.accepted, true);
@@ -1226,8 +1222,12 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
         assert.equal(authority.objectGeneration, outageStore.baseline.objectGeneration);
         for (const marker of ['outage-source-response', 'outage-source-followup']) {
           const reply = await probe(marker);
-          assert.equal(reply.nodeRid, String(targetNodeRid));
+          assert.equal(reply.nodeRid, String(require_('peer-rid')));
           assert.equal(reply.marker, marker);
+        }
+        if (args['outage-order'] === 'after-expiry') {
+          assert.equal(probeExecutionsByInstance.get(outageStore.expiredInstanceId) ?? 0,
+            outageStore.expiredProbeExecutions, 'expired actor handled a probe after lease expiry');
         }
         break;
       }

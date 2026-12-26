@@ -1558,11 +1558,6 @@ class outage_control_t
                     outage_location_store_t::release (g_outage_store->commit_released,
                                                       g_outage_store->commit_release);
                 } else if (command == "completed") {
-                    if (!g_outage_store->target && _expired_probe_baseline) {
-                        check (outage_probe_instance_count (_instance)
-                                 == _expired_instance_probe_calls,
-                               "discarded Actor executed after owner lease expiry");
-                    }
                     // Recovered source/coordinator fence is observed only on .NET; the other sources record Preparing/Captured in authority after https://github.com/zlink-systems/zlink/issues/4718.
                     const auto response_marker =
                       g_outage_store->target ? "outage-target-response" : "outage-source-response";
@@ -1593,6 +1588,11 @@ class outage_control_t
                     const auto followup = probe (followup_marker);
                     check (followup && followup.value ().node_rid == reply.value ().node_rid,
                            "followup did not execute on the committed target");
+                    if (!g_outage_store->target && _expired_probe_baseline) {
+                        check (outage_probe_instance_count (_instance)
+                                 == _expired_instance_probe_calls,
+                               "discarded Actor executed after owner lease expiry");
+                    }
                     if (g_outage_store->target) {
                         wait ([&] {
                             return outage_probe_marker_count ("outage-source-response") == 1

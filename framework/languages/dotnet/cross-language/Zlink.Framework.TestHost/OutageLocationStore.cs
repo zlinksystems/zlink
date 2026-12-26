@@ -460,12 +460,6 @@ internal sealed class OutageLocationStore(
             case "completed":
                 if (source)
                 {
-                    if (_expiredInstanceObserved)
-                        Require(
-                            OutageActorObservations.CountInstance(actorId, _identity!.InstanceId)
-                                == _expiredInstanceExecutions,
-                            "Discarded actor executed after owner lease expiry."
-                        );
                     await JoinCompleted.Task.WaitAsync(cancellationToken);
                     Require(
                         _relocationFenceObserved,
@@ -475,6 +469,24 @@ internal sealed class OutageLocationStore(
                         .GetRequiredService<TestHostEventSink>()
                         .Append(
                             $"outage-fence|sourceLease={_newLease}|coordinatorLease={_newLease}"
+                        );
+                    for (var index = 0; index < 2; index++)
+                    {
+                        var marker = $"outage-source-completed-{index}";
+                        var response = await client
+                            .RequestToActor(actorId, new UserSpotProbeReq(marker))
+                            .Timeout(TimeSpan.FromSeconds(5))
+                            .Async<UserSpotProbeRes>(cancellationToken);
+                        Require(
+                            response.NodeRid != _sourceRid && response.Marker == marker,
+                            "Post-commit source operation did not run on target."
+                        );
+                    }
+                    if (_expiredInstanceObserved)
+                        Require(
+                            OutageActorObservations.CountInstance(actorId, _identity!.InstanceId)
+                                == _expiredInstanceExecutions,
+                            "Discarded actor executed after owner lease expiry."
                         );
                 }
                 else

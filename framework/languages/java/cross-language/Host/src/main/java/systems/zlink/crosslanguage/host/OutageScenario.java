@@ -293,10 +293,6 @@ final class OutageScenario {
                 restoreGate.release();
             }
             case "completed" -> {
-                if (!target && expiredInstanceObserved) {
-                    require(expiredInstance.probeExecutions() == expiredInstanceProbeExecutions,
-                            "discarded actor executed after lease expiry");
-                }
                 if (join != null) require(await(join).accepted(), "public Join was rejected");
                 String firstMarker = target ? "target-committed" : "source-committed";
                 String nextMarker = target ? "target-follow-up" : "source-follow-up";
@@ -335,6 +331,10 @@ final class OutageScenario {
                                                 .toString()),
                         "post-commit reply came from source");
                 require(first.nodeRid().equals(next.nodeRid()), "follow-up reply changed owner");
+                if (!target && expiredInstanceObserved) {
+                    require(expiredInstance.probeExecutions() == expiredInstanceProbeExecutions,
+                            "discarded actor executed after lease expiry");
+                }
                 // Recovered source/coordinator fence is observed only on .NET; the other sources
                 // record Preparing/Captured in authority after
                 // https://github.com/zlink-systems/zlink/issues/4718.

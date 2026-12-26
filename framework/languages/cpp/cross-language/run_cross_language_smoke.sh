@@ -1560,13 +1560,12 @@ stage_outage_relocation() {
   for phase in "${phases[@]}" resumed relocation; do
     outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" "${phase}"
   done
-  for phase in staged commit completed; do
-    if [[ "${phase}" == completed ]]; then
-      wait_for_line "${target_events}" 'user-spot-joined|actor=cross-lang-user-spot-actor' 90
-    fi
+  for phase in staged commit; do
     outage_command "${target_prefix}" "${target_events}" "${run_id}" "$((++target_sequence))" "${phase}"
   done
+  wait_for_line "${target_events}" 'user-spot-joined|actor=cross-lang-user-spot-actor' 90
   outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" completed
+  outage_command "${target_prefix}" "${target_events}" "${run_id}" "$((++target_sequence))" completed
   stop_all
   RESULTS+=("Outage recovery + public relocation: ${source} -> ${target}, ${order}")
 }
