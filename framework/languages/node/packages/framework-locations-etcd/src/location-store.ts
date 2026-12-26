@@ -235,7 +235,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
   }
 
   private async drain() {
-    while (this.queue.length) {
+    while (this.queue.length > 0) {
       await this.applyGroup(this.takeGroup());
     }
     this.running = false;
@@ -253,7 +253,10 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
     const active = () =>
       group.filter((entry) => {
         if (entry.settled) return false;
-        if (entry.operation.signal?.aborted || entry.operation.deadline.getTime() <= Date.now()) {
+        if (
+          entry.operation.signal?.aborted === true ||
+          entry.operation.deadline.getTime() <= Date.now()
+        ) {
           entry.reject(new Error('Location Store operation failed'));
           return false;
         }
@@ -261,7 +264,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
       });
     for (;;) {
       group = active();
-      if (!group.length) return;
+      if (group.length === 0) return;
       const operation: Operation = {
         cancelsSent: group.length === 1,
         signal: group.length === 1 ? group[0].operation.signal : undefined,
@@ -288,7 +291,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
         try {
           for (const [k, subject] of entry.subjects) {
             const record = records.get(k);
-            if (!record) continue;
+            if (record === undefined) continue;
             const metadata = decoded.get(k) ?? decodeMetadata(record.value);
             decoded.set(k, metadata);
             if (needsPayload(subject, metadata, clock))
@@ -299,7 +302,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
         }
       }
       const payloads = new Map<string, KeyValue | undefined>();
-      if (payloadKeys.size) {
+      if (payloadKeys.size > 0) {
         try {
           const read = await this.readTxn(
             [...payloadKeys.values()],
@@ -337,8 +340,11 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
             writes
           );
           // A decision that used a staged counter must survive the same CAS as its producer.
-          const dependent = result && [...entry.subjects.keys()].some((k) => counters.has(k));
-          if (result && !dependent) {
+          const dependent =
+            result === undefined
+              ? undefined
+              : [...entry.subjects.keys()].some((k) => counters.has(k));
+          if (result !== undefined && dependent === false) {
             entry.resolve(result);
             continue;
           }
@@ -348,14 +354,14 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
               record: records.get(key),
               metadata: decoded.get(key) ?? null
             });
-          if (result) results.set(entry, result);
+          if (result !== undefined) results.set(entry, result);
           else accepted.push(entry);
         } catch (error) {
           errors.set(entry, error);
         }
       }
       for (const [entry, error] of errors) entry.reject(error);
-      if (!accepted.length) return;
+      if (accepted.length === 0) return;
       const expiries = [];
       const compare: object[] = [
         { key: this.keys.clock, target: 'CREATE', result: 'GREATER', create_revision: '0' }
@@ -424,7 +430,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
         const metadata = decoded.get(k) ?? null;
         const raw = payloads.get(k);
         let payload: Buffer | undefined;
-        if (metadata && needsPayload(subject, metadata, clock)) {
+        if (metadata !== null && needsPayload(subject, metadata, clock)) {
           validateRecord(
             record!.value,
             raw?.value ?? null,
@@ -438,7 +444,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
     );
     const counter = (key: string) => {
       const prior = counters.get(key);
-      if (prior) return bounds.readStoreCounter(prior);
+      if (prior !== undefined) return bounds.readStoreCounter(prior);
       const { metadata, payload } = observations.get(key)!;
       if (!live(metadata, clock)) return 0n;
       return payload === undefined ? undefined : bounds.readStoreCounter(payload);
