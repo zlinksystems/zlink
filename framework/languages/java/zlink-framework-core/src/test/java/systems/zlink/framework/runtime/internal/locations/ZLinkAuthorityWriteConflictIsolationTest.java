@@ -147,6 +147,85 @@ final class ZLinkAuthorityWriteConflictIsolationTest {
     }
 
     @Test
+    void reserveStopsWithDataLostWhenIsolationMarkerAppearsDuringStaleReclaim() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = fixture.reservation.authorityKey();
+        var raw = readRaw(fixture.provider.delegate, key);
+        fixture.clock.advance(Duration.ofHours(2));
+        var nextOwner =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                fixture.repository
+                                        .claimOwnerLease(
+                                                fixture.owner.ownerId(), Duration.ofMinutes(1))
+                                        .toCompletableFuture()
+                                        .join())
+                        .token();
+        var oldDesc = fixture.descriptor;
+        var nextDesc =
+                new ZLinkMeshNodeDescriptor(
+                        oldDesc.meshName(),
+                        oldDesc.rid(),
+                        oldDesc.lifecycleGeneration() + 1,
+                        oldDesc.descriptorRevision(),
+                        oldDesc.endpoint(),
+                        oldDesc.channelWeights(),
+                        oldDesc.applicationVersion(),
+                        oldDesc.objectCapabilities(),
+                        oldDesc.objectRole(),
+                        oldDesc.entrySpotId(),
+                        oldDesc.placementWeight(),
+                        oldDesc.capacity(),
+                        oldDesc.activationConcurrency(),
+                        oldDesc.maintenanceWave(),
+                        oldDesc.state(),
+                        oldDesc.securityIdentity(),
+                        nextOwner.ownerId(),
+                        nextOwner.leaseGeneration(),
+                        fixture.clock.instant());
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                fixture.repository
+                        .updateMeshNode(nextDesc, ZLinkLocationWriteIntent.NEW_CLAIM)
+                        .toCompletableFuture()
+                        .join()
+                        .status());
+        var baseReq = fixture.request("actor");
+        var reclaimRequest =
+                new ZLinkObjectReservationRequest(
+                        baseReq.objectKind(),
+                        baseReq.authorityKey(),
+                        baseReq.stableType(),
+                        baseReq.creationRequest(),
+                        baseReq.targetDescriptor(),
+                        nextDesc.lifecycleGeneration(),
+                        nextOwner,
+                        baseReq.creatingPayload(),
+                        baseReq.capacityBundle());
+        var store = new GuardedStore(fixture.provider.delegate, MAX_GUARDED_WRITES);
+        store.beforeFirstWrite =
+                ignored -> putIsolationMarker(fixture, key, raw.value().version().value());
+        var repository = new ZLinkProviderLocationRepository(store);
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                repository
+                                        .reserve(reclaimRequest, REPO_OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+
+        var cause =
+                assertInstanceOf(
+                        ZLinkFrameworkException.class,
+                        failure.getCause(),
+                        () -> "Unexpected failure: " + failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, cause.kind());
+        assertEquals(1, store.writeCount.get());
+    }
+
+    @Test
     void compareExchangeRetriesWhenWriteConflictsWithoutIsolationMarker() {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
         var key = fixture.reservation.authorityKey();

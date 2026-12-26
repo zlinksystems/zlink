@@ -1392,21 +1392,14 @@ final class ZLinkProviderAuthorityRepository {
                                     .thenComposeAsync(
                                             result ->
                                                     result == StaleAuthorityReclaim.CONFLICT
-                                                            ? isolation
-                                                                    .requireVisible(
-                                                                            key, cancellation)
-                                                                    .thenCompose(
-                                                                            ignored ->
-                                                                                    releaseEndedReservation(
-                                                                                            key,
-                                                                                            found.value()
-                                                                                                    .version()
-                                                                                                    .value(),
-                                                                                            cancellation,
-                                                                                            request,
-                                                                                            requiredOwner,
-                                                                                            discarded,
-                                                                                            currentOwner))
+                                                            ? releaseEndedReservation(
+                                                                    key,
+                                                                    found.value().version().value(),
+                                                                    cancellation,
+                                                                    request,
+                                                                    requiredOwner,
+                                                                    discarded,
+                                                                    currentOwner)
                                                             : completed(
                                                                     result
                                                                             == StaleAuthorityReclaim
@@ -1871,11 +1864,27 @@ final class ZLinkProviderAuthorityRepository {
                     deltas.appendTo(mutations);
                     var request = new ZLinkStoreWriteRequest(conditions, mutations);
                     return write(request, cancellation)
-                            .thenApply(
+                            .thenCompose(
                                     result -> {
-                                        if (!(result instanceof ZLinkStoreWriteApplied))
-                                            return StaleAuthorityReclaim.CONFLICT;
-                                        return StaleAuthorityReclaim.RECLAIMED;
+                                        if (!(result instanceof ZLinkStoreWriteApplied)) {
+                                            CompletionStage<Void> visible =
+                                                    isolation.requireVisible(
+                                                            decodeAuthorityKey(authorityKey),
+                                                            cancellation);
+                                            for (var member : members) {
+                                                ZLinkStoreKey memberKey = member.key();
+                                                visible =
+                                                        visible.thenCompose(
+                                                                ignored ->
+                                                                        isolation.requireVisible(
+                                                                                decodeAuthorityKey(
+                                                                                        memberKey),
+                                                                                cancellation));
+                                            }
+                                            return visible.thenApply(
+                                                    ignored -> StaleAuthorityReclaim.CONFLICT);
+                                        }
+                                        return completed(StaleAuthorityReclaim.RECLAIMED);
                                     });
                 });
     }
@@ -4000,18 +4009,25 @@ final class ZLinkProviderAuthorityRepository {
                                                 if (result instanceof ZLinkStoreWriteApplied) {
                                                     return completed(null);
                                                 }
-                                                if (retry >= 8) {
-                                                    return failed(
-                                                            new IllegalStateException(
-                                                                    "aggregate participant normalization repeatedly conflicted"));
-                                                }
-                                                return normalizeAggregateParticipant(
-                                                        fence,
-                                                        request,
-                                                        index,
-                                                        committedPayload,
-                                                        cancellation,
-                                                        retry + 1);
+                                                return isolation
+                                                        .requireVisible(
+                                                                participant.authorityKey(),
+                                                                cancellation)
+                                                        .thenCompose(
+                                                                ignored -> {
+                                                                    if (retry >= 8) {
+                                                                        return failed(
+                                                                                new IllegalStateException(
+                                                                                        "aggregate participant normalization repeatedly conflicted"));
+                                                                    }
+                                                                    return normalizeAggregateParticipant(
+                                                                            fence,
+                                                                            request,
+                                                                            index,
+                                                                            committedPayload,
+                                                                            cancellation,
+                                                                            retry + 1);
+                                                                });
                                             });
                         });
     }
