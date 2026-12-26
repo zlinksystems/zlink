@@ -351,6 +351,18 @@ function Test-EveryLog {
     return $true
 }
 
+function Test-AnnouncementEveryLog {
+    param([string[]]$Roles, [string]$Pattern, [string]$AnnouncementId)
+    if ([string]::IsNullOrWhiteSpace($AnnouncementId)) { return $false }
+    foreach ($role in $Roles) {
+        $idPattern = [regex]::Escape("id=$AnnouncementId") + '(?=\s|$)'
+        $found = @((Get-LogText @($role)) -split "`r`n|`n|`r" |
+            Where-Object { $_.Contains($Pattern) -and $_ -match $idPattern })
+        if ($found.Count -eq 0) { return $false }
+    }
+    return $true
+}
+
 function Assert-Phase {
     param([string]$Marker, [string[]]$Ids)
     $verdicts = @()
@@ -495,10 +507,18 @@ try {
         "ZW-A1", "ZW-A2", "ZW-A3", "ZW-A4", "ZW-A5", "ZW-B1", "ZW-B2", "ZW-B3",
         "ZW-B5", "ZW-B6", "ZW-B7", "ZW-C1", "ZW-C4", "ZW-D1", "ZW-E1", "ZW-E2",
         "ZW-E3", "ZW-E4", "ZW-E6", "ZW-F1", "ZW-F3", "ZW-F4")
+    $d1Published = $false
     foreach ($id in $clientIds) {
-        if ((Test-Scenario $id) -and -not (Invoke-Client $id)) {
-            Add-Verdict $id $false "client-visible scenario failed; inspect client/role logs"
+        if (Test-Scenario $id) {
+            if (Invoke-Client $id) {
+                if ($id -eq "ZW-D1") { $d1Published = $true }
+            } else {
+                Add-Verdict $id $false "client-visible scenario failed; inspect client/role logs"
+            }
         }
+    }
+    if ((Test-Scenario "ZW-D2") -and -not (Test-Scenario "ZW-D1")) {
+        $d1Published = Invoke-Client "ZW-D1"
     }
     if ((Test-Scenario "ZW-G2") -and -not (Invoke-Client "ZW-G2")) {
         Add-Verdict "ZW-G2" $false "reverse-start operations failed"
@@ -525,14 +545,28 @@ try {
         }
     }
 
+    $d1AnnouncementId = $null
+    $d1AnnouncementMatch = $null
+    if (Test-Path -LiteralPath $ClientLog) {
+        $d1AnnouncementMatch = [regex]::Match((Get-LogText @("client")), '(?m)^d1 announcementId=(.+)$')
+    }
+    if ($null -ne $d1AnnouncementMatch -and $d1AnnouncementMatch.Success) {
+        $d1AnnouncementId = $d1AnnouncementMatch.Groups[1].Value.Trim()
+    }
     if (Test-Scenario "ZW-D1-subscribers") {
-        Add-Verdict "ZW-D1-subscribers" (Test-EveryLog @("zone-node-1", "zone-node-2") "fanout subscriber received announcement") "missing 'fanout subscriber received announcement'"
+        $passed = Test-AnnouncementEveryLog @("zone-node-1", "zone-node-2") `
+            "fanout subscriber received announcement" $d1AnnouncementId
+        Add-Verdict "ZW-D1-subscribers" $passed "missing D1 announcement id in fanout subscriber logs"
     }
     if (Test-Scenario "ZW-D1-spots") {
-        Add-Verdict "ZW-D1-spots" (Test-EveryLog @("zone-node-1", "zone-node-2") "zone spot: announcement delivered") "missing 'zone spot: announcement delivered'"
+        $passed = Test-AnnouncementEveryLog @("zone-node-1", "zone-node-2") `
+            "zone spot: announcement delivered" $d1AnnouncementId
+        Add-Verdict "ZW-D1-spots" $passed "missing D1 announcement id in zone spot logs"
     }
     if (Test-Scenario "ZW-D2") {
-        Add-Verdict "ZW-D2" ((Get-LogText @("zone-node-3")) -like "*fanout subscriber received announcement*") "third subscriber missed publish"
+        $passed = $d1Published -and (Test-AnnouncementEveryLog @("zone-node-3") `
+            "fanout subscriber received announcement" $d1AnnouncementId)
+        Add-Verdict "ZW-D2" $passed "third subscriber missed D1 announcement"
     }
 
     $zoneLogs = Get-LogText @("zone-node-1", "zone-node-2")
