@@ -374,6 +374,8 @@ TEST (PeerOwnerTracker, MultiPageMeshListUsesFirstPageOrder)
     raw_store.on_scan = [page1_desc, page2_desc] (store_scan_request_t request) {
         store_scan_page_t page;
         page.store_now = at_sec (10);
+        if (!request.prefix.value.starts_with (store_observation_t::mesh_node_prefix))
+            return ready_task<store_scan_result_t> (std::move (page));
         if (!request.cursor) {
             page.items.push_back (
               {{mesh_node_key ("mesh-a", page1_desc.rid)},
@@ -938,10 +940,12 @@ TEST (PeerOwnerTracker, RealProviderObservation_LeaseTokenMismatchRereadsDescrip
     std::atomic<int> descriptor_scans{0};
     std::atomic<int> lease_reads{0};
     scripted_location_store_t raw_store;
-    raw_store.on_scan = [peer, &descriptor_scans] (store_scan_request_t) {
-        descriptor_scans.fetch_add (1, std::memory_order_relaxed);
+    raw_store.on_scan = [peer, &descriptor_scans] (store_scan_request_t request) {
         store_scan_page_t page;
         page.store_now = at_sec (10);
+        if (!request.prefix.value.starts_with (store_observation_t::mesh_node_prefix))
+            return ready_task<store_scan_result_t> (std::move (page));
+        descriptor_scans.fetch_add (1, std::memory_order_relaxed);
         page.items.push_back (
           {{mesh_node_key ("mesh-a", peer.rid)},
            {encode_mesh_record_json (peer), {"v1"}, std::nullopt, at_sec (10)}});
@@ -1132,35 +1136,43 @@ TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrC
     ASSERT_EQ (lookup_v1.action, route_cache_action_t::revalidate);
     ASSERT_TRUE (lookup_v1.handle);
 
-    // 1. Delete v1 while a1 is in flight -> late a1 completion must NOT resurrect it.
+    // 1. Delete v1 while a1 is in flight -> late a1 completion must NOT resurrect it,
+    // and the rejected commit retires a1's attempt tracking.
     table.erase ("k");
     EXPECT_FALSE (table.commit ("k", "v2-late", t0 + 160ms, options.route_cache_max_age,
                                 at_sec (60), "2", 0, 0, 2, lookup_v1.handle));
     EXPECT_FALSE (table.contains ("k"));
+    EXPECT_EQ (table.in_flight_attempt_count (), 0U);
 
-    // 2. Re-insert v1 with the SAME version ("1") -> gets new entry_id e2.
-    ASSERT_TRUE (table.commit ("k", "v1-reinserted", t0 + 170ms, options.route_cache_max_age,
-                               at_sec (60), "1", 0, 0, 3));
-    const auto lookup_v1_new = table.lookup ("k", t0 + 300ms, options, 0, at_sec (10));
+    // 2. Start a1b on e2, erase e2 while a1b is still in flight, re-insert with the SAME version
+    // ("1") as e3, and start a2 on e3.
+    ASSERT_TRUE (table.commit ("k", "v1-e2", t0 + 165ms, options.route_cache_max_age, at_sec (60),
+                               "1", 0, 0, 3));
+    const auto lookup_v1_b = table.lookup ("k", t0 + 290ms, options, 0, at_sec (10));
+    ASSERT_EQ (lookup_v1_b.action, route_cache_action_t::revalidate);
+    table.erase ("k");
+    ASSERT_TRUE (table.commit ("k", "v1-reinserted", t0 + 295ms, options.route_cache_max_age,
+                               at_sec (60), "1", 0, 0, 4));
+    const auto lookup_v1_new = table.lookup ("k", t0 + 420ms, options, 0, at_sec (10));
     ASSERT_EQ (lookup_v1_new.action, route_cache_action_t::revalidate);
-    ASSERT_NE (lookup_v1_new.handle.entry_id, lookup_v1.handle.entry_id);
+    ASSERT_NE (lookup_v1_new.handle.entry_id, lookup_v1_b.handle.entry_id);
 
-    // Stale handle from e1 must NOT evict, overwrite, fail, or release e2's active attempt.
+    // Stale handle from e2 must NOT evict, overwrite, fail, or release e3's active attempt.
     EXPECT_EQ (table.in_flight_attempt_count (), 2U);
-    EXPECT_FALSE (table.evict_if_matches ("k", lookup_v1.handle));
+    EXPECT_FALSE (table.evict_if_matches ("k", lookup_v1_b.handle));
     EXPECT_FALSE (
-      table.record_retry_failed ("k", lookup_v1.handle, t0 + 310ms, options, 0, at_sec (10)));
-    EXPECT_FALSE (table.release_retry ("k", lookup_v1.handle));
+      table.record_retry_failed ("k", lookup_v1_b.handle, t0 + 430ms, options, 0, at_sec (10)));
+    EXPECT_FALSE (table.release_retry ("k", lookup_v1_b.handle));
     EXPECT_EQ (table.in_flight_attempt_count (), 1U);
-    EXPECT_FALSE (table.commit ("k", "v2-late", t0 + 310ms, options.route_cache_max_age,
-                                at_sec (60), "2", 0, 0, 4, lookup_v1.handle));
+    EXPECT_FALSE (table.commit ("k", "v2-late", t0 + 430ms, options.route_cache_max_age,
+                                at_sec (60), "2", 0, 0, 5, lookup_v1_b.handle));
     EXPECT_EQ (table.at_for_test ("k").value, "v1-reinserted");
     EXPECT_EQ (table.at_for_test ("k").meta.active_attempt_id, lookup_v1_new.handle.attempt_id);
 
     // 3. Same entry, different attempt_id: stale attempt 1 must NOT evict attempt 2.
     ASSERT_TRUE (table.release_retry ("k", lookup_v1_new.handle));
     EXPECT_EQ (table.in_flight_attempt_count (), 0U);
-    const auto lookup_v1_attempt2 = table.lookup ("k", t0 + 315ms, options, 0, at_sec (10));
+    const auto lookup_v1_attempt2 = table.lookup ("k", t0 + 435ms, options, 0, at_sec (10));
     ASSERT_EQ (lookup_v1_attempt2.action, route_cache_action_t::revalidate);
     EXPECT_EQ (lookup_v1_attempt2.handle.entry_id, lookup_v1_new.handle.entry_id);
     EXPECT_NE (lookup_v1_attempt2.handle.attempt_id, lookup_v1_new.handle.attempt_id);
