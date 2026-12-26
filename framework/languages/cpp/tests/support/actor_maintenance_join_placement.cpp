@@ -39,6 +39,7 @@ bool set_published_placement_weight (fw::service_provider_t &services,
                  observation->sources.begin (), observation->sources.end (), [&] (const auto &row) {
                      const auto &descriptor = row.descriptor;
                      return owns_descriptor (descriptor) && descriptor.placement_weight == weight
+                            && descriptor.state == fw::framework_runtime_state_t::serving
                             && (published == page.items.end ()
                                 || descriptor.descriptor_revision
                                      >= published->descriptor_revision);

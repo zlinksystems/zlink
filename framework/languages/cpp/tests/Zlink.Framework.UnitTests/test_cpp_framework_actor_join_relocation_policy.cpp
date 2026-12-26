@@ -169,6 +169,8 @@ TEST_P (ActorJoinRelocationPolicy, DisabledActorCanJoinLocallyAndFailsBeforeRemo
       peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
     ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
     ASSERT_TRUE (set_published_placement_weight (target_services, 0, &source_services));
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
 
     const auto [same_node, same_node_requests] = observe_remote_requests (
       [&] { return deferred_join (target_services, *target_observations, "local-member", 1); });

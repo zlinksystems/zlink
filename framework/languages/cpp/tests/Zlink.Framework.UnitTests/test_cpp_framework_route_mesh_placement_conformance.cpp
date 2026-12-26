@@ -602,6 +602,15 @@ bool discovery_transitions (const nlohmann::json &scenarios)
                   << static_cast<int> (state) << ", exit=" << host.exit_code << '\n';
         return false;
     }
+    const auto initial_scan_deadline = std::chrono::steady_clock::now () + operation_timeout;
+    while (store->scans.load () == 0
+           && std::chrono::steady_clock::now () < initial_scan_deadline)
+        std::this_thread::yield ();
+    if (store->scans.load () == 0) {
+        stop_host (host);
+        std::cerr << "[placement discovery] initial background discovery scan did not complete\n";
+        return false;
+    }
     auto services = host.app.advanced ().services ().build_provider ();
     auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
     auto &actors = services.get_required<fw::actor_manager_t> ();
