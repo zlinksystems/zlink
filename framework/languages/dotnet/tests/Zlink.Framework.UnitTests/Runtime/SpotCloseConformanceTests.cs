@@ -3170,7 +3170,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         IZLinkRelocationStore? relocationStore = null,
         bool relocateInstances = false,
         Action<IZLinkCodecRegistryBuilder>? configureCodecs = null,
-        Action<ZLinkLocationOptions>? configureLocations = null
+        Action<ZLinkLocationOptions>? configureLocations = null,
+        TimeSpan? instanceSpotIdleTimeout = null
     )
     {
         var store =
@@ -3205,12 +3206,15 @@ internal sealed class SpotCloseHost : IAsyncDisposable
                     .Client();
                 return;
             }
-            var server = options
+            var meshBuilder = options
                 .AddRouteMesh(MeshName)
                 .Listen("tcp://127.0.0.1:0")
                 .SetRoutingIdPrefix("spot-close")
                 .SetActorLimit(actorLimit)
-                .SetSpotLimit(spotLimit)
+                .SetSpotLimit(spotLimit);
+            if (instanceSpotIdleTimeout is { } idleTimeout)
+                meshBuilder.SetInstanceSpotIdleTimeout(idleTimeout);
+            var server = meshBuilder
                 .Objects()
                 .Server()
                 .AddEntrySpot<SpotCloseEntrySpot>()
@@ -3437,6 +3441,7 @@ internal sealed class SpotCloseProbeState
     internal Func<ulong, Task>? OnReinitialize { get; set; }
     internal Action<IZLinkInstanceSpotContext>? OnInstanceInitializing { get; set; }
     internal Action<ulong>? OnInstanceClosing { get; set; }
+    internal Action<ZLinkSpotClosingContext>? OnInstanceClosingContext { get; set; }
     internal Func<CancellationToken, Task>? OnInstanceHandler { get; set; }
     internal ConcurrentQueue<string>? BranchOrder { get; set; }
     internal string? StoredMarker { get; set; }
@@ -3504,6 +3509,7 @@ internal sealed class SpotCloseInstance : IZLinkInstanceSpot
     )
     {
         State.OnInstanceClosing?.Invoke(Context.ObjectGeneration);
+        State.OnInstanceClosingContext?.Invoke(context);
         State.RecordOnClosing();
         State.OnClosingEntered.TrySetResult();
         if (State.HoldOnClosing)
