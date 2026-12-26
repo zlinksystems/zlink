@@ -335,7 +335,8 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
 
     auto activation_term = std::make_shared<recorded_terminal_t> ();
     const protocol::instance_spot_activation_header_t activation{
-      {remote.node_routing_id, remote.lifecycle_generation, "inst-1", "inst-type", 1, 1},
+      {remote.node_routing_id, remote.lifecycle_generation, "inst-1", "mesh", "inst-type", "v1", 0,
+       1, 1},
       local.lifecycle_generation,
       local.node_routing_id,
       std::nullopt,
@@ -552,7 +553,8 @@ void verify_instance_spot_activation_shutting_down_both_orders ()
                                             const mesh::service_node_descriptor_t &remote,
                                             std::uint64_t seq) {
         return protocol::instance_spot_activation_header_t{
-          {remote.node_routing_id, remote.lifecycle_generation, "inst-race", "inst-type", 1, 1},
+          {remote.node_routing_id, remote.lifecycle_generation, "inst-race", "mesh", "inst-type",
+           "v1", 0, 1, 1},
           local.lifecycle_generation,
           local.node_routing_id,
           std::nullopt,
