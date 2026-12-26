@@ -880,6 +880,7 @@ void test_completion_lane_rejects_data_and_request_kinds_without_completing_them
           read_raw_request_sequence (application);
 
         static const unsigned char invalid_payload[] = {'b', 'a', 'd'};
+        set_recv_timeout (completion, 100);
         if (invalid_kinds[kind_index] == test_zmp_wire::zmp_kind_data) {
             TEST_ASSERT_TRUE (send_zmp_frame (
               completion, 0, invalid_payload, sizeof (invalid_payload)));
@@ -898,7 +899,7 @@ void test_completion_lane_rejects_data_and_request_kinds_without_completing_them
         zlink_completion_close (&request_completion);
         msleep (SETTLE_TIME);
         assert_no_completion (server);
-        TEST_ASSERT_TRUE (wait_for_raw_close (completion));
+        TEST_ASSERT_TRUE (wait_for_raw_close (completion, true));
 
         close (completion);
         close (application);
