@@ -158,11 +158,18 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
             ),
         };
 
-    internal bool TryReplyTerminal(RequestResult result, uint failureCode)
+    internal bool TryReplyTerminal(
+        RequestResult result,
+        uint failureCode,
+        out SubmitResult submitResult
+    )
     {
         if (_terminalReply is null)
+        {
+            submitResult = SubmitResult.InvalidState;
             return false;
-        _ = _terminalReply(result, failureCode);
+        }
+        submitResult = _terminalReply(result, failureCode);
         return true;
     }
 

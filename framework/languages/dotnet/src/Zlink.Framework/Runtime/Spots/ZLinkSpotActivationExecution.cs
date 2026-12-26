@@ -1848,10 +1848,16 @@ internal abstract partial class ZLinkSpotActivation
                 && admission == ZLinkAcceptedWorkAdmission.Closing
                 && received.TryReplyTerminal(
                     RequestResult.Conflict,
-                    (uint)Pb.FrameworkErrorCode.SpotMoving
+                    (uint)Pb.FrameworkErrorCode.SpotMoving,
+                    out var submitResult
                 )
             )
             {
+                if (submitResult != SubmitResult.Ok)
+                    _runtime.ErrorSink.ReportRuntimeTaskException(
+                        "instance-spot-closing-reply",
+                        new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)submitResult)
+                    );
                 received.Dispose();
                 return;
             }

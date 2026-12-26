@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
@@ -16,6 +19,8 @@ public sealed partial class SpotCloseConformanceTests
         var spotId = $"idle-closing-local-{Guid.NewGuid():N}";
         host.State.HoldOnClosing = true;
         ZLinkSpotCloseReason? closingReason = null;
+        var closingGenerations = new ConcurrentQueue<ulong>();
+        host.State.OnInstanceClosing = closingGenerations.Enqueue;
         host.State.OnInstanceClosingContext = context => closingReason = context.Reason;
 
         var first = await host.RequestInstanceAsync(spotId, "initial");
@@ -43,14 +48,15 @@ public sealed partial class SpotCloseConformanceTests
                     authority.ObjectGeneration
                 );
             Assert.NotNull(closing);
-            await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
 
             host.State.ReleaseOnClosing.TrySetResult();
             var reply = await pending.WaitAsync(Wait);
             Assert.Equal("during-idle-closing", reply.Marker);
             Assert.NotEqual(first.Generation, reply.Generation);
             Assert.True(reply.Generation > first.Generation);
-            Assert.Equal(1, host.State.OnClosingCalls);
+            Assert.Equal(1, closingGenerations.Count(generation => generation == first.Generation));
         }
         finally
         {
@@ -68,6 +74,8 @@ public sealed partial class SpotCloseConformanceTests
         var spotId = $"idle-closing-remote-{Guid.NewGuid():N}";
         host.State.HoldOnClosing = true;
         ZLinkSpotCloseReason? closingReason = null;
+        var closingGenerations = new ConcurrentQueue<ulong>();
+        host.State.OnInstanceClosing = closingGenerations.Enqueue;
         host.State.OnInstanceClosingContext = context => closingReason = context.Reason;
 
         var first = await source.RequestInstanceAsync(spotId, "initial");
@@ -95,14 +103,15 @@ public sealed partial class SpotCloseConformanceTests
                     authority.ObjectGeneration
                 );
             Assert.NotNull(closing);
-            await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
 
             host.State.ReleaseOnClosing.TrySetResult();
             var reply = await pending.WaitAsync(Wait);
             Assert.Equal("during-idle-closing", reply.Marker);
             Assert.NotEqual(first.Generation, reply.Generation);
             Assert.True(reply.Generation > first.Generation);
-            Assert.Equal(1, host.State.OnClosingCalls);
+            Assert.Equal(1, closingGenerations.Count(generation => generation == first.Generation));
         }
         finally
         {
@@ -146,7 +155,8 @@ public sealed partial class SpotCloseConformanceTests
             Assert.NotNull(closing);
 
             var pending = host.RequestInstanceAsync(spotId, "during-drain");
-            await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
             host.Runtime.DrainAdmission.BeginDrain(
                 hostMode == "Draining" ? ZLinkDrainOwner.Shutdown : ZLinkDrainOwner.Relocation
             );
@@ -212,8 +222,9 @@ public sealed partial class SpotCloseConformanceTests
         await using var host = await SpotCloseHost.StartAsync(
             instanceSpotIdleTimeout: TimeSpan.FromMilliseconds(50)
         );
+        var sourceStore = remote ? new SpotCloseFaultStore(host.Store.Inner) : null;
         await using var source = remote
-            ? await StartPeerAsync(host, registerInstanceFactory: false)
+            ? await StartPeerAsync(host, registerInstanceFactory: false, sharedStore: sourceStore)
             : null;
         var caller = source ?? host;
         var spotId = $"idle-closing-delete-held-{remote}-{Guid.NewGuid():N}";
@@ -224,22 +235,27 @@ public sealed partial class SpotCloseConformanceTests
         try
         {
             Assert.Equal("Closing", await host.AuthorityAsync(spotId));
-            var readObserved = new TaskCompletionSource(
+            var closingReads = 0;
+            var requiredReads = remote ? 2 : 3;
+            var reReadObserved = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
-            host.Store.BeforeRead = readKey =>
+            caller.Store.AfterRead = (readKey, readResult) =>
             {
                 if (
                     readKey.Value.StartsWith("authority\0", StringComparison.Ordinal)
                     && readKey.Value.EndsWith("\0" + spotId, StringComparison.Ordinal)
+                    && IsClosingInstanceAuthorityRead(readResult)
+                    && Interlocked.Increment(ref closingReads) >= requiredReads
                 )
-                    readObserved.TrySetResult();
+                    reReadObserved.TrySetResult();
                 return Task.CompletedTask;
             };
             var pending = caller.RequestInstanceAsync(spotId, "during-delete-held");
-            await readObserved.Task.WaitAsync(Wait);
-            host.Store.BeforeRead = null;
+            await reReadObserved.Task.WaitAsync(Wait);
+            caller.Store.AfterRead = null;
             Assert.False(pending.IsCompleted);
+            Assert.True(Volatile.Read(ref closingReads) >= requiredReads);
             host.Store.ReleaseAuthorityDelete.TrySetResult();
 
             var reply = await pending.WaitAsync(Wait);
@@ -248,8 +264,111 @@ public sealed partial class SpotCloseConformanceTests
         }
         finally
         {
-            host.Store.BeforeRead = null;
+            caller.Store.AfterRead = null;
             host.Store.ReleaseAuthorityDelete.TrySetResult();
         }
+    }
+
+    [Fact]
+    public async Task Idle_closing_Instance_Spot_reports_authority_delete_failure_to_ErrorSink()
+    {
+        await using var host = await SpotCloseHost.StartAsync(
+            instanceSpotIdleTimeout: TimeSpan.FromMilliseconds(50)
+        );
+        var reported = new TaskCompletionSource<Exception>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Runtime.ErrorSink.UnhandledCallbackException += exception =>
+        {
+            if (
+                exception is ZLinkFrameworkException frameworkError
+                && frameworkError.Kind == ZLinkFrameworkErrorKind.Unavailable
+                && frameworkError.Message.Contains(
+                    "Closing-to-deleted authority exchange failed",
+                    StringComparison.Ordinal
+                )
+            )
+                reported.TrySetResult(exception);
+        };
+        var spotId = $"idle-closing-delete-fail-{Guid.NewGuid():N}";
+        host.Store.ConflictDeletesFor = spotId;
+
+        _ = await host.RequestInstanceAsync(spotId, "initial");
+        var failure = await reported.Task.WaitAsync(Wait);
+        Assert.IsType<ZLinkFrameworkException>(failure);
+        Assert.Equal("Closing", await host.AuthorityAsync(spotId));
+
+        var followUpClosingReads = 0;
+        host.Store.AfterRead = (readKey, readResult) =>
+        {
+            if (
+                readKey.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                && readKey.Value.EndsWith("\0" + spotId, StringComparison.Ordinal)
+                && IsClosingInstanceAuthorityRead(readResult)
+            )
+                Interlocked.Increment(ref followUpClosingReads);
+            return Task.CompletedTask;
+        };
+        try
+        {
+            var followUp = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                host.RequestInstanceAsync(
+                    spotId,
+                    "after-delete-failure",
+                    timeout: TimeSpan.FromMilliseconds(250)
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, followUp.Kind);
+            Assert.True(Volatile.Read(ref followUpClosingReads) >= 1);
+        }
+        finally
+        {
+            host.Store.AfterRead = null;
+        }
+    }
+
+    [Fact]
+    public async Task Idle_closing_Instance_Spot_aborted_before_Closing_commit_keeps_same_generation()
+    {
+        await using var host = await SpotCloseHost.StartAsync(
+            instanceSpotIdleTimeout: TimeSpan.FromMilliseconds(50)
+        );
+        var spotId = $"idle-closing-pre-commit-abort-{Guid.NewGuid():N}";
+        var first = await host.RequestInstanceAsync(spotId, "initial");
+        host.Store.HoldNextPutFor = spotId;
+        host.Store.ConflictPutsFor = spotId;
+        try
+        {
+            await host.Store.PutHeld.Task.WaitAsync(Wait);
+            Assert.Equal("Ready", await host.AuthorityAsync(spotId));
+
+            var pending = host.RequestInstanceAsync(spotId, "during-pre-commit");
+            Assert.False(pending.IsCompleted);
+            host.Store.ReleasePut.TrySetResult();
+
+            var reply = await pending.WaitAsync(Wait);
+            Assert.Equal("during-pre-commit", reply.Marker);
+            Assert.Equal(first.Generation, reply.Generation);
+            Assert.Equal(0, host.State.OnClosingCalls);
+            Assert.Equal("Ready", await host.AuthorityAsync(spotId));
+        }
+        finally
+        {
+            host.Store.ReleasePut.TrySetResult();
+        }
+    }
+
+    private static bool IsClosingInstanceAuthorityRead(ZLinkStoreReadResult result)
+    {
+        if (result is not ZLinkStoreReadResult.Found found)
+            return false;
+        using var document = JsonDocument.Parse(found.Value.Bytes);
+        return document.RootElement.TryGetProperty("payload", out var payloadElement)
+            && payloadElement.ValueKind == JsonValueKind.String
+            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                Convert.FromBase64String(payloadElement.GetString()!),
+                out var payload
+            )
+            && payload.State == ZLinkInstanceSpotAuthorityState.Closing;
     }
 }

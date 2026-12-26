@@ -646,7 +646,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                     catch (ZLinkFrameworkException error)
                         when (error.FrameworkFailureCode
                                 == (int)Pb.FrameworkErrorCode.SpotGenerationStale
-                            || error.Kind == ZLinkFrameworkErrorKind.Unavailable
+                            || (
+                                !activation.HasCommittedClose
+                                && error.Kind == ZLinkFrameworkErrorKind.Unavailable
+                            )
                         )
                     {
                         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
