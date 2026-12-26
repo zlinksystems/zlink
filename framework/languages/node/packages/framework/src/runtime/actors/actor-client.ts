@@ -55,6 +55,7 @@ import {
   createInternalFrameworkException,
   internalFrameworkErrorKind,
   internalFrameworkErrorKindFromWireFailureCode,
+  isCanonicalWireReplyTerminal,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import type {
@@ -755,11 +756,17 @@ function sameSpotRoute(sourceSpotId: unknown, route: ZLinkResolvedActorRoute): b
 
 /** Checks a remote Actor's terminal and returns its reply without decoding the payload. */
 export function readActorCompletion(
-  completion: import('../backend').ZLinkMeshCompletion
+  completion: import('../backend').ZLinkMeshCompletion,
+  relay = false
 ): ZLinkEncodedActorReply {
   if (completion.terminalResult !== RequestResult.Ok) {
     closeMeshCompletion(completion);
-    throw mapRequestResult(completion.terminalResult, completion.failureCode, 'Actor request');
+    const { terminalResult, failureCode } = completion;
+    const error = mapRequestResult(terminalResult, failureCode, 'Actor request');
+    if (relay && isCanonicalWireReplyTerminal(terminalResult, failureCode)) {
+      relayFailures.set(error, { terminalResult, failureCode });
+    }
+    throw error;
   }
   return readActorReply(completion.parts);
 }
@@ -880,6 +887,14 @@ function actorTerminalKind(result: number): ZLinkFrameworkInternalErrorKind {
     default:
       return ZLinkFrameworkInternalErrorKind.RequestFailed;
   }
+}
+
+// Several wire terminals share one public kind. A relay must keep the target's pair.
+type ActorRelayFailure = { readonly terminalResult: number; readonly failureCode: number };
+const relayFailures = new WeakMap<Error, ActorRelayFailure>();
+
+export function actorRelayFailure(error: unknown): ActorRelayFailure | undefined {
+  return error instanceof Error ? relayFailures.get(error) : undefined;
 }
 
 // The shared table preserves Actor fine kinds; without a recognized fine code,
