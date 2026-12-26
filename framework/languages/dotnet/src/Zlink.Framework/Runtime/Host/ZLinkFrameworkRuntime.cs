@@ -197,6 +197,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _actorSessionManager,
             registration
         );
+        if (_locationRuntime is not null)
+        {
+            _locationRuntime.ExecutionOpened +=
+                _standaloneActorRelocationRuntime.SchedulePublishedTargetsReconciliation;
+            _locationRuntime.OwnerLeaseRenewed += OnLocationOwnerLeaseRenewed;
+        }
         _actorDrainCoordinator = new ZLinkActorDrainCoordinator(
             _standaloneActorRelocationRuntime,
             _actorSessionManager,
@@ -881,6 +887,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 executions.Add(spot);
         return executions;
     }
+
+    private void OnLocationOwnerLeaseRenewed(ZLinkOwnerLeaseRenewal _) =>
+        _standaloneActorRelocationRuntime.SchedulePublishedTargetsReconciliation();
 
     private void ResumeLocationExecution(object execution)
     {

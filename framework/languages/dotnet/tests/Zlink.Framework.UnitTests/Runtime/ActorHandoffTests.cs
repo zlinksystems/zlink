@@ -3273,6 +3273,110 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ActorHandoffAdmissions_TryStartCompletionAsync_DistinguishesStatesAndRejectsMismatchedRetries()
+    {
+        var admissions = new ZLinkActorHandoffAdmissions();
+        const string targetSpot = "spot-1";
+        var request = CommitRequest("handoff-start-states", []);
+        var accepted = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, ActorRef("node-b", 2));
+        await admissions.RecordJoinOutcomeAsync(request, targetSpot, accepted);
+
+        var completion = new ZLinkRemoteActorHandoffCompletionRequest(
+            request.ActorId,
+            request.HandoffId,
+            request.SourceSpotId,
+            request.SourceNodeRid,
+            targetSpot,
+            [],
+            OperationIdHigh: 11,
+            OperationIdLow: 22,
+            CompletionRequested: true,
+            ReplyContentType: "application/json",
+            Reply: [1]
+        );
+        var mismatchedFrames = completion with
+        {
+            Frames =
+            [
+                new ZLinkActorHandoffFrame(
+                    Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
+                    [],
+                    0,
+                    [],
+                    [],
+                    1,
+                    0,
+                    [],
+                    [],
+                    0
+                ),
+            ],
+        };
+        var mismatchedOperation = completion with { OperationIdLow = 99 };
+
+        Assert.Equal(
+            ZLinkActorCompletionStart.Started,
+            await admissions.TryStartCompletionAsync(completion, targetSpot)
+        );
+        Assert.Equal(
+            ZLinkActorCompletionStart.AlreadyInProgress,
+            await admissions.TryStartCompletionAsync(completion, targetSpot)
+        );
+        var inProgressError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            admissions.TryBeginCompletionAsync(completion, targetSpot).AsTask()
+        );
+        Assert.Contains("already in progress", inProgressError.Message, StringComparison.Ordinal);
+        var inProgressFrameError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            admissions.TryStartCompletionAsync(mismatchedFrames, targetSpot).AsTask()
+        );
+        Assert.Contains(
+            "different frame data",
+            inProgressFrameError.Message,
+            StringComparison.Ordinal
+        );
+        var inProgressLegacyFrameError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            admissions.TryBeginCompletionAsync(mismatchedFrames, targetSpot).AsTask()
+        );
+        Assert.Contains(
+            "different frame data",
+            inProgressLegacyFrameError.Message,
+            StringComparison.Ordinal
+        );
+        var inProgressOperationError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            admissions.TryStartCompletionAsync(mismatchedOperation, targetSpot).AsTask()
+        );
+        Assert.Contains(
+            "different frame data",
+            inProgressOperationError.Message,
+            StringComparison.Ordinal
+        );
+
+        await admissions.RecordCompletionAsync(completion, targetSpot);
+
+        Assert.Equal(
+            ZLinkActorCompletionStart.AlreadyCompleted,
+            await admissions.TryStartCompletionAsync(completion, targetSpot)
+        );
+        Assert.False(await admissions.TryBeginCompletionAsync(completion, targetSpot));
+        var completedFrameError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            admissions.TryStartCompletionAsync(mismatchedFrames, targetSpot).AsTask()
+        );
+        Assert.Contains(
+            "different frame data",
+            completedFrameError.Message,
+            StringComparison.Ordinal
+        );
+        var completedOperationError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            admissions.TryStartCompletionAsync(mismatchedOperation, targetSpot).AsTask()
+        );
+        Assert.Contains(
+            "different frame data",
+            completedOperationError.Message,
+            StringComparison.Ordinal
+        );
+    }
+
+    [Fact]
     public async Task TerminalHandoffOutcome_MatchesRawWireRetry_AfterDurableFramesWereEnriched()
     {
         var admissions = new ZLinkActorHandoffAdmissions();

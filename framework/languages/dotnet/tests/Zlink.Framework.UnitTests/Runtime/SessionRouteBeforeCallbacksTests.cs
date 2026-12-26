@@ -492,6 +492,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         var trace = new RelocationBehaviorTrace { ExpectedDeliveryNode = "target" };
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
         transport.ReleasePrepareCall.SetResult();
         transport.ReleaseCutoverSend.SetResult();
@@ -565,6 +566,7 @@ public sealed class SessionRouteBeforeCallbacksTests
                     && relocation._targetAttempts.Values.Any(slot =>
                         slot.Stage is { AuthorityPublished: true }
                     )
+                    && trace.Events.Contains("sourceMembershipLeaveSubmitted")
                     && Interlocked.Exchange(ref interrupted, 1) == 0
                 )
                 {
@@ -615,13 +617,15 @@ public sealed class SessionRouteBeforeCallbacksTests
             )
         );
         Assert.Equal(interruptedPhase, persistedCanonical.RuntimePhase);
-        Assert.Equal(0, trace.Events.Count(e => e == "targetLifecycleStarted"));
-        Assert.Equal(0, trace.Events.Count(e => e == "sourceMembershipLeaveSubmitted"));
+        // Ownership adoption and lifecycle callbacks run from the CAS-committed snapshot
+        // without extra Store reads (#1359); Accepted and dispatch open wait for recovery.
+        Assert.Equal(1, Volatile.Read(ref routeCount));
+        Assert.Equal(1, trace.Events.Count(e => e == "targetLifecycleStarted"));
+        Assert.Equal(1, trace.Events.Count(e => e == "sourceMembershipLeaveSubmitted"));
         Assert.Empty(trace.JoinCompletions);
         Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
         Assert.False(targetState.Handoff.IsTargetDispatchOpen(handoffId));
 
-        trace.ReleaseTargetLifecycle.TrySetResult();
         await transport.ReplayCutoverAsync(CancellationToken.None);
 
         await trace.WaitAsync("publicJoinCompleted");
@@ -1079,6 +1083,7 @@ public sealed class SessionRouteBeforeCallbacksTests
             previousMembership: ("source-spot", 1),
             committedAuthorityOwnerGeneration: relocated.AuthorityOwnerGeneration,
             afterJoinedCts.Token,
+            relocated,
             ownsCompletion: true
         );
 

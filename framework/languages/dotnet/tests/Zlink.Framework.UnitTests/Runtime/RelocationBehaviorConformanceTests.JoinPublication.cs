@@ -129,10 +129,19 @@ public sealed partial class RelocationBehaviorConformanceTests
             if (request is not null)
             {
                 var publication = Assert.IsType<ZLinkAuthorityRelocation>(atCallback);
-                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
+                // Ownership adoption runs from the CAS-committed snapshot without
+                // extra Store reads (#1359); phase advancement runs alongside
+                // normalization when a request was accepted (§4.2 step 7).
+                Assert.Equal(Pb.RelocationPhase.Committed, publication.Phase);
                 await handlerEntered.Task.WaitAsync(timeout);
                 await store.TargetCleaningStarted.Task.WaitAsync(timeout);
-                Assert.Equal(atCallback, await ReadRelocationAsync());
+                Assert.Equal(
+                    publication with
+                    {
+                        Phase = Pb.RelocationPhase.Activated,
+                    },
+                    await ReadRelocationAsync()
+                );
                 Assert.False(request.IsCompleted);
                 store.ReleaseTargetCleaning.TrySetResult();
                 await WaitForSteadyActorAuthorityAsync(store, actorId).WaitAsync(timeout);

@@ -318,6 +318,13 @@ export class ZLinkRelocationStateIncompatibleError extends Error {
   }
 }
 
+export class ZLinkRelocationDisabledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ZLinkRelocationDisabledError';
+  }
+}
+
 const RELOCATION_PARTICIPANT_STATE_LIMIT_BYTES = BOUNDS.relocationParticipantStateBytes;
 const RELOCATION_TARGET_TOMBSTONE_LIMIT = 1024;
 const RELOCATION_OPERATION_RETENTION_MS = 5 * 60_000;
@@ -6535,18 +6542,56 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     };
   }
 
-  private spotKind(
-    meshName: string,
-    activation: ZLinkSpotActivation
-  ): 'user_spot' | 'instance_spot' | undefined {
+  hasDisabledRelocationObject(): boolean {
+    const spotManager = this.options.spotManager();
+    if (spotManager !== undefined) {
+      for (const meshName of this.options.registration.spotNodes.keys()) {
+        for (const activation of spotManager.relocationActivations(meshName)) {
+          if (spotManager.isSpotClosing(meshName, activation.spotId)) continue;
+          if (this.spotFactoryRegistration(meshName, activation)?.relocation.kind === 'disabled') {
+            return true;
+          }
+        }
+      }
+    }
+    const actorManager = this.options.actorManager();
+    if (actorManager !== undefined) {
+      for (const state of actorManager.snapshotStates()) {
+        if (state.actor === undefined || state.isClosingConfirmed) continue;
+        const actorType = state.actorType;
+        if (actorType === undefined) continue;
+        const meshRegistration =
+          state.meshName !== undefined
+            ? this.options.registration.spotNodes.get(state.meshName)
+            : [...this.options.registration.spotNodes.values()].find((node) =>
+                Object.hasOwn(node.actorFactoryRegistrations ?? {}, actorType)
+              );
+        if (
+          meshRegistration?.actorFactoryRegistrations?.[actorType]?.relocation.kind === 'disabled'
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private spotFactoryRegistration(meshName: string, activation: ZLinkSpotActivation) {
     const node = this.options.registration.spotNodes.get(meshName);
     const registrations =
       activation.domain.kind === 'user'
         ? node?.spotFactoryRegistrations
         : node?.instanceSpotFactoryRegistrations;
-    return Object.values(registrations ?? {}).some(
+    return Object.values(registrations ?? {}).find(
       (value) => value.implementation === activation.spotType
-    )
+    );
+  }
+
+  private spotKind(
+    meshName: string,
+    activation: ZLinkSpotActivation
+  ): 'user_spot' | 'instance_spot' | undefined {
+    return this.spotFactoryRegistration(meshName, activation) !== undefined
       ? activation.domain.kind === 'user'
         ? 'user_spot'
         : 'instance_spot'
@@ -6582,7 +6627,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     signal?: AbortSignal
   ): Promise<Uint8Array> {
     if (policy.kind === 'disabled') {
-      throw new Error(
+      throw new ZLinkRelocationDisabledError(
         `Relocation is disabled for '${(value as { constructor?: { name?: string } }).constructor?.name ?? 'object'}'.`
       );
     }

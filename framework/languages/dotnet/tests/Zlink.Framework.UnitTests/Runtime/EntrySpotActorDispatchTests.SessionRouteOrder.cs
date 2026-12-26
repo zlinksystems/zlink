@@ -1185,6 +1185,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         previousMembership: null,
                         committedSnapshot.AuthorityOwnerGeneration,
                         CancellationToken.None,
+                        committedSnapshot,
                         ownsCompletion: true
                     )
             );
@@ -1443,10 +1444,14 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task Direct_remote_join_lifecycle_infrastructure_failure_delivers_failed_without_accepted_or_dispatch_open()
     {
         var node = new RouteBarrierCapturingSpotNode();
+        RouteOrderProbeEntrySpot.SharedEvents = null;
+        RouteOrderProbeEntrySpot.NextJoinedBehavior = _ =>
+            ValueTask.FromException(new InvalidOperationException("lifecycle failure"));
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
             relocationStore: new SynchronizedRelocationStore(),
-            actorRelocationEnabled: true
+            actorRelocationEnabled: true,
+            entrySpotType: typeof(RouteOrderProbeEntrySpot)
         );
         try
         {
@@ -1454,15 +1459,6 @@ public sealed partial class EntrySpotActorDispatchTests
             var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorRef.ActorId);
             var existing = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await store.ReadAuthorityAsync(key)
-            );
-            // Delete the committed authority row so AdoptCommittedActorAuthorityAsync fails
-            // inside CompleteTransferredActorTargetLifecycleAsync before NotifyCommittedJoinAsync.
-            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
-                await store.CompareExchangeAuthorityAsync(
-                    key,
-                    existing.Snapshot.StoreVersion,
-                    new ZLinkAuthorityMutation.Delete()
-                )
             );
             _ = RegisterProbeActor(runtime, actorRef);
             var actorState = runtime.GetOrCreateActorState(actorRef.ActorId);
@@ -1536,6 +1532,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         previousMembership: null,
                         committedAuthorityOwnerGeneration: 2,
                         CancellationToken.None,
+                        existing.Snapshot,
                         ownsCompletion: true
                     )
             );
@@ -1549,6 +1546,7 @@ public sealed partial class EntrySpotActorDispatchTests
         }
         finally
         {
+            RouteOrderProbeEntrySpot.NextJoinedBehavior = null;
             await runtime.StopAsync(CancellationToken.None);
         }
     }
@@ -1870,6 +1868,7 @@ public sealed partial class EntrySpotActorDispatchTests
                                 previousMembership: null,
                                 committedSnapshot.AuthorityOwnerGeneration,
                                 firstCompletionCts.Token,
+                                committedSnapshot,
                                 ownsCompletion: true
                             )
                     )
@@ -1902,6 +1901,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         previousMembership: null,
                         committedSnapshot.AuthorityOwnerGeneration,
                         CancellationToken.None,
+                        committedSnapshot,
                         ownsCompletion: true
                     )
             );
