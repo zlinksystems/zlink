@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
@@ -16,12 +19,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
     private final Supplier<ZLinkSpotRuntime> access;
+    private final UnaryOperator<String> selectMesh;
 
-    public ZLinkSpotManagerCalls(Supplier<ZLinkSpotRuntime> access) {
+    public ZLinkSpotManagerCalls(
+            Supplier<ZLinkSpotRuntime> access, UnaryOperator<String> selectMesh) {
         this.access = access;
+        this.selectMesh = selectMesh;
     }
 
     public ZLinkSpotCreateCall create(String type) {
@@ -49,7 +56,11 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
             java.util.function.Function<ZLinkSpotRuntime, CompletionStage<T>> operation) {
         CompletionStage<T> result;
         try {
-            result = operation.apply(access.get());
+            ZLinkSpotRuntime live = access.get();
+            if (live == null) {
+                throw new ZLinkConfigurationException("Spot runtime is not configured");
+            }
+            result = operation.apply(live);
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);
         }
@@ -62,7 +73,9 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
         @Override
         public void run() {
             runtime = access.get();
-            runtime.ensureOwnerAdmissionOpen();
+            if (runtime != null) {
+                runtime.ensureOwnerAdmissionOpen();
+            }
         }
 
         final String stableType;
@@ -105,12 +118,28 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
             CompletionStage<ZLinkSpotCreateResult> failure =
                     systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.beginOneWay(
                             submitted, this);
-            CompletionStage<ZLinkSpotCreateResult> result =
-                    failure != null
-                            ? failure
-                            : runtime.submitUserSpot(
-                                    spotId, stableType, meshName, request, timeout, getOrCreate);
-            return ZLinkServiceCompletionDispatcher.deliverLifecycle(result);
+            return ZLinkServiceCompletionDispatcher.deliverLifecycle(
+                    failure != null ? failure : startOperation(spotId, getOrCreate));
+        }
+
+        private CompletionStage<ZLinkSpotCreateResult> startOperation(
+                String spotId, boolean getOrCreate) {
+            if (runtime != null) {
+                runtime.requireAcceptingNewState();
+            }
+            String selectedMesh;
+            try {
+                selectedMesh = selectMesh.apply(meshName);
+                if (runtime == null) {
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                            "Spot runtime is not configured");
+                }
+            } catch (ZLinkFrameworkException configError) {
+                return CompletableFuture.failedFuture(configError);
+            }
+            return runtime.submitUserSpot(
+                    spotId, stableType, selectedMesh, request, timeout, getOrCreate);
         }
     }
 

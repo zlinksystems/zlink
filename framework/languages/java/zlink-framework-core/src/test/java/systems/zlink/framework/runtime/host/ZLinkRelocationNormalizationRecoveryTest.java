@@ -53,30 +53,18 @@ final class ZLinkRelocationNormalizationRecoveryTest {
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false))) {
             awaitReady(source);
+            var createdActor =
+                    assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class,
+                            await(source.actorManager().create(ACTOR, "player").submit()));
+            assertEquals(SOURCE, createdActor.actor().nodeRid());
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
-                            ZLinkFrameworkRuntimeTestAccess.start(
-                                    options(TARGET, targetStore, endpoint, false));
-                    var third =
-                            ZLinkFrameworkRuntimeTestAccess.start(
-                                    options(THIRD, shared, endpoint, true))) {
+                    ZLinkFrameworkRuntimeTestAccess.start(
+                            options(TARGET, targetStore, endpoint, false))) {
                 awaitReady(target);
-                awaitReady(third);
                 awaitPeer(source, TARGET);
                 awaitPeer(target, SOURCE);
-                awaitPeer(target, THIRD);
-                awaitPeer(third, TARGET);
-
-                var createdActor =
-                        assertInstanceOf(
-                                ZLinkActorCreateResult.Created.class,
-                                await(source.actorManager().create(ACTOR, "player").submit()));
-                assertEquals(SOURCE, createdActor.actor().nodeRid());
-                assertEquals(
-                        THIRD,
-                        await(third.spotManager().getOrCreate(ROOM, "room").submit())
-                                .spot()
-                                .nodeRid());
 
                 // First relocate source -> target; target fails one normalization write on ACTOR.
                 var relocated =
@@ -90,52 +78,69 @@ final class ZLinkRelocationNormalizationRecoveryTest {
                 await(targetStore.injected);
                 await(targetStore.normalized);
 
-                // With the Store healthy again, check steady state, relocation, join, and destroy.
-                var actorAuthority =
-                        (ZLinkAuthoritySnapshot)
-                                await(
-                                        repository.read(
-                                                ZLinkAuthorityKeyCodec.actor(ACTOR), () -> false));
-                var secondRelocation =
-                        target.relocate(
-                                        new ZLinkFrameworkRelocationOptions(
-                                                ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
-                                                null,
-                                                WAIT))
-                                .toCompletableFuture()
-                                .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-                var currentHost =
-                        secondRelocation.outcome() == ZLinkFrameworkRelocationOutcome.RELOCATED
-                                ? third
-                                : target;
-                var relocatedActor = await(currentHost.actorManager().find(ACTOR)).orElseThrow();
-                var destroyError =
-                        currentHost
-                                .actorManager()
-                                .destroy(relocatedActor)
-                                .toCompletableFuture()
-                                .handle((ignored, error) -> error)
-                                .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                try (var third =
+                        ZLinkFrameworkRuntimeTestAccess.start(
+                                options(THIRD, shared, endpoint, true))) {
+                    awaitReady(third);
+                    awaitPeer(target, THIRD);
+                    awaitPeer(third, TARGET);
+                    assertEquals(
+                            THIRD,
+                            await(third.spotManager().getOrCreate(ROOM, "room").submit())
+                                    .spot()
+                                    .nodeRid());
 
-                assertAll(
-                        () ->
-                                assertTrue(
-                                        actorAuthority.steadyReady(),
-                                        "actor authority should become steady, was relocation="
-                                                + (actorAuthority.relocation() == null
-                                                        ? null
-                                                        : actorAuthority.relocation().phase())),
-                        () ->
-                                assertEquals(
-                                        ZLinkFrameworkRelocationOutcome.RELOCATED,
-                                        secondRelocation.outcome(),
-                                        "subsequent relocation should succeed, reason="
-                                                + secondRelocation.reason()),
-                        () ->
-                                assertNull(
-                                        destroyError,
-                                        "actor destroy should succeed after store recovery: "
-                                                + destroyError));
+                    // With the Store healthy again, check steady state, relocation, join, and
+                    // destroy.
+                    var actorAuthority =
+                            (ZLinkAuthoritySnapshot)
+                                    await(
+                                            repository.read(
+                                                    ZLinkAuthorityKeyCodec.actor(ACTOR),
+                                                    () -> false));
+                    var secondRelocation =
+                            target.relocate(
+                                            new ZLinkFrameworkRelocationOptions(
+                                                    ZLinkFrameworkRelocationMode
+                                                            .PLANNED_MAINTENANCE,
+                                                    null,
+                                                    WAIT))
+                                    .toCompletableFuture()
+                                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                    var currentHost =
+                            secondRelocation.outcome() == ZLinkFrameworkRelocationOutcome.RELOCATED
+                                    ? third
+                                    : target;
+                    var relocatedActor =
+                            await(currentHost.actorManager().find(ACTOR)).orElseThrow();
+                    var destroyError =
+                            currentHost
+                                    .actorManager()
+                                    .destroy(relocatedActor)
+                                    .toCompletableFuture()
+                                    .handle((ignored, error) -> error)
+                                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+                    assertAll(
+                            () ->
+                                    assertTrue(
+                                            actorAuthority.steadyReady(),
+                                            "actor authority should become steady, was relocation="
+                                                    + (actorAuthority.relocation() == null
+                                                            ? null
+                                                            : actorAuthority.relocation().phase())),
+                            () ->
+                                    assertEquals(
+                                            ZLinkFrameworkRelocationOutcome.RELOCATED,
+                                            secondRelocation.outcome(),
+                                            "subsequent relocation should succeed, reason="
+                                                    + secondRelocation.reason()),
+                            () ->
+                                    assertNull(
+                                            destroyError,
+                                            "actor destroy should succeed after store recovery: "
+                                                    + destroyError));
+                }
             }
         }
     }
