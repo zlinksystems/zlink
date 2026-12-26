@@ -349,7 +349,7 @@ class stateful_object_runtime_t
                                   const std::optional<object_ref_t> &,
                                   std::stop_token)>;
     using relocation_state_commit_t = std::function<bool (const std::vector<object_ref_t> &,
-                                                          const std::function<void ()> &,
+                                                          const std::function<void (bool)> &,
                                                           const std::function<void ()> &)>;
     using relocation_state_abort_t =
       std::function<task_t<void> (const std::vector<object_ref_t> &)>;
@@ -546,7 +546,9 @@ class stateful_object_runtime_t
     task_t<std::size_t> actor_count_async (
       std::function<bool (const object_ref_t &, std::string_view, object_state_t)> active) const;
     task_t<std::optional<std::vector<object_inventory_t>>>
-    try_begin_maintenance_inventory (bool actors_only = false);
+    try_begin_maintenance_inventory (bool actors_only = false,
+                                     std::chrono::steady_clock::time_point deadline_at =
+                                       std::chrono::steady_clock::time_point::max ());
     task_t<void> end_maintenance_inventory ();
     // If begin_capture was invoked, a failed attempt returns its seal token so
     // the caller can settle authority before releasing the source seal.
@@ -596,7 +598,7 @@ class stateful_object_runtime_t
     stateful_error_t
     commit_relocation_restore (const object_ref_t &target,
                                const relocation_restore_identity_t &identity,
-                               const std::function<void ()> &before_actor_join_completion = {},
+                               const std::function<void (bool)> &before_actor_join_completion = {},
                                const std::function<void ()> &actor_join_dispatch_open = {});
     stateful_error_t
     commit_relocation_restore_aggregate (const std::vector<object_ref_t> &targets,

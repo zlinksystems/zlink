@@ -173,6 +173,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
               }
               decrement_actor_count_unlocked (*plan.context);
               _state->pending_actor_contexts.erase (reservation);
+              _state->notify_creation_drain_waiters_on_lane ();
               const auto cleanup = _state->actor_cleanups.find (key);
               if (!reconcile
                   && (cleanup == _state->actor_cleanups.end ()
@@ -334,6 +335,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
             // Core installs the target Actor during the finalize transfer fence.
             decrement_actor_count_unlocked (target);
             _state->pending_actor_contexts.erase (reservation);
+            _state->notify_creation_drain_waiters_on_lane ();
             detail::record_actor_context_route_unlocked (*_state, key, plan.node_rid, target,
                                                          committed.object_generation ());
             return true;

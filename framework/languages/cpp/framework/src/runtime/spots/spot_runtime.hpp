@@ -220,6 +220,37 @@ class spot_node_builder_state_t
     {
         return drain_flag && drain_flag->load (std::memory_order_acquire);
     }
+    /* Host relocation §7.1 / §15: reject new create, Join (both directions), and
+     * leave_actor once Relocating admission closes or the host enters
+     * Relocating, Relocated, or Draining. */
+    std::atomic_bool relocation_admission_sealed{false};
+    std::size_t active_leave_actors = 0;
+    std::vector<std::shared_ptr<task_completion_source_t<void>>> leave_actor_drain_waiters;
+    std::vector<std::shared_ptr<task_completion_source_t<void>>> creation_drain_waiters;
+    void notify_creation_drain_waiters_on_lane ()
+    {
+        if (!pending_spot_creations_by_id.empty () || !pending_actor_contexts.empty ())
+            return;
+        auto waiters = std::exchange (creation_drain_waiters, {});
+        for (auto &waiter : waiters)
+            waiter->complete (result_t<void>::success ());
+    }
+    std::optional<framework_error_kind_t> host_relocation_admission_rejection () const noexcept
+    {
+        if (host_draining () || stopping.load (std::memory_order_acquire))
+            return framework_error_kind_t::shutting_down;
+        if (host_lifecycle) {
+            const auto phase = host_lifecycle ().phase;
+            if (phase == framework_runtime_state_t::draining)
+                return framework_error_kind_t::shutting_down;
+            if (phase == framework_runtime_state_t::relocating
+                || phase == framework_runtime_state_t::relocated)
+                return framework_error_kind_t::unavailable;
+        }
+        if (relocation_admission_sealed.load (std::memory_order_acquire))
+            return framework_error_kind_t::unavailable;
+        return std::nullopt;
+    }
     std::shared_ptr<monitoring_runtime_state_t> monitoring;
     std::chrono::milliseconds instance_spot_idle_timeout{0};
     std::unique_ptr<core_timer_drain_loop_t> instance_spot_idle_timer;
@@ -483,6 +514,7 @@ class spot_node_builder_state_t
         }
 
         const std::pair<std::uint64_t, std::uint64_t> operation;
+        std::string actor_key;
         task_completion_source_t<void> terminal;
         // Observation only. The task terminal owns all drain decisions.
         std::atomic<const char *> waiting{"actor_callback"};
@@ -1455,7 +1487,12 @@ class spot_node_runtime_t
     std::vector<actor_ref_t> local_actor_refs () const;
     task_t<bool> relocation_ready_async () const;
     task_t<relocation_units_t> read_relocation_units () const;
+    task_t<bool> has_inflight_relocation_work_async () const;
     task_t<relocation_units_t> relocation_units () const;
+    task_t<relocation_units_t>
+    begin_relocation_units (std::chrono::steady_clock::time_point deadline_at =
+                              std::chrono::steady_clock::time_point::max ()) const;
+    task_t<void> end_relocation_units () const;
     void begin_relocation_readiness ();
     task_t<void> begin_relocation_readiness_async ();
     void end_relocation_readiness (const std::vector<spot_id_t> &relocated_spots);
@@ -1707,6 +1744,7 @@ class spot_node_runtime_t
     deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                    const actor_join_completion_t &completion,
                                    const char *stop_deadline_message = nullptr);
+    bool actor_uses_spot_execution_gate (const actor_ref_t &actor_ref) const;
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     actor_application_queue (std::string_view actor_id) const;
     task_t<bool> notify_actor_application_ready (
@@ -1771,7 +1809,7 @@ class spot_node_runtime_t
                                   std::stop_token cancellation = {});
     bool commit_relocation_materialization (
       const std::vector<runtime::stateful::object_ref_t> &targets,
-      const std::function<void ()> &before_actor_join_completion = {},
+      const std::function<void (bool)> &before_actor_join_completion = {},
       const std::function<void ()> &actor_join_dispatch_open = {});
     task_t<void>
     retire_relocation_source (const std::vector<runtime::stateful::object_ref_t> &sources);
@@ -2075,7 +2113,8 @@ class spot_node_runtime_t
       std::shared_ptr<runtime::serial_execution_queue_t> retained_queue = {},
       std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
       std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {},
-      std::string content_type = {});
+      std::string content_type = {},
+      bool admission_reserved = false);
     struct actor_join_state_snapshot_t
     {
         std::optional<spot_context_t> context;
@@ -2120,7 +2159,8 @@ class spot_node_runtime_t
       std::shared_ptr<void> actor_instance,
       std::function<void (void *, const actor_ref_t &)> update_actor_ref,
       std::chrono::steady_clock::time_point deadline,
-      std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt);
+      std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt,
+      std::shared_ptr<void> leave_scope = {});
     task_t<void> replay_actor_handoff_batch (actor_ref_t actor_ref,
                                              std::vector<handoff_packet_t> backlog,
                                              service_provider_t services,

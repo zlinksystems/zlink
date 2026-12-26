@@ -1117,6 +1117,12 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         auto entry_planned =
           _state->lane
             .run ([&] () -> result_t<entry_admission_plan_t> {
+                if (const auto rejected = _state->host_relocation_admission_rejection ()) {
+                    return result_t<entry_admission_plan_t>::failure (
+                      *rejected, *rejected == framework_error_kind_t::shutting_down
+                                   ? "spot node is draining and rejects new actor creation"
+                                   : "spot node is relocating and rejects new actor creation");
+                }
                 if (!_state->snapshot.entry_spot_name) {
                     return result_t<entry_admission_plan_t>::failure (
                       framework_error_kind_t::not_found, "entry spot is not registered");

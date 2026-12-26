@@ -683,6 +683,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                                    const stateful::object_ref_t &object,
                                                    std::chrono::steady_clock::time_point deadline);
     task_t<bool> has_finishing_relocation_target ();
+    task_t<void>
+    await_finishing_relocation_targets (std::chrono::steady_clock::time_point deadline_at);
     bool has_pending_relocation_requests (const actor_ref_t &actor);
     void set_channel_weight (const std::string &channel_name, std::uint32_t weight);
     task_t<void> register_actor_request (pending_operation_t &operation,
@@ -1297,6 +1299,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 protocol::request_source_fence_t source,
                                 bool capture_flow);
     bool normalize_relocation_target (const relocation_target_attempt_t &attempt);
+    bool target_owner_lease_live (const relocation_target_attempt_t &attempt) const noexcept;
+    bool can_retry_committed_relocation_target (
+      const relocation_target_attempt_t &attempt) const noexcept;
+    task_t<bool> retire_committed_relocation_target (relocation_attempt_key_t key,
+                                                     const relocation_target_attempt_t &attempt,
+                                                     bool release_join_recovery);
     task_t<bool> finish_relocation_target (relocation_attempt_key_t key,
                                            const relocation_target_attempt_t &attempt,
                                            bool normalize);
@@ -1503,6 +1511,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::vector<relocation_target_attempt_t> attempts,
       std::optional<framework_exception_t> failure = std::nullopt);
     std::map<relocation_attempt_key_t, relocation_target_attempt_t> _relocation_target_attempts;
+    std::function<void ()> _finishing_relocation_target_wait_observer;
     std::shared_ptr<stateful::authority_relocation_port_t> _relocation_authority;
     std::shared_ptr<stateful::aggregate_authority_port_t> _aggregate_relocation_authority;
     /* Cutover wait measured from the relay-ready reply
