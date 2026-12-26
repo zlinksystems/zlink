@@ -1052,7 +1052,6 @@ public sealed partial class RelocationRuntimeTests
         );
         var sourcePublication = new ZLinkAggregateRelocationPublished(
             new ZLinkAggregateFence(stage.Envelope.AggregateId, 1),
-            new ZLinkRelocationStored("source-staging-root", 19, default, DateTimeOffset.UtcNow),
             stage.Envelope with
             {
                 Participants = [participant],
@@ -1107,7 +1106,6 @@ public sealed partial class RelocationRuntimeTests
         var target = new ZLinkSpotRetireTargetRuntime(services, null!, registration);
         var sourcePublication = new ZLinkAggregateRelocationPublished(
             new ZLinkAggregateFence(stage.Envelope.AggregateId, 1),
-            new ZLinkRelocationStored("source-staging-root", 19, default, DateTimeOffset.UtcNow),
             stage.Envelope
         );
         var owner = new ZLinkLocationOwnerToken(snapshot.OwnerId, snapshot.OwnerLeaseGeneration);

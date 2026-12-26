@@ -19,30 +19,6 @@ internal sealed record ZLinkPublishedRelocation(
     ZLinkRelocationEnvelope Envelope
 );
 
-internal sealed record ZLinkPreparedRelocation(
-    ZLinkRelocationStored Relocation,
-    ZLinkRelocationEnvelope Envelope
-)
-{
-    /// <summary>Total length of the encoded logical payload stream.</summary>
-    internal long LogicalLength { get; init; }
-
-    /// <summary>CRC-32C over the complete encoded logical payload.</summary>
-    internal uint LogicalChecksumCrc32c { get; init; }
-
-    /// <summary>Chunk count of the persisted logical payload stream.</summary>
-    internal int ChunkCount { get; init; }
-
-    internal ZLinkRelocationManifestReference Reference =>
-        new(
-            Relocation.Reference,
-            Relocation.ChecksumCrc32c,
-            Envelope.AggregateId,
-            Envelope.AggregateGeneration,
-            Envelope.InventoryDigest
-        );
-}
-
 internal sealed record ZLinkRelocationManifestReference(
     string Reference,
     uint ChecksumCrc32c,

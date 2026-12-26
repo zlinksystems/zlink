@@ -156,14 +156,9 @@ internal sealed record ZLinkSpotRetireReservation(
 );
 
 internal sealed record ZLinkPreparedSpotRetireStaging(
-    ZLinkPreparedRelocation Root,
+    ZLinkRelocationEnvelope Envelope,
     IReadOnlyList<ZLinkAggregateRelocationParticipant> Participants
-)
-{
-    internal ZLinkRelocationStored Relocation => Root.Relocation;
-
-    internal ZLinkRelocationEnvelope Envelope => Root.Envelope;
-}
+);
 
 /// <summary>
 /// Runs one source Spot relocation transaction. Any failure before authority
@@ -712,11 +707,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 );
                 // Direct transfer: the encoded envelope stays in memory and is
                 // sent directly to the target without writing to a Relocation Store.
-                var stagingRoot = new ZLinkPreparedRelocation(
-                    new ZLinkRelocationStored(string.Empty, 0, default, default),
-                    stagingEnvelope
-                );
-                staging = new ZLinkPreparedSpotRetireStaging(stagingRoot, participants);
+                staging = new ZLinkPreparedSpotRetireStaging(stagingEnvelope, participants);
                 await WriteSourceProgressAsync(
                         preparingAuthority,
                         preparing with
@@ -732,7 +723,6 @@ internal sealed class ZLinkSpotRetireScheduler(
                 );
                 published = new ZLinkAggregateRelocationPublished(
                     new ZLinkAggregateFence(aggregateId, 1),
-                    staging.Relocation,
                     staging.Envelope
                 );
                 stageStarted = true;

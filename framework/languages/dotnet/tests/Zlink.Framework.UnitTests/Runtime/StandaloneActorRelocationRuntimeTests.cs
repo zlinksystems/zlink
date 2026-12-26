@@ -1454,6 +1454,110 @@ public sealed class StandaloneActorRelocationRuntimeTests
         Assert.Equal(targetAuthority.ActorId, steady.ActorId);
     }
 
+    [Theory]
+    [InlineData("reloc/legacy", 0u)]
+    [InlineData(
+        ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
+        0x12345678u
+    )]
+    public async Task Canonical_progress_read_rejects_non_direct_transfer_reference(
+        string reference,
+        uint checksumCrc32c
+    )
+    {
+        var relocationId = Guid.NewGuid();
+        var requestSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            "caller-owner",
+            13,
+            RoutingId.From("caller"),
+            17
+        );
+        var identity = ZLinkCanonicalActorRelocationWriter.CreateInitial(
+            ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
+                SourceAuthority(),
+                SourceActorAuthority(),
+                TargetDescriptor(),
+                relocationId,
+                ReadOnlyMemory<byte>.Empty,
+                [
+                    new ZLinkActorAcceptedRecord(
+                        AcceptedRequestFrame(requestSource, 91),
+                        requestSource
+                    ),
+                ],
+                default
+            ),
+            applicationVersion: 7
+        );
+        var participant = Assert.Single(identity.Participants);
+        var target = TargetDescriptor();
+        var targetAuthority = SourceActorAuthority() with
+        {
+            State = ZLinkActorAuthorityState.Ready,
+            CurrentSpotId = target.EntrySpotId!,
+            CurrentSpotGeneration = target.LifecycleGeneration,
+            CurrentSpotKind = ZLinkSpotKind.Entry,
+            OwnerId = target.OwnerId,
+            OwnerLeaseGeneration = checked((ulong)target.LeaseGeneration),
+            MeshName = target.MeshName,
+            NodeRid = target.Rid,
+            NodeGeneration = target.LifecycleGeneration,
+        };
+        var id = new byte[16];
+        relocationId.TryWriteBytes(id, bigEndian: true, out _);
+        var canonicalPayload = ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
+            ZLinkActorAuthorityPayloadCodec.Encode(targetAuthority),
+            new ZLinkCanonicalRelocationAuthorityState(
+                BinaryPrimitives.ReadUInt64BigEndian(id),
+                BinaryPrimitives.ReadUInt64BigEndian(id[8..]),
+                1,
+                RoutingId.From("source").ToHex(),
+                7,
+                "source-owner",
+                3,
+                target.Rid.ToHex(),
+                target.LifecycleGeneration,
+                target.OwnerId,
+                checked((ulong)target.LeaseGeneration),
+                target.OwnerId,
+                checked((ulong)target.LeaseGeneration),
+                target.Rid.ToHex(),
+                target.LifecycleGeneration,
+                4,
+                reference,
+                checksumCrc32c,
+                7
+            )
+            {
+                AggregateGeneration = identity.AggregateGeneration,
+            },
+            identity
+        );
+        var initialSnapshot = PublishedSnapshot(canonicalPayload, targetAuthority, 12);
+        var authorityStore = new ProgressAuthorityStore(participant.AuthorityKey, initialSnapshot);
+        var owner = new ZLinkLocationOwnerToken(target.OwnerId, target.LeaseGeneration);
+        var coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
+            authorityStore,
+            new ZLinkStandaloneActorRelocationTargetFence(
+                relocationId,
+                1,
+                target.Rid,
+                target.LifecycleGeneration,
+                owner
+            )
+        );
+
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+            coordinator.ReadAsync(identity, owner, CancellationToken.None).AsTask()
+        );
+
+        var after = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await authorityStore.ReadAuthorityAsync(participant.AuthorityKey)
+        );
+        Assert.Equal(initialSnapshot.StoreVersion, after.Snapshot.StoreVersion);
+        Assert.True(initialSnapshot.Payload.Span.SequenceEqual(after.Snapshot.Payload.Span));
+    }
+
     private static ZLinkAuthoritySnapshot SourceAuthority()
     {
         var sourceRid = RoutingId.From("source");

@@ -31,7 +31,6 @@ internal sealed record ZLinkAggregateRelocationRequest(
 
 internal sealed record ZLinkAggregateRelocationPublished(
     ZLinkAggregateFence Fence,
-    ZLinkRelocationStored Relocation,
     ZLinkRelocationEnvelope Envelope
 );
 
@@ -45,7 +44,6 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
 {
     private sealed record PublicationState(
         ZLinkAggregateFence Fence,
-        ZLinkRelocationStored Relocation,
         ZLinkRelocationEnvelope Envelope,
         ZLinkAggregateRelocationRequest Request,
         ZLinkAuthorityRelocation AuthorityRelocation
@@ -103,7 +101,6 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
             Convert.ToHexString(inventoryDigest).ToLowerInvariant(),
             checked((ulong)envelope.CanonicalApplicationVersion)
         );
-        var stored = new ZLinkRelocationStored(string.Empty, 0, default, default);
         var fence = new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration);
         try
         {
@@ -152,14 +149,14 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                     );
             }
 
-            return new PublicationState(fence, stored, envelope, request, relocation);
+            return new PublicationState(fence, envelope, request, relocation);
         }
         catch
         {
             var publication = await ProbePublicationAsync(request, relocation, cancellationToken)
                 .ConfigureAwait(false);
             if (publication.State == AggregatePublicationProbe.Published)
-                return new PublicationState(fence, stored, envelope, request, relocation);
+                return new PublicationState(fence, envelope, request, relocation);
             if (publication.State == AggregatePublicationProbe.Unknown)
                 throw;
 
@@ -233,11 +230,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                 throw;
         }
 
-        return new ZLinkAggregateRelocationPublished(
-            publication.Fence,
-            publication.Relocation,
-            publication.Envelope
-        );
+        return new ZLinkAggregateRelocationPublished(publication.Fence, publication.Envelope);
     }
 
     internal static bool IsExactNormalizedTargetAuthority(

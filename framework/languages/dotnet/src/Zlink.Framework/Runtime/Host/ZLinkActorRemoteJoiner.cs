@@ -1009,20 +1009,6 @@ internal sealed class ZLinkActorRemoteJoiner(
                 initialEnvelope,
                 effectiveChunkLimit
             );
-            var prepared = new ZLinkPreparedRelocation(
-                new ZLinkRelocationStored(
-                    string.Empty,
-                    transferPayload.ChecksumCrc32c,
-                    default,
-                    default
-                ),
-                initialEnvelope
-            )
-            {
-                LogicalLength = transferPayload.TotalLength,
-                LogicalChecksumCrc32c = transferPayload.ChecksumCrc32c,
-                ChunkCount = transferPayload.ChunkCount,
-            };
             precommitSnapshot = await precommit
                 .CaptureAsync(
                     precommitSnapshot,
