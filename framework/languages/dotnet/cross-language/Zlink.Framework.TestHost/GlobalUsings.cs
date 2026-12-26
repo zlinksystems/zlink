@@ -7,6 +7,7 @@ global using Zlink.Framework.Contracts.Handlers;
 global using Zlink.Framework.Contracts.Spots;
 global using Zlink.Framework.Contracts.Streams;
 global using Zlink.Framework.Contracts.Timers;
+global using Zlink.Framework.Locations.Etcd;
 global using Zlink.Framework.Locations.Redis;
 global using Zlink.Framework.Runtime.Actors;
 global using Zlink.Framework.Runtime.Diagnostics;
