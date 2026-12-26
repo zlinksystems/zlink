@@ -69,7 +69,7 @@ struct raw_mesh_node_owner_test_access_t
     }
 
     static void set_before_router_close (raw_mesh_node_owner_t &owner,
-                                         std::function<void (const zlink::router_socket_t &)> hook)
+                                         std::function<void (zlink::router_socket_t &)> hook)
     {
         std::lock_guard lock (owner._lifecycle_mutex);
         owner._before_router_close = std::move (hook);

@@ -814,7 +814,7 @@ class raw_mesh_node_owner_t
     std::atomic_bool _linger_disabled{false};
     bool _closed = false;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    std::function<void (const zlink::router_socket_t &)> _before_router_close;
+    std::function<void (zlink::router_socket_t &)> _before_router_close;
     std::atomic_size_t _peer_disconnect_calls{0};
 #endif
 };

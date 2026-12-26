@@ -11,6 +11,7 @@
 #include "runtime/protocol/record_envelope.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/shutdown_linger.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 
 #include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Core/context.hpp>
@@ -137,7 +138,7 @@ struct mesh_linger_host_state_t
     std::shared_ptr<rt::runtime_failure_collector_t> failures;
     fw::serializer_registry_t serializers;
     fw::app_t app;
-    std::shared_ptr<rt::detail::mesh_node_runtime_t> node;
+    std::shared_ptr<fw::detail::mesh_node_runtime_t> node;
     std::atomic_bool exited{false};
     std::atomic_int exit_code{-1};
 
@@ -389,7 +390,7 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
         return result;
     }
 
-    const rt::mesh::protocol::application_payload_t hello{
+    const rt::protocol::application_payload_t hello{
       "LingerHello", "application/json", {'h', 'e', 'l', 'l', 'o'}};
     const auto hello_result = owner.send_to_node_result (peer_rid_bytes, hello).result_for (2s);
     if (!hello_result || !*hello_result || hello_result->value () != zlink::submit_result_t::ok) {
@@ -403,7 +404,7 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
 
     // Stop reading on peer first so pressure sends genuinely fill the sender
     // send_hwm queue before remote flow pause pins the parked send in place.
-    const rt::mesh::protocol::application_payload_t payload{
+    const rt::protocol::application_payload_t payload{
       "LingerPressure", "application/json",
       std::vector<std::uint8_t> (pressure_payload_bytes, 0x5a)};
     constexpr std::size_t max_pressure_sends = 1024u;
@@ -480,7 +481,7 @@ void run_two_host_linger_case (bool force_stop, std::chrono::milliseconds shutdo
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     auto linger_at_close_ms = std::make_shared<std::atomic<std::int64_t>> (-1);
     rt::mesh::raw_mesh_node_owner_test_access_t::set_before_router_close (
-      owner, [linger_at_close_ms] (const zlink::router_socket_t &router) {
+      owner, [linger_at_close_ms] (zlink::router_socket_t &router) {
           linger_at_close_ms->store (router.options ().linger ().count (),
                                      std::memory_order_release);
       });
@@ -649,10 +650,9 @@ TEST (MeshRouterShutdownLinger, OwnerCloseSetsLingerPerSpecTable)
         owner.start ();
         EXPECT_EQ (0ms, access_t::router_linger (owner));
         std::chrono::milliseconds at_close{-1};
-        access_t::set_before_router_close (owner,
-                                           [&at_close] (const zlink::router_socket_t &router) {
-                                               at_close = router.options ().linger ();
-                                           });
+        access_t::set_before_router_close (owner, [&at_close] (zlink::router_socket_t &router) {
+            at_close = router.options ().linger ();
+        });
         if (force) {
             owner.disable_shutdown_linger ();
             EXPECT_EQ (0ms, access_t::router_linger (owner));
@@ -695,10 +695,9 @@ TEST (MeshRouterShutdownLinger, HostServicePropagatesDrainDeadlineAndForceStop)
         auto &owner = node->native_node ().transport ();
         EXPECT_EQ (0ms, access_t::router_linger (owner));
         std::chrono::milliseconds at_close{-1};
-        access_t::set_before_router_close (owner,
-                                           [&at_close] (const zlink::router_socket_t &router) {
-                                               at_close = router.options ().linger ();
-                                           });
+        access_t::set_before_router_close (owner, [&at_close] (zlink::router_socket_t &router) {
+            at_close = router.options ().linger ();
+        });
         service.begin_drain (std::chrono::steady_clock::now () + 60s);
         if (force) {
             service.force_close_sessions ();

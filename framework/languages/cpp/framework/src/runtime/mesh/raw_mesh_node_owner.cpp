@@ -660,7 +660,7 @@ void raw_mesh_node_owner_t::close (
   std::optional<std::chrono::steady_clock::time_point> shutdown_deadline)
 {
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    std::function<void (const zlink::router_socket_t &)> before_router_close;
+    std::function<void (zlink::router_socket_t &)> before_router_close;
 #endif
     auto [resources, operations, owned_context] =
       _lane
