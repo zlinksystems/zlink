@@ -16,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <coroutine>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -77,7 +78,10 @@ void dispatch_completion (std::function<void ()> work,
                           const void *owner = nullptr,
                           completion_dispatcher_borrow_t dispatcher = {});
 class task_wait_registration_t;
+// Names one wait of a registration that later waits reuse.
+using wait_number_t = std::uint64_t;
 void dispatch_completion (const std::shared_ptr<task_wait_registration_t> &waiter,
+                          wait_number_t wait,
                           std::shared_ptr<void> lifetime,
                           bool inline_allowed,
                           completion_dispatcher_borrow_t dispatcher);
@@ -370,6 +374,11 @@ inline task_scheduler_t capture_native_continuation_scheduler ()
 
 // A registration settles only when resumption starts or its execution owner
 // cancels it. A queued result delivery therefore cannot revive a stopped turn.
+//
+// A coroutine reuses one registration for all its waits, so whoever ends a wait
+// may hand the registration to the next one at once. Once a wait is listed or
+// handed to a delivery, only the side that claims it touches the registration
+// outside the owning state's mutex; everyone else names the wait by number.
 struct request_task_access_t;
 template <typename T> class task_shared_state_t;
 
@@ -402,9 +411,10 @@ class task_wait_registration_t
 
     void prepare (std::coroutine_handle<> handle, task_scheduler_t scheduler)
     {
+        // Joins an owner stop callback of the previous wait that is still running.
         _cancellation.reset ();
-        _started.store (false, std::memory_order_release);
-        _next.reset ();
+        _wait.store (number_of (_wait.load (std::memory_order_relaxed)) + wait_step,
+                     std::memory_order_release);
         _work = [handle] (bool cancelled, const ambient_context_snapshot_t &ambient) {
             const auto ambient_guard = enter_ambient_context (ambient, false);
             if (cancelled)
@@ -452,74 +462,99 @@ class task_wait_registration_t
                                    cancellation_t{self, std::move (state), cleanup});
     }
 
-    bool pending () const noexcept { return !_started.load (std::memory_order_acquire); }
-
-    using delivery_t = std::optional<std::pair<task_scheduler_t, bool>>;
-
-    // The state owner extracts delivery while holding its result/list mutex.
-    delivery_t take_delivery () noexcept
+    struct delivery_t
     {
-        if (_started.load (std::memory_order_acquire))
-            return {};
-        return std::pair{std::move (_scheduler), _ambient.infrastructure_wait || _turn != nullptr};
-    }
-
-    bool deliver (const std::shared_ptr<task_wait_registration_t> &self,
-                  std::shared_ptr<void> lifetime,
-                  std::mutex &owner_mutex,
-                  delivery_t delivery) noexcept
-    {
-        if (!delivery)
-            return true;
-        auto &[scheduler, inline_allowed] = *delivery;
-        std::function<void ()> resume;
-        try {
-            if (scheduler) {
-                resume = [self, lifetime = std::move (lifetime)] { self->resume (false); };
-                scheduler (std::move (resume));
-            } else {
-                dispatch_completion (self, std::move (lifetime), inline_allowed,
-                                     _completion_dispatcher);
-            }
-        }
-        catch (const framework_exception_t &error) {
-            if (error.kind () != framework_error_kind_t::shutting_down)
-                std::terminate ();
-            // Started without an owner stop: the scheduler ran the work and failed.
-            if (_started.load (std::memory_order_acquire) && !_ambient.wait_owner.stop_requested ())
-                std::terminate ();
-            /* Cancellation §5.1: the owner ends this wait, even when its stop
-             * is already requested and its callback has not run yet. The
-             * registration stays owned until that callback settles it. */
-            if (!dispatch_shutdown_fallback (resume, _ambient.wait_owner, inline_allowed,
-                                             _completion_dispatcher)) {
-                if (!_ambient.wait_owner.stop_possible ())
-                    return cancel ();
-                std::lock_guard lock (owner_mutex);
-                if (pending ()) {
-                    _scheduler = std::move (scheduler);
-                    return false;
-                }
-                return true;
-            }
-            return true;
-        }
-        return true;
-    }
-
-    bool cancel () noexcept { return resume (true); }
+        wait_number_t wait;
+        task_scheduler_t scheduler;
+        completion_dispatcher_borrow_t dispatcher;
+        bool inline_allowed;
+    };
 
   private:
-    bool resume (bool cancelled) noexcept
+    enum phase_t : wait_number_t
     {
-        bool pending = false;
-        if (!_started.compare_exchange_strong (pending, true, std::memory_order_acq_rel))
-            return true;
-        return resume_claimed (cancelled);
+        // The registering thread still writes the registration.
+        preparing,
+        // Listed by the state; every change happens under its mutex.
+        waiting,
+        // One delivery was taken; a rejected one is listed again until its owner stops.
+        delivering,
+        // Resumption started; the registration belongs to the resumed side.
+        claimed,
+        phase_mask = 3
+    };
+    // While preparing: the registering thread must cancel instead of listing the
+    // wait. When claimed: the owner stop claimed it.
+    static constexpr wait_number_t stop_requested = 4;
+    static constexpr wait_number_t wait_step = 8;
+
+    static constexpr wait_number_t number_of (wait_number_t value) noexcept
+    {
+        return value & ~(wait_step - 1);
     }
 
-    bool resume_claimed (bool cancelled) noexcept
+    bool undelivered () const noexcept
     {
+        return (_wait.load (std::memory_order_acquire) & phase_mask) == waiting;
+    }
+
+    bool change (wait_number_t from, wait_number_t to) noexcept
+    {
+        return _wait.compare_exchange_strong (from, to, std::memory_order_acq_rel,
+                                              std::memory_order_acquire);
+    }
+
+    // The registering thread's last write, under the state's mutex. Returns false
+    // when the owner already stopped: the wait is then claimed for cancellation.
+    bool finish_preparing () noexcept
+    {
+        const auto wait = number_of (_wait.load (std::memory_order_relaxed));
+        if (!_cancellation) {
+            _wait.store (wait | waiting, std::memory_order_release);
+            return true;
+        }
+        if (change (wait | preparing, wait | waiting))
+            return true;
+        _wait.store (wait | claimed | stop_requested, std::memory_order_release);
+        return false;
+    }
+
+    // The state extracts the only delivery while holding its mutex.
+    delivery_t take_delivery () noexcept
+    {
+        const auto wait = number_of (_wait.load (std::memory_order_relaxed));
+        _wait.store (wait | delivering, std::memory_order_release);
+        // A scheduler places the work itself and needs the dispatcher only when it rejects.
+        auto dispatcher = _scheduler ? completion_dispatcher_borrow_t{} : _completion_dispatcher;
+        return {wait, std::move (_scheduler), std::move (dispatcher),
+                _ambient.infrastructure_wait || _turn != nullptr};
+    }
+
+    // An owner stop that arrives while the wait is prepared is only recorded. It
+    // may run inside bind_owner, so it takes no lock.
+    bool defer_stop () noexcept
+    {
+        const auto value = _wait.load (std::memory_order_acquire);
+        return (value & phase_mask) == preparing && change (value, value | stop_requested);
+    }
+
+    bool claim_for_stop () noexcept
+    {
+        const auto value = _wait.load (std::memory_order_acquire);
+        return (value & phase_mask) != claimed
+               && change (value, number_of (value) | claimed | stop_requested);
+    }
+
+    void resume (wait_number_t wait, bool cancelled) noexcept
+    {
+        if (change (wait | delivering, wait | claimed))
+            resume_claimed (cancelled);
+    }
+
+    void resume_claimed (bool cancelled) noexcept
+    {
+        if (cancelled)
+            _scheduler = {};
         // A registration restores only a turn it still owned when it was made.
         // Otherwise the continuation keeps the turn its delivery runs in, such
         // as the new queue turn a Yield resumes in (execution gate §3·§4).
@@ -529,10 +564,10 @@ class task_wait_registration_t
             turn_guard.emplace (turn);
         auto work = std::move (_work);
         work (cancelled, _ambient);
-        return true;
     }
 
-    std::atomic_bool _started{false};
+    // Wait number, stop flag and phase.
+    std::atomic<wait_number_t> _wait{preparing};
     std::function<void (bool, const ambient_context_snapshot_t &)> _work;
     task_scheduler_t _scheduler;
     std::shared_ptr<serial_turn_t> _turn;
@@ -549,8 +584,8 @@ class task_wait_registration_t
                 if (auto owner = state.lock ()) {
                     if (cleanup (owner, self.get ()))
                         self->resume_claimed (true);
-                } else
-                    self->cancel ();
+                } else if (self->claim_for_stop ())
+                    self->resume_claimed (true);
             }
         }
     };
@@ -559,6 +594,7 @@ class task_wait_registration_t
     std::shared_ptr<task_wait_registration_t> _next;
 
     friend void dispatch_completion (const std::shared_ptr<task_wait_registration_t> &,
+                                     wait_number_t,
                                      std::shared_ptr<void>,
                                      bool,
                                      completion_dispatcher_borrow_t);
@@ -647,9 +683,8 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
   private:
     template <typename Store> bool complete_with (Store store)
     {
-        std::shared_ptr<task_wait_registration_t> continuations;
+        std::optional<taken_continuation_t> continuation;
         std::unique_ptr<callback_t> terminal_callbacks;
-        task_wait_registration_t::delivery_t delivery;
         auto self = this->shared_from_this ();
         {
             std::lock_guard lock (_mutex);
@@ -657,10 +692,7 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
                 return false;
             }
             _result = store ();
-            continuations = std::move (_continuations_head);
-            _continuations_tail = nullptr;
-            if (continuations)
-                delivery = continuations->take_delivery ();
+            continuation = take_continuation_unlocked ();
             terminal_callbacks = std::move (_terminal_callbacks);
             _terminal_callbacks_tail = nullptr;
         }
@@ -672,13 +704,15 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
                  callback = callback->next.get ()) {
                 callback->invoke (*_result);
             }
-            while (continuations) {
-                auto continuation = std::move (continuations);
-                continuations = std::move (continuation->_next);
-                deliver_registration (continuation, self, std::move (delivery));
-                if (continuations) {
+            // The others stay listed: an owner stop may end them while this one runs.
+            while (continuation) {
+                deliver (continuation->registration, self, std::move (continuation->delivery));
+                const bool more = continuation->more;
+                // Released outside the mutex: a stop callback it joins may need the mutex.
+                continuation.reset ();
+                if (more) {
                     std::lock_guard lock (_mutex);
-                    delivery = continuations->take_delivery ();
+                    continuation = take_continuation_unlocked ();
                 }
             }
         }();
@@ -694,24 +728,15 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
 
     void set_continuation (const std::shared_ptr<task_wait_registration_t> &registration)
     {
-        auto self = this->shared_from_this ();
-        std::shared_ptr<task_shared_state_t<T>> lifetime;
-        task_wait_registration_t::delivery_t delivery;
-        const auto owner_state = registration->has_wait_owner ()
-                                   ? this->weak_from_this ()
-                                   : std::weak_ptr<task_shared_state_t<T>>{};
+        const auto self = this->shared_from_this ();
+        if (registration->has_wait_owner ())
+            bind_wait_owner (registration, registration, this->weak_from_this ());
+        registered_t registered;
         {
             std::lock_guard lock (_mutex);
-            if (_result) {
-                lifetime = std::move (self);
-                delivery = registration->take_delivery ();
-            } else {
-                append_continuation_unlocked (registration);
-            }
+            registered = register_unlocked (registration);
         }
-        bind_wait_owner (registration, registration, owner_state);
-        if (lifetime)
-            lifetime->deliver_registration (registration, lifetime, std::move (delivery));
+        settle_registered (registration, self, std::move (registered));
     }
 
     const result_t<T> &result ()
@@ -749,11 +774,10 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
     {
         const auto self = this->shared_from_this ();
         std::shared_ptr<task_wait_registration_t> registration;
-        std::weak_ptr<task_shared_state_t<T>> owner_state;
+        registered_t registered;
         {
             std::lock_guard lock (_mutex);
             if (!_result) {
-                owner_state = self;
                 struct observer_t
                 {
                     observer_t (std::weak_ptr<task_shared_state_t<T>> owner,
@@ -791,15 +815,17 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
                     // Destroy the stop registration before its callable captures.
                     task_wait_registration_t registration;
                 };
-                auto observer = std::make_shared<observer_t> (owner_state, std::move (callback),
-                                                              std::move (scheduler));
+                auto observer =
+                  std::make_shared<observer_t> (self, std::move (callback), std::move (scheduler));
                 registration =
                   std::shared_ptr<task_wait_registration_t> (observer, &observer->registration);
-                append_continuation_unlocked (registration);
+                if (registration->has_wait_owner ())
+                    bind_wait_owner (registration, registration, this->weak_from_this ());
+                registered = register_unlocked (registration);
             }
         }
         if (registration) {
-            bind_wait_owner (registration, registration, owner_state);
+            settle_registered (registration, self, std::move (registered));
             return;
         }
         auto invoke = [self, callback = std::move (callback),
@@ -839,17 +865,105 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
     }
 
   private:
-    void deliver_registration (const std::shared_ptr<task_wait_registration_t> &registration,
-                               const std::shared_ptr<task_shared_state_t<T>> &lifetime,
-                               task_wait_registration_t::delivery_t delivery) noexcept
+    struct registered_t
     {
-        if (registration->deliver (registration, lifetime, _mutex, std::move (delivery)))
-            return;
-        // A rejected delivery remains owned until its registered owner stops.
-        // Keeping it in the original list also covers ready-registration races.
-        std::lock_guard lock (_mutex);
-        if (registration->pending ())
-            append_continuation_unlocked (registration);
+        bool stopped = false;
+        std::optional<task_wait_registration_t::delivery_t> delivery;
+    };
+
+    // Ends the registering thread's preparation. The owner stop is bound before,
+    // so nothing of this wait is written after it can be claimed.
+    registered_t
+    register_unlocked (const std::shared_ptr<task_wait_registration_t> &registration) noexcept
+    {
+        if (!registration->finish_preparing ())
+            return {true, {}};
+        if (_result)
+            return {false, registration->take_delivery ()};
+        append_continuation_unlocked (registration);
+        return {};
+    }
+
+    void settle_registered (const std::shared_ptr<task_wait_registration_t> &registration,
+                            const std::shared_ptr<task_shared_state_t<T>> &self,
+                            registered_t registered) noexcept
+    {
+        if (registered.stopped)
+            registration->resume_claimed (true);
+        else if (registered.delivery)
+            deliver (registration, self, std::move (*registered.delivery));
+    }
+
+    struct taken_continuation_t
+    {
+        std::shared_ptr<task_wait_registration_t> registration;
+        task_wait_registration_t::delivery_t delivery;
+        bool more;
+    };
+
+    // Rejected deliveries are listed behind every wait still to be delivered.
+    bool has_undelivered_unlocked () const noexcept
+    {
+        return _continuations_head && _continuations_head->undelivered ();
+    }
+
+    std::optional<taken_continuation_t> take_continuation_unlocked () noexcept
+    {
+        if (!has_undelivered_unlocked ())
+            return {};
+        auto registration = std::move (_continuations_head);
+        _continuations_head = std::move (registration->_next);
+        if (!_continuations_head)
+            _continuations_tail = nullptr;
+        auto delivery = registration->take_delivery ();
+        return taken_continuation_t{std::move (registration), std::move (delivery),
+                                    has_undelivered_unlocked ()};
+    }
+
+    // Runs with the only delivery of one wait. After the hand-off the registration
+    // may already serve the next wait, so a rejection is judged under the mutex.
+    void deliver (const std::shared_ptr<task_wait_registration_t> &registration,
+                  std::shared_ptr<void> lifetime,
+                  task_wait_registration_t::delivery_t delivery) noexcept
+    {
+        const auto wait = delivery.wait;
+        std::function<void ()> resume;
+        try {
+            if (delivery.scheduler) {
+                resume = [registration, wait, lifetime = std::move (lifetime)] {
+                    registration->resume (wait, false);
+                };
+                delivery.scheduler (std::move (resume));
+            } else {
+                dispatch_completion (registration, wait, std::move (lifetime),
+                                     delivery.inline_allowed, std::move (delivery.dispatcher));
+            }
+        }
+        catch (const framework_exception_t &error) {
+            if (error.kind () != framework_error_kind_t::shutting_down)
+                std::terminate ();
+            {
+                std::lock_guard lock (_mutex);
+                const auto value = registration->_wait.load (std::memory_order_acquire);
+                // The scheduler ran the work and failed.
+                if (value == (wait | task_wait_registration_t::claimed))
+                    std::terminate ();
+                // This wait already ended, by its owner stop or by running its work.
+                if (value != (wait | task_wait_registration_t::delivering))
+                    return;
+                /* Cancellation §5.1: the owner ends this wait, even when its stop
+                 * is already requested and its callback has not run yet. The
+                 * registration stays owned until that callback settles it. */
+                if (registration->has_wait_owner ()) {
+                    append_continuation_unlocked (registration);
+                    return;
+                }
+                delivery.dispatcher = registration->_completion_dispatcher;
+            }
+            if (!dispatch_shutdown_fallback (resume, {}, delivery.inline_allowed,
+                                             std::move (delivery.dispatcher)))
+                registration->resume (wait, true);
+        }
     }
 
     void append_continuation_unlocked (
@@ -874,8 +988,12 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
     static bool erase_registration (const std::shared_ptr<void> &state,
                                     task_wait_registration_t *registration)
     {
+        if (registration->defer_stop ())
+            return false;
         auto owner = std::static_pointer_cast<task_shared_state_t<T>> (state);
         std::lock_guard lock (owner->_mutex);
+        if (!registration->claim_for_stop ())
+            return false;
         auto *previous = static_cast<task_wait_registration_t *> (nullptr);
         auto *link = &owner->_continuations_head;
         while (*link && link->get () != registration) {
@@ -889,10 +1007,7 @@ class task_shared_state_t : public std::enable_shared_from_this<task_shared_stat
             if (owner->_continuations_tail == removed_pointer)
                 owner->_continuations_tail = previous;
         }
-        registration->_scheduler = {};
-        bool pending = false;
-        return registration->_started.compare_exchange_strong (pending, true,
-                                                               std::memory_order_acq_rel);
+        return true;
     }
 
   private:

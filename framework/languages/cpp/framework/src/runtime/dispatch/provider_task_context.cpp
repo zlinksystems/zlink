@@ -206,14 +206,15 @@ void dispatch_completion (std::function<void ()> work,
 }
 
 void dispatch_completion (const std::shared_ptr<task_wait_registration_t> &waiter,
+                          wait_number_t wait,
                           std::shared_ptr<void> lifetime,
                           bool inline_allowed,
                           completion_dispatcher_borrow_t dispatcher)
 {
     dispatch_completion_work (
-      [waiter, lifetime = std::move (lifetime)] {
+      [waiter, wait, lifetime = std::move (lifetime)] {
           (void) lifetime; // Keep the terminal result alive through delivery.
-          waiter->resume (false);
+          waiter->resume (wait, false);
       },
       inline_allowed, nullptr, std::move (dispatcher));
 }

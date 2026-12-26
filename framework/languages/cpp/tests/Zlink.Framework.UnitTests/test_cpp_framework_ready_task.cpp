@@ -4,6 +4,7 @@
 #include "../support/task_allocation_counter.hpp"
 
 #include <condition_variable>
+#include <exception>
 #include <barrier>
 #include <latch>
 #include <string_view>
@@ -245,6 +246,296 @@ void check_completion_delivery_lock ()
         require (invoked, "completion delivery did not run");
         std::cout << "continuation ready=" << ready << " locks=1\n";
     }
+}
+
+// The state's own owner binding, with a step run just before or after it. Both
+// are inside the registering call.
+struct stepped_state_t final : detail::application_task_shared_state_t<void>
+{
+    std::function<void ()> before_bind;
+    std::function<void ()> after_bind;
+
+  private:
+    void bind_wait_owner (const std::shared_ptr<detail::task_wait_registration_t> &registration,
+                          const std::shared_ptr<detail::task_wait_registration_t> &self,
+                          std::weak_ptr<void> state) override
+    {
+        if (before_bind)
+            before_bind ();
+        registration->bind_owner (self, std::move (state),
+                                  &detail::task_shared_state_t<void>::erase_registration);
+        if (after_bind)
+            after_bind ();
+    }
+};
+
+// One coroutine that ends a first wait and then waits, through the same
+// registration, for `next`, which no owner stops. `between` adds a wait of the
+// same owner between them.
+struct reused_wait_t
+{
+    std::stop_source owner;
+    std::shared_ptr<stepped_state_t> first = std::make_shared<stepped_state_t> ();
+    std::optional<task_completion_source_t<void>> between;
+    task_completion_source_t<void> next;
+    unsigned first_ends = 0;
+    bool first_stopped = false;
+    bool between_stopped = false;
+    bool next_allowed = false;
+    unsigned early_deliveries = 0;
+    unsigned next_ends = 0;
+    std::optional<task_t<void>> task;
+
+    // Registers even when the result is already there, as a completion between
+    // the readiness check and the registration does.
+    struct first_wait_t
+    {
+        reused_wait_t &wait;
+        detail::task_scheduler_t scheduler;
+        bool await_ready () const noexcept { return false; }
+        template <typename TPromise> void await_suspend (std::coroutine_handle<TPromise> handle)
+        {
+            const auto state = wait.first;
+            auto registration = handle.promise ().continuation_registration ();
+            registration->prepare (handle, std::move (scheduler));
+            state->set_continuation (registration);
+        }
+        void await_resume () const
+        {
+            if (const auto failure = detail::take_serial_resume_failure ())
+                throw framework_exception_t (failure->kind, failure->message);
+        }
+    };
+
+    static void deliver_here (std::function<void ()> work) { work (); }
+
+    static task_t<void> run (reused_wait_t &wait, detail::task_scheduler_t scheduler)
+    {
+        try {
+            co_await first_wait_t{wait, std::move (scheduler)};
+        }
+        catch (const framework_exception_t &error) {
+            wait.first_stopped = error.kind () == framework_error_kind_t::shutting_down;
+        }
+        ++wait.first_ends;
+        if (wait.between) {
+            try {
+                co_await detail::with_task_resume_scheduler (wait.between->task (), &deliver_here);
+            }
+            catch (const framework_exception_t &error) {
+                wait.between_stopped = error.kind () == framework_error_kind_t::shutting_down;
+            }
+        }
+        detail::exchange_wait_owner ({});
+        const auto deliver_next = [&wait] (std::function<void ()> work) {
+            if (wait.next_allowed)
+                work ();
+            else
+                ++wait.early_deliveries;
+        };
+        co_await detail::with_task_resume_scheduler (wait.next.task (), deliver_next);
+        ++wait.next_ends;
+    }
+
+    void start (detail::task_scheduler_t scheduler = &deliver_here)
+    {
+        const detail::ambient_context_scope_t scope (nullptr, nullptr, owner.get_token ());
+        task.emplace (run (*this, std::move (scheduler)));
+    }
+
+    void complete_first () { first->complete (result_t<void>::success ()); }
+
+    void finish (bool stopped)
+    {
+        require (first_ends == 1, "the first wait did not end exactly once");
+        require (first_stopped == stopped, "the first wait ended with the other outcome");
+        require (early_deliveries == 0 && next_ends == 0,
+                 "the first wait's completion or stop reached the next wait");
+        next_allowed = true;
+        next.complete (result_t<void>::success ());
+        require (next_ends == 1 && task->result (), "the next wait lost its completion");
+    }
+};
+
+void check_completion_before_owner_binding ()
+{
+    reused_wait_t wait;
+    wait.between.emplace ();
+    wait.first->before_bind = [&] {
+        // Delivers on that thread, so a listed wait has ended before this returns.
+        std::thread ([&] { wait.complete_first (); }).join ();
+    };
+    wait.start ();
+    wait.owner.request_stop ();
+    require (wait.between_stopped, "the owner stop did not end the second wait");
+    wait.between->complete (result_t<void>::success ());
+    wait.finish (false);
+}
+
+void check_stop_while_binding ()
+{
+    for (const bool completed : {false, true}) {
+        for (const bool callback_registered : {false, true}) {
+            reused_wait_t wait;
+            const auto stop = [&] {
+                std::thread ([&] { wait.owner.request_stop (); }).join ();
+                if (completed)
+                    wait.complete_first ();
+            };
+            (callback_registered ? wait.first->after_bind : wait.first->before_bind) = stop;
+            wait.start ();
+            wait.complete_first ();
+            wait.finish (true);
+        }
+    }
+}
+
+void check_wait_after_stop ()
+{
+    for (const bool ready : {false, true}) {
+        reused_wait_t wait;
+        wait.owner.request_stop ();
+        if (ready)
+            wait.complete_first ();
+        wait.start ();
+        wait.complete_first ();
+        wait.finish (true);
+    }
+}
+
+void check_stop_with_delivery_queued ()
+{
+    reused_wait_t wait;
+    std::function<void ()> queued;
+    wait.start ([&] (std::function<void ()> work) { queued = std::move (work); });
+    wait.complete_first ();
+    require (static_cast<bool> (queued) && wait.first_ends == 0, "delivery was not queued");
+    wait.owner.request_stop ();
+    queued ();
+    wait.finish (true);
+}
+
+void check_stop_with_delivery_rejected ()
+{
+    reused_wait_t wait;
+    wait.start ([&] (std::function<void ()>) {
+        // The coroutine is on its next wait before the rejection is reported.
+        wait.owner.request_stop ();
+        throw framework_exception_t (framework_error_kind_t::shutting_down, "executor stopped");
+    });
+    wait.complete_first ();
+    wait.finish (true);
+}
+
+void check_stop_behind_running_delivery ()
+{
+    reused_wait_t running, stopped, last;
+    stopped.first = last.first = running.first;
+    running.start ([&] (std::function<void ()> work) {
+        stopped.owner.request_stop ();
+        work ();
+    });
+    stopped.start ();
+    last.start ();
+    running.complete_first ();
+    running.finish (false);
+    stopped.finish (true);
+    last.finish (false);
+}
+
+void check_observer_stop ()
+{
+    for (const bool stopped_first : {false, true}) {
+        std::stop_source owner;
+        task_completion_source_t<void> source;
+        auto observed = source.task ();
+        unsigned calls = 0;
+        bool stopped = false;
+        if (stopped_first)
+            owner.request_stop ();
+        {
+            const detail::ambient_context_scope_t scope (nullptr, nullptr, owner.get_token ());
+            detail::observe_task_completion (observed, [&] (const result_t<void> &result) {
+                ++calls;
+                stopped = !result && result.error_kind () == framework_error_kind_t::shutting_down;
+            });
+        }
+        owner.request_stop ();
+        source.complete (result_t<void>::success ());
+        require (calls == 1 && stopped, "the owner stop did not end the observer exactly once");
+        require (observed.result ().has_value (), "the owner stop replaced the result");
+    }
+}
+
+void check_completion_and_stop_together ()
+{
+    constexpr unsigned rounds = 2000;
+    std::barrier round (3);
+    std::unique_ptr<reused_wait_t> wait;
+    std::thread completing ([&] {
+        for (unsigned index = 0; index != rounds; ++index) {
+            round.arrive_and_wait ();
+            wait->complete_first ();
+            round.arrive_and_wait ();
+        }
+    });
+    std::thread stopping ([&] {
+        for (unsigned index = 0; index != rounds; ++index) {
+            round.arrive_and_wait ();
+            wait->owner.request_stop ();
+            round.arrive_and_wait ();
+        }
+    });
+    unsigned stops = 0;
+    std::exception_ptr failure;
+    for (unsigned index = 0; index != rounds; ++index) {
+        wait = std::make_unique<reused_wait_t> ();
+        wait->start ();
+        round.arrive_and_wait ();
+        round.arrive_and_wait ();
+        stops += wait->first_stopped;
+        // Both threads need every round, so a failure is reported after they end.
+        try {
+            wait->finish (wait->first_stopped);
+        }
+        catch (...) {
+            if (!failure)
+                failure = std::current_exception ();
+        }
+    }
+    completing.join ();
+    stopping.join ();
+    if (failure)
+        std::rethrow_exception (failure);
+    std::cout << "completion and stop together: stops=" << stops << '/' << rounds << '\n';
+}
+
+// A coroutine reuses its registration, so a completion or stop of one wait must
+// never reach the next (Cancellation §5.1).
+void check_registration_reuse ()
+{
+    completion_owner_t owner;
+    const std::pair<const char *, void (*) ()> cases[] = {
+      {"completion before owner binding", &check_completion_before_owner_binding},
+      {"stop while binding", &check_stop_while_binding},
+      {"wait after stop", &check_wait_after_stop},
+      {"stop with delivery queued", &check_stop_with_delivery_queued},
+      {"stop with delivery rejected", &check_stop_with_delivery_rejected},
+      {"stop behind running delivery", &check_stop_behind_running_delivery},
+      {"observer stop", &check_observer_stop},
+      {"completion and stop together", &check_completion_and_stop_together}};
+    bool passed = true;
+    for (const auto &[name, check] : cases) {
+        try {
+            check ();
+            std::cout << "registration reuse: " << name << " passed\n";
+        }
+        catch (const std::exception &error) {
+            passed = false;
+            std::cerr << "registration reuse: " << name << ": " << error.what () << '\n';
+        }
+    }
+    require (passed, "a wait registration reached its next wait");
 }
 
 void check_result_reference_move ()
@@ -586,6 +877,7 @@ int main (int argc, char **argv)
         std::cout << "counter calibration: locks=1 notifications=2\n";
 
         check_completion_delivery_lock ();
+        check_registration_reuse ();
         check_projection_semantics ();
         check_scheduled_ready_lifetime ();
         check_ready_request_alias ();

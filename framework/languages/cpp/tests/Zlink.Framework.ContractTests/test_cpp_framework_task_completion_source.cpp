@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
+#include <atomic>
 #include <barrier>
 #include <future>
+#include <memory>
+#include <optional>
+#include <random>
+#include <stop_token>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 using namespace zlink::framework;
 using namespace std::chrono_literals;
@@ -44,6 +50,66 @@ task_t<void> observe_void (task_t<void> task)
 task_t<copy_constructible_t> observe_copy_constructible (task_t<copy_constructible_t> task)
 {
     co_return co_await task;
+}
+
+using completion_slot_t = std::atomic<task_completion_source_t<void> *>;
+
+// Every other wait belongs to a wait owner that ends with it.
+task_t<void> await_repeatedly (completion_slot_t &slot, int waits)
+{
+    for (int wait = 0; wait != waits; ++wait) {
+        auto source = std::make_shared<task_completion_source_t<void>> ();
+        auto task = source->task ();
+        std::optional<std::stop_source> owner;
+        if (wait % 2 == 0)
+            owner.emplace ();
+        detail::exchange_wait_owner (owner ? owner->get_token () : std::stop_token{});
+        slot.store (source.get (), std::memory_order_release);
+        co_await task;
+        while (slot.load (std::memory_order_acquire) != nullptr)
+            std::this_thread::yield ();
+        detail::exchange_wait_owner ({});
+    }
+}
+
+// Coroutines wait again as soon as they resume, while the thread that registered
+// the previous wait may still be inside that registration.
+bool verify_repeated_waits ()
+{
+    constexpr int chains = 8;
+    constexpr int waits = 2000;
+    std::vector<std::unique_ptr<completion_slot_t>> slots;
+    std::atomic_bool done{false};
+    std::vector<std::thread> completers;
+    std::vector<task_t<void>> tasks;
+    for (int chain = 0; chain != chains; ++chain) {
+        slots.push_back (std::make_unique<completion_slot_t> (nullptr));
+        completers.emplace_back ([&done, &slot = *slots.back (), chain] {
+            std::minstd_rand random (chain + 1);
+            while (!done.load ()) {
+                auto *source = slot.load (std::memory_order_acquire);
+                if (source == nullptr) {
+                    std::this_thread::yield ();
+                    continue;
+                }
+                for (auto spin = random () % 400; spin != 0; --spin)
+                    std::atomic_signal_fence (std::memory_order_seq_cst);
+                source->complete (result_t<void>::success ());
+                slot.store (nullptr, std::memory_order_release);
+            }
+        });
+    }
+    for (int chain = 0; chain != chains; ++chain) {
+        tasks.push_back (await_repeatedly (*slots[chain], waits));
+        detail::exchange_wait_owner ({});
+    }
+    bool succeeded = true;
+    for (auto &task : tasks)
+        succeeded = task.result ().has_value () && succeeded;
+    done = true;
+    for (auto &completer : completers)
+        completer.join ();
+    return succeeded;
 }
 
 int main ()
@@ -131,5 +197,7 @@ int main ()
     auto retained = survivor.task ();
     if (!survivor.complete (result_t<int>::success (7)) || retained.result ().value () != 7)
         return 7;
+    if (!verify_repeated_waits ())
+        return 12;
     return 0;
 }
