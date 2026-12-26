@@ -428,8 +428,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       cancel_source_delay
         ? std::static_pointer_cast<stateful::authority_relocation_port_t> (source_settlement)
         : authority;
-    source.configure_relocation_runtime (source_authority, relocations);
-    target.configure_relocation_runtime (authority, relocations);
+    source.configure_relocation_runtime (source_authority, {});
+    target.configure_relocation_runtime (authority, {});
     source.configure_session_route_owner (
       [source_owner] { return std::optional<location_owner_token_t>{source_owner}; });
     target.configure_session_route_owner (
