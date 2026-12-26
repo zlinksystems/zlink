@@ -238,8 +238,7 @@ jobs:
           if [ "${RUNNER_OS}" = Linux ]; then
             bash scripts/ci/apt-drop-microsoft-source.sh
             sudo apt-get update
-            sudo apt-get install --yes libssl-dev redis-server
-            redis-server --version
+            sudo apt-get install --yes libssl-dev
           elif [ "${RUNNER_OS}" = Windows ]; then
             temp="$(cygpath -m "${RUNNER_TEMP}")"
           fi
@@ -321,24 +320,9 @@ jobs:
           fi
           "${root}/upstream/emscripten/emcc" --version | head -1
 
-      # Redis-backed contract tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
+      - name: Start etcd for etcd-backed tests
         if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-redis
-
-      - name: Install Redis for isolated tests
-        if: matrix.target.name == 'linux-arm64'
-        shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes redis-server
-          redis-server --version
-
-      # PostgreSQL-backed contract tests fail instead of skipping once the job provides PostgreSQL.
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-postgres
+        uses: ./.github/actions/test-etcd
 
       # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
       # `npm run test:samples` (scripts/gate/framework-gate.sh) and
@@ -347,8 +331,7 @@ jobs:
       - name: Run Node framework release gate
         working-directory: framework/languages/node
         env:
-          ZLINK_REQUIRE_PG: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '' }}
-          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_NODE_POSTGRESQL_URI }}
+          ZLINK_ETCD_TEST_ENDPOINT: ${{ env.ZLINK_ETCD_ENDPOINTS }}
         run: npm run verify:ci
 
       # The release gate reports a skipped suite as a pass, so run the connect token tests,
@@ -444,16 +427,12 @@ jobs:
         working-directory: framework/languages/node
         run: npm run test:browser
 
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+      - name: Stop the Store clock and etcd
+        if: always() && env.ZLINK_TEST_ETCD_CONTAINER != ''
         shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+        run: |
+          kill "${ZLINK_TEST_ETCD_CLOCK_PID}" || true
+          docker rm -f "${ZLINK_TEST_ETCD_CONTAINER}"
 
   framework-node-cross-language:
     if: ${{ !inputs.skip_tests }}

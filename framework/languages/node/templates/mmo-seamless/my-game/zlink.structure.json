@@ -20,12 +20,7 @@
         ".\\run-e2e.cmd -CheckDomain"
       ]
     },
-    "scenarios": [
-      "cross",
-      "border",
-      "reconnect",
-      "update"
-    ]
+    "scenarios": ["cross", "border", "reconnect", "update"]
   },
   "nodes": [
     {

@@ -110,7 +110,7 @@ import {
   ZLinkStoreChangedError,
   validateStoreFormatMarker
 } from './location-store-format';
-import { aggregateKey, generation, jsonObject } from './legacy-aggregate-record';
+import { aggregateKey, generation, jsonObject } from './aggregate-record';
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
@@ -264,7 +264,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private isolationRelease?: Promise<void>;
   private readonly confirmedCapacities = new Map<string, ReadonlyMap<string, number> | undefined>();
   private generationFloor?: Promise<bigint>;
-  private storeFormatConverted = false;
+  private storeFormatReady = false;
   private storeId?: ZLinkStoreId;
   private confirmedOwnerCounter?: bigint;
   private readonly replacedOwnerIds = new Set<string>();
@@ -437,7 +437,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (replacedOwnerId !== undefined) this.replacedOwnerIds.add(replacedOwnerId);
     this.storeId = undefined;
     this.confirmedOwnerCounter = undefined;
-    this.storeFormatConverted = false;
+    this.storeFormatReady = false;
     this.generationFloor = undefined;
     this.confirmedCapacities.clear();
     this.writerLease.forget();
@@ -498,7 +498,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
 
   async ensureStoreFormat(signal?: AbortSignal): Promise<ZLinkStoreFormatResult> {
     // The format check runs once per repository; later lease renewals skip it (§8.2).
-    if (this.storeFormatConverted) return 'ready';
+    if (this.storeFormatReady) return 'ready';
     // Judge format marker before creating/reading store-id so refused stores receive zero writes (§8.2).
     await validateStoreFormatMarker(this.provider, signal);
     const format = new ZLinkLocationStoreFormat(
@@ -507,12 +507,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       signal
     );
     try {
-      await format.convert();
+      await format.initialize();
     } catch (error) {
       if (error instanceof ZLinkStoreChangedError) return 'storeChanged';
       throw error;
     }
-    this.storeFormatConverted = true;
+    this.storeFormatReady = true;
     return 'ready';
   }
 

@@ -281,7 +281,7 @@ def node_package_version_pattern(package_name: str) -> str:
 
 
 FRAMEWORK_NODE_INTERNAL_NAME = (
-    r"@zlink-systems/(?:framework(?:-codec-(?:msgpack|protobuf)|-locations-(?:etcd|redis|postgresql))?|"
+    r"@zlink-systems/(?:framework(?:-codec-(?:msgpack|protobuf)|-locations-etcd)?|"
     r"http-client|nestjs|stream-connector|stream-wire)"
 )
 
@@ -438,8 +438,8 @@ FRAMEWORK_SCALAR_FIELDS = (
     FrameworkField(
         "framework/languages/node/tutorial/package.json",
         "node",
-        "tutorial @zlink-systems/framework-locations-redis",
-        rf'("@zlink-systems/framework-locations-redis": "\^?)(?P<version>{SEMVER})(")',
+        "tutorial @zlink-systems/framework-locations-etcd",
+        rf'("@zlink-systems/framework-locations-etcd": "\^?)(?P<version>{SEMVER})(")',
         required=False,
     ),
     FrameworkField(
@@ -675,7 +675,7 @@ FRAMEWORK_SCALAR_FIELDS = (
         "node",
         "Node perf published Framework package pins",
         (
-            rf'("@zlink-systems/(?:framework|framework-locations-redis|'
+            rf'("@zlink-systems/(?:framework|framework-locations-etcd|'
             rf'nestjs|stream-connector)"\s*:\s*")(?P<version>{SEMVER})(")'
         ),
         expected=4,
@@ -689,8 +689,6 @@ FRAMEWORK_NODE_PACKAGE_REGISTRY = (
     ("framework/languages/node/packages/framework/package.json", "@zlink-systems/framework", 1),
     ("framework/languages/node/packages/framework-codec-msgpack/package.json", "@zlink-systems/framework-codec-msgpack", 3),
     ("framework/languages/node/packages/framework-codec-protobuf/package.json", "@zlink-systems/framework-codec-protobuf", 2),
-    ("framework/languages/node/packages/framework-locations-redis/package.json", "@zlink-systems/framework-locations-redis", 1),
-    ("framework/languages/node/packages/framework-locations-postgresql/package.json", "@zlink-systems/framework-locations-postgresql", 1),
     ("framework/languages/node/packages/framework-locations-etcd/package.json", "@zlink-systems/framework-locations-etcd", 1),
     ("framework/languages/node/packages/http-client/package.json", "@zlink-systems/http-client", 2),
     ("framework/languages/node/packages/nestjs/package.json", "@zlink-systems/nestjs", 2),
@@ -725,8 +723,6 @@ FRAMEWORK_NODE_LOCK_PACKAGE_REGISTRY = (
     ("@zlink-systems/framework", 1),
     ("@zlink-systems/framework-codec-msgpack", 1),
     ("@zlink-systems/framework-codec-protobuf", 1),
-    ("@zlink-systems/framework-locations-redis", 1),
-    ("@zlink-systems/framework-locations-postgresql", 1),
     ("@zlink-systems/framework-locations-etcd", 1),
     ("@zlink-systems/nestjs", 1),
     ("@zlink-systems/stream-connector", 1),
@@ -780,7 +776,7 @@ def update_framework_node_dependency(source: str, version: str, expected: int) -
 
 
 def update_framework_node_lock(source: str, version: str) -> str:
-    source = update_framework_node_dependency(source, version, 3)
+    source = update_framework_node_dependency(source, version, 2)
     marker = '    "node_modules/@zlink-systems/zlink": {'
     start = source.find(marker)
     if start < 0:
@@ -927,7 +923,7 @@ def synchronize_framework(
         node_lock,
         internal_dependency_pattern,
         lambda match, version=version: replace_version_group(match, version),
-        15,
+        13,
     )
     sync.regex(
         node_lock,
@@ -1806,7 +1802,6 @@ def synchronize(
     for relative, expected in (
         ("framework/languages/node/package.json", 1),
         ("framework/languages/node/packages/framework/package.json", 1),
-        ("framework/languages/node/packages/framework-locations-redis/package.json", 1),
     ):
         sync.transform(
             relative,

@@ -18,12 +18,7 @@
         ".\\run-e2e.cmd -Scenario worlds,channel,reconnect,update"
       ]
     },
-    "scenarios": [
-      "worlds",
-      "channel",
-      "reconnect",
-      "update"
-    ]
+    "scenarios": ["worlds", "channel", "reconnect", "update"]
   },
   "nodes": [
     {

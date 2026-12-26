@@ -105,7 +105,7 @@ Node stdout, stderr, Framework message-flow files and failure details are under 
 
 Run the README commands from this directory. For debugger attachment, use `--local` or `-Local` and attach to the spawned node process. The `connect` scenario owns the current smoke check; add gameplay scenarios without replacing it. Preserve received-result assertions and check failure exit codes as well as success.
 
-Use OS-assigned ports, unique Location server key prefixes, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
+Use OS-assigned ports, unique Location server namespaces, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
 
 The runner owns the run result and preserves both connection and connector cleanup failures. It reports the scenario exception before cleanup errors and returns exit 1 for either kind of failure. Node, container, and Location server cleanup continue after an individual cleanup error.
 

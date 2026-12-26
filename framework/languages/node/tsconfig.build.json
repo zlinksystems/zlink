@@ -17,12 +17,6 @@
       "path": "./packages/framework-codec-protobuf"
     },
     {
-      "path": "./packages/framework-locations-redis"
-    },
-    {
-      "path": "./packages/framework-locations-postgresql"
-    },
-    {
       "path": "./packages/framework-locations-etcd"
     },
     {

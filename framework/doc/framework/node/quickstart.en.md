@@ -46,7 +46,7 @@ Packages to add when you need them:
 
 | Package | When to add it |
 | --- | --- |
-| `@zlink-systems/framework-locations-redis` | When using the Redis location store for auto-connect ([Location](guide/server/25-location.en.md)) |
+| `@zlink-systems/framework-locations-etcd` | When using the etcd (Location server) location store for auto-connect ([Location](guide/server/25-location.en.md)) |
 | `@zlink-systems/framework-codec-msgpack` | When using MessagePack ([Handlers and Message Processing](guide/server/31-handler-dispatch.en.md#3-codecs--turning-a-payload-into-bytes)) |
 | `@zlink-systems/framework-codec-protobuf` | When using Protobuf in the stream connector (the server Framework uses the built-in codec; [Protobuf](guide/stream-connector/40-protobuf.en.md)) |
 | `@zlink-systems/stream-connector` | When building an external client (a game client, mobile) ([STREAM](guide/server/23-stream.en.md)) |

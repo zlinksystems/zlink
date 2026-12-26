@@ -130,7 +130,12 @@ export function checkStructure(path = 'zlink.structure.json'): void {
     { from: 'channelA1', to: 'channelA2', label: 'relocation' },
     { from: 'channelA2', to: 'dbA', label: 'game data' },
     { from: 'channelB', to: 'dbB', label: 'game data' },
-    { from: 'channelA2', to: 'locationA', label: 'Location / lease', semantic: 'location-authority' },
+    {
+      from: 'channelA2',
+      to: 'locationA',
+      label: 'Location / lease',
+      semantic: 'location-authority'
+    },
     { from: 'channelB', to: 'locationB', label: 'Location / lease', semantic: 'location-authority' }
   ];
   const edges = array(s.edges).map(object);

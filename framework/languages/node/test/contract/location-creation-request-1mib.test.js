@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
-const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
+const { testEtcdEndpoint } = require('./helpers/etcd-fixture');
 const {
   aggregateDescriptor,
   actorAuthorityPayload,
@@ -15,7 +15,6 @@ const {
   userSpotReserveRequest
 } = require('./helpers/location-aggregate-fixture');
 const frameworkInternal = require('../../packages/framework/dist/internal');
-const redisLocations = require('../../packages/framework-locations-redis/dist');
 const etcdLocations = require('../../packages/framework-locations-etcd/dist');
 const {
   encodeAuthorityKey
@@ -199,36 +198,14 @@ test('target-owned reservation stores only reservationId for 1 MiB request: in-m
   await reserveMaxRequestActor(repositoryOver(provider), provider);
 });
 
-test('target-owned reservation stores only reservationId for 1 MiB request: redis provider', async (t) => {
-  const client = await connectTestRedis(t);
-  if (client === undefined) return;
-  const prefix = `zlink:opaque:creation-1mib:${process.pid}:${Date.now()}`;
-  const provider = new redisLocations.ZLinkRedisLocationStore({
-    url: testRedisUrl,
-    keyPrefix: prefix
-  });
-  try {
-    await reserveMaxRequestActor(repositoryOver(provider), provider);
-  } finally {
-    await provider.dispose();
-    let cursor = '0';
-    do {
-      const page = await client.scan(cursor, { MATCH: `${prefix}:*`, COUNT: 100 });
-      cursor = String(page.cursor);
-      if (page.keys.length > 0) await client.del(page.keys);
-    } while (cursor !== '0');
-    await client.quit();
-  }
-});
-
 test(
   'target-owned reservation stores only reservationId for 1 MiB request: etcd provider',
-  { skip: process.env.ZLINK_ETCD_TEST_ENDPOINT === undefined },
-  async () => {
-    const configuredEndpoint = process.env.ZLINK_ETCD_TEST_ENDPOINT;
-    const endpoint = configuredEndpoint.includes('://')
-      ? configuredEndpoint
-      : `http://${configuredEndpoint}`;
+  async (t) => {
+    const endpoint = testEtcdEndpoint();
+    if (endpoint === undefined) {
+      t.skip('ZLINK_ETCD_TEST_ENDPOINT is not set');
+      return;
+    }
     const namespace = `creation-1mib-${process.pid}-${Date.now()}`;
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zlink-etcd-1mib-'));
     const config = path.join(directory, 'etcd.json');

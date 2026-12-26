@@ -18,7 +18,15 @@ export interface NodeConfig {
 }
 export function readConfig(path: string): NodeConfig {
   const value = JSON.parse(readFileSync(path, 'utf8')) as NodeConfig;
-  for (const key of ['id', 'locationEndpoint', 'locationNamespace', 'redisEndpoint', 'keyPrefix', 'meshEndpoint', 'worldId'] as const)
+  for (const key of [
+    'id',
+    'locationEndpoint',
+    'locationNamespace',
+    'redisEndpoint',
+    'keyPrefix',
+    'meshEndpoint',
+    'worldId'
+  ] as const)
     if (typeof value[key] !== 'string' || !value[key]) throw new Error(`Invalid config ${key}`);
   if (
     value.streamEndpoint !== null &&
