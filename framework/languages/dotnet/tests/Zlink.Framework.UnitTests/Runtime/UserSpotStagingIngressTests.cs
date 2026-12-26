@@ -1449,10 +1449,12 @@ public sealed class UserSpotStagingIngressTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
     public async Task Same_spot_id_reregistration_before_previous_unregister_isolates_replacement_state(
-        bool bindHandlerBeforeUnregister
+        bool bindHandlerBeforeUnregister,
+        bool registerDisposedSpotAfterReplacement
     )
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -1539,14 +1541,6 @@ public sealed class UserSpotStagingIngressTests
 
         var wrapperB = new ZLinkBackendSpotWrapper(proxy, spotB, pump, completions);
 
-        // Stale handler attachment from A must not overwrite B or create an orphan state.
-        wrapperA.OnDispatchEvent(info =>
-        {
-            if (info.Event == ZLinkBackendSpotDispatchEvent.RouteReadable)
-                Interlocked.Increment(ref executedStaleA);
-            return (ValueTask.CompletedTask, null);
-        });
-
         void AttachHandlerB() =>
             wrapperB.OnDispatchEvent(info =>
             {
@@ -1559,6 +1553,20 @@ public sealed class UserSpotStagingIngressTests
 
         if (bindHandlerBeforeUnregister)
             AttachHandlerB();
+
+        wrapperA.OnDispatchEvent(info =>
+        {
+            if (info.Event == ZLinkBackendSpotDispatchEvent.RouteReadable)
+                Interlocked.Increment(ref executedStaleA);
+            return (ValueTask.CompletedTask, null);
+        });
+
+        if (registerDisposedSpotAfterReplacement)
+        {
+            Assert.False(spotA.IsActive);
+            var lateWrapper = new ZLinkBackendSpotWrapper(proxy, spotA, pump, completions);
+            await lateWrapper.DisposeAsync();
+        }
 
         await wrapperA.DisposeAsync();
 

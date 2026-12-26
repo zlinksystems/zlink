@@ -153,6 +153,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
 
     private SpotDispatchState RegisterSpotOnLane(ZLinkSpotId spotId, ZLinkManagedSpot? target)
     {
+        if (target is { IsActive: false })
+            return new SpotDispatchState(target);
+
         if (!_spots.TryGetValue(spotId, out var state))
         {
             state = new SpotDispatchState(target);
