@@ -45,6 +45,10 @@ const {
 const {
   ZLinkSpotSerialTurnExecutor
 } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+const { DefaultZLinkActorManager } = require('../../packages/framework/dist/runtime/actors');
+const {
+  ZLinkActorLocationClaims
+} = require('../../packages/framework/dist/runtime/locations/actor-location-claims');
 const deferred = require('./helpers/deferred.cjs');
 
 function gate() {
@@ -92,6 +96,14 @@ function targetDescriptor() {
       {
         objectKind: 'actor',
         stableType: 'Worker',
+        policy: 'recreate',
+        hasSnapshotAdapter: false,
+        limit: 0,
+        entryAccepted: true
+      },
+      {
+        objectKind: 'actor',
+        stableType: 'DepartingWorker',
         policy: 'recreate',
         hasSnapshotAdapter: false,
         limit: 0,
@@ -228,7 +240,10 @@ function createRuntimeHarness({
         [
           MESH,
           {
-            actorFactoryRegistrations: { Worker: { relocation: { kind: 'recreate' } } },
+            actorFactoryRegistrations: {
+              Worker: { relocation: { kind: 'recreate' } },
+              DepartingWorker: { relocation: { kind: 'recreate' } }
+            },
             spotFactoryRegistrations: {
               Room: { implementation: TestSpot, relocation: { kind: 'recreate' } }
             },
@@ -1310,4 +1325,237 @@ test('SpotWide Spot aggregate skips a departed member that was destroyed before 
     'spot:follow-seal',
     'coordinate:user_spot'
   ]);
+});
+
+async function relocateUserSpotHost(t, runtime) {
+  const { host } = await createFakeRelocationHost({
+    spotNodes: {
+      [MESH]: {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: SOURCE_RID }
+      }
+    },
+    nodeRid: SOURCE_RID,
+    pollingIntervalMs: 50
+  });
+  t.after(() => host.stop());
+  host.setSpotManager({
+    ...runtime.options.spotManager(),
+    formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
+  });
+  host.setActorManager(runtime.options.actorManager());
+  host.hasExactAutomaticPeerReadiness = async () => true;
+  host.serviceRelocation.hasDisabledRelocationObject = () => false;
+  host.serviceRelocation.hasUnfinishedRelocation = async () => false;
+  host.routeMeshCoordinator.prepareHostRetire = async () => 'prepared';
+  host.routeMeshCoordinator.rollbackHostRetire = async () => {};
+  host.routeMeshCoordinator.clearHostRetiringPrepared = () => {};
+  host.routeMeshCoordinator.relocateHost = async () => {
+    const result = await runtime.relocateMesh(MESH);
+    assert.equal(result.targetCommittedCount, 1);
+    return { kind: 'drained' };
+  };
+  host.publishHostRelocated = async () => {};
+
+  const result = await host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 1_000
+  });
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.None);
+}
+
+function userSpotMembers(options) {
+  const spotId = 'room-12';
+  const a = createActorState('a', 'DepartingWorker', spotId);
+  const b = createActorState('b', 'Worker', spotId);
+  const activation = createSpotActivationFixture(
+    spotId,
+    ZLinkUserSpotExecutionMode.SpotWide,
+    options.onCapture
+  );
+  const manager = new DefaultZLinkActorManager(
+    { locationLifecycle: { beginActorClosing: options.onClosing } },
+    new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal)
+  );
+  manager.states.set(a.actorId, a);
+  manager.states.set(b.actorId, b);
+  let actorRequirements;
+  const harness = createRuntimeHarness({
+    actorStates: [a, b],
+    spotActivations: [activation],
+    storeRead: async (key) => {
+      if (key.value === encodeAuthorityKey('actor', 'a').value) return options.readA(a);
+      if (key.value === encodeAuthorityKey('actor', 'b').value) return actorSnapshot('b');
+      return spotSnapshot('user_spot', spotId);
+    },
+    onPrepareActor: (_actor, state) => state.beginMove(),
+    onRunCoordinator: (_authority, captured) => {
+      const memberTypes = options.members.map((id) =>
+        id === 'a' ? 'DepartingWorker' : 'Worker'
+      );
+      assert.deepEqual(
+        actorRequirements,
+        [...new Set(memberTypes)].map((stableType) => ({
+          objectKind: 'actor',
+          stableType,
+          policy: 'recreate',
+          count: memberTypes.filter((type) => type === stableType).length
+        }))
+      );
+      const keys = options.members.map((id) => encodeAuthorityKey('actor', id).value);
+      assert.deepEqual(
+        captured.envelope.participants.map((participant) => participant.key),
+        [encodeAuthorityKey('user_spot', spotId).value, ...keys]
+      );
+      assert.deepEqual(
+        captured.envelope.memberships.map((membership) => membership.actorKey),
+        keys
+      );
+    }
+  });
+  const select = harness.runtime.selectTarget.bind(harness.runtime);
+  harness.runtime.selectTarget = (mesh, source, version, requirements, signal) => {
+    actorRequirements = requirements.filter((item) => item.objectKind === 'actor');
+    return select(mesh, source, version, requirements, signal);
+  };
+  return { ...harness, a, manager };
+}
+
+test('Host relocation §12 User Spot authority decision', async () => {
+  const actor = { actorId: 'a', objectGeneration: 1n, meshName: MESH, nodeRid: SOURCE_RID };
+  for (const stored of [true, false]) {
+    let current = actorSnapshot('a', 'ready', 'DepartingWorker');
+    const failure = new Error('No response');
+    const claims = new ZLinkActorLocationClaims(
+      { currentOwnerToken: { ownerId: OWNER_ID, leaseGeneration: 1n } },
+      {},
+      MESH,
+      {
+        readAuthority: async () => current,
+        compareExchangeAuthority: async (_key, _version, mutation) => {
+          if (stored) current = { ...current, payload: mutation.payload };
+          throw failure;
+        }
+      }
+    );
+    if (stored) await claims.beginClosing(actor);
+    else await assert.rejects(claims.beginClosing(actor), (error) => error === failure);
+  }
+});
+
+for (const accepted of [true, false]) {
+  const members = accepted ? ['b'] : ['a', 'b'];
+  test(`Host relocation §12 User Spot group of ${members.length}`, async (t) => {
+    const decision = gate();
+    const terminal = gate();
+    t.after(() => terminal.resolve());
+    const { runtime, events, a } = userSpotMembers({
+      members,
+      readA: () => actorSnapshot('a', 'ready', 'DepartingWorker')
+    });
+    const wait = a.awaitClosingDecision.bind(a);
+    a.awaitClosingDecision = () => {
+      const pending = wait();
+      if (a.isDestroying) {
+        assert.deepEqual(events, []);
+        if (accepted) decision.resolve();
+        else decision.reject(new Error('CAS declined'));
+      }
+      return pending;
+    };
+    runtime.waitForRelocationBudgetHeadroom = async () => {
+      if (a.destroyAttemptSequence !== 0) return;
+      a.getOrStartDestroy(SOURCE_RID, () => ({
+        accepted: decision.promise,
+        terminal: terminal.promise,
+        callerTurns: new Set()
+      }));
+    };
+
+    await relocateUserSpotHost(t, runtime);
+    assert.equal(a.isClosingConfirmed, accepted);
+    assert.deepEqual(events, [
+      ...members.map((id) => `actor:seal:${id}`),
+      'spot:follow-seal',
+      'coordinate:user_spot'
+    ]);
+  });
+}
+
+test('Host relocation §12 User Spot authority snapshot', async (t) => {
+  const terminal = gate();
+  t.after(() => terminal.resolve());
+  const { runtime, events, a } = userSpotMembers({
+    members: ['b'],
+    readA: async (state) => {
+      state.clearJoinedSpot();
+      state.getOrStartDestroy(SOURCE_RID, () => ({
+        accepted: Promise.resolve(),
+        terminal: terminal.promise,
+        callerTurns: new Set()
+      }));
+      await state.awaitClosingDecision();
+      return { kind: 'missing' };
+    }
+  });
+
+  await relocateUserSpotHost(t, runtime);
+  assert.equal(a.isClosingConfirmed, true);
+  assert.deepEqual(events, ['actor:seal:b', 'spot:follow-seal', 'coordinate:user_spot']);
+});
+
+test('Host relocation §12 User Spot source seal', async (t) => {
+  let writes = 0;
+  let calls = 0;
+  const { runtime, events, a, manager } = userSpotMembers({
+    members: ['a', 'b'],
+    readA: () => actorSnapshot('a', 'ready', 'DepartingWorker'),
+    onClosing: async () => {
+      writes += 1;
+    },
+    onCapture: async () => {
+      calls += 1;
+      assert.equal(a.isMoving, true);
+      await assert.rejects(
+        manager.destroyActor({}, SOURCE_RID, a.actor),
+        (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
+      );
+    }
+  });
+
+  await relocateUserSpotHost(t, runtime);
+  assert.equal(calls, 1);
+  assert.equal(writes, 0);
+  assert.equal(a.destroyAttemptSequence, 0);
+  assert.deepEqual(events, [
+    'actor:seal:a',
+    'actor:seal:b',
+    'spot:follow-seal',
+    'coordinate:user_spot'
+  ]);
+});
+
+test('Host relocation §12 User Spot authority validation', async () => {
+  const { runtime, events } = userSpotMembers({
+    members: ['a', 'b'],
+    readA: () => ({ kind: 'missing' })
+  });
+  await assert.rejects(runtime.relocateMesh(MESH), /Authority .* is missing/);
+  assert.deepEqual(events, []);
+});
+
+test('Host relocation §12 User Spot membership at source seal', async () => {
+  const { runtime, events, a } = userSpotMembers({
+    members: ['b'],
+    readA: () => actorSnapshot('a', 'ready', 'DepartingWorker')
+  });
+  runtime.waitForRelocationBudgetHeadroom = async () => {
+    a.clearJoinedSpot();
+    a.clearAfterDestroy(true);
+  };
+
+  const result = await runtime.relocateMesh(MESH);
+  assert.equal(result.targetCommittedCount, 1);
+  assert.deepEqual(events, ['actor:seal:b', 'spot:follow-seal', 'coordinate:user_spot']);
 });
