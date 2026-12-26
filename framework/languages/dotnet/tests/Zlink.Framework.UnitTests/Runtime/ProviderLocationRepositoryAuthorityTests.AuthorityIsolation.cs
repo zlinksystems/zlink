@@ -1318,6 +1318,137 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key)).Value;
     }
 
+    [Fact]
+    public async Task ConditionOnly_authority_batch_checks_isolation_marker_atomically()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var authorityKey = new ZLinkStoreKey("authority\0spot\0cond-only");
+        var markerKey = new ZLinkStoreKey("authority-isolation\0spot\0cond-only");
+        var targetKey = new ZLinkStoreKey("membership\0cond-only");
+        var authorityBytes = "{"u8.ToArray();
+        var markerBytes = "{}"u8.ToArray();
+
+        var seeded = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [
+                        new ZLinkStoreCondition.Missing(authorityKey),
+                        new ZLinkStoreCondition.Missing(markerKey),
+                    ],
+                    [
+                        new ZLinkStoreMutation.Put(authorityKey, authorityBytes, null),
+                        new ZLinkStoreMutation.Put(markerKey, markerBytes, null),
+                    ]
+                )
+            )
+        );
+        var authorityVersion = seeded.PutVersions[authorityKey];
+
+        ZLinkStoreCondition[] conditions =
+        [
+            new ZLinkStoreCondition.Version(authorityKey, authorityVersion),
+            new ZLinkStoreCondition.Value(authorityKey, authorityBytes),
+        ];
+        foreach (var condition in conditions)
+        {
+            var fenced = ZLinkProviderLocationRepository.FenceAuthorityMutations(
+                new([condition], [new ZLinkStoreMutation.Put(targetKey, "ok"u8.ToArray(), null)])
+            );
+            Assert.IsType<ZLinkStoreWriteResult.Conflict>(await store.WriteAsync(fenced));
+            Assert.Contains(new ZLinkStoreCondition.Missing(markerKey), fenced.Conditions);
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(targetKey));
+        }
+
+        var missingAuthority = new ZLinkStoreKey("authority\0spot\0cond-only-missing");
+        var missingMarker = new ZLinkStoreKey("authority-isolation\0spot\0cond-only-missing");
+        await store.WriteAsync(
+            new(
+                [new ZLinkStoreCondition.Missing(missingMarker)],
+                [new ZLinkStoreMutation.Put(missingMarker, markerBytes, null)]
+            )
+        );
+        var missingFenced = ZLinkProviderLocationRepository.FenceAuthorityMutations(
+            new(
+                [new ZLinkStoreCondition.Missing(missingAuthority)],
+                [new ZLinkStoreMutation.Put(targetKey, "ok"u8.ToArray(), null)]
+            )
+        );
+        Assert.IsType<ZLinkStoreWriteResult.Conflict>(await store.WriteAsync(missingFenced));
+        Assert.Contains(new ZLinkStoreCondition.Missing(missingMarker), missingFenced.Conditions);
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(targetKey));
+    }
+
+    [Fact]
+    public void FenceAuthorityMutations_respects_revision_marker_and_duplicate_rules()
+    {
+        var authorityKey = new ZLinkStoreKey("authority\0actor\0rules");
+        var markerKey = new ZLinkStoreKey("authority-isolation\0actor\0rules");
+        var revisionKey = new ZLinkStoreKey("authority-isolation-revision");
+        var otherKey = new ZLinkStoreKey("index\0rules");
+        var version = new ZLinkStoreVersion("1");
+        var payload = "v"u8.ToArray();
+
+        // Empty mutations are returned untouched.
+        var readOnly = new ZLinkStoreWriteRequest(
+            [new ZLinkStoreCondition.Version(authorityKey, version)],
+            []
+        );
+        Assert.Equal(
+            readOnly.Conditions,
+            ZLinkProviderLocationRepository.FenceAuthorityMutations(readOnly).Conditions
+        );
+
+        // Isolation revision conditions cover the batch already.
+        ZLinkStoreCondition[] revisionConditions =
+        [
+            new ZLinkStoreCondition.Version(revisionKey, version),
+            new ZLinkStoreCondition.Missing(revisionKey),
+            new ZLinkStoreCondition.Value(revisionKey, payload),
+        ];
+        foreach (var revisionCondition in revisionConditions)
+        {
+            var batch = new ZLinkStoreWriteRequest(
+                [revisionCondition, new ZLinkStoreCondition.Version(authorityKey, version)],
+                [new ZLinkStoreMutation.Put(otherKey, payload, null)]
+            );
+            var fenced = ZLinkProviderLocationRepository.FenceAuthorityMutations(batch);
+            Assert.DoesNotContain(new ZLinkStoreCondition.Missing(markerKey), fenced.Conditions);
+        }
+
+        // Mutating the marker itself does not add Missing(marker).
+        var markerWrite = new ZLinkStoreWriteRequest(
+            [new ZLinkStoreCondition.Version(authorityKey, version)],
+            [new ZLinkStoreMutation.Put(markerKey, payload, null)]
+        );
+        Assert.DoesNotContain(
+            new ZLinkStoreCondition.Missing(markerKey),
+            ZLinkProviderLocationRepository.FenceAuthorityMutations(markerWrite).Conditions
+        );
+
+        // Shared authority in both conditions and mutations adds Missing(marker) once.
+        var both = new ZLinkStoreWriteRequest(
+            [new ZLinkStoreCondition.Version(authorityKey, version)],
+            [new ZLinkStoreMutation.Put(authorityKey, payload, null)]
+        );
+        Assert.Single(
+            ZLinkProviderLocationRepository.FenceAuthorityMutations(both).Conditions,
+            condition => condition == new ZLinkStoreCondition.Missing(markerKey)
+        );
+
+        // An existing Missing(marker) condition is not duplicated.
+        var alreadyGuarded = new ZLinkStoreWriteRequest(
+            [
+                new ZLinkStoreCondition.Version(authorityKey, version),
+                new ZLinkStoreCondition.Missing(markerKey),
+            ],
+            [new ZLinkStoreMutation.Put(otherKey, payload, null)]
+        );
+        Assert.Single(
+            ZLinkProviderLocationRepository.FenceAuthorityMutations(alreadyGuarded).Conditions,
+            condition => condition == new ZLinkStoreCondition.Missing(markerKey)
+        );
+    }
+
     private static async Task AwaitIsolationCleanupAsync(ZLinkProviderLocationRepository repository)
     {
         if (repository.IsolationCleanupTask is { } task)

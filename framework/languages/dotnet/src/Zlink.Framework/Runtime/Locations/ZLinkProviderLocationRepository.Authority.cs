@@ -114,10 +114,6 @@ internal sealed partial class ZLinkProviderLocationRepository
         );
         AddCondition(
             conditions,
-            new ZLinkStoreCondition.Missing(IsolationKey(AuthorityMetaKey(key)))
-        );
-        AddCondition(
-            conditions,
             new ZLinkStoreCondition.Value(OwnerKey(token.OwnerId), owner.Value)
         );
         return null;
