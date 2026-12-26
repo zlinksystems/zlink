@@ -13,7 +13,7 @@ flowchart LR
     session -->|relay| townA
     townA -->|relocation| townB
     townB -->|GetOrCreate| instances
-    townB -->|Location / lease| location[Location server]
+    townB -->|Location / lease| location[(Location server)]
 ```
 
 This template is a reference. To build a new game, create a new project and design its nodes, Spots, Actors and messages for that game, using this template's structure and rules as reference; do not rename or edit this template in place into the game.
@@ -178,7 +178,7 @@ PowerShell:
 | `reconnect` | Actor identity and Dungeon RunId, Phase, Stage and roster after reconnect. |
 | `update` | Drain completion, preserved Dungeon state and Session identity, and a replacement instance accepting a distinct party run from the other channel. |
 
-`--check-domain` (`-CheckDomain`) runs domain boundary checks before any scenario nodes start. Selecting reconnect or update runs the party setup first. Each run owns a unique Compose project, LocationNamespace run prefix, and `.logs/run-<id>/` directory. Location server, mesh and STREAM ports are assigned by the OS. Cleanup failures fail the run.
+`--check-domain` (`-CheckDomain`) runs domain boundary checks before any scenario nodes start. Selecting reconnect or update runs the party setup first. Each run owns a unique Compose project, Location server, and `.logs/run-<id>/` directory. Location server, mesh and STREAM ports are assigned by the OS. Cleanup failures fail the run.
 
 ## Framework behavior to know
 

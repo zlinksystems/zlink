@@ -93,7 +93,6 @@ internal sealed class WorldRun(
         {
             EtcdEndpoint = etcdEndpoint,
             DungeonCapacity = foreground ? int.MaxValue : settings.DungeonCapacity,
-            LocationNamespace = dockerProject ?? project,
             MeshEndpoint = "tcp://127.0.0.1:0",
             StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
         };

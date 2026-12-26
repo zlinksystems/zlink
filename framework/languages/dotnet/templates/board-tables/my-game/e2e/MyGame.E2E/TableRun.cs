@@ -28,25 +28,61 @@ internal sealed class TableRun(
     private string WorldPrefix => project + ":";
     private string PlayerRecordsPrefix => persistenceSource?.PlayerRecordsKeyPrefix ?? WorldPrefix;
     public ServerEndpoints Endpoints =>
-        new([Endpoint], apiEndpoint, etcdEndpoint, redisEndpoint, PlayerRecordsPrefix);
+        new([Endpoint], apiEndpoint, redisEndpoint, PlayerRecordsPrefix);
 
     private string[] Compose(params string[] arguments) =>
         ["compose", "-f", Path.Combine(root, "docker-compose.yml"), "-p", project, .. arguments];
 
+    private async Task<string> StartLocationAsync(string networkProject, CancellationToken ct)
+    {
+        var image =
+            Environment.GetEnvironmentVariable("MY_GAME_LOCATION_IMAGE")
+            ?? throw new InvalidOperationException("Missing Location image.");
+        var name = project + "-location";
+        await Commands.RunAsync(
+            "docker",
+            [
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--label",
+                "my-game.e2e=" + networkProject,
+                "--network",
+                networkProject + "_default",
+                image,
+            ],
+            Path.Combine(runDirectory, "location-start.log"),
+            ct
+        );
+        containers.Add(name);
+        while (true)
+        {
+            var state = await Commands.RunAsync(
+                "docker",
+                ["inspect", "-f", "{{.State.Status}} {{.State.Health.Status}}", name],
+                Path.Combine(runDirectory, "location-health.log"),
+                ct
+            );
+            if (state == "running healthy")
+                return "http://" + name + ":2379";
+            if (state != "running starting")
+                throw new InvalidOperationException("Location server failed to start: " + state);
+            await Task.Delay(100, ct);
+        }
+    }
+
     public async Task StartAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(runDirectory);
-        if (persistenceSource is not null)
+        if (dockerProject is null)
         {
-            redisEndpoint = persistenceSource.Redis;
-            etcdEndpoint = persistenceSource.Location;
-        }
-        else if (dockerProject is null)
-        {
-            var configuredRedis = Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT");
-            var configuredLocation = Environment.GetEnvironmentVariable(
-                "ZLINK_LOCATION_TEST_ENDPOINT"
-            );
+            var configuredRedis =
+                persistenceSource?.Redis
+                ?? Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT");
+            var configuredLocation = persistenceSource is null
+                ? Environment.GetEnvironmentVariable("ZLINK_LOCATION_TEST_ENDPOINT")
+                : null;
             redisEndpoint = configuredRedis is { Length: > 0 } ? configuredRedis : "";
             etcdEndpoint = configuredLocation is { Length: > 0 } ? configuredLocation : "";
             if (etcdEndpoint.Length == 0 || redisEndpoint.Length == 0)
@@ -84,7 +120,7 @@ internal sealed class TableRun(
         else
         {
             redisEndpoint = "redis:6379";
-            etcdEndpoint = "http://location:2379";
+            etcdEndpoint = await StartLocationAsync(dockerProject, ct);
         }
         var api = await StartNodeAsync("api", "MyGame.Api", false, ct);
         apiEndpoint =
@@ -117,7 +153,6 @@ internal sealed class TableRun(
         {
             TableCapacity = tableCapacity,
             EtcdEndpoint = etcdEndpoint,
-            LocationNamespace = WorldPrefix,
             RedisEndpoint = redisEndpoint,
             KeyPrefix = WorldPrefix,
             PlayerRecordsKeyPrefix = configName == "api" ? PlayerRecordsPrefix : null,

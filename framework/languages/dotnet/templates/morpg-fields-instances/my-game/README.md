@@ -14,7 +14,7 @@ flowchart LR
     fieldA -->|relocation| fieldB
     fieldB -->|border pub/sub| fieldA
     fieldB -->|GetOrCreate| instances
-    fieldB -->|Location / lease| location[Location server]
+    fieldB -->|Location / lease| location[(Location server)]
 ```
 
 This template is a reference. To build a new game, create a new project and design its nodes, Spots, Actors and messages for that game, using this template's structure and rules as reference; do not rename or edit this template in place into the game.
@@ -182,7 +182,7 @@ PowerShell:
 
 Selecting reconnect or update includes party setup. `./run-e2e.sh --check-domain` (PowerShell `-CheckDomain`) runs 95 domain checks before starting play nodes.
 
-Each run owns a unique Compose project, LocationNamespace run prefix and `.logs/run-<id>/` directory. Location server, mesh and STREAM listeners use OS-assigned ports. The structure checker runs before Location server or node startup. Cleanup failures fail the run.
+Each run owns a unique Compose project, Location server and `.logs/run-<id>/` directory. Location server, mesh and STREAM listeners use OS-assigned ports. The structure checker runs before Location server or node startup. Cleanup failures fail the run.
 
 ## Framework behavior to know
 

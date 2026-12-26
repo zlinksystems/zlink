@@ -13,7 +13,7 @@ flowchart LR
     session -->|relay| lobby
     lobby -->|GetOrCreate| instanceA
     instanceA --- instanceB
-    lobby -->|Location / lease| location[Location server]
+    lobby -->|Location / lease| location[(Location server)]
 ```
 
 The Lobby and Instance roles (`lobby`, `instanceA`, and `instanceB`) explicitly register the shared stateless application Entry and initial party-admission handlers. The structure declares Entry only for those application registrations; Framework infrastructure Entry instances are not declared. Party state remains in the Lobby Party User Spot. Message Follow is explicitly 30 seconds; the safe-shutdown observation budget adds that duration to the existing host-operation budget. Each instance admits one Dungeon, so the relocated Dungeon fills the surviving instance and fresh work must use the replacement.

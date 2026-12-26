@@ -160,6 +160,9 @@ internal static class DomainChecks
             Snap(JsonSerializer.Deserialize<DungeonState>(snapshot)) == snapshot,
             "dungeon snapshot"
         );
+        Check(d.Leave("leader") == 1, "first departure");
+        Check(d.Leave("leader") == 1, "duplicate departure notification");
+        Check(d.Leave("member") == 0, "last departure");
         foreach (
             var value in new[]
             {

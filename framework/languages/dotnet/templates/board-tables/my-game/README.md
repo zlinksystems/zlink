@@ -133,7 +133,7 @@ Node stderr logs (`<node>.err.log`) include Framework message flow records becau
 
 On Unix sockets, Bash runs the runner with the caller's UID/GID and the socket's group so retained logs remain writable by the caller. Windows uses Docker Desktop's filesystem mapping. Build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`; node settings and control logs are in `.logs/run-<id>/`.
 
-For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. The Location server and player-records Redis run in Docker. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing player-records Redis in local or foreground mode. Each run uses a unique LocationNamespace and key prefix. After a local build, `--no-build` or `-NoBuild` skips compilation:
+For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. The Location server and player-records Redis run in Docker. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing player-records Redis in local or foreground mode. Each run uses a dedicated Location server and a unique Redis key prefix. After a local build, `--no-build` or `-NoBuild` skips compilation:
 
 ```sh
 ./run-e2e.sh --local
@@ -161,7 +161,7 @@ pwsh -NoProfile -File ./run-e2e.ps1 -Scenario table,reconnect,match,match-cancel
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 ```
 
-The runner checks the structure, then starts the Location server and player-records Redis, followed by API, Matchmaker, play nodes A and B, and Session. It uses OS-assigned loopback ports, a per-run LocationNamespace, and a Redis key prefix. It runs the scenarios after each process reports `READY` and cleans up the processes and containers it created. Configuration and logs are retained under `.logs/run-<id>/`.
+The runner checks the structure, then starts the Location server and player-records Redis, followed by API, Matchmaker, play nodes A and B, and Session. It uses OS-assigned loopback ports, a dedicated Location server with the default namespace, and a per-run Redis key prefix. It runs the scenarios after each process reports `READY` and cleans up the processes and containers it created. Configuration and logs are retained under `.logs/run-<id>/`.
 
 | Scenario | Verified behavior |
 | --- | --- |

@@ -170,7 +170,7 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 
 ## 배포 순서
 
-A와 B의 Location server namespace, Redis와 KeyPrefix를 분리합니다. channelA1(field@1), channelA2(field@2), channelB(field@1), sessionA, sessionB, accounts 순으로 시작합니다. accounts의 Worlds에는 각 Session의 READY 주소를 넣습니다. channelA1 용량은 1, channelA2 용량은 2입니다. 격리 update가 A1에서 create-update-zone으로 field@3을 생성하면 새 플레이어가 해당 노드에서 골드를 획득하는지 확인합니다. GoldBalance는 1000 ms마다 10을 지급하며 9,007,199,254,740,991을 초과하는 요청은 거부합니다. Zone은 연결된 플레이어 목록을 snapshot에 보관합니다.
+월드 A와 B에 각각 별도 Location 서버와 Redis를 배치합니다. 각 월드의 LocationNamespace를 해당 서버 설정에 맞추고 Redis KeyPrefix를 구분합니다. channelA1(field@1), channelA2(field@2), channelB(field@1), sessionA, sessionB, accounts 순으로 시작합니다. accounts의 Worlds에는 각 Session의 READY 주소를 넣습니다. channelA1 용량은 1, channelA2 용량은 2입니다. 격리 update가 A1에서 create-update-zone으로 field@3을 생성하면 새 플레이어가 해당 노드에서 골드를 획득하는지 확인합니다. GoldBalance는 1000 ms마다 10을 지급하며 9,007,199,254,740,991을 초과하는 요청은 거부합니다. Zone은 연결된 플레이어 목록을 snapshot에 보관합니다.
 
 server/config/*.json에 접근 가능한 EtcdEndpoint와 LocationNamespace, 게임 데이터용 RedisEndpoint와 배포별 KeyPrefix, mesh 및 STREAM 주소를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
 

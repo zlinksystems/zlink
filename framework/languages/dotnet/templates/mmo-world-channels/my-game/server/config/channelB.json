@@ -1,8 +1,8 @@
 {
-  "EtcdEndpoint": "http://127.0.0.1:2379",
+  "EtcdEndpoint": "http://127.0.0.1:2380",
   "Id": "channelB",
   "RedisEndpoint": "localhost:6380",
-  "LocationNamespace": "my-game",
+  "LocationNamespace": "zlink",
   "KeyPrefix": "my-game:world:B:",
   "MeshEndpoint": "tcp://127.0.0.1:0",
   "WorldId": "B",

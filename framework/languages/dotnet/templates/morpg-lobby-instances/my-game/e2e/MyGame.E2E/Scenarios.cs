@@ -49,7 +49,8 @@ internal static class Scenarios
                 && leaderLeft.ObjectGeneration == memberLeft.ObjectGeneration
                 && leaderLeft.RemainingPlayers == 1
                 && memberLeft.RemainingPlayers == 0,
-            "Dungeon departure identified a different Spot."
+            $"Expected departures from {dungeon.DungeonId} with one player then none. "
+                + $"Leader returned {leaderLeft}, member returned {memberLeft}."
         );
     }
 

@@ -183,7 +183,7 @@ Windows:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner validates `zlink.structure.json`, starts an isolated Compose project with two etcd Location servers and two Redis services on OS-assigned loopback ports, and launches channel, Session and accounts processes. Each run uses per-world LocationNamespace values and independent Redis key prefixes. Node configuration and stdout/stderr, including Framework message flow, are retained in `.logs/run-<id>/`. Cleanup removes only this run's processes and Compose project; cleanup failures fail the run.
+The runner validates `zlink.structure.json`, starts an isolated Compose project with two etcd Location servers and two Redis services on OS-assigned loopback ports, and launches channel, Session and accounts processes. Both worlds use the default namespace on separate Location servers and independent Redis key prefixes. Node configuration and stdout/stderr, including Framework message flow, are retained in `.logs/run-<id>/`. Cleanup removes only this run's processes and Compose project; cleanup failures fail the run.
 
 | Scenario | Verification |
 | --- | --- |
@@ -192,7 +192,7 @@ The runner validates `zlink.structure.json`, starts an isolated Compose project 
 | `reconnect` | A new connection binds the same Actor generation, channel and gold. |
 | `update` | channelA1 drains into channelA2, without affecting B. SessionInfo and gold remain unchanged. The source stops and a replacement starts with the same config, executes Zone lookup during bootstrap, and a new Zone on the replacement processes Player work. |
 
-Use `--check-structure` through the default script to validate without starting nodes, or combine `--local --no-build --check-structure` after a local build to validate without Docker. The structure declares a `mesh` on fixed Zones because `field@1` exists independently in both worlds. Logical identity is checked within its owning mesh. This differs from the current format document's composition-wide logical ID uniqueness requirement; the topology requires separate world namespaces.
+Use `--check-structure` through the default script to validate without starting nodes, or combine `--local --no-build --check-structure` after a local build to validate without Docker. The structure declares a `mesh` on fixed Zones because `field@1` exists independently in both worlds. Logical identity is checked within its owning mesh. This differs from the current format document's composition-wide logical ID uniqueness requirement; each world uses its own Location server.
 
 ## Framework behavior to know
 
@@ -212,7 +212,7 @@ Validated against the published Framework 0.35.0 packages.
 
 ## Deployment sequence
 
-1. Provision separate etcd Location server and Redis instances for worlds A and B. Configure distinct LocationNamespace values, Redis key prefixes and world IDs; Framework keys and `player:<id>` application keys share only their world's namespace.
+1. Provision separate etcd Location server and Redis instances for worlds A and B. Match each LocationNamespace to the corresponding server configuration. Use distinct Redis key prefixes and world IDs.
 2. Start channelA1 (`field@1`), channelA2 (`field@2`) and channelB (`field@1`). ChannelA1 has capacity one and channelA2 has capacity two so channelA2 can receive channelA1 during maintenance.
 3. Start sessionA and sessionB. Listener ports may be zero; use the actual endpoints from their `READY` JSON.
 4. Configure the accounts `Worlds` list with those Session endpoints, then start accounts. Its HTTP listener publishes the actual endpoint in `READY`.

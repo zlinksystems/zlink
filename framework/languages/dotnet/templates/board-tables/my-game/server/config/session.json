@@ -4,5 +4,5 @@
   "StreamEndpoint": "ws://127.0.0.1:0",
   "RedisEndpoint": "127.0.0.1:6379",
   "MeshEndpoint": "tcp://127.0.0.1:0",
-  "LocationNamespace": "my-game"
+  "LocationNamespace": "zlink"
 }

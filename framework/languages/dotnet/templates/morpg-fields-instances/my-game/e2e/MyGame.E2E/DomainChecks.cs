@@ -201,6 +201,9 @@ internal static class DomainChecks
                 && preparedRun.Advance()?.Reason == "run-not-active",
             "final stage"
         );
+        Check(preparedRun.Leave("leader") == 1, "first departure");
+        Check(preparedRun.Leave("leader") == 1, "duplicate departure notification");
+        Check(preparedRun.Leave("member") == 0, "last departure");
         Check(
             JsonSerializer.Serialize(
                 JsonSerializer.Deserialize<DungeonRun>(JsonSerializer.Serialize(preparedRun))

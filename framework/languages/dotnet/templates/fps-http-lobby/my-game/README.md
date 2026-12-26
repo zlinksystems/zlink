@@ -185,7 +185,7 @@ For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner checks the structure, starts its own Location server Compose project and node processes, and records stdout, stderr and message-flow diagnostics in `.logs/run-<id>/`. Location server and node listeners use OS-assigned ports; LocationNamespace uses a unique run prefix. Cleanup failures return exit code 1. Each scenario uses fresh node containers and an independent LocationNamespace run prefix; the invocation shares one Location server service. The fixture sets RoomCapacity to one, so after migration fills the surviving process, the replacement is the eligible provider for a new Room. Production defaults to unrestricted Room capacity.
+The runner checks the structure, starts its own Location server Compose project and node processes, and records stdout, stderr and message-flow diagnostics in `.logs/run-<id>/`. Location server and node listeners use OS-assigned ports. The nodes use the namespace configured on the Location server (default `zlink`). Cleanup failures return exit code 1. Each scenario starts fresh node containers and its own Location server. The fixture sets RoomCapacity to one, so after migration fills the surviving process, the replacement is the eligible provider for a new Room. Production defaults to unrestricted Room capacity.
 
 | Scenario | Checks |
 | --- | --- |

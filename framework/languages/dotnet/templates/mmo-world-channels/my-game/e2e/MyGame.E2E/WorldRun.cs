@@ -130,7 +130,6 @@ internal sealed class WorldRun(
             {
                 RedisEndpoint = redis[settings.WorldId],
                 EtcdEndpoint = location[settings.WorldId],
-                LocationNamespace = (dockerProject ?? project) + ":world:" + settings.WorldId,
                 KeyPrefix = (dockerProject ?? project) + ":world:" + settings.WorldId + ":",
                 MeshEndpoint = "tcp://127.0.0.1:0",
                 StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",

@@ -89,7 +89,6 @@ internal sealed class WorldRun(
         settings = settings with
         {
             EtcdEndpoint = etcdEndpoint,
-            LocationNamespace = dockerProject ?? project,
             MeshEndpoint = "tcp://127.0.0.1:0",
             StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
         };

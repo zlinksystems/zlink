@@ -39,6 +39,45 @@ internal sealed class MatchRun(
     private string[] Compose(params string[] arguments) =>
         ["compose", "-f", Path.Combine(root, "docker-compose.yml"), "-p", project, .. arguments];
 
+    private async Task<string> StartLocationAsync(string networkProject, CancellationToken ct)
+    {
+        var image =
+            Environment.GetEnvironmentVariable("MY_GAME_LOCATION_IMAGE")
+            ?? throw new InvalidOperationException("Missing Location image.");
+        var name = project + "-location";
+        await Commands.RunAsync(
+            "docker",
+            [
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--label",
+                "my-game.e2e=" + networkProject,
+                "--network",
+                networkProject + "_default",
+                image,
+            ],
+            Path.Combine(runDirectory, "location-start.log"),
+            ct
+        );
+        containers.Add(name);
+        while (true)
+        {
+            var state = await Commands.RunAsync(
+                "docker",
+                ["inspect", "-f", "{{.State.Status}} {{.State.Health.Status}}", name],
+                Path.Combine(runDirectory, "location-health.log"),
+                ct
+            );
+            if (state == "running healthy")
+                return "http://" + name + ":2379";
+            if (state != "running starting")
+                throw new InvalidOperationException("Location server failed to start: " + state);
+            await Task.Delay(100, ct);
+        }
+    }
+
     public async Task StartAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(runDirectory);
@@ -63,7 +102,7 @@ internal sealed class MatchRun(
             Console.WriteLine("[location] Ready");
         }
         else
-            etcdEndpoint = "http://location:2379";
+            etcdEndpoint = await StartLocationAsync(dockerProject, ct);
         foreach (var configName in new[] { "match-a", "match-b" })
         {
             var table = await StartNodeAsync(configName, "MyGame.Match", false, ct);
@@ -94,7 +133,6 @@ internal sealed class MatchRun(
             EtcdEndpoint = etcdEndpoint,
             RoomCapacity = foreground ? settings.RoomCapacity : 1,
             NetworkSync = networkSync,
-            LocationNamespace = project + ":",
             MeshEndpoint = "tcp://127.0.0.1:0",
             StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
         };

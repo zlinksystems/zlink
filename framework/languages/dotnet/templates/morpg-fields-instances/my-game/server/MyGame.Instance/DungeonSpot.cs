@@ -79,14 +79,16 @@ public sealed class DungeonSpot(
 
     public ValueTask OnLeaveActorAsync(PlayerActor actor, CancellationToken ct)
     {
-        state.Entered.Remove(actor.Context.ActorId);
+        state.Leave(actor.Context.ActorId);
         return ValueTask.CompletedTask;
     }
 
     public async ValueTask<DungeonLeft> LeaveAsync(PlayerActor actor, CancellationToken ct)
     {
+        var actorId = actor.Context.ActorId;
         await Context.LeaveActorAsync(actor, ct);
-        return new DungeonLeft(Context.SpotId, Context.ObjectGeneration, state.Entered.Count);
+        // A cross-node move sends the source leave notification one way.
+        return new DungeonLeft(Context.SpotId, Context.ObjectGeneration, state.Leave(actorId));
     }
 
     public ValueTask OnDisconnectActorAsync(PlayerActor actor, CancellationToken ct) =>

@@ -21,7 +21,7 @@ flowchart LR
     session -->|relay| lobby
     lobby -->|GetOrCreate| instanceA
     instanceA --- instanceB
-    lobby -->|Location / lease| location[Location server]
+    lobby -->|Location / lease| location[(Location server)]
 ```
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 해당 게임의 노드, Spot, Actor, 메시지를 설계합니다. 템플릿의 이름이나 내용을 바꿔 게임 프로젝트로 사용하지 않습니다.

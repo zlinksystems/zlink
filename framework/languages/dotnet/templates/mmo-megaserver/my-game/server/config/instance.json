@@ -1,7 +1,7 @@
 {
   "Id": "instance",
   "EtcdEndpoint": "http://127.0.0.1:2379",
-  "LocationNamespace": "my-game",
+  "LocationNamespace": "zlink",
   "MeshEndpoint": "tcp://127.0.0.1:0",
   "Capacity": 2,
   "RegionLimit": 2
