@@ -65,7 +65,6 @@ import {
   type ZLinkStoreReadResult,
   type ZLinkStoreScanResult,
   type ZLinkStoreScanCursor,
-  type ZLinkStoreScanItem,
   type ZLinkStoreValue,
   type ZLinkStoreVersion,
   type ZLinkStoreWriteRequest,
