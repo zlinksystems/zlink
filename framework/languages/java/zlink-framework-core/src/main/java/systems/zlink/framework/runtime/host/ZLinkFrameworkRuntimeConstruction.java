@@ -60,7 +60,10 @@ record ZLinkFrameworkRuntimeConstruction(
         ChannelRuntimeFactory channelRuntimeFactory,
         SpotRuntimeFactory spotRuntimeFactory,
         SpotRetireRuntimeFactory spotRetireRuntimeFactory,
-        java.util.function.Consumer<Runnable> callServicesPublication) {
+        java.util.function.Consumer<Runnable> callServicesPublication,
+        java.util.function.LongSupplier joinNanoTime,
+        java.time.InstantSource joinClock,
+        java.util.function.BiConsumer<java.time.Duration, Runnable> joinDelayScheduler) {
 
     static ZLinkFrameworkRuntimeConstruction defaults() {
         return new ZLinkFrameworkRuntimeConstruction(
@@ -136,7 +139,10 @@ record ZLinkFrameworkRuntimeConstruction(
                         targetAdmissionSealed,
                         stateMachines,
                         aggregateRelocationAuthorityStoreDecorator,
-                        targetNormalizerDecorator) ->
+                        targetNormalizerDecorator,
+                        joinNanoTime,
+                        joinClock,
+                        joinDelayScheduler) ->
                         new ZLinkUserSpotRetireRuntime(
                                 spots,
                                 actors,
@@ -150,8 +156,17 @@ record ZLinkFrameworkRuntimeConstruction(
                                 applicationVersion,
                                 maintenanceWave,
                                 sessionRelocationSealTimeout,
-                                targetAdmissionSealed),
-                Runnable::run);
+                                targetAdmissionSealed,
+                                stateMachines,
+                                aggregateRelocationAuthorityStoreDecorator,
+                                targetNormalizerDecorator,
+                                joinNanoTime == null ? System::nanoTime : joinNanoTime,
+                                joinClock == null ? java.time.InstantSource.system() : joinClock,
+                                joinDelayScheduler),
+                Runnable::run,
+                null,
+                null,
+                null);
     }
 
     @FunctionalInterface
@@ -206,6 +221,9 @@ record ZLinkFrameworkRuntimeConstruction(
                 List<?> stateMachines,
                 UnaryOperator<ZLinkLocationRepository> aggregateRelocationAuthorityStoreDecorator,
                 UnaryOperator<BiFunction<Object, ZLinkStoreCancellation, CompletionStage<Void>>>
-                        targetNormalizerDecorator);
+                        targetNormalizerDecorator,
+                java.util.function.LongSupplier joinNanoTime,
+                java.time.InstantSource joinClock,
+                java.util.function.BiConsumer<java.time.Duration, Runnable> joinDelayScheduler);
     }
 }

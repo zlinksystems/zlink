@@ -1409,7 +1409,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 Instant.ofEpochSecond(
                         Long.divideUnsigned(deadlineUnixMs, 1000L),
                         Long.remainderUnsigned(deadlineUnixMs, 1000L) * 1_000_000L);
-        Duration remaining = Duration.between(Instant.now(), deadline);
+        Duration remaining = Duration.between(sourceClock.instant(), deadline);
         Runnable expire =
                 () ->
                         securedRoutes.completeExceptionally(
