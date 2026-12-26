@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
@@ -331,24 +330,38 @@ public sealed partial class SpotCloseConformanceTests
     public async Task Idle_closing_Instance_Spot_aborted_before_Closing_commit_keeps_same_generation()
     {
         await using var host = await SpotCloseHost.StartAsync(
-            instanceSpotIdleTimeout: TimeSpan.FromMilliseconds(50)
+            instanceSpotIdleTimeout: TimeSpan.FromMilliseconds(250)
         );
         var spotId = $"idle-closing-pre-commit-abort-{Guid.NewGuid():N}";
-        var first = await host.RequestInstanceAsync(spotId, "initial");
+        host.Store.OnlyInstanceReadyToClosingPut = true;
         host.Store.HoldNextPutFor = spotId;
         host.Store.ConflictPutsFor = spotId;
         try
         {
+            var first = await host.RequestInstanceAsync(spotId, "initial");
+            var activation = await host
+                .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+                .Catalog.TryGetInstanceActivationAsync(
+                    spotId,
+                    SpotCloseHost.InstanceType,
+                    first.Generation
+                );
+            Assert.NotNull(activation);
+
             await host.Store.PutHeld.Task.WaitAsync(Wait);
             Assert.Equal("Ready", await host.AuthorityAsync(spotId));
 
             var pending = host.RequestInstanceAsync(spotId, "during-pre-commit");
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(activation, observeDeadline.Token);
             Assert.False(pending.IsCompleted);
             host.Store.ReleasePut.TrySetResult();
 
             var reply = await pending.WaitAsync(Wait);
             Assert.Equal("during-pre-commit", reply.Marker);
             Assert.Equal(first.Generation, reply.Generation);
+            Assert.Null(host.Store.HoldNextPutFor);
+            Assert.Null(host.Store.ConflictPutsFor);
             Assert.Equal(0, host.State.OnClosingCalls);
             Assert.Equal("Ready", await host.AuthorityAsync(spotId));
         }
@@ -358,17 +371,10 @@ public sealed partial class SpotCloseConformanceTests
         }
     }
 
-    private static bool IsClosingInstanceAuthorityRead(ZLinkStoreReadResult result)
-    {
-        if (result is not ZLinkStoreReadResult.Found found)
-            return false;
-        using var document = JsonDocument.Parse(found.Value.Bytes);
-        return document.RootElement.TryGetProperty("payload", out var payloadElement)
-            && payloadElement.ValueKind == JsonValueKind.String
-            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                Convert.FromBase64String(payloadElement.GetString()!),
-                out var payload
-            )
-            && payload.State == ZLinkInstanceSpotAuthorityState.Closing;
-    }
+    private static bool IsClosingInstanceAuthorityRead(ZLinkStoreReadResult result) =>
+        result is ZLinkStoreReadResult.Found found
+        && SpotCloseFaultStore.IsInstanceAuthorityState(
+            found.Value.Bytes,
+            ZLinkInstanceSpotAuthorityState.Closing
+        );
 }

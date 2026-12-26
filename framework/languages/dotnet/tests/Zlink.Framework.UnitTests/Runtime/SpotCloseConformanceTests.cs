@@ -3836,6 +3836,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal IZLinkLocationStore Inner => inner;
     internal string? HoldNextPutFor { get; set; }
     internal bool HoldAfterPut { get; set; }
+    internal bool OnlyInstanceReadyToClosingPut { get; set; }
     internal RoutingId? HoldAfterAggregateCommitForOwner { get; set; }
     internal TaskCompletionSource PutHeld { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -3905,10 +3906,10 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
         if (
             !HoldAfterPut
             && HoldNextPutFor is { } target
-            && request.Mutations.Any(mutation =>
-                mutation is ZLinkStoreMutation.Put put
-                && put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                && put.Key.Value.EndsWith("\0" + target, StringComparison.Ordinal)
+            && FindAuthorityPut(request, target) is { } heldPut
+            && (
+                !OnlyInstanceReadyToClosingPut
+                || await IsInstanceReadyToClosingPutAsync(heldPut, cancellationToken)
             )
         )
         {
@@ -3939,31 +3940,27 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
             Interlocked.Increment(ref _missingPlacementCalls);
         if (
             ConflictPutsFor is { } conflict
-            && request.Mutations.Any(mutation =>
-                mutation is ZLinkStoreMutation.Put put && put.Key.Value.Contains(conflict)
+            && FindAuthorityPut(request, conflict) is { } conflictPut
+            && (
+                !OnlyInstanceReadyToClosingPut
+                || await IsInstanceReadyToClosingPutAsync(conflictPut, cancellationToken)
             )
         )
         {
             ConflictPutsFor = null;
-            var put = request
-                .Mutations.OfType<ZLinkStoreMutation.Put>()
-                .Single(put =>
-                    put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                    && put.Key.Value.EndsWith("\0" + conflict, StringComparison.Ordinal)
-                );
             var current = Assert.IsType<ZLinkStoreReadResult.Found>(
-                await inner.ReadAsync(put.Key, cancellationToken)
+                await inner.ReadAsync(conflictPut.Key, cancellationToken)
             );
             var rewritten = Assert.IsType<ZLinkStoreWriteResult.Applied>(
                 await inner.WriteAsync(
                     new ZLinkStoreWriteRequest(
                         [],
-                        [new ZLinkStoreMutation.Put(put.Key, current.Value.Bytes, null)]
+                        [new ZLinkStoreMutation.Put(conflictPut.Key, current.Value.Bytes, null)]
                     ),
                     cancellationToken
                 )
             );
-            Assert.NotEqual(current.Value.Version, rewritten.PutVersions[put.Key]);
+            Assert.NotEqual(current.Value.Version, rewritten.PutVersions[conflictPut.Key]);
             return Assert.IsType<ZLinkStoreWriteResult.Conflict>(
                 await inner.WriteAsync(request, cancellationToken)
             );
@@ -4044,6 +4041,40 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
             OnAuthorityReleased?.Invoke();
         return written;
     }
+
+    internal static bool IsInstanceAuthorityState(
+        ReadOnlyMemory<byte> bytes,
+        ZLinkInstanceSpotAuthorityState expected
+    )
+    {
+        using var document = JsonDocument.Parse(bytes);
+        return document.RootElement.TryGetProperty("payload", out var payloadElement)
+            && payloadElement.ValueKind == JsonValueKind.String
+            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                Convert.FromBase64String(payloadElement.GetString()!),
+                out var payload
+            )
+            && payload.State == expected;
+    }
+
+    private static ZLinkStoreMutation.Put? FindAuthorityPut(
+        ZLinkStoreWriteRequest request,
+        string spotId
+    ) =>
+        request
+            .Mutations.OfType<ZLinkStoreMutation.Put>()
+            .FirstOrDefault(put =>
+                put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                && put.Key.Value.EndsWith("\0" + spotId, StringComparison.Ordinal)
+            );
+
+    private async ValueTask<bool> IsInstanceReadyToClosingPutAsync(
+        ZLinkStoreMutation.Put put,
+        CancellationToken cancellationToken
+    ) =>
+        IsInstanceAuthorityState(put.Bytes, ZLinkInstanceSpotAuthorityState.Closing)
+        && await inner.ReadAsync(put.Key, cancellationToken) is ZLinkStoreReadResult.Found current
+        && IsInstanceAuthorityState(current.Value.Bytes, ZLinkInstanceSpotAuthorityState.Ready);
 
     // The provider authority record is JSON whose payload field is base64;
     // any string field that decodes as an Instance authority payload is it.
