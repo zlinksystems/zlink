@@ -898,7 +898,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         });
     }
 
-    private static void EnqueueRoute(
+    internal static void EnqueueRoute(
         SpotDispatchState state,
         MeshReceiveBatch batch,
         int index,
@@ -917,29 +917,44 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         // releases only parts that dispatch did not transfer.
         var parts = batch.TakeMessage(index);
         var payloadOwner = batch.TakePayloadOwner(index);
-        var route = new ZLinkBackendRouteReceived(
-            parts,
-            record.SourceNodeRid,
-            record.SourceSpotId,
-            record.ReplyRouteId != 0 ? record.ReplyRouteId
-                : record.OperationId == default ? null
-                : record.OperationId.Low,
-            reply,
-            wireMetadata: record.ApplicationMetadata,
-            operationId: record.OperationId,
-            targetNodeGeneration: record.TargetNodeGeneration,
-            authorityOwnerGeneration: record.AuthorityOwnerGeneration,
-            ownerLeaseGeneration: record.OwnerLeaseGeneration,
-            messageFollowHopCount: record.MessageFollowHopCount,
-            sourceNodeGeneration: record.SourceBindingGeneration,
-            requestSource: requestSource,
-            deadlineUnixMs: deadlineUnixMs,
-            payloadOwner: payloadOwner,
-            instanceIntent: record.InstanceIntent,
-            readyInstanceRoute: record.ReadyInstanceRoute,
-            terminalReply: record.CaptureTerminalReplyRoute()
-        );
-        state.Routes.Enqueue(route);
+        try
+        {
+            var route = new ZLinkBackendRouteReceived(
+                parts,
+                record.SourceNodeRid,
+                record.SourceSpotId,
+                record.ReplyRouteId != 0 ? record.ReplyRouteId
+                    : record.OperationId == default ? null
+                    : record.OperationId.Low,
+                reply,
+                wireMetadata: record.ApplicationMetadata,
+                operationId: record.OperationId,
+                targetNodeGeneration: record.TargetNodeGeneration,
+                authorityOwnerGeneration: record.AuthorityOwnerGeneration,
+                ownerLeaseGeneration: record.OwnerLeaseGeneration,
+                messageFollowHopCount: record.MessageFollowHopCount,
+                sourceNodeGeneration: record.SourceBindingGeneration,
+                requestSource: requestSource,
+                deadlineUnixMs: deadlineUnixMs,
+                payloadOwner: payloadOwner,
+                instanceIntent: record.InstanceIntent,
+                readyInstanceRoute: record.ReadyInstanceRoute,
+                terminalReply: record.CaptureTerminalReplyRoute()
+            );
+            state.Routes.Enqueue(route);
+        }
+        catch
+        {
+            try
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+            }
+            finally
+            {
+                payloadOwner?.Dispose();
+            }
+            throw;
+        }
     }
 
     // Node/channel-addressed records (owned by the node). Requests carry the reply

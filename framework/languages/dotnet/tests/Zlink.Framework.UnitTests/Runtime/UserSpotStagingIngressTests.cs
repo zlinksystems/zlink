@@ -246,6 +246,16 @@ public sealed class UserSpotStagingIngressTests
         {
             completion = await WaitForCompletionAsync(source, transportRequestOp)
                 .WaitAsync(TimeSpan.FromSeconds(3));
+            if (stalled)
+            {
+                // The transport can time out before the last Store read is canceled.
+                // Keep the decision pending until every read observes cancellation.
+                await WaitUntilAsync(() =>
+                    staging.Reads.All(token => token.IsCancellationRequested)
+                );
+                Assert.Equal(3, staging.Reads.Count);
+                Assert.All(staging.Reads, token => Assert.True(token.IsCancellationRequested));
+            }
         }
         finally
         {
@@ -259,11 +269,6 @@ public sealed class UserSpotStagingIngressTests
             Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, completion.FailureErrno);
         Assert.Equal(string.Empty, completion.Payload);
         await drops.AssertDroppedAsync(2);
-        if (stalled)
-        {
-            Assert.Equal(3, staging.Reads.Count);
-            Assert.All(staging.Reads, token => Assert.True(token.IsCancellationRequested));
-        }
         Assert.Equal(0, harness.QueuedCount);
         Assert.Equal(0, harness.ExecutedCount);
 
@@ -287,21 +292,57 @@ public sealed class UserSpotStagingIngressTests
         Assert.Equal(new[] { "saved-work", "after-abort" }, harness.Executed);
     }
 
-    [Fact]
-    public async Task Staged_request_uses_the_header_deadline_before_the_mesh_default()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Staged_request_uses_the_header_deadline_before_the_mesh_default(bool queued)
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(context, MeshName);
-        await using var target = new ZLinkManagedMeshNode(context, MeshName)
+        var clock = new IngressClock();
+        await using var target = new ZLinkManagedMeshNode(
+            context,
+            MeshName,
+            deadlineTimeProvider: clock
+        )
         {
             DefaultRequestTimeout = TimeSpan.FromSeconds(30),
         };
+        using var drops = new IngressDrops(target);
         var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
             source,
             target
         );
         await using var harness = await SpotDispatchHarness.CreateAsync(target, spot);
         var targetNodeGeneration = target.Status().LifecycleGeneration;
+
+        var reads = 0;
+        var decision = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        staging.OnConfirmLookup = _ =>
+            () =>
+            {
+                Interlocked.Increment(ref reads);
+                return decision.Task;
+            };
+        if (queued)
+        {
+            using var blocker = Message.From("blocker");
+            Assert.Equal(
+                SubmitResult.Ok,
+                source.SendToSpot(
+                    sourceRid.ToHex(),
+                    targetRid,
+                    spot.SpotId,
+                    SpotGeneration,
+                    [blocker],
+                    SendFlags.None,
+                    metadata: default
+                )
+            );
+            await WaitUntilAsync(() => Volatile.Read(ref reads) == 1);
+        }
 
         using var followRequest = ZLinkEnvelopeCodec.EncodeHeader(
             new ZLinkEnvelopeHeader(
@@ -310,7 +351,7 @@ public sealed class UserSpotStagingIngressTests
                 "follow-request",
                 "application/json",
                 "correlation",
-                DateTimeOffset.UtcNow.AddSeconds(1),
+                clock.GetUtcNow().AddSeconds(2),
                 null,
                 null,
                 null
@@ -331,7 +372,7 @@ public sealed class UserSpotStagingIngressTests
                 deadlineUnixMs: FutureDeadlineUnixMs(),
                 [followRequest],
                 out var transportRequestOp,
-                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(10),
                 SendFlags.None,
                 metadata: default
             )
@@ -339,16 +380,27 @@ public sealed class UserSpotStagingIngressTests
 
         try
         {
+            if (queued)
+            {
+                await WaitUntilAsync(() => staging.Requests.Count == 2);
+                clock.Advance(TimeSpan.FromSeconds(3));
+                decision.SetResult(false);
+            }
             var completion = await WaitForCompletionAsync(source, transportRequestOp)
-                .WaitAsync(TimeSpan.FromSeconds(3));
+                .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal((int)RequestResult.TimedOut, completion.TerminalResult);
-            Assert.True(Assert.Single(staging.Reads).IsCancellationRequested);
+            Assert.Equal(1, Volatile.Read(ref reads));
+            if (queued)
+                await drops.AssertDroppedAsync(1);
+            else
+                Assert.True(Assert.Single(staging.Reads).IsCancellationRequested);
+            drops.AssertNoRequestDrops();
             Assert.Equal(0, harness.QueuedCount);
             Assert.Equal(0, harness.ExecutedCount);
         }
         finally
         {
-            staging.Complete(accepted: false);
+            decision.TrySetResult(false);
         }
     }
 
@@ -1506,6 +1558,50 @@ public sealed class UserSpotStagingIngressTests
     }
 
     [Fact]
+    public void Route_construction_failure_releases_parts_and_payload_owner_once()
+    {
+        var state = new ZLinkMeshDispatchPump.SpotDispatchState();
+        using var first = Message.From("first");
+        using var second = Message.From("second");
+        var disposed = 0;
+        var owner = new TrackingDisposable(() => disposed++);
+        var metadata = new Pb.MetadataFrame();
+        metadata.Items.Add(new Pb.MetadataEntry { Key = "duplicate", Value = "first" });
+        metadata.Items.Add(new Pb.MetadataEntry { Key = "duplicate", Value = "second" });
+        var record = new MeshReceiveRecord(
+            MeshRecordKind.SpotSend,
+            MeshReadyDomains.Application,
+            RoutingId.From("remote-source"),
+            "sender",
+            1,
+            default,
+            default,
+            MeshOperationKind.SpotRequest,
+            null,
+            null,
+            metadata,
+            0,
+            2,
+            0,
+            0,
+            null
+        );
+
+        using (var batch = new MeshReceiveBatch())
+        {
+            batch.Add(record, [first, second], owner);
+            Assert.Throws<ArgumentException>(() =>
+                ZLinkMeshDispatchPump.EnqueueRoute(state, batch, 0, record, null)
+            );
+            Assert.Empty(state.Routes);
+            Assert.Equal(1, disposed);
+            Assert.True(MessageTestAssertions.IsDisposed(first));
+            Assert.True(MessageTestAssertions.IsDisposed(second));
+        }
+        Assert.Equal(1, disposed);
+    }
+
+    [Fact]
     public async Task Pump_late_confirm_after_unregister_rejects_once_and_disposes_payload()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -2449,6 +2545,20 @@ public sealed class UserSpotStagingIngressTests
         }
     }
 
+    private sealed class IngressClock : TimeProvider
+    {
+        private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+
+        public override DateTimeOffset GetUtcNow() => _start.AddTicks(GetTimestamp());
+
+        internal void Advance(TimeSpan elapsed) => Interlocked.Add(ref _ticks, elapsed.Ticks);
+    }
+
     private sealed class IngressDrops : IDisposable
     {
         private readonly BlockingDiagnosticLogger<ZLinkManagedMeshNode> _logger = new(
@@ -2457,6 +2567,7 @@ public sealed class UserSpotStagingIngressTests
         );
         private readonly MeterListener _listener = new();
         private readonly ConcurrentQueue<string> _reasons = new();
+        private long _requestDrops;
 
         internal IngressDrops(ZLinkManagedMeshNode target)
         {
@@ -2476,20 +2587,30 @@ public sealed class UserSpotStagingIngressTests
                 {
                     var fields = tags.ToArray();
                     if (
-                        value == 1
-                        && fields.Any(tag => tag.Key == "mesh_name" && Equals(tag.Value, MeshName))
+                        fields.Any(tag => tag.Key == "mesh_name" && Equals(tag.Value, MeshName))
                         && fields.Any(tag => tag.Key == "surface" && Equals(tag.Value, "spot"))
-                        && fields.Any(tag => tag.Key == "message_kind" && Equals(tag.Value, "send"))
                     )
-                        _reasons.Enqueue((string)fields.Single(tag => tag.Key == "reason").Value!);
+                    {
+                        var kind = fields.Single(tag => tag.Key == "message_kind").Value;
+                        if (Equals(kind, "request"))
+                            Interlocked.Add(ref _requestDrops, value);
+                        if (value == 1 && Equals(kind, "send"))
+                            _reasons.Enqueue(
+                                (string)fields.Single(tag => tag.Key == "reason").Value!
+                            );
+                    }
                 }
             );
             _listener.Start();
         }
 
+        internal void AssertNoRequestDrops() =>
+            Assert.Equal(0, Interlocked.Read(ref _requestDrops));
+
         internal async Task AssertDroppedAsync(int count)
         {
             await WaitUntilAsync(() => _reasons.Count >= count && _logger.Entries.Count >= count);
+            AssertNoRequestDrops();
             Assert.Equal(count, _reasons.Count);
             Assert.All(_reasons, value => Assert.Equal("stale_target", value));
             Assert.Equal(count, _logger.Entries.Count);
