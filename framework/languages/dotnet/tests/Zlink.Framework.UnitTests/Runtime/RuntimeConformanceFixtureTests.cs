@@ -1448,13 +1448,13 @@ public sealed class RuntimeConformanceFixtureTests
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
+            // Only the claim timeout scenario advances the clock shared by the host and store.
+            var time = ownerClaimTimeout?.Time ?? new ControllableTimeProvider();
+            options.UseTestTimeProvider(time);
             if (ownerClaimTimeout is null)
-                options.UseTestLocationStore();
+                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore(time));
             else
-            {
                 options.AddLocationStore(ownerClaimTimeout);
-                options.UseTestTimeProvider(ownerClaimTimeout.Time);
-            }
             if (nodes.Any(static node => node.GetProperty("instanceSpotFactory").GetBoolean()))
                 options.AddRelocationStore(new InMemoryRelocationStore());
             var locations = options.ConfigureLocations();
