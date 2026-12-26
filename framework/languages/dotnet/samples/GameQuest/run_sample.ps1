@@ -197,6 +197,7 @@ try {
     if ($IsWindows) { Stop-Process -Id $ownerProcess.Id -Force }
     else { $ownerProcess.Kill($true) }
     $ownerProcess.WaitForExit()
+    if (-not $IsWindows -and $ownerProcess.ExitCode -ne 137) { throw "GameQuest owner process failed with exit code $($ownerProcess.ExitCode) after termination" }
     Unregister-SampleProcess -Process $ownerProcess
     $ownerProcess.Dispose()
     New-Item -ItemType File -Path $GAMEQUEST_OWNER_LOSS_RELEASE_FILE | Out-Null

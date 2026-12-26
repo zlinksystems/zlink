@@ -550,17 +550,17 @@ function Stop-SampleProcess {
 
     if ($Process.HasExited) { return }
     if (-not $Force) {
-        if ($IsWindows) {
-            try {
+        try {
+            if ($IsWindows) {
                 [Zlink.SampleWindowsProcessGroup]::SendBreak($Process.Id)
             }
-            catch {
-                $Process.Refresh()
-                if (-not $Process.HasExited) { throw }
+            else {
+                Send-SampleProcessSigterm -ProcessId $Process.Id
             }
         }
-        else {
-            Send-SampleProcessSigterm -ProcessId $Process.Id
+        catch {
+            $Process.Refresh()
+            if (-not $Process.HasExited) { throw }
         }
         if ($Process.WaitForExit($GraceMilliseconds)) { return }
     }
