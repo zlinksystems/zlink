@@ -102,6 +102,7 @@ class object_t
                            uint32_t weight_,
                            uint64_t connection_id_);
     void send_hiccup (zlink::pipe_t *destination_, void *pipe_, uint64_t generation_);
+    void send_pipe_drain (zlink::pipe_t *destination_);
     void send_pipe_term (zlink::pipe_t *destination_);
     bool send_pipe_term_ack (zlink::pipe_t *destination_);
     void send_pipe_hwm (zlink::pipe_t *destination_, uint64_t inhwm_, uint64_t outhwm_);
@@ -141,6 +142,7 @@ class object_t
     virtual void process_peer_weight (uint32_t weight_,
                                       uint64_t connection_id_);
     virtual void process_hiccup (void *pipe_, uint64_t generation_);
+    virtual void process_pipe_drain ();
     virtual void process_pipe_term ();
     virtual void process_pipe_term_ack ();
     virtual void process_pipe_hwm (uint64_t inhwm_, uint64_t outhwm_);

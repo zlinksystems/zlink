@@ -448,7 +448,7 @@ std::size_t tcp_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
         return static_cast<std::size_t> (rc);
     }
     if (rc == 0) {
-        errno = EPIPE;
+        errno = 0;
         if (tcp_stats_on)
             ++tcp_read_some_errors;
         return 0;
@@ -491,7 +491,7 @@ std::size_t tcp_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
     }
 
     if (rc == 0) {
-        errno = EPIPE;
+        errno = 0;
         if (tcp_stats_on)
             ++tcp_read_some_errors;
         return 0;

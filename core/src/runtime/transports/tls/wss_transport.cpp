@@ -89,6 +89,7 @@ void wss_transport_t::close (const connection_close_t &how_)
         asio_closing_connections_t::close (
           std::move (connection->stream.next_layer ().next_layer ()), how_);
         connection->read_message_state.reset ();
+        connection->read_eof = false;
     }
 }
 
