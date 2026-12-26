@@ -1510,6 +1510,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::vector<relocation_target_attempt_t> attempts,
       std::optional<framework_exception_t> failure = std::nullopt);
     std::map<relocation_attempt_key_t, relocation_target_attempt_t> _relocation_target_attempts;
+    std::function<void ()> _finishing_relocation_target_wait_observer;
     std::shared_ptr<stateful::authority_relocation_port_t> _relocation_authority;
     std::shared_ptr<stateful::aggregate_authority_port_t> _aggregate_relocation_authority;
     /* Cutover wait measured from the relay-ready reply

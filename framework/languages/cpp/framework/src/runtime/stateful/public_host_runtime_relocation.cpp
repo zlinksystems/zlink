@@ -572,15 +572,20 @@ task_t<void> public_host_runtime_t::await_finishing_relocation_targets (
 {
     for (;;) {
         std::vector<task_t<void>> terminals;
-        co_await _relocation_session_terminal_lane.run_task ([this, &terminals] {
+        std::function<void ()> on_waiting;
+        co_await _relocation_session_terminal_lane.run_task ([this, &terminals, &on_waiting] {
             for (const auto &[key, attempt] : _relocation_target_attempts) {
                 (void) key;
                 if (relocation_target_holds_publication (attempt))
                     terminals.push_back (attempt.terminal->task ());
             }
+            if (!terminals.empty ())
+                on_waiting = _finishing_relocation_target_wait_observer;
         });
         if (terminals.empty ())
             co_return;
+        if (on_waiting)
+            on_waiting ();
         for (auto &terminal : terminals) {
             if (deadline_at == std::chrono::steady_clock::time_point::max ()) {
                 co_await terminal;

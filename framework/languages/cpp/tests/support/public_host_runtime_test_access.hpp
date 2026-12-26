@@ -280,6 +280,9 @@ struct public_host_runtime_test_access_t
                            const stateful::object_ref_t &object,
                            bool pending_request);
 
+    static void observe_finishing_relocation_target_wait (public_host_runtime_t &host,
+                                                          std::function<void ()> on_waiting);
+
     enum class authority_interleaving_t
     {
         unchanged,

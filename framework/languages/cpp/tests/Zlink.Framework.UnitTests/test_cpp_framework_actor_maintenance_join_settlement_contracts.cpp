@@ -313,6 +313,9 @@ bool contract_has_version_condition (const fw::store_write_request_t &request,
     return false;
 }
 
+bool contract_wait_until (const std::function<bool ()> &predicate,
+                          std::chrono::milliseconds budget);
+
 bool contract_wait_task (fw::task_t<void> task, std::chrono::milliseconds budget)
 {
     const auto deadline = std::chrono::steady_clock::now () + budget;
@@ -548,6 +551,175 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                    .result ();
     ASSERT_TRUE (probe) << (probe.error () ? probe.error ()->what () : "");
     EXPECT_EQ (probe.value ().value, 11);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      PostCommitNormalizeOwnershipMismatchAbortsBeforeJoinCallbackAndDispatch)
+{
+    struct replace_authority_on_normalize_store_t final : public fw::location_store_t
+    {
+        explicit replace_authority_on_normalize_store_t (
+          std::shared_ptr<fw::location_store_t> inner) :
+            _inner (std::move (inner)), _actor_row (contract_actor_store_key ())
+        {
+        }
+
+        fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+        {
+            co_return co_await _inner->read (std::move (key));
+        }
+
+        fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+        {
+            co_return co_await _inner->scan (std::move (request));
+        }
+
+        fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+        {
+            bool mark_committed = false;
+            bool mark_completed = false;
+            const bool versioned = contract_has_version_condition (request, _actor_row);
+            for (const auto &mutation : request.mutations) {
+                const auto *put = std::get_if<fw::store_put_t> (&mutation);
+                if (!put || put->key.value != _actor_row.value)
+                    continue;
+                const auto phase = contract_relocation_phase (put->bytes);
+                if (versioned && phase == "committed")
+                    mark_committed = true;
+                if (versioned && phase == "completed")
+                    mark_completed = true;
+            }
+            if (mark_completed && _committed.load (std::memory_order_acquire)
+                && !_replaced.exchange (true, std::memory_order_acq_rel)) {
+                const auto current = co_await _inner->read (_actor_row);
+                const auto *found = std::get_if<fw::store_found_t> (&current);
+                if (found) {
+                    auto doc = nlohmann::json::parse (found->value.bytes);
+                    {
+                        std::lock_guard lock (_mutex);
+                        _previous_owner_id = doc["ownerId"].get<std::string> ();
+                        _previous_lease_gen =
+                          std::stoll (doc["ownerLeaseGeneration"].get<std::string> ());
+                    }
+                    const auto next_gen =
+                      std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()) + 1u;
+                    doc["authorityOwnerGeneration"] = std::to_string (next_gen);
+                    doc["ownerId"] = "replacement-owner";
+                    doc["ownerLeaseGeneration"] = "999999";
+                    doc["allocation"]["descriptor"]["routingIdHex"] =
+                      zlink::routing_id_t::from (first_rid).to_hex ();
+                    doc.erase ("aggregate");
+                    const auto dumped = doc.dump ();
+                    std::vector<std::byte> bytes (dumped.size ());
+                    std::transform (dumped.begin (), dumped.end (), bytes.begin (),
+                                    [] (char ch) { return static_cast<std::byte> (ch); });
+                    fw::store_write_request_t replacement;
+                    replacement.conditions.push_back (
+                      fw::store_version_condition_t{_actor_row, found->value.version});
+                    replacement.mutations.push_back (
+                      fw::store_put_t{_actor_row, std::move (bytes), std::nullopt});
+                    (void) co_await _inner->write (std::move (replacement));
+                }
+                _injected.complete (fw::result_t<void>::success ());
+            }
+            auto result = co_await _inner->write (std::move (request));
+            if (mark_committed && std::holds_alternative<fw::store_write_applied_t> (result))
+                _committed.store (true, std::memory_order_release);
+            co_return result;
+        }
+
+        fw::task_t<void> injected () { return _injected.task (); }
+
+        std::pair<std::string, std::int64_t> previous_owner () const
+        {
+            std::lock_guard lock (_mutex);
+            return {_previous_owner_id, _previous_lease_gen};
+        }
+
+      private:
+        std::shared_ptr<fw::location_store_t> _inner;
+        fw::store_key_t _actor_row;
+        mutable std::mutex _mutex;
+        std::atomic<bool> _committed{false};
+        std::atomic<bool> _replaced{false};
+        std::string _previous_owner_id;
+        std::int64_t _previous_lease_gen = 0;
+        fw::task_completion_source_t<void> _injected;
+    };
+
+    auto evidence = std::make_shared<observations_t> ();
+    std::atomic<int> joined_callbacks{0};
+    evidence->joined_view = [&joined_callbacks] (fw::actor_id_t) -> fw::task_t<void> {
+        joined_callbacks.fetch_add (1, std::memory_order_acq_rel);
+        co_return;
+    };
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto target_store = std::make_shared<replace_authority_on_normalize_store_t> (shared);
+
+    host_t source, target;
+    release_callbacks_t release{*evidence};
+    start_cross_node_join_pair (source, target, evidence, shared, target_store);
+    ASSERT_TRUE (contract_wait_task (target_store->injected (), 10s));
+
+    const auto &target_registrations =
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ());
+    ASSERT_FALSE (target_registrations.empty ());
+    const auto target_state = target_registrations.front ()->spot_state;
+    ASSERT_NE (target_state, nullptr);
+    const auto target_native = fw::detail::spot_node_runtime_t (target_state).native_node ();
+    ASSERT_NE (target_native, nullptr);
+
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return !target_native->has_finishing_relocation_target ().result ().value (); }, 10s));
+
+    // Confirm the previous target's owner lease is still live in the Store.
+    const auto [prev_owner_id, prev_lease_gen] = target_store->previous_owner ();
+    ASSERT_FALSE (prev_owner_id.empty ());
+    ASSERT_GT (prev_lease_gen, 0);
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    const auto lease_read = target_services.get_required<fw::location_repository_t> ()
+                              .read_owner_lease (prev_owner_id)
+                              .result ();
+    ASSERT_TRUE (lease_read);
+    const auto *lease = std::get_if<fw::owner_lease_found_t> (&lease_read.value ());
+    ASSERT_NE (lease, nullptr);
+    EXPECT_EQ (lease->token.owner_id, prev_owner_id);
+    EXPECT_EQ (lease->token.lease_generation, prev_lease_gen);
+    EXPECT_GT (lease->lease_expires_at, lease->store_now);
+
+    // Join callbacks and local dispatch must not open on the superseded target.
+    EXPECT_EQ (joined_callbacks.load (std::memory_order_acquire), 0);
+    {
+        std::lock_guard lock (evidence->mutex);
+        EXPECT_EQ (std::count (evidence->completion_owners.begin (),
+                               evidence->completion_owners.end (), second_rid),
+                   0);
+    }
+    const std::size_t target_instances =
+      target_state->lane.run ([&] { return target_state->actor_instances.size (); }).get ();
+    EXPECT_EQ (target_instances, 0u);
+
+    // _objects must not remain stuck in recovering.
+    const auto object =
+      target_native->objects ().find (fw::runtime::stateful::object_kind_t::actor, actor_id);
+    EXPECT_FALSE (object.has_value ());
+    const auto inventory =
+      target_native->objects ()
+        .try_begin_maintenance_inventory (true, std::chrono::steady_clock::now () + 2s)
+        .result ();
+    ASSERT_TRUE (inventory);
+    ASSERT_TRUE (inventory.value ().has_value ());
+    const auto &items = *inventory.value ();
+    const auto recovering = std::find_if (items.begin (), items.end (), [] (const auto &item) {
+        return item.owner.kind == fw::runtime::stateful::object_kind_t::actor
+               && item.owner.key == actor_id
+               && item.state == fw::runtime::stateful::object_state_t::recovering;
+    });
+    EXPECT_EQ (recovering, items.end ());
+    target_native->objects ().end_maintenance_inventory ().result ().value ();
+
+    const auto stopped = target.app.shutdown (5s).result ();
+    ASSERT_TRUE (stopped);
 }
 
 TEST (ActorMaintenanceJoinSettlementContracts, PostCommitReadPermanentFailureStopsRetrying)
@@ -1479,6 +1651,22 @@ TEST (ActorMaintenanceJoinSettlementContracts,
       target_native->objects ().find (fw::runtime::stateful::object_kind_t::user_spot, local_spot);
     ASSERT_TRUE (spot_object);
 
+    auto waiting_for_finishing_target = std::make_shared<fw::task_completion_source_t<void>> ();
+    fw::runtime::host::public_host_runtime_test_access_t::observe_finishing_relocation_target_wait (
+      *target_native, [waiting_for_finishing_target] {
+          waiting_for_finishing_target->complete (fw::result_t<void>::success ());
+      });
+    struct wait_observer_guard_t
+    {
+        fw::runtime::host::mesh_node_t *native;
+        ~wait_observer_guard_t ()
+        {
+            if (native)
+                fw::runtime::host::public_host_runtime_test_access_t::
+                  observe_finishing_relocation_target_wait (*native, {});
+        }
+    } wait_observer_guard{target_native.get ()};
+
     auto reloc_task =
       target.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 10s});
     ASSERT_TRUE (contract_wait_until (
@@ -1502,7 +1690,17 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     } guard{finishing_terminal};
 
     target_store->release ();
-    std::this_thread::sleep_for (80ms);
+    const bool waiting_observed = contract_wait_until (
+      [&] {
+          return waiting_for_finishing_target->task ().await_ready ()
+                 || target.app.runtime_state () == fw::framework_runtime_state_t::relocating
+                 || reloc_task.await_ready ();
+      },
+      10s);
+    ASSERT_TRUE (waiting_observed);
+    ASSERT_TRUE (waiting_for_finishing_target->task ().await_ready ())
+      << "post-seal preflight bypassed waiting for finishing incoming target";
+    EXPECT_NE (target.app.runtime_state (), fw::framework_runtime_state_t::relocating);
     EXPECT_FALSE (reloc_task.await_ready ())
       << "post-seal preflight must wait for finishing incoming target instead of returning "
          "operation_in_progress";
