@@ -427,9 +427,9 @@ class actor_client_impl_t final : public actor_client_t,
 
     struct bg_revalidation_guard_t
     {
-        std::weak_ptr<actor_client_impl_t> weak_self;
-        std::string actor_id;
-        route_revalidation_handle_t handle;
+        const std::weak_ptr<actor_client_impl_t> &weak_self;
+        const std::string &actor_id;
+        const route_revalidation_handle_t &handle;
 
         ~bg_revalidation_guard_t () noexcept
         {
