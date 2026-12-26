@@ -100,7 +100,7 @@ import {
   ZLinkSubmitStatus,
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
-import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
+import { encodeRoutingIdStorageHex, routingIdsEqual, toBackendRoutingId } from '../routing-id';
 import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { reportActorJoinCallbackFailure } from './spot-actor-membership';
 import { ZLinkEntrySpotActivation } from './spot-entry-activation';
@@ -194,6 +194,10 @@ export interface ZLinkSpotNodeRuntimeManagerOptions {
 
 export class ZLinkSpotNodeRuntimeManager {
   readonly meshNodes = new Map<string, ZLinkBackendMeshNode>();
+  private readonly meshNodeIdentities = new Map<
+    string,
+    { readonly routingId: RoutingId; readonly lifecycleGeneration: bigint }
+  >();
   private readonly meshPumps = new Map<string, ZLinkMeshDispatchPump>();
   private readonly meshCompletions = new Map<string, ZLinkMeshCompletionTable>();
   readonly entryActivations = new Map<string, ZLinkEntrySpotActivation>();
@@ -206,6 +210,8 @@ export class ZLinkSpotNodeRuntimeManager {
   private readonly autoConnectLoops: ZLinkAutoConnectLoop[] = [];
   private readonly publishedMeshNodeDescriptors = new Map<string, ZLinkMeshNodeDescriptor>();
   private unsubscribeStallConfirmation?: () => void;
+  private unsubscribeStoreReplaced?: () => void;
+  private unsubscribePeerOwnerReadObserver?: () => void;
   // Keep the revision source separate from the cached Store row. A new owner
   // lease may require a NewClaim against an empty Store, while peers still
   // retain the monotonic revision from this MeshNode lifecycle.
@@ -237,28 +243,56 @@ export class ZLinkSpotNodeRuntimeManager {
     options: ZLinkLocationOptionOverrides,
     events?: ZLinkLocationEventSink
   ): void {
-    this.unsubscribeStallConfirmation?.();
-    this.locationAutoConnect = createSpotNodeLocationAutoConnectContext(
+    this.releaseLocationAutoConnectBindings();
+    const location = createSpotNodeLocationAutoConnectContext(
       runtime,
       stores,
       options,
       events,
       (meshName, descriptors) =>
-        this.meshNodes.get(meshName)?.refreshSessionOwnerLeases?.(descriptors)
+        this.meshNodes.get(meshName)?.refreshSessionOwnerLeases?.(descriptors),
+      (meshName) => {
+        const token = runtime.currentOwnerToken;
+        if (token === undefined) return undefined;
+        let identity = this.meshNodeIdentities.get(meshName);
+        if (identity === undefined) {
+          const node = this.meshNodes.get(meshName);
+          if (node === undefined) return undefined;
+          const status = node.status();
+          identity = {
+            routingId: status.routingId,
+            lifecycleGeneration: status.lifecycleGeneration
+          };
+          this.meshNodeIdentities.set(meshName, identity);
+        }
+        return {
+          ownerId: token.ownerId,
+          leaseGeneration: token.leaseGeneration,
+          nodeRid: identity.routingId,
+          nodeGeneration: identity.lifecycleGeneration
+        };
+      }
     );
-    const contacts = {
-      directNews: () => runtime.directNews(),
-      confirmation: () => runtime.confirmation(),
-      peerReady: (connection: string) => runtime.peerReady(connection),
-      peerClosed: (connection: string) => runtime.peerClosed(connection),
-      probeAcknowledged: (
-        connection: string,
-        confirmation: number,
-        news: ReturnType<ZLinkLocationRuntime['directNews']>
-      ) => runtime.probeAcknowledged(connection, confirmation, news)
-    };
-    for (const node of this.meshNodes.values()) {
-      node.attachStoreContacts?.(contacts);
+    this.locationAutoConnect = location;
+    this.unsubscribePeerOwnerReadObserver = location.detachPeerOwnerReadObserver;
+    const replaceable = runtime as { onStoreReplaced?(handler: () => void): () => void };
+    this.unsubscribeStoreReplaced = replaceable.onStoreReplaced?.(() => {
+      location.requestSources.clear();
+    });
+    for (const [meshName, node] of this.meshNodes.entries()) {
+      node.attachStoreContacts?.({
+        directNews: () => runtime.directNews(),
+        confirmation: () => runtime.confirmation(),
+        peerReady: (connection: string) => runtime.peerReady(connection),
+        peerClosed: (connection: string) => runtime.peerClosed(connection),
+        probeAcknowledged: (
+          connection: string,
+          confirmation: number,
+          news: ReturnType<ZLinkLocationRuntime['directNews']>
+        ) => runtime.probeAcknowledged(connection, confirmation, news),
+        peerAdmitted: (nodeRid, nodeGeneration) =>
+          location.requestSources.prefetch(meshName, nodeRid, nodeGeneration)
+      });
     }
     const stallAware = runtime as { onStallConfirmation?(handler: () => void): () => void };
     this.unsubscribeStallConfirmation = stallAware.onStallConfirmation?.(() => {
@@ -382,14 +416,15 @@ export class ZLinkSpotNodeRuntimeManager {
         peer: async (peerRid, peerGeneration) => {
           const location = this.locationAutoConnect;
           if (location === undefined) return undefined;
-          const descriptor = (await location.runtime.listLiveMeshNodes(spotNodeName)).find(
-            (candidate) =>
-              routingIdsEqual(candidate.rid, peerRid) &&
-              candidate.lifecycleGeneration === peerGeneration
+          const fence = await location.requestSources.accept(
+            spotNodeName,
+            peerRid,
+            peerGeneration,
+            encodeRoutingIdStorageHex(peerRid)
           );
-          return descriptor === undefined
+          return fence === undefined
             ? undefined
-            : { ownerId: descriptor.ownerId, leaseGeneration: descriptor.leaseGeneration };
+            : { ownerId: fence.ownerId, leaseGeneration: fence.leaseGeneration };
         }
       });
       node.setMailboxRecordDroppedHandler?.((record) =>
@@ -507,7 +542,12 @@ export class ZLinkSpotNodeRuntimeManager {
         this.meshNodes.set(spotNodeName, node);
         this.meshPumps.set(spotNodeName, pump);
         this.meshCompletions.set(spotNodeName, completions);
-        const listenerEndpoint = node.status().localEndpoint;
+        const status = node.status();
+        this.meshNodeIdentities.set(spotNodeName, {
+          routingId: status.routingId,
+          lifecycleGeneration: status.lifecycleGeneration
+        });
+        const listenerEndpoint = status.localEndpoint;
         if (listenerEndpoint.length > 0) {
           this.options.listenerRecords?.record('routeMesh', spotNodeName, listenerEndpoint);
         }
@@ -517,6 +557,7 @@ export class ZLinkSpotNodeRuntimeManager {
         this.publishers.delete(spotNodeName);
         this.meshCompletions.delete(spotNodeName);
         this.meshPumps.delete(spotNodeName);
+        this.meshNodeIdentities.delete(spotNodeName);
         this.meshNodes.delete(spotNodeName);
         completions.dispose(error);
         await pump?.dispose();
@@ -1067,43 +1108,56 @@ export class ZLinkSpotNodeRuntimeManager {
       );
     };
     const gracefulClose = computeGracefulRouterLingerMs(routerLingerDeadline) > 0;
-    await settle(publishers.map(async (publisher) => publisher.close()));
-    await settle(
-      autoConnectLoops.map(async (loop) => {
-        await loop.prepareTransportShutdown();
-        if (gracefulClose) loop.clearPeers();
-        else loop.disconnectPeers();
-      })
-    );
-    this.locationAutoConnect?.requestSources.clear();
-    await settle(
-      entryActivations
-        .reverse()
-        .map((activation) => awaitWithAbort(activation.dispose(deadline), signal))
-    );
-    await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
-    await settle(
-      meshNodes.reverse().map(async (node) => {
-        await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS, () =>
-          computeGracefulRouterLingerMs(routerLingerDeadline)
-        );
-        await node.close();
-      })
-    );
-    for (const completions of meshCompletions) {
-      completions.dispose();
+    try {
+      await settle(publishers.map(async (publisher) => publisher.close()));
+      await settle(
+        autoConnectLoops.map(async (loop) => {
+          await loop.prepareTransportShutdown();
+          if (gracefulClose) loop.clearPeers();
+          else loop.disconnectPeers();
+        })
+      );
+      this.locationAutoConnect?.requestSources.dispose();
+      await settle(
+        entryActivations
+          .reverse()
+          .map((activation) => awaitWithAbort(activation.dispose(deadline), signal))
+      );
+      await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
+      await settle(
+        meshNodes.reverse().map(async (node) => {
+          await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS, () =>
+            computeGracefulRouterLingerMs(routerLingerDeadline)
+          );
+          await node.close();
+        })
+      );
+      for (const completions of meshCompletions) {
+        completions.dispose();
+      }
+      await settle(autoConnectLoops.map((loop) => loop.finishTransportShutdown(signal)));
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, 'SPOT node runtime cleanup failed.');
+    } finally {
+      this.locationAutoConnect?.requestSources.dispose();
+      this.releaseLocationAutoConnectBindings();
     }
-    await settle(autoConnectLoops.map((loop) => loop.finishTransportShutdown(signal)));
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, 'SPOT node runtime cleanup failed.');
-    this.unsubscribeStallConfirmation?.();
-    this.unsubscribeStallConfirmation = undefined;
     this.entryActivations.clear();
     this.autoConnectLoops.length = 0;
     this.meshPumps.clear();
     this.publishers.clear();
+    this.meshNodeIdentities.clear();
     this.meshNodes.clear();
     this.meshCompletions.clear();
+  }
+
+  private releaseLocationAutoConnectBindings(): void {
+    this.unsubscribeStallConfirmation?.();
+    this.unsubscribeStallConfirmation = undefined;
+    this.unsubscribeStoreReplaced?.();
+    this.unsubscribeStoreReplaced = undefined;
+    this.unsubscribePeerOwnerReadObserver?.();
+    this.unsubscribePeerOwnerReadObserver = undefined;
   }
 
   /**

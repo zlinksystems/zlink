@@ -1626,6 +1626,7 @@ export class RawServiceMeshRuntime {
           peer.liveness?.connectionId ?? peer.connectionId
         )
       );
+      contacts.peerAdmitted?.(peer.descriptor.nodeRoutingId, peer.descriptor.lifecycleGeneration);
     }
   }
 
@@ -2250,6 +2251,7 @@ export class RawServiceMeshRuntime {
           currentConnectionId
         )
       );
+      this.storeContacts?.peerAdmitted?.(descriptor.nodeRoutingId, descriptor.lifecycleGeneration);
     }
     if (
       result === 'admitted' &&

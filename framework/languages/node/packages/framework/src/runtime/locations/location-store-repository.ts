@@ -123,6 +123,7 @@ import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent,
   type ZLinkStoreFormatResult,
+  type ZLinkPeerOwnerReadObserver,
   type ZLinkStoreObservationSink
 } from './domain-store-contract';
 import {
@@ -272,6 +273,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private confirmedOwnerCounter?: bigint;
   private readonly replacedOwnerIds = new Set<string>();
   private storeObserver?: ZLinkStoreObservationSink;
+  private peerOwnerReadObserver?: ZLinkPeerOwnerReadObserver;
   private storeReachableValue = true;
   private readonly writerLease: ZLinkWriterLease;
   protected override readonly aggregateInventory: ZLinkAggregateInventoryStore;
@@ -380,6 +382,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (this.storeId !== undefined) {
       observer?.storeIdentified(Buffer.from(this.storeId).toString('hex'));
     }
+  }
+
+  setPeerOwnerReadObserver(observer?: ZLinkPeerOwnerReadObserver): void {
+    this.peerOwnerReadObserver = observer;
+  }
+
+  getPeerOwnerReadObserver(): ZLinkPeerOwnerReadObserver | undefined {
+    return this.peerOwnerReadObserver;
   }
 
   private setStoreReachable(reachable: boolean): void {
@@ -2959,7 +2969,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     ownerId: string,
     signal?: AbortSignal
   ): Promise<ZLinkOwnerLeaseReadResult> {
-    return this.observeStore('read', () => this.readOwnerLeaseRequest(ownerId, signal));
+    const order = this.peerOwnerReadObserver?.beginRead();
+    const result = await this.observeStore('read', () =>
+      this.readOwnerLeaseRequest(ownerId, signal)
+    );
+    if (order !== undefined) {
+      this.peerOwnerReadObserver?.onOwnerLeaseRead(ownerId, order, result);
+    }
+    return result;
   }
 
   private async readOwnerLeaseRequest(

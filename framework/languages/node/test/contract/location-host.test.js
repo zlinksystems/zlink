@@ -535,7 +535,8 @@ for (const emptyFirstPage of [true, false]) {
     };
     host.createPublicSpotManager({});
     Object.assign(hostMesh, { meshNode: () => ({ status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n }) }) });
-    const signal = new AbortController().signal;
+    const controller = new AbortController();
+    const signal = controller.signal;
     const runtime = host.locationOwner.ensureRuntime('play');
     const discovery = createSpotNodeLocationAutoConnectContext(runtime, host.locationOwner.currentStores, {});
     hostMesh.locationAutoConnect = discovery;
@@ -549,7 +550,12 @@ for (const emptyFirstPage of [true, false]) {
     }
     assert.equal(calls.length, 2);
     assert.equal(calls[1].page.continuationToken, 'next');
-    assert.equal(calls[1].signal, signal);
+    assert.ok(calls[1].signal instanceof AbortSignal);
+    assert.equal(calls[1].signal.aborted, false);
+    const reason = new Error('caller abort');
+    controller.abort(reason);
+    assert.equal(calls[1].signal.aborted, true);
+    assert.equal(calls[1].signal.reason, reason);
   });
 }
 

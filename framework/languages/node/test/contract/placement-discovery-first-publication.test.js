@@ -44,11 +44,16 @@ function remoteDescriptor(kind) {
 
 function resolver() {
   return new ZLinkRequestSourceResolver({
-    async listLiveMeshNodes() {
+    async listMeshNodes() {
       return [];
     },
-    async remainingOwnerTokenLeaseMs() {
-      return 30000;
+    async readOwnerLease(ownerId) {
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(31_000),
+        storeNow: new Date(1_000)
+      };
     }
   });
 }
@@ -80,12 +85,17 @@ for (const kind of ['actor', 'user_spot']) {
                 }
               ];
         const sources = new ZLinkRequestSourceResolver({
-          async listLiveMeshNodes() {
+          async listMeshNodes() {
             reads++;
             return rows();
           },
-          async remainingOwnerTokenLeaseMs() {
-            return projection === 'expiredLease' ? 0 : 30000;
+          async readOwnerLease(ownerId) {
+            return {
+              kind: 'found',
+              token: { ownerId, leaseGeneration: 1n },
+              leaseExpiresAt: new Date(projection === 'expiredLease' ? 1_000 : 31_000),
+              storeNow: new Date(1_000)
+            };
           }
         });
         await sources.observeLiveDescriptors('play', rows());
@@ -133,12 +143,17 @@ for (const kind of ['actor', 'user_spot']) {
 test('a drained candidate and an empty Store produce Unavailable after one refresh', async () => {
   let reads = 0;
   const sources = new ZLinkRequestSourceResolver({
-    async listLiveMeshNodes() {
+    async listMeshNodes() {
       reads++;
       return [];
     },
-    async remainingOwnerTokenLeaseMs() {
-      return 30000;
+    async readOwnerLease(ownerId) {
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(31_000),
+        storeNow: new Date(1_000)
+      };
     }
   });
   await sources.observeLiveDescriptors('play', [{ ...remoteDescriptor('user_spot'), state: 4 }]);
@@ -151,13 +166,18 @@ for (let iteration = 1; iteration <= 40; iteration++) {
       const replacement = remoteDescriptor(kind);
       let reads = 0;
       const sources = new ZLinkRequestSourceResolver({
-        async listLiveMeshNodes(meshName) {
+        async listMeshNodes(meshName) {
           assert.equal(meshName, 'play');
           reads++;
           return [replacement];
         },
-        async remainingOwnerTokenLeaseMs() {
-          return 30000;
+        async readOwnerLease(ownerId) {
+          return {
+            kind: 'found',
+            token: { ownerId, leaseGeneration: 1n },
+            leaseExpiresAt: new Date(31_000),
+            storeNow: new Date(1_000)
+          };
         }
       });
       await sources.observeLiveDescriptors('play', [
@@ -176,12 +196,17 @@ for (let iteration = 1; iteration <= 40; iteration++) {
     const replacement = remoteDescriptor('instance_spot');
     let reads = 0;
     const sources = new ZLinkRequestSourceResolver({
-      async listLiveMeshNodes() {
+      async listMeshNodes() {
         reads++;
         return [replacement];
       },
-      async remainingOwnerTokenLeaseMs() {
-        return 30000;
+      async readOwnerLease(ownerId) {
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(31_000),
+          storeNow: new Date(1_000)
+        };
       }
     });
     await sources.observeLiveDescriptors('play', [{ ...replacement, rid: 'old-node', state: 4 }]);

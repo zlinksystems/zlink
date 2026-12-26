@@ -104,7 +104,9 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       );
       assert.deepEqual(reservations, []);
       assert.equal(lists.mock.callCount(), 2);
-      assert.equal(leaseReads.length, leaseState === 'replaced' ? 1 : 2);
+      // Direct exact lease reads bypass ZLinkOwnerLeaseTracker's snapshot cache, so each scan
+      // checks the Store authoritatively even when the previous read returned a replaced token.
+      assert.equal(leaseReads.length, 2);
       for (const { ownerId, signal } of leaseReads) {
         assert.equal(ownerId, 'owner');
         assert.ok(signal instanceof AbortSignal);
@@ -221,7 +223,9 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       );
       assert.deepEqual(reservations, []);
       assert.equal(lists.mock.callCount(), 2);
-      assert.equal(leaseReads.length, leaseState === 'replaced' ? 1 : 2);
+      // Direct exact lease reads bypass ZLinkOwnerLeaseTracker's snapshot cache, so each scan
+      // checks the Store authoritatively even when the previous read returned a replaced token.
+      assert.equal(leaseReads.length, 2);
       for (const { ownerId, signal } of leaseReads) {
         assert.equal(ownerId, 'owner');
         assert.ok(signal instanceof AbortSignal);

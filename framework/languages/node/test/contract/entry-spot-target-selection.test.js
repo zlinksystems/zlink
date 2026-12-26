@@ -15,8 +15,13 @@ test('Entry Spot Join resolves the weighted target instead of the current owner'
   const remote = descriptor('target', 100);
   const descriptors = [local, remote];
   const requestSources = new ZLinkRequestSourceResolver({
-    listLiveMeshNodes: async () => descriptors,
-    remainingOwnerTokenLeaseMs: async () => 30000
+    listMeshNodes: async () => descriptors,
+    readOwnerLease: async (ownerId) => ({
+      kind: 'found',
+      token: { ownerId, leaseGeneration: 1n },
+      leaseExpiresAt: new Date(31_000),
+      storeNow: new Date(1_000)
+    })
   });
   await requestSources.observeLiveDescriptors(meshName, descriptors);
   const node = {
