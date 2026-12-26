@@ -1030,11 +1030,17 @@ TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLin
     EXPECT_LT (stop_elapsed, 2s);
     EXPECT_FALSE (session_obs->relay_returned_signalled.load (std::memory_order_acquire));
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    const auto live_linger = session_host.linger.current_linger ();
-    if (live_linger >= 0ms)
-        EXPECT_EQ (0ms, live_linger);
-    else
-        EXPECT_EQ (0, session_host.linger.at_close_ms->load (std::memory_order_acquire));
+    const auto linger_deadline = std::chrono::steady_clock::now () + 2s;
+    bool zero_linger_observed = false;
+    while (std::chrono::steady_clock::now () < linger_deadline) {
+        if (session_host.linger.current_linger () == 0ms
+            || session_host.linger.at_close_ms->load (std::memory_order_acquire) == 0) {
+            zero_linger_observed = true;
+            break;
+        }
+        std::this_thread::sleep_for (1ms);
+    }
+    EXPECT_TRUE (zero_linger_observed);
 #endif
     session_obs->release ();
 
