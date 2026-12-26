@@ -9,6 +9,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/protocol/record_envelope.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/shutdown_linger.hpp"
 
 #include <zlink/Contracts/Core/byte_count.hpp>
@@ -289,14 +290,16 @@ bool is_linger_hello_record (const zlink::received_t &received)
         const auto view = rt::protocol::decode_record (received.parts ());
         if (view.kind != rt::protocol::record_kind_t::service)
             return false;
+        fw::service::v1::ServiceRecord record;
+        if (!rt::protocol::parse_service_record_head (rt::protocol::record_octets (view.head),
+                                                      record)
+            || !record.has_node_send () || !record.node_send ().has_payload_descriptor ())
+            return false;
         constexpr std::string_view expected_name = "LingerHello";
         constexpr std::string_view expected_body = "hello";
-        const auto *name_begin = reinterpret_cast<const std::byte *> (expected_name.data ());
-        const auto *name_end = name_begin + expected_name.size ();
-        const bool has_name =
-          std::search (view.head.begin (), view.head.end (), name_begin, name_end)
-          != view.head.end ();
-        if (!has_name || view.payload.size () != expected_body.size ())
+        const auto &descriptor = record.node_send ().payload_descriptor ();
+        if (descriptor.packet_name () != expected_name
+            || view.payload.size () != expected_body.size ())
             return false;
         const auto *body_begin = reinterpret_cast<const std::byte *> (expected_body.data ());
         return std::equal (body_begin, body_begin + expected_body.size (), view.payload.begin ());
@@ -329,7 +332,9 @@ bool wait_for_linger_hello (zlink::router_socket_t &peer_router, std::chrono::mi
 
 struct queue_pressure_result_t
 {
+    std::size_t send_hwm_bytes = 0;
     std::size_t accepted = 0;
+    std::size_t accepted_bytes = 0;
     bool congested = false;
 };
 
@@ -339,6 +344,18 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
                                const std::string &peer_endpoint,
                                std::vector<fw::task_t<zlink::submit_result_t>> &pending_sends)
 {
+    constexpr std::size_t sender_send_hwm_bytes = 64u * 1024u;
+    constexpr std::size_t pressure_payload_bytes = 64u * 1024u;
+    queue_pressure_result_t result;
+    rt::mesh::raw_mesh_node_owner_test_access_t::set_router_send_hwm (
+      owner, zlink::byte_count_t::bytes (sender_send_hwm_bytes));
+    result.send_hwm_bytes =
+      rt::mesh::raw_mesh_node_owner_test_access_t::router_send_hwm_bytes (owner);
+    if (result.send_hwm_bytes != sender_send_hwm_bytes) {
+        ADD_FAILURE () << "sender send_hwm did not apply as requested: " << result.send_hwm_bytes;
+        return result;
+    }
+
     const auto peer_rid = zlink::routing_id_t::from ("silent-peer");
     const auto peer_rid_bytes = peer_rid.to_bytes ();
     auto peer_descriptor = owner.topology ().local_descriptor ();
@@ -351,17 +368,17 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
         auto peer_monitor = peer_router.monitor_open (zlink::monitor_event::connection_ready);
         if (!owner.connect_peer (peer_endpoint, peer_descriptor)) {
             ADD_FAILURE () << "connect_peer returned false";
-            return {};
+            return result;
         }
         if (!wait_for_mesh_linger_monitor_event (sender_monitor,
                                                  zlink::monitor_event::connection_ready, 5s)) {
             ADD_FAILURE () << "sender did not observe connection_ready";
-            return {};
+            return result;
         }
         if (!wait_for_mesh_linger_monitor_event (peer_monitor,
                                                  zlink::monitor_event::connection_ready, 5s)) {
             ADD_FAILURE () << "peer did not observe connection_ready";
-            return {};
+            return result;
         }
     }
 
@@ -369,7 +386,7 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
                           rt::mesh::service_liveness_registry_t::clock_t::now ())
         != rt::mesh::peer_admission_result_t::admitted) {
         ADD_FAILURE () << "admit_peer did not admit silent peer";
-        return {};
+        return result;
     }
 
     const rt::mesh::protocol::application_payload_t hello{
@@ -377,43 +394,29 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
     const auto hello_result = owner.send_to_node_result (peer_rid_bytes, hello).result_for (2s);
     if (!hello_result || !*hello_result || hello_result->value () != zlink::submit_result_t::ok) {
         ADD_FAILURE () << "hello send was not accepted by Core";
-        return {};
+        return result;
     }
     if (!wait_for_linger_hello (peer_router, 2s)) {
         ADD_FAILURE () << "peer did not receive LingerHello record from sender";
-        return {};
+        return result;
     }
 
-    // Pause peer receive flow and wait until flow pause propagates to sender
-    // so subsequent pressure sends genuinely accumulate on the sender side.
-    peer_router.set_receive_flow_state (zlink::receive_flow_state_t::paused);
-    const auto pause_deadline = std::chrono::steady_clock::now () + 5s;
-    while (sender_monitor.status ().flow_paused_connections == 0
-           && std::chrono::steady_clock::now () < pause_deadline)
-        std::this_thread::sleep_for (1ms);
-    if (sender_monitor.status ().flow_paused_connections == 0) {
-        ADD_FAILURE () << "sender did not observe peer flow pause";
-        return {};
-    }
-
-    const auto pending_before = owner.pending_operation_count ();
+    // Stop reading on peer first so pressure sends genuinely fill the sender
+    // send_hwm queue before remote flow pause pins the parked send in place.
     const rt::mesh::protocol::application_payload_t payload{
-      "LingerPressure", "application/json", std::vector<std::uint8_t> (64u * 1024u, 0x5a)};
-    queue_pressure_result_t result;
-    // With auto_hwm_enabled(false), Core sndhwm defaults to ZLINK_HWM_BYTES_DFLT (~4 MiB);
-    // keep sending past that until actual sender-side backpressure is observed.
+      "LingerPressure", "application/json",
+      std::vector<std::uint8_t> (pressure_payload_bytes, 0x5a)};
     constexpr std::size_t max_pressure_sends = 1024u;
     for (std::size_t index = 0; index < max_pressure_sends; ++index) {
         auto send = owner.send_to_node_result (peer_rid_bytes, payload);
-        if (!send.await_ready () || owner.pending_operation_count () > pending_before) {
+        if (!send.await_ready ()) {
             result.congested = true;
             pending_sends.push_back (std::move (send));
             break;
         }
         const auto settled = send.result_for (200ms);
         if (!settled) {
-            result.congested = true;
-            pending_sends.push_back (std::move (send));
+            ADD_FAILURE () << "ready pressure send did not yield a result";
             break;
         }
         if (!*settled) {
@@ -430,6 +433,32 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
             break;
         }
         ++result.accepted;
+        result.accepted_bytes += pressure_payload_bytes;
+    }
+
+    if (result.congested && !pending_sends.empty ()) {
+        peer_router.set_receive_flow_state (zlink::receive_flow_state_t::paused);
+        const auto pause_deadline = std::chrono::steady_clock::now () + 5s;
+        while (sender_monitor.status ().flow_paused_connections == 0
+               && std::chrono::steady_clock::now () < pause_deadline)
+            std::this_thread::sleep_for (1ms);
+        if (sender_monitor.status ().flow_paused_connections == 0) {
+            ADD_FAILURE () << "sender did not observe peer flow pause";
+            return result;
+        }
+        if (pending_sends.back ().await_ready ()) {
+            const auto settled = pending_sends.back ().result ();
+            if (settled && settled.value () == zlink::submit_result_t::ok) {
+                ++result.accepted;
+                result.accepted_bytes += pressure_payload_bytes;
+                pending_sends.pop_back ();
+                auto parked = owner.send_to_node_result (peer_rid_bytes, payload);
+                if (!parked.await_ready ())
+                    pending_sends.push_back (std::move (parked));
+                else
+                    ADD_FAILURE () << "follow-up send after peer flow pause did not remain pending";
+            }
+        }
     }
     return result;
 }
@@ -459,8 +488,12 @@ void run_two_host_linger_case (bool force_stop, std::chrono::milliseconds shutdo
     std::vector<fw::task_t<zlink::submit_result_t>> pending_sends;
     const auto pressure =
       prime_unresponsive_peer_queue (owner, peer_router, peer_endpoint, pending_sends);
+    ASSERT_GT (pressure.send_hwm_bytes, 0u);
     ASSERT_GT (pressure.accepted, 0u);
+    ASSERT_GE (pressure.accepted_bytes, pressure.send_hwm_bytes);
     ASSERT_TRUE (pressure.congested);
+    ASSERT_FALSE (pending_sends.empty ());
+    ASSERT_FALSE (pending_sends.back ().await_ready ());
     const auto started = std::chrono::steady_clock::now ();
     auto shutdown = host.state->app.shutdown (shutdown_timeout);
     const auto terminal = shutdown.result_for (5s);
@@ -470,7 +503,12 @@ void run_two_host_linger_case (bool force_stop, std::chrono::milliseconds shutdo
     ASSERT_TRUE (joined);
     for (auto &send : pending_sends) {
         const auto settled = send.result_for (2s);
-        EXPECT_TRUE (settled && *settled);
+        ASSERT_TRUE (settled && *settled);
+        EXPECT_NE (zlink::submit_result_t::ok, settled->value ());
+        EXPECT_TRUE (settled->value () == zlink::submit_result_t::terminated
+                     || settled->value () == zlink::submit_result_t::backpressured)
+          << "unexpected pending send result after shutdown: "
+          << static_cast<int> (settled->value ());
     }
     ASSERT_TRUE (terminal && *terminal);
     if (force_stop) {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Eventing/monitor.hpp>
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <array>
@@ -31,6 +32,24 @@ struct raw_mesh_node_owner_test_access_t
     static zlink::socket_monitor_t monitor (raw_mesh_node_owner_t &owner)
     {
         return owner._router->monitor_open (zlink::monitor_event::connection_ready);
+    }
+
+    static std::size_t router_send_hwm_bytes (raw_mesh_node_owner_t &owner)
+    {
+        std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
+        if (!owner._router || !owner._router->valid ())
+            return 0;
+        std::lock_guard socket_lock (*owner._socket_mutex);
+        return owner._router->options ().send_hwm ().bytes ();
+    }
+
+    static void set_router_send_hwm (raw_mesh_node_owner_t &owner, zlink::byte_count_t hwm)
+    {
+        std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
+        if (!owner._router || !owner._router->valid ())
+            return;
+        std::lock_guard socket_lock (*owner._socket_mutex);
+        owner._router->options ().send_hwm (hwm);
     }
 
     static std::uint64_t next_reply_route_id (raw_mesh_node_owner_t &owner)
