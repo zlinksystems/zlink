@@ -2433,7 +2433,9 @@ void store_location_resolvers_t::observe_route_version (
 {
     _lane
       .run ([&] {
-          const auto current_gen = current_recovery_generation_owned (start_recovery_generation);
+          const auto current_gen = current_recovery_generation_owned ();
+          if (start_recovery_generation != current_gen)
+              return;
           const bool evicted = routes.observe_version (key, current_gen, version, read_sequence);
           if (!evicted && evict_handle && version
               && route_cache_policy_t::store_versions_equal (evict_handle->store_version,
