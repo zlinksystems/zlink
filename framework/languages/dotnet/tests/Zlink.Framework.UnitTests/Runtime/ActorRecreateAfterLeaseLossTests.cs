@@ -295,8 +295,10 @@ internal sealed class RecreateHost : IAsyncDisposable
     internal async Task RenewAsync()
     {
         var renewed = NextRenewalAsync();
-        Store.ReleaseLeaseWrites();
-        _time.Advance(_options.OwnerLeaseRenewInterval);
+        // CloseAdmission already made the next heartbeat due and held its write; advancing the
+        // clock here would expire that in-flight attempt and trigger a conflicting second renewal.
+        if (!Store.ReleaseLeaseWrites())
+            _time.Advance(_options.OwnerLeaseRenewInterval);
         await renewed;
     }
 
@@ -355,8 +357,8 @@ internal sealed class CreationCommitStore(IZLinkLocationStore inner) : IZLinkLoc
         Interlocked.CompareExchange(ref _leaseWriteGate, gate, null);
     }
 
-    internal void ReleaseLeaseWrites() =>
-        Interlocked.Exchange(ref _leaseWriteGate, null)?.TrySetResult();
+    internal bool ReleaseLeaseWrites() =>
+        Interlocked.Exchange(ref _leaseWriteGate, null)?.TrySetResult() == true;
 
     public ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,

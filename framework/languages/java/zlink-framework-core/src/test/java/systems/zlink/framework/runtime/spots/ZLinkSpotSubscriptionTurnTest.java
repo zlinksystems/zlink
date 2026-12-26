@@ -48,7 +48,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -376,89 +375,95 @@ final class ZLinkSpotSubscriptionTurnTest {
                         ZLinkUserSpotExecutionMode.SPOT_WIDE,
                         ZLinkSpotRelocationCoordinationMode.APPLICATION_SIGNALED,
                         probe)) {
-            probe.stepAction =
-                    (spot, step) -> {
-                        if (step.value() == 1) {
-                            probe.events.add("sub:1");
-                            spot.context().relocationReady().defer();
-                            sub1Entered.complete(null);
-                            return sub1Release;
-                        }
-                        probe.events.add("sub:2");
-                        sub2Entered.complete(null);
-                        return CompletableFuture.completedFuture(null);
-                    };
+            try {
+                probe.stepAction =
+                        (spot, step) -> {
+                            if (step.value() == 1) {
+                                probe.events.add("sub:1");
+                                spot.context().relocationReady().defer();
+                                sub1Entered.complete(null);
+                                return sub1Release;
+                            }
+                            probe.events.add("sub:2");
+                            sub2Entered.complete(null);
+                            return CompletableFuture.completedFuture(null);
+                        };
 
-            var direct1 =
-                    fixture.context.enqueueDispatch(
-                            () -> {
-                                probe.events.add("direct:1");
-                                direct1Entered.complete(null);
-                                return direct1Release;
-                            });
-            await(direct1Entered);
+                var direct1 =
+                        fixture.context.enqueueDispatch(
+                                () -> {
+                                    probe.events.add("direct:1");
+                                    direct1Entered.complete(null);
+                                    return direct1Release;
+                                });
+                await(direct1Entered);
 
-            CompletionStage<Void> polled1 =
-                    polled
-                            ? fixture.dispatchPolledTopic(1)
-                            : CompletableFuture.completedFuture(null);
-            if (!polled) {
-                fixture.postTopic(1);
-                await(ZLinkSpotRuntimeTesting.retainsApplicationAfterPublication(fixture.context));
+                CompletionStage<Void> polled1 =
+                        polled
+                                ? fixture.dispatchPolledTopic(1)
+                                : CompletableFuture.completedFuture(null);
+                if (!polled) {
+                    fixture.postTopic(1);
+                    await(
+                            ZLinkSpotRuntimeTesting.retainsApplicationAfterPublication(
+                                    fixture.context));
+                }
+                var direct2 =
+                        fixture.context.enqueueDispatch(
+                                () -> {
+                                    probe.events.add("direct:2");
+                                    direct2Started.complete(null);
+                                    return CompletableFuture.completedFuture(null);
+                                });
+
+                direct1Release.complete(null);
+                await(direct1);
+                await(sub1Entered);
+                assertNull(probe.failure.get(), () -> String.valueOf(probe.failure.get()));
+                assertFalse(
+                        direct2Started.isDone(),
+                        "subsequent work must not start while a subscription waits asynchronously");
+
+                CompletionStage<Void> polled2 =
+                        polled
+                                ? fixture.dispatchPolledTopic(2)
+                                : CompletableFuture.completedFuture(null);
+                if (!polled) {
+                    fixture.postTopic(2);
+                    await(
+                            ZLinkSpotRuntimeTesting.retainsApplicationAfterPublication(
+                                    fixture.context));
+                }
+                var direct3 =
+                        fixture.context.enqueueDispatch(
+                                () -> {
+                                    probe.events.add("direct:3");
+                                    direct3Done.complete(null);
+                                    return CompletableFuture.completedFuture(null);
+                                });
+
+                sub1Release.complete(null);
+                await(polled1);
+                await(direct2);
+                await(sub2Entered);
+                await(polled2);
+                await(direct3Done);
+                await(direct3);
+
+                assertNull(probe.failure.get(), () -> String.valueOf(probe.failure.get()));
+                assertEquals(
+                        List.of(
+                                "direct:1",
+                                "sub:1",
+                                "ready:CONTINUED",
+                                "direct:2",
+                                "sub:2",
+                                "direct:3"),
+                        List.copyOf(probe.events));
+            } finally {
+                direct1Release.complete(null);
+                sub1Release.complete(null);
             }
-            var direct2 =
-                    fixture.context.enqueueDispatch(
-                            () -> {
-                                probe.events.add("direct:2");
-                                direct2Started.complete(null);
-                                return CompletableFuture.completedFuture(null);
-                            });
-
-            direct1Release.complete(null);
-            await(direct1);
-            await(sub1Entered);
-            assertNull(probe.failure.get(), () -> String.valueOf(probe.failure.get()));
-            assertFalse(
-                    direct2Started.isDone(),
-                    "subsequent work must not start while a subscription waits asynchronously");
-
-            CompletionStage<Void> polled2 =
-                    polled
-                            ? fixture.dispatchPolledTopic(2)
-                            : CompletableFuture.completedFuture(null);
-            if (!polled) {
-                fixture.postTopic(2);
-                await(ZLinkSpotRuntimeTesting.retainsApplicationAfterPublication(fixture.context));
-            }
-            var direct3 =
-                    fixture.context.enqueueDispatch(
-                            () -> {
-                                probe.events.add("direct:3");
-                                direct3Done.complete(null);
-                                return CompletableFuture.completedFuture(null);
-                            });
-
-            sub1Release.complete(null);
-            await(polled1);
-            await(direct2);
-            await(sub2Entered);
-            await(polled2);
-            await(direct3Done);
-            await(direct3);
-
-            assertNull(probe.failure.get(), () -> String.valueOf(probe.failure.get()));
-            assertEquals(
-                    List.of(
-                            "direct:1",
-                            "sub:1",
-                            "ready:CONTINUED",
-                            "direct:2",
-                            "sub:2",
-                            "direct:3"),
-                    List.copyOf(probe.events));
-        } finally {
-            direct1Release.complete(null);
-            sub1Release.complete(null);
         }
     }
 
@@ -550,9 +555,6 @@ final class ZLinkSpotSubscriptionTurnTest {
         private final ZLinkFrameworkRuntime runtime;
         private final SpotActivation activation;
         private final DefaultSpotContext context;
-        private final ConcurrentLinkedQueue<ZLinkBackendTopicMessage> polledTopics =
-                new ConcurrentLinkedQueue<>();
-        private final SpotActivation polledActivation;
 
         private Fixture(
                 ZLinkUserSpotExecutionMode executionMode,
@@ -583,24 +585,6 @@ final class ZLinkSpotSubscriptionTurnTest {
                 activation = spots.spotLifecycle().spotActivationFor(spotId);
                 assertNotNull(activation);
                 context = activation.context;
-                ZLinkBackendSpot polledBackend =
-                        (ZLinkBackendSpot)
-                                Proxy.newProxyInstance(
-                                        ZLinkBackendSpot.class.getClassLoader(),
-                                        new Class<?>[] {ZLinkBackendSpot.class},
-                                        (proxy, method, args) -> {
-                                            if ("subscribe".equals(method.getName())) {
-                                                return polledTopics.poll();
-                                            }
-                                            return method.invoke(activation.backendSpot, args);
-                                        });
-                polledActivation =
-                        new SpotActivation(
-                                activation.host,
-                                activation.handlerInvoker,
-                                activation.spot(),
-                                polledBackend,
-                                context);
             } catch (Exception | Error failure) {
                 runtime.close();
                 throw failure;
@@ -633,7 +617,25 @@ final class ZLinkSpotSubscriptionTurnTest {
         }
 
         private CompletionStage<Void> dispatchPolledTopic(int step) {
-            polledTopics.add(topicMessage(step));
+            var pending = new AtomicReference<>(topicMessage(step));
+            ZLinkBackendSpot polledBackend =
+                    (ZLinkBackendSpot)
+                            Proxy.newProxyInstance(
+                                    ZLinkBackendSpot.class.getClassLoader(),
+                                    new Class<?>[] {ZLinkBackendSpot.class},
+                                    (proxy, method, args) -> {
+                                        if ("subscribe".equals(method.getName())) {
+                                            return pending.getAndSet(null);
+                                        }
+                                        return method.invoke(activation.backendSpot, args);
+                                    });
+            var polledActivation =
+                    new SpotActivation(
+                            activation.host,
+                            activation.handlerInvoker,
+                            activation.spot(),
+                            polledBackend,
+                            context);
             return polledActivation.handleDispatchEvent(
                     new ZLinkBackendSpotDispatchInfo(
                             ZLinkBackendSpotDispatchEvent.SUBSCRIBE_READABLE, List.of()));

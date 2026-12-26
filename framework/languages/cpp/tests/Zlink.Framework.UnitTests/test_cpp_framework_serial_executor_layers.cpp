@@ -37,6 +37,9 @@ struct release_guard_t
     ~release_guard_t () { release (); }
 };
 
+// The turns refer to the locals of their test. Each test declares the fixture after those
+// locals and the release guard after the fixture, so leaving the test releases the held turns,
+// ends every turn, and only then destroys what the turns refer to.
 struct fixture_t
 {
     std::shared_ptr<offload_executor_t> worker = std::make_shared<offload_executor_t> (4);
@@ -47,15 +50,17 @@ struct fixture_t
         spot (std::make_shared<spot_serial_executor_t> (worker, lane, std::move (policy)))
     {
     }
-    ~fixture_t () { spot->close (); }
+    ~fixture_t ()
+    {
+        spot->close ();
+        worker->drain ();
+    }
 };
 
 // Spec §38-109: each semantic entrypoint selects its owned Spot, Actor, timer,
 // and session queue without callers supplying a queue.
 TEST (ZLinkFrameworkSerialExecutorLayers, SubmissionEntrypointsSelectOwnedQueues)
 {
-    fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
-    session_serial_executor_t session (fixture.worker);
     std::promise<void> done;
     auto done_future = done.get_future ();
     std::mutex count_mutex;
@@ -75,6 +80,8 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SubmissionEntrypointsSelectOwnedQueues
             resume ([] {});
         };
     };
+    fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
+    session_serial_executor_t session (fixture.worker);
     auto spot_done = std::make_shared<std::promise<void>> ();
     auto actor_done = std::make_shared<std::promise<void>> ();
     auto timer_done = std::make_shared<std::promise<void>> ();
@@ -95,12 +102,12 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SubmissionEntrypointsSelectOwnedQueues
 // Spec §111-153: PerActor gives distinct Actor queues independent turns.
 TEST (ZLinkFrameworkSerialExecutorLayers, PerActorRunsDistinctActorsConcurrently)
 {
-    fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
     std::promise<void> release;
-    release_guard_t release_guard{release};
     auto gate = release.get_future ().share ();
     std::atomic<int> started{0};
     std::promise<void> both;
+    fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
+    release_guard_t release_guard{release};
     for (const auto *id : {"a", "b"}) {
         ASSERT_TRUE (fixture.spot->ensure_actor_queue (id));
         ASSERT_TRUE (fixture.spot->execute_actor (id, id, [&] (auto resume) {
@@ -118,12 +125,12 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorRunsDistinctActorsConcurrently
 // FIFO within one Actor in both modes.
 TEST (ZLinkFrameworkSerialExecutorLayers, SpotWideSerializesActorsAndActorQueueIsFifo)
 {
-    fixture_t fixture (serial_lane_policy_t::spot_wide ());
     std::promise<void> release, first_started, second_started;
-    release_guard_t release_guard{release};
     auto first_future = first_started.get_future ();
     auto second_future = second_started.get_future ();
     auto gate = release.get_future ().share ();
+    fixture_t fixture (serial_lane_policy_t::spot_wide ());
+    release_guard_t release_guard{release};
     ASSERT_TRUE (fixture.spot->ensure_actor_queue ("a"));
     ASSERT_TRUE (fixture.spot->ensure_actor_queue ("b"));
     ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&] (auto resume) {
@@ -146,14 +153,14 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBot
 {
     for (const auto policy :
          {serial_lane_policy_t::per_actor_spot (), serial_lane_policy_t::spot_wide ()}) {
-        fixture_t fixture (policy);
         std::promise<void> release, first_started, second_started;
-        release_guard_t release_guard{release};
         auto first_future = first_started.get_future ();
         auto second_future = second_started.get_future ();
         auto gate = release.get_future ().share ();
         std::mutex mutex;
         std::vector<int> order;
+        fixture_t fixture (policy);
+        release_guard_t release_guard{release};
         ASSERT_TRUE (fixture.spot->ensure_actor_queue ("a"));
         ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&] (auto resume) {
             first_started.set_value ();
@@ -183,13 +190,13 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBot
 // Spec §111-153: PerActor timer names have independent queues; each name is FIFO.
 TEST (ZLinkFrameworkSerialExecutorLayers, PerActorTimerNamesOverlapAndRetainFifo)
 {
-    fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
     std::promise<void> release, first_started, second_started, other_started;
-    release_guard_t release_guard{release};
     auto first_future = first_started.get_future ();
     auto second_future = second_started.get_future ();
     auto other_future = other_started.get_future ();
     auto gate = release.get_future ().share ();
+    fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
+    release_guard_t release_guard{release};
     ASSERT_TRUE (fixture.spot->execute_timer ("tick", "tick-first", [&] (auto resume) {
         first_started.set_value ();
         gate.wait ();

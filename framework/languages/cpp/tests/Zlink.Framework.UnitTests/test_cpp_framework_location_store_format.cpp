@@ -942,4 +942,73 @@ TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLost
     }
 }
 
+// Location Store §8, §8.2, §9: single-store without generation-floor starts at generation 1 without
+// writing generation-floor.
+TEST (LocationStoreFormat, SingleStoreWithoutGenerationFloorStartsAtOne)
+{
+    startup_store_t store;
+    store.seed (format_key.value, store_format ("value"));
+
+    provider_location_repository_t repository (store);
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
+    location_runtime_t runtime (repository, {}, "no-floor-owner");
+    ASSERT_NO_THROW (runtime.start (zlink::routing_id_t::from ("startup")));
+    EXPECT_TRUE (runtime.owner_lease_healthy ());
+    EXPECT_EQ (store.value (format_key), store_format ("value"));
+    EXPECT_EQ (store.value (floor_key), std::nullopt);
+
+    const auto claim =
+      repository.claim_owner_lease ("no-floor-object-owner", std::chrono::seconds (30))
+        .result ()
+        .value ();
+    const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
+    ASSERT_NE (claimed, nullptr);
+
+    mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = "no-floor";
+    descriptor.rid = zlink::routing_id_t::from (std::string{"node-no-floor"});
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.owner_id = claimed->token.owner_id;
+    descriptor.lease_generation = claimed->token.lease_generation;
+    descriptor.object_role = object_role_t::server;
+    descriptor.state = framework_runtime_state_t::serving;
+    descriptor.object_capabilities.push_back (
+      {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::recreate, false, 0});
+    descriptor.capacity.actors.limit = 1;
+    ASSERT_EQ (repository.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               location_write_status_t::stored);
+
+    object_reserve_request_t request;
+    request.key = {placement_object_kind_t::actor, "actor-no-floor"};
+    request.intent.stable_type = "player";
+    request.target = {"no-floor", node_rid_t::from_string ("node-no-floor"), 1, claimed->token};
+    request.creating_payload = bytes ("creating");
+    request.capacity_bundle.actor_slots = 1;
+
+    const auto reserved = repository.reserve (request).result ().value ();
+    const auto *reservation = std::get_if<object_reserved_t> (&reserved);
+    ASSERT_NE (reservation, nullptr);
+    EXPECT_EQ (reservation->fence.object_generation, 1u);
+    EXPECT_EQ (reservation->fence.authority_owner_generation, 1u);
+    EXPECT_EQ (store.value (floor_key), std::nullopt);
+}
+
+TEST (LocationStoreFormat, InvalidGenerationFloorStopsStartup)
+{
+    for (const auto *invalid : {"0", "-1", "abc", "", "01", "9223372036854775808"}) {
+        SCOPED_TRACE (invalid);
+        startup_store_t store;
+        store.seed (format_key.value, store_format ("value"));
+        store.seed (floor_key.value, invalid);
+        const auto before = store.rows ();
+        expect_startup_refused (store, "Invalid Location Store generation floor input");
+        EXPECT_EQ (store.rows (), before);
+    }
+}
+
 }

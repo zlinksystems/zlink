@@ -192,6 +192,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_stream_send_blocking_wakeup
   ${INTEGRATION_TEST_ROOT}/test_stream_rx_backpressure
   ${INTEGRATION_TEST_ROOT}/test_graceful_close
+  ${INTEGRATION_TEST_ROOT}/test_router_dual_lane_close
   ${INTEGRATION_TEST_ROOT}/test_stream_fastpath
   ${INTEGRATION_TEST_ROOT}/test_stream_unreliable_queue
   ${INTEGRATION_TEST_ROOT}/test_transport_matrix
@@ -682,6 +683,9 @@ if(TARGET test_stream_rx_backpressure)
 endif()
 if(TARGET test_graceful_close)
   set_tests_properties(test_graceful_close PROPERTIES TIMEOUT 60)
+endif()
+if(TARGET test_router_dual_lane_close)
+  set_tests_properties(test_router_dual_lane_close PROPERTIES TIMEOUT 120)
 endif()
 if(TARGET test_stream_concurrent_pull_send)
   set_tests_properties(test_stream_concurrent_pull_send PROPERTIES TIMEOUT 180)

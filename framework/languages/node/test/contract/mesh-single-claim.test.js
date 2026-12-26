@@ -10,6 +10,11 @@ const {
 const {
   ReadyDomain
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+const {
+  ZLinkSpotSerialExecutor,
+  ZLinkSpotSerialTurnExecutor,
+  ZLinkUserSpotExecutionMode
+} = require('../../packages/framework/dist/internal');
 
 // Exercise the registered readiness callback, including worker scheduling and shutdown.
 function harness(domain, options, owner, claims) {
@@ -428,3 +433,130 @@ test('worker claim state releases suspended ownership before reuse and empty rec
     await h.pump.dispose();
   }
 });
+
+for (const kind of ['spot', 'actor']) {
+  test(`detachPendingPreparation preserves FIFO order for async ${kind} handlers through the serial queue`, async () => {
+    const events = [];
+    const errors = [];
+    let releasePreparation;
+    let releaseFirstHandler;
+    let firstHandlerStarted;
+    let secondCompleted;
+    const preparation = new Promise((resolve) => {
+      releasePreparation = resolve;
+    });
+    const firstGate = new Promise((resolve) => {
+      releaseFirstHandler = resolve;
+    });
+    const firstStarted = new Promise((resolve) => {
+      firstHandlerStarted = resolve;
+    });
+    const done = new Promise((resolve) => {
+      secondCompleted = resolve;
+    });
+    const serial = new ZLinkSpotSerialTurnExecutor(true, 'same-spot');
+    const actors = new ZLinkSpotSerialExecutor(
+      serial,
+      ZLinkUserSpotExecutionMode.SpotWide,
+      'same-spot'
+    );
+    const records = [0, 1].map((index) => ({
+      parts: [
+        {
+          data() {
+            return Buffer.alloc(0);
+          },
+          close() {
+            events.push(`part-${index}`);
+          }
+        }
+      ],
+      applicationJobPermit: {
+        releaseAfterInternalProcessing() {
+          events.push(`permit-${index}`);
+        }
+      },
+      onTerminalCompletion() {
+        events.push(`terminal-${index}`);
+      },
+      releaseRetainedIngress() {
+        events.push(`retained-${index}`);
+      },
+      ...(index === 0
+        ? {
+            prepareDispatch() {
+              events.push('prepare-0');
+              return preparation;
+            }
+          }
+        : {})
+    }));
+    const h = harness(
+      ReadyDomain.Application,
+      {
+        applicationJobQueue: {},
+        dispatch(_owner, record) {
+          const index = records.indexOf(record);
+          const handler = async () => {
+            events.push(`start-${index}`);
+            if (index === 0) {
+              firstHandlerStarted();
+              await firstGate;
+            }
+            events.push(`end-${index}`);
+            if (index === 1) secondCompleted();
+          };
+          return kind === 'actor'
+            ? actors.executeActor('same-actor', handler)
+            : serial.execute(handler);
+        },
+        reportError(error) {
+          errors.push(error);
+        }
+      },
+      { ordinaryIngressPreAdmitted: true },
+      [
+        {
+          recvBatch() {
+            return { ok: true, records };
+          },
+          release() {
+            events.push('claim');
+          }
+        }
+      ]
+    );
+    try {
+      h.ready();
+      await new Promise(setImmediate);
+      assert.deepEqual(events, ['prepare-0']);
+      releasePreparation(true);
+      await firstStarted;
+      await new Promise(setImmediate);
+      // Claim is released after preparation settles without holding the owner mailbox claim
+      // across handler awaits; the serial execution queue keeps record 1 behind record 0.
+      assert.equal(events.filter((event) => event === 'claim').length, 1);
+      assert.equal(events.includes('start-1'), false);
+      assert.equal(events.includes('end-0'), false);
+      releaseFirstHandler();
+      await done;
+      await h.pump.dispose();
+      const handlerOrder = events.filter(
+        (event) => event.startsWith('start-') || event.startsWith('end-')
+      );
+      assert.deepEqual(handlerOrder, ['start-0', 'end-0', 'start-1', 'end-1']);
+      assert.deepEqual(errors, []);
+      for (const index of [0, 1]) {
+        assert.equal(events.filter((event) => event === `part-${index}`).length, 1);
+        assert.equal(events.filter((event) => event === `retained-${index}`).length, 1);
+        assert.equal(events.filter((event) => event === `permit-${index}`).length, 1);
+        assert.equal(events.filter((event) => event === `terminal-${index}`).length, 1);
+      }
+      assert.equal(events.filter((event) => event === 'claim').length, 1);
+    } finally {
+      releasePreparation(true);
+      releaseFirstHandler();
+      await h.pump.dispose();
+    }
+  });
+}

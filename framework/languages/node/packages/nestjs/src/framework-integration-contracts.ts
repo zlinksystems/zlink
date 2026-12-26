@@ -14,7 +14,6 @@ import type {
   ZLinkLocationOptions,
   ZLinkLocationOptionValues,
   ZLinkLocationStore,
-  ZLinkRelocationStore,
   ZLinkSpotRelocationCoordinationMode,
   ZLinkUserSpotExecutionMode,
   ZLinkInstanceSpot,
@@ -100,7 +99,6 @@ export interface ZLinkFrameworkRegistration {
 export interface ZLinkLocationRegistration {
   readonly useInMemoryStores: boolean;
   readonly storeInstance?: ZLinkLocationStore;
-  readonly relocationStoreInstance?: ZLinkRelocationStore;
   readonly options: ZLinkLocationOptions;
 }
 
@@ -151,7 +149,6 @@ export interface ZLinkFrameworkRegistrationOptions {
   readonly locations?: {
     readonly useInMemoryStores?: boolean;
     readonly storeInstance?: ZLinkLocationStore;
-    readonly relocationStoreInstance?: ZLinkRelocationStore;
     readonly options?: Partial<ZLinkLocationOptionValues>;
   };
 }

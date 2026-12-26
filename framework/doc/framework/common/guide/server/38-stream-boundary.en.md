@@ -78,7 +78,8 @@ The limit for one message a client sends (header plus payload, excluding the 6-b
 64 KiB by default. It doesn't apply
 to messages the server sends. A message over the limit reaches the session callback not even in part;
 the server records `EMSGSIZE` and closes the connection. The client receives no error code and sees
-only the connection close. Setting it to `0` removes the framework limit.
+only the connection close. Setting it to `0` removes the framework limit. The setting is
+`MaxMessageSize`; [STREAM §3.4](23-stream.en.md#max-message-size) has the code and how to choose a value.
 
 ## 5. Where Errors Go
 

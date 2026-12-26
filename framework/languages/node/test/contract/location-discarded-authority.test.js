@@ -101,10 +101,9 @@ for (const publicKind of ['actor', 'user_spot'])
           };
         }
         async function start() {
-          const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
       const builder = nestjs.zlinkFramework()
         .addLocationStore(provider)
-        .addRelocationStore(new MemoryRelocationStore());
+        ;
           builder.configureDispatch().messageFlow('detailed');
           builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
           builder
@@ -215,10 +214,9 @@ for (const kind of ['Actor', 'Spot', 'SpotFailure']) {
       }
       const provider = new internal.ZLinkInMemoryProviderLocationStore();
       const store = new internal.ZLinkLocationStoreRepository(provider);
-      const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
       const builder = nestjs.zlinkFramework()
         .addLocationStore(provider)
-        .addRelocationStore(new MemoryRelocationStore());
+        ;
       builder.configureDispatch().messageFlow('detailed');
       builder
         .addRouteMesh('discarded')

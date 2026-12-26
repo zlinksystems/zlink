@@ -111,6 +111,25 @@ With `AddHandlersFromAssemblyOf`, each handler interface that matches the sessio
 `Context.Client.Send(...)` can be called outside callbacks and from many threads at once. Sends from different execution contexts have no arrival order between them, so when order matters, send the next call from one context after the previous call's `Async()` completes.
 The Framework creates one DI scope per session and disposes it when the session ends. A scoped service injected into a handler (for example `DbContext`) stays the same instance while the connection lasts; when each request needs a fresh scope, create one inside the handler with `IServiceScopeFactory` ([STREAM session interface §1](../../../common/spec/server/languages/dotnet/interfaces/07-stream-session.en.md#1-stream-server-session)).
 
+### 3.4 Receiving Large Messages {#max-message-size}
+
+One message from a client can be up to **64 KiB** by default. Above that, the server closes the connection, and the client
+sees only the close, with no error code. To receive larger data such as files or images, raise `MaxMessageSize` when you
+register the stream node.
+
+```csharp
+options
+    .AddStreamNode("client-stream")
+    .Bind("tcp://127.0.0.1:7301")
+    .MaxMessageSize(4 * 1024 * 1024)
+    .AddSession<GameSession>();
+```
+
+This value limits the combined header and payload size of one message from a client. `0` removes this limit. On a port open to
+the internet, set **the largest size you actually receive** instead of `0`, so that one message from a client cannot take up server
+memory without bound. The value does not apply to messages the server sends to a client. Unreliable messages and UDP connections
+have separate limits ([size limits](04-capabilities.en.md#size-limits)).
+
 ## 4. The Attaching Side — a Client Outside the Mesh
 
 !!! info "The attaching process"

@@ -5,6 +5,13 @@ namespace Zlink.Framework.Runtime.Actors;
 
 internal readonly record struct ZLinkActorHandoffDrainSnapshot(long Epoch, bool IsSafe);
 
+internal enum ZLinkActorCompletionStart
+{
+    Started,
+    AlreadyCompleted,
+    AlreadyInProgress,
+}
+
 internal sealed class ZLinkActorHandoffAdmissions(
     TimeProvider? timeProvider = null,
     Action<string>? diagnostic = null,
@@ -552,34 +559,63 @@ internal sealed class ZLinkActorHandoffAdmissions(
     ) =>
         _lane.RunAsync(() =>
         {
-            var terminal = ValidateCompletionLocked(request, targetSpotId, matchesRecordedJoin);
-            switch (terminal.Phase)
+            var result = TryBeginCompletionLocked(request, targetSpotId, matchesRecordedJoin);
+            return result switch
             {
-                case ZLinkActorCommitPhase.Prepared:
-                    if (terminal.Completion is null)
-                        terminal.Completion = request;
-                    else if (!terminal.Matches(request, targetSpotId))
-                        throw new InvalidOperationException(
-                            $"Actor '{request.ActorId}' handoff completion '{request.HandoffId}' was retried with different frame data."
-                        );
-                    terminal.Phase = ZLinkActorCommitPhase.Completing;
-                    return true;
-                case ZLinkActorCommitPhase.Completed:
-                    if (!terminal.Matches(request, targetSpotId))
-                        throw new InvalidOperationException(
-                            $"Actor '{request.ActorId}' handoff completion '{request.HandoffId}' was retried with different frame data."
-                        );
-                    return false;
-                case ZLinkActorCommitPhase.Completing:
-                    throw new InvalidOperationException(
-                        $"Actor '{request.ActorId}' handoff completion is already in progress."
-                    );
-                default:
-                    throw new ZLinkActorHandoffRejectedException(
-                        $"Actor '{request.ActorId}' handoff completion is no longer accepted."
-                    );
-            }
+                ZLinkActorCompletionStart.Started => true,
+                ZLinkActorCompletionStart.AlreadyCompleted => false,
+                _ => throw new InvalidOperationException(
+                    $"Actor '{request.ActorId}' handoff completion is already in progress."
+                ),
+            };
         });
+
+    internal ValueTask<ZLinkActorCompletionStart> TryStartCompletionAsync(
+        ZLinkRemoteActorHandoffCompletionRequest request,
+        string targetSpotId,
+        Func<ZLinkRemoteActorJoinRequest, bool>? matchesRecordedJoin = null
+    ) => _lane.RunAsync(() => TryBeginCompletionLocked(request, targetSpotId, matchesRecordedJoin));
+
+    private ZLinkActorCompletionStart TryBeginCompletionLocked(
+        ZLinkRemoteActorHandoffCompletionRequest request,
+        string targetSpotId,
+        Func<ZLinkRemoteActorJoinRequest, bool>? matchesRecordedJoin
+    )
+    {
+        var terminal = ValidateCompletionLocked(request, targetSpotId, matchesRecordedJoin);
+        switch (terminal.Phase)
+        {
+            case ZLinkActorCommitPhase.Prepared:
+                if (terminal.Completion is null)
+                    terminal.Completion = request;
+                else
+                    EnsureMatchingCompletion(terminal, request, targetSpotId);
+                terminal.Phase = ZLinkActorCommitPhase.Completing;
+                return ZLinkActorCompletionStart.Started;
+            case ZLinkActorCommitPhase.Completed:
+                EnsureMatchingCompletion(terminal, request, targetSpotId);
+                return ZLinkActorCompletionStart.AlreadyCompleted;
+            case ZLinkActorCommitPhase.Completing:
+                EnsureMatchingCompletion(terminal, request, targetSpotId);
+                return ZLinkActorCompletionStart.AlreadyInProgress;
+            default:
+                throw new ZLinkActorHandoffRejectedException(
+                    $"Actor '{request.ActorId}' handoff completion is no longer accepted."
+                );
+        }
+    }
+
+    private static void EnsureMatchingCompletion(
+        TerminalOutcome terminal,
+        ZLinkRemoteActorHandoffCompletionRequest request,
+        string targetSpotId
+    )
+    {
+        if (!terminal.Matches(request, targetSpotId))
+            throw new InvalidOperationException(
+                $"Actor '{request.ActorId}' handoff completion '{request.HandoffId}' was retried with different frame data."
+            );
+    }
 
     public ValueTask CancelCompletionAsync(
         ZLinkRemoteActorHandoffCompletionRequest request,

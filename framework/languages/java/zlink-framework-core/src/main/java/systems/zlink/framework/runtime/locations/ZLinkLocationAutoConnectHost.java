@@ -535,6 +535,17 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
         }
 
         @Override
+        public boolean disconnectOnShutdown(ZLinkAutoConnectPlanner.Target target) {
+            ConnectionIntent current = connectionIntents.get(target.endpoint());
+            if (current == null || !current.targetKey().equals(target.key())) {
+                return true;
+            }
+            node.removePeerConnectionWithoutDisconnect(current.intentId());
+            connectionIntents.remove(target.endpoint(), current);
+            return true;
+        }
+
+        @Override
         public void markNotRequired(ZLinkAutoConnectPlanner.Target target) {
             if (ZLinkAutoConnectPlanner.hasRid(target.nodeRid())) {
                 node.markPeerConnectionNotRequired(

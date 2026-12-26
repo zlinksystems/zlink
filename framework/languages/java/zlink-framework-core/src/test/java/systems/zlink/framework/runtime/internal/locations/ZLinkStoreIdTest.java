@@ -21,13 +21,8 @@ import systems.zlink.framework.locationprovider.ZLinkStoreValueCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -84,28 +79,22 @@ final class ZLinkStoreIdTest {
     }
 
     @Test
-    void everyConversionBatchRequiresTheRememberedId() throws Exception {
-        seedLegacyRecords();
+    void formatInitializationRequiresTheRememberedId() {
         var id = join(repository);
         store.writes.clear();
 
         assertEquals(ZLinkStoreFormatResult.READY, convert(id));
 
-        assertTrue(store.keys().stream().noneMatch(key -> key.startsWith("zlink:v11:")));
-        // The aggregate, the generation floor, the capacity record and the format mark.
-        assertEquals(4, store.writes.size());
-        for (var batch : store.writes)
-            assertTrue(
-                    ZLinkReplaceableStore.requires(batch, required(id)),
-                    () -> "without the Store ID: " + batch.mutations());
+        assertEquals(1, store.writes.size());
+        assertTrue(
+                ZLinkReplaceableStore.requires(store.writes.getFirst(), required(id)),
+                () -> "without the Store ID: " + store.writes.getFirst().mutations());
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 1, 2, 3})
-    void aStoreEmptiedDuringConversionIsReportedAndStaysEmpty(int batchesBefore) throws Exception {
-        seedLegacyRecords();
+    @Test
+    void aStoreEmptiedBeforeFormatInitializationIsReportedAndStaysEmpty() {
         var id = join(repository);
-        emptyBefore(batchesBefore);
+        store.beforeNextWrite = store::empty;
 
         assertEquals(ZLinkStoreFormatResult.STORE_CHANGED, convert(id));
         assertEquals(List.of(), store.keys());
@@ -153,50 +142,6 @@ final class ZLinkStoreIdTest {
         assertEquals(2, store.writes.size());
         for (var batch : store.writes)
             assertFalse(ZLinkReplaceableStore.requires(batch, required(id)));
-    }
-
-    /** Empties the Store just before the batch that follows {@code remaining} others. */
-    private void emptyBefore(int remaining) {
-        store.beforeNextWrite = remaining == 0 ? store::empty : () -> emptyBefore(remaining - 1);
-    }
-
-    private void seedLegacyRecords() throws IOException {
-        put(
-                new ZLinkStoreKey("zlink:v11:capacity:mesh:a"),
-                """
-                {"active":{"actors":2,"spots":0,"spotTypes":{}},
-                 "pending":{"actors":0,"spots":0,"spotTypes":{}}}
-                """
-                        .getBytes(StandardCharsets.UTF_8));
-        var aggregate = UUID.fromString("00000000-0000-4000-8000-0000000000a3");
-        put(
-                new ZLinkStoreKey("zlink:v11:aggregate:" + aggregate + ":1"),
-                stagingAggregate(aggregate));
-    }
-
-    /** The v11 aggregate record of a relocation that stopped while it was staging. */
-    private static byte[] stagingAggregate(UUID aggregate) throws IOException {
-        var bytes = new ByteArrayOutputStream();
-        try (var record = new DataOutputStream(bytes)) {
-            record.writeByte(0);
-            record.writeLong(aggregate.getMostSignificantBits());
-            record.writeLong(aggregate.getLeastSignificantBits());
-            record.writeLong(1);
-            record.writeUTF("mesh");
-            record.writeUTF("61");
-            record.writeLong(1);
-            record.writeUTF("v11-owner");
-            record.writeLong(1);
-            record.writeInt(32);
-            record.write(new byte[32]);
-            record.writeInt(1);
-            record.writeInt(0);
-            record.writeBoolean(false);
-            record.writeInt(1);
-            record.writeInt(32);
-            record.write(new byte[32]);
-        }
-        return bytes.toByteArray();
     }
 
     private void put(ZLinkStoreKey key, byte[] value) {

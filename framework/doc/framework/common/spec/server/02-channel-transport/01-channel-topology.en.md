@@ -651,7 +651,7 @@ with the terminal result defined by the
 payload size doesn't substitute for this lower limit.
 
 ClientServer keeps the regular application-listener `MaxMessageSize` contract defined
-by [Framework API §6](../00-foundation/06-framework-api.en.md). It doesn't inherit the StreamNode's
+by [Framework API §4](../00-foundation/06-framework-api.en.md#4-routemesh-registration). It doesn't inherit the StreamNode's
 `64 KiB` default or Core STREAM's per-direction rule. RouteMesh SS has no separate
 listener message-size setting; the StreamNode Core STREAM inbound cap is defined by
 [§9](../04-session/01-stream-session.en.md#9-numbers-and-limits) of

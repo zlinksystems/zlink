@@ -25,6 +25,7 @@
 #include <chrono>
 #include <coroutine>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1139,5 +1140,603 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
     EXPECT_EQ (second_rid, found->value ()->node_rid ().value ());
     std::lock_guard lock (evidence->mutex);
     EXPECT_EQ (1, evidence->entry_joined);
+}
+
+namespace
+{
+constexpr auto two_member_a_id = "member-a";
+constexpr auto two_member_b_id = "member-b";
+constexpr auto two_member_room_id = "two-member-room";
+
+struct two_member_turn_guard_t
+{
+    std::atomic<bool> &active;
+    std::atomic<bool> &finished;
+    signal_t &exited;
+
+    ~two_member_turn_guard_t ()
+    {
+        active.store (false, std::memory_order_release);
+        finished.store (true, std::memory_order_release);
+        exited.set ();
+    }
+};
+
+class two_member_t;
+
+struct two_member_shared_t
+{
+    std::shared_ptr<two_member_t> find_member (const std::string &id) const
+    {
+        std::lock_guard lock (mutex);
+        const auto found = members.find (id);
+        return found == members.end () ? nullptr : found->second.lock ();
+    }
+
+    mutable std::mutex mutex;
+    std::map<std::string, std::weak_ptr<two_member_t>> members;
+    std::shared_ptr<fw::detail::spot_context_state_t> room_state;
+
+    std::atomic<bool> start_timer_in_a_turn{false};
+    std::atomic<bool> hold_room_leave{false};
+    std::string hold_entry_joined_actor;
+
+    std::atomic<bool> a_turn_active{false};
+    std::atomic<bool> a_finished{false};
+    std::atomic<bool> overlap_detected{false};
+    std::atomic<bool> b_leave_before_a_return{false};
+    std::atomic<bool> b_leave_saw_a_finished{false};
+    std::atomic<bool> b_leave_owned_spot_turn{false};
+    std::atomic<bool> a_leave_saw_a_finished{false};
+    std::atomic<bool> spot_handler_saw_a_finished{false};
+    std::atomic<bool> timer_saw_a_finished{false};
+    std::atomic<bool> b_entry_joined_finished{false};
+    std::atomic<bool> b_entry_joined_finished_when_a_resumed{false};
+    std::atomic<int> entry_left_count{0};
+    std::atomic<int> room_left_count{0};
+    std::atomic<bool> deferred_leave_failed{false};
+
+    std::optional<fw::result_t<void>> a_leave_result;
+
+    signal_t a_entered;
+    signal_t a_leave_returned;
+    signal_t start_timer_now;
+    signal_t timer_started;
+    signal_t a_release;
+    signal_t a_handler_exited;
+    signal_t spot_handler_entered;
+    signal_t timer_entered;
+    signal_t a_leave_entered;
+    signal_t a_leave_release;
+    signal_t a_leave_finished;
+    signal_t b_leave_entered;
+    signal_t b_leave_release;
+    signal_t b_leave_finished;
+    signal_t a_entry_joined_entered;
+    signal_t b_entry_joined_entered;
+    signal_t b_entry_joined_release;
+    signal_t deferred_leave_scheduled_a;
+    signal_t deferred_leave_scheduled_b;
+    signal_t deferred_leave_finished;
+
+    void release_all ()
+    {
+        for (auto *signal : {&start_timer_now, &a_release, &a_leave_release, &b_leave_release,
+                             &b_entry_joined_release})
+            signal->set ();
+    }
+};
+
+struct two_member_release_guard_t
+{
+    std::shared_ptr<two_member_shared_t> shared;
+    ~two_member_release_guard_t ()
+    {
+        if (shared)
+            shared->release_all ();
+    }
+};
+
+class two_member_t final : public fw::actor_t
+{
+  public:
+    two_member_t (fw::actor_context_t context, std::shared_ptr<two_member_shared_t> shared) :
+        _context (std::move (context)), _shared (std::move (shared))
+    {
+    }
+    fw::actor_context_t &context () noexcept override { return _context; }
+    const fw::actor_context_t &context () const noexcept override { return _context; }
+
+  private:
+    fw::actor_context_t _context;
+    std::shared_ptr<two_member_shared_t> _shared;
+};
+
+class two_member_factory_t final : public fw::actor_factory_t<two_member_t>
+{
+  public:
+    explicit two_member_factory_t (std::shared_ptr<two_member_shared_t> shared) :
+        _shared (std::move (shared))
+    {
+    }
+    fw::task_t<std::shared_ptr<two_member_t>> create (fw::actor_context_t context,
+                                                      std::stop_token) override
+    {
+        auto created = std::make_shared<two_member_t> (std::move (context), _shared);
+        const std::string id (created->context ().actor_id ().value ());
+        std::lock_guard lock (_shared->mutex);
+        _shared->members[id] = created;
+        co_return created;
+    }
+
+  private:
+    std::shared_ptr<two_member_shared_t> _shared;
+};
+
+class two_member_entry_t final : public fw::entry_spot_t<two_member_t>
+{
+  public:
+    two_member_entry_t (fw::entry_spot_context_t context,
+                        std::shared_ptr<two_member_shared_t> shared) :
+        _context (std::move (context)), _shared (std::move (shared))
+    {
+    }
+    fw::entry_spot_context_t &context () noexcept override { return _context; }
+    const fw::entry_spot_context_t &context () const noexcept override { return _context; }
+    void configure () override
+    {
+        _context.handlers ().add_actor_send<&two_member_entry_t::move> ();
+        _context.handlers ().add_actor_request<&two_member_entry_t::probe> ();
+    }
+    void move (two_member_t &actor, fw::message_context_t &, const move_t &request)
+    {
+        actor.context ().join_spot (fw::spot_id_t (request.target)).defer ();
+    }
+    probe_t probe (two_member_t &, fw::message_context_t &, const probe_t &request)
+    {
+        return request;
+    }
+    fw::task_t<void> on_actor_joined (two_member_t &actor) override
+    {
+        const std::string id (actor.context ().actor_id ().value ());
+        bool should_hold = false;
+        {
+            std::lock_guard lock (_shared->mutex);
+            should_hold = _shared->hold_entry_joined_actor == id;
+        }
+        if (id == two_member_a_id)
+            _shared->a_entry_joined_entered.set ();
+        if (id == two_member_b_id) {
+            _shared->b_entry_joined_entered.set ();
+            if (should_hold)
+                co_await _shared->b_entry_joined_release.wait ();
+            _shared->b_entry_joined_finished.store (true, std::memory_order_release);
+        }
+    }
+    fw::task_t<void> on_leave_actor (two_member_t &) override
+    {
+        _shared->entry_left_count.fetch_add (1, std::memory_order_release);
+        co_return;
+    }
+
+  private:
+    fw::entry_spot_context_t _context;
+    std::shared_ptr<two_member_shared_t> _shared;
+};
+
+class two_member_room_t;
+
+struct two_member_timer_t
+{
+    fw::task_t<void> handle (two_member_room_t &spot, const fw::timer_tick_t &);
+};
+
+class two_member_room_t final : public fw::spot_t<two_member_t>
+{
+  public:
+    two_member_room_t (fw::spot_context_t context, std::shared_ptr<two_member_shared_t> shared) :
+        _context (std::move (context)), _shared (std::move (shared))
+    {
+    }
+    fw::spot_context_t &context () noexcept override { return _context; }
+    const fw::spot_context_t &context () const noexcept override { return _context; }
+    void configure () override
+    {
+        _context.handlers ().add_actor_send<&two_member_room_t::leave_target> ();
+        _context.handlers ().add_subscribe<&two_member_room_t::spot_probe> (channel, topic);
+        _context.handlers ().add_actor_request<&two_member_room_t::probe> ();
+    }
+    fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
+    {
+        if (_has_timer) {
+            _has_timer = false;
+            co_await _timer.cancel ();
+        }
+    }
+    fw::task_t<void> leave_target (two_member_t &, fw::message_context_t &, const move_t &request)
+    {
+        auto target = _shared->find_member (request.target);
+        if (!target)
+            co_return;
+        _shared->a_turn_active.store (true, std::memory_order_release);
+        two_member_turn_guard_t guard{_shared->a_turn_active, _shared->a_finished,
+                                      _shared->a_handler_exited};
+        _shared->a_entered.set ();
+        auto result = co_await rt::await_result (_context.leave_actor (*target));
+        _shared->a_leave_result.emplace (std::move (result));
+        if (request.target == two_member_b_id) {
+            _shared->b_leave_before_a_return.store (_shared->b_leave_entered.is_set (),
+                                                    std::memory_order_release);
+            _shared->b_entry_joined_finished_when_a_resumed.store (
+              _shared->b_entry_joined_finished.load (std::memory_order_acquire),
+              std::memory_order_release);
+        }
+        _shared->a_leave_returned.set ();
+        if (_shared->start_timer_in_a_turn.load (std::memory_order_acquire)) {
+            co_await _shared->start_timer_now.wait ();
+            if (!_has_timer) {
+                _timer = _context.add_timer<two_member_timer_t> ("two-member-gate-timer", 5ms);
+                _has_timer = true;
+            }
+            _shared->timer_started.set ();
+        }
+        co_await _shared->a_release.wait ();
+    }
+    fw::task_t<void> spot_probe (const probe_t &)
+    {
+        if (_shared->a_turn_active.load (std::memory_order_acquire))
+            _shared->overlap_detected.store (true, std::memory_order_release);
+        _shared->spot_handler_saw_a_finished.store (
+          _shared->a_finished.load (std::memory_order_acquire), std::memory_order_release);
+        _shared->spot_handler_entered.set ();
+        co_return;
+    }
+    void record_timer_tick ()
+    {
+        if (_shared->a_turn_active.load (std::memory_order_acquire))
+            _shared->overlap_detected.store (true, std::memory_order_release);
+        if (!_shared->timer_entered.is_set ()) {
+            _shared->timer_saw_a_finished.store (
+              _shared->a_finished.load (std::memory_order_acquire), std::memory_order_release);
+            _shared->timer_entered.set ();
+        }
+    }
+    probe_t probe (two_member_t &, fw::message_context_t &, const probe_t &request)
+    {
+        return request;
+    }
+    fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
+                                                            const fw::message_t &) override
+    {
+        co_return fw::spot_actor_join_result_t::accept ();
+    }
+    fw::task_t<void> on_actor_joined (two_member_t &) override { co_return; }
+    fw::task_t<void> on_leave_actor (two_member_t &actor) override
+    {
+        const std::string id (actor.context ().actor_id ().value ());
+        _shared->room_left_count.fetch_add (1, std::memory_order_release);
+        if (_shared->a_turn_active.load (std::memory_order_acquire))
+            _shared->overlap_detected.store (true, std::memory_order_release);
+        const bool saw_finished = _shared->a_finished.load (std::memory_order_acquire);
+        if (id == two_member_a_id) {
+            _shared->a_leave_saw_a_finished.store (saw_finished, std::memory_order_release);
+            _shared->a_leave_entered.set ();
+            if (_shared->hold_room_leave.load (std::memory_order_acquire))
+                co_await _shared->a_leave_release.wait ();
+            _shared->a_leave_finished.set ();
+        } else if (id == two_member_b_id) {
+            _shared->b_leave_saw_a_finished.store (saw_finished, std::memory_order_release);
+            _shared->b_leave_owned_spot_turn.store (
+              _shared->room_state && _shared->room_state->owns_current_serial_turn (),
+              std::memory_order_release);
+            _shared->b_leave_entered.set ();
+            if (_shared->hold_room_leave.load (std::memory_order_acquire))
+                co_await _shared->b_leave_release.wait ();
+            _shared->b_leave_finished.set ();
+        }
+    }
+
+  private:
+    fw::spot_context_t _context;
+    std::shared_ptr<two_member_shared_t> _shared;
+    fw::timer_t _timer;
+    bool _has_timer = false;
+};
+
+fw::task_t<void> two_member_timer_t::handle (two_member_room_t &spot, const fw::timer_tick_t &)
+{
+    spot.record_timer_tick ();
+    co_return;
+}
+
+class TwoMemberActorLeave : public testing::Test
+{
+  protected:
+    void SetUpWithMode (fw::user_spot_execution_mode_t mode)
+    {
+        auto &options = host.app.add_zlink_framework ();
+        auto &dispatch = options.configure_dispatch ();
+        dispatch.message_flow (fw::message_flow_log_mode_t::detailed);
+        fw::detail::dispatch_options_access_t::set_observer_for_tests (
+          dispatch, [shared = shared] (const fw::message_flow_event_t &event) {
+              if (event.packet_name == "actor_leave_deferred") {
+                  if (event.actor_id == two_member_a_id)
+                      shared->deferred_leave_scheduled_a.set ();
+                  if (event.actor_id == two_member_b_id)
+                      shared->deferred_leave_scheduled_b.set ();
+              }
+              if (event.packet_name == "actor_leave_deferred_complete"
+                  || event.packet_name == "actor_leave_deferred_failed") {
+                  shared->deferred_leave_failed.store (
+                    event.packet_name == "actor_leave_deferred_failed", std::memory_order_release);
+                  shared->deferred_leave_finished.set ();
+              }
+          });
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.add_location_store (store);
+        options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
+        auto mesh = options.add_route_mesh (mesh_name);
+        mesh.set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (node_rid))
+          .listen ("tcp://127.0.0.1:0");
+        mesh.channel (channel).server ();
+        mesh.add_entry_spot<two_member_entry_t> (
+          [shared = shared] (fw::entry_spot_context_t context) {
+              return std::make_shared<two_member_entry_t> (std::move (context), shared);
+          });
+        mesh
+          .add_spot_factory<two_member_room_t> (
+            room_type,
+            [shared = shared] (fw::spot_context_t context) {
+                return std::make_shared<two_member_room_t> (std::move (context), shared);
+            },
+            [mode] (auto &factory) {
+                factory.set_execution_mode (mode);
+                if (mode == fw::user_spot_execution_mode_t::per_actor)
+                    factory.recreate_on_relocation ();
+                else
+                    factory.disable_relocation ();
+            })
+          .add_actor_factory<two_member_t, two_member_factory_t> (
+            member_type, std::make_shared<two_member_factory_t> (shared),
+            [] (auto &factory) { factory.disable_relocation (); });
+
+        host.start ();
+        ASSERT_TRUE (actor_maintenance_join::ready (host));
+        services = host.app.advanced ().services ().build_provider ();
+        actors = services->get_required<fw::actor_manager_t> ();
+        const auto opened = services->get_required<fw::spot_manager_t> ()
+                              .get_or_create (fw::spot_id_t (two_member_room_id), room_type)
+                              .async ()
+                              .result_for (signal_limit);
+        ASSERT_TRUE (opened && *opened);
+        node = fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+                 .front ()
+                 ->spot_state;
+        spots.emplace (node);
+        entry_id = spots->resolve_entry_spot_id ();
+        ASSERT_TRUE (entry_id.has_value ());
+        room_state = node->lane.run_sync ([&] {
+            const auto found = node->spot_contexts_by_id.find (two_member_room_id);
+            return found == node->spot_contexts_by_id.end ()
+                     ? nullptr
+                     : fw::detail::spot_context_access_t::state (found->second);
+        });
+        ASSERT_TRUE (room_state);
+        shared->room_state = room_state;
+    }
+
+    void TearDown () override
+    {
+        shared->release_all ();
+        host.app.request_stop ();
+        if (host.thread.joinable ())
+            host.thread.join ();
+    }
+
+    void create_and_join_member (const std::string &id, int expected_left_count, int probe_value)
+    {
+        const auto created = actors.get_or_create (fw::actor_id_t (id), member_type)
+                               .async ()
+                               .result_for (signal_limit);
+        ASSERT_TRUE (created && *created);
+        const auto moved = services->get_required<fw::actor_client_t> ()
+                             .send (fw::actor_id_t (id), move_t{two_member_room_id})
+                             .async ()
+                             .result_for (signal_limit);
+        ASSERT_TRUE (moved && *moved);
+        ASSERT_TRUE (host_lifecycle::wait_until (
+          [&] {
+              return shared->entry_left_count.load (std::memory_order_acquire)
+                     >= expected_left_count;
+          },
+          signal_limit));
+        const auto reply = services->get_required<fw::actor_client_t> ()
+                             .request (fw::actor_id_t (id), probe_t{probe_value})
+                             .async<probe_t> ()
+                             .result_for (signal_limit);
+        ASSERT_TRUE (reply && *reply);
+        ASSERT_EQ (probe_value, reply->value ().value);
+    }
+
+    void send_leave_command (const std::string &caller_id, const std::string &target_id)
+    {
+        const auto sent = services->get_required<fw::actor_client_t> ()
+                            .send (fw::actor_id_t (caller_id), move_t{target_id})
+                            .async ()
+                            .result_for (signal_limit);
+        ASSERT_TRUE (sent && *sent);
+    }
+
+    void post_spot_probe ()
+    {
+        rt::messaging::envelope_header_t header;
+        header.kind = rt::messaging::message_kind_t::publish;
+        header.channel_name = channel;
+        header.topic = topic;
+        header.message_name = probe_t::packet_name;
+        header.content_type = rt::messaging::envelope_codec_t::default_content_type;
+        const auto parts = rt::messaging::envelope_codec_t{}.encode_raw_body_parts (
+          header, zlink::message_t::from (std::string ("{\"value\":1}")));
+        auto submitted = spots->dispatch_subscription (
+          fw::detail::spot_context_access_t::create (room_state), topic, parts.items (), *services,
+          services->get_required<fw::serializer_registry_t> ());
+        ASSERT_TRUE (submitted && submitted.value ()) << "No Spot handler accepted the message";
+    }
+
+    std::string stored_spot (const std::string &id)
+    {
+        const auto found = actors.find_spot (fw::actor_id_t (id)).result_for (signal_limit);
+        return found && *found && found->value () ? std::string (found->value ()->spot_id ())
+                                                  : std::string{};
+    }
+
+    std::shared_ptr<two_member_shared_t> shared = std::make_shared<two_member_shared_t> ();
+    std::shared_ptr<observed_location_store_t> store =
+      std::make_shared<observed_location_store_t> ();
+    host_t host;
+    std::optional<fw::service_provider_t> services;
+    fw::actor_manager_t actors;
+    std::optional<fw::spot_id_t> entry_id;
+    std::shared_ptr<fw::detail::spot_node_builder_state_t> node;
+    std::optional<fw::detail::spot_node_runtime_t> spots;
+    std::shared_ptr<fw::detail::spot_context_state_t> room_state;
+};
+} // namespace
+
+TEST_F (TwoMemberActorLeave, SpotWideMemberLeaveOtherMemberDefersAndKeepsGateExclusivity)
+{
+    two_member_release_guard_t guard{shared};
+    ASSERT_NO_FATAL_FAILURE (SetUpWithMode (fw::user_spot_execution_mode_t::spot_wide));
+    ASSERT_NO_FATAL_FAILURE (create_and_join_member (two_member_a_id, 1, 11));
+    ASSERT_NO_FATAL_FAILURE (create_and_join_member (two_member_b_id, 2, 12));
+    shared->start_timer_in_a_turn.store (true, std::memory_order_release);
+    shared->hold_room_leave.store (true, std::memory_order_release);
+
+    ASSERT_NO_FATAL_FAILURE (send_leave_command (two_member_a_id, two_member_b_id));
+    ASSERT_TRUE (shared->a_entered.reached ()) << "Member A handler did not enter";
+    ASSERT_TRUE (shared->a_leave_returned.reached ())
+      << "SpotWide leave_actor(other) deadlocked inside member A's turn";
+    ASSERT_TRUE (shared->a_leave_result && *shared->a_leave_result);
+    ASSERT_TRUE (shared->deferred_leave_scheduled_b.reached ())
+      << "SpotWide leave_actor(other) did not take the deferred path";
+    EXPECT_FALSE (shared->b_leave_before_a_return.load (std::memory_order_acquire));
+    EXPECT_FALSE (shared->b_leave_entered.is_set ());
+    EXPECT_FALSE (shared->timer_entered.is_set ());
+
+    const auto pending_before_probe =
+      room_state->serial_queue->pending_count (rt::serial_work_lane_t::application);
+    ASSERT_NO_FATAL_FAILURE (post_spot_probe ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [this, pending_before_probe] {
+          return shared->spot_handler_entered.is_set ()
+                 || room_state->serial_queue->pending_count (rt::serial_work_lane_t::application)
+                      > pending_before_probe;
+      },
+      signal_limit));
+    EXPECT_FALSE (shared->spot_handler_entered.is_set ())
+      << "Spot handler overlapped with member A's active turn";
+    const auto pending_after_probe =
+      room_state->serial_queue->pending_count (rt::serial_work_lane_t::application);
+    ASSERT_GT (pending_after_probe, pending_before_probe);
+
+    shared->start_timer_now.set ();
+    ASSERT_TRUE (shared->timer_started.reached ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [this, pending_after_probe] {
+          return shared->timer_entered.is_set ()
+                 || room_state->serial_queue->pending_count (rt::serial_work_lane_t::application)
+                      > pending_after_probe;
+      },
+      signal_limit));
+    EXPECT_FALSE (shared->spot_handler_entered.is_set ())
+      << "Spot handler overlapped with member A's active turn";
+    EXPECT_FALSE (shared->b_leave_entered.is_set ())
+      << "Member B on_leave_actor overlapped with member A's active turn";
+    EXPECT_FALSE (shared->timer_entered.is_set ())
+      << "Spot timer overlapped with member A's active turn";
+    EXPECT_FALSE (shared->a_handler_exited.is_set ())
+      << "Member A turn exited before explicit release";
+
+    shared->a_release.set ();
+    ASSERT_TRUE (shared->a_handler_exited.reached ());
+    ASSERT_TRUE (shared->b_leave_entered.reached ()) << "Member B on_leave_actor did not run";
+    EXPECT_TRUE (shared->b_leave_saw_a_finished.load (std::memory_order_acquire));
+    EXPECT_TRUE (shared->b_leave_owned_spot_turn.load (std::memory_order_acquire));
+    shared->b_leave_release.set ();
+    ASSERT_TRUE (shared->b_leave_finished.reached ());
+    ASSERT_TRUE (shared->spot_handler_entered.reached ()) << "Queued Spot handler did not run";
+    ASSERT_TRUE (shared->timer_entered.reached ()) << "Spot timer did not run after turn ended";
+    ASSERT_TRUE (shared->b_entry_joined_entered.reached ());
+    ASSERT_TRUE (shared->deferred_leave_finished.reached ());
+
+    EXPECT_FALSE (shared->deferred_leave_failed.load (std::memory_order_acquire));
+    EXPECT_FALSE (shared->overlap_detected.load (std::memory_order_acquire));
+    EXPECT_TRUE (shared->spot_handler_saw_a_finished.load (std::memory_order_acquire));
+    EXPECT_TRUE (shared->timer_saw_a_finished.load (std::memory_order_acquire));
+    EXPECT_EQ (std::string (*entry_id), stored_spot (two_member_b_id));
+    EXPECT_EQ (two_member_room_id, stored_spot (two_member_a_id));
+}
+
+TEST_F (TwoMemberActorLeave, PerActorMemberLeaveOtherMemberWaitsForCompletion)
+{
+    two_member_release_guard_t guard{shared};
+    ASSERT_NO_FATAL_FAILURE (SetUpWithMode (fw::user_spot_execution_mode_t::per_actor));
+    ASSERT_NO_FATAL_FAILURE (create_and_join_member (two_member_a_id, 1, 21));
+    ASSERT_NO_FATAL_FAILURE (create_and_join_member (two_member_b_id, 2, 22));
+    {
+        std::lock_guard lock (shared->mutex);
+        shared->hold_entry_joined_actor = two_member_b_id;
+    }
+
+    ASSERT_NO_FATAL_FAILURE (send_leave_command (two_member_a_id, two_member_b_id));
+    ASSERT_TRUE (shared->a_entered.reached ()) << "Member A handler did not enter";
+    ASSERT_TRUE (shared->b_entry_joined_entered.reached ())
+      << "Member B leave did not enter Entry Spot callback";
+    EXPECT_FALSE (shared->a_leave_returned.is_set ())
+      << "PerActor leave_actor(other) returned before member B's leave finished";
+    EXPECT_FALSE (shared->deferred_leave_scheduled_b.is_set ())
+      << "PerActor leave_actor(other) must await rather than defer";
+
+    shared->b_entry_joined_release.set ();
+    shared->a_release.set ();
+    ASSERT_TRUE (shared->a_leave_returned.reached ());
+    ASSERT_TRUE (shared->a_handler_exited.reached ());
+    ASSERT_TRUE (shared->b_leave_finished.reached ());
+    ASSERT_TRUE (shared->a_leave_result && *shared->a_leave_result);
+    EXPECT_TRUE (shared->b_entry_joined_finished_when_a_resumed.load (std::memory_order_acquire));
+    EXPECT_FALSE (shared->deferred_leave_scheduled_b.is_set ());
+    EXPECT_EQ (std::string (*entry_id), stored_spot (two_member_b_id));
+    EXPECT_EQ (two_member_room_id, stored_spot (two_member_a_id));
+}
+
+TEST_F (TwoMemberActorLeave, PerActorMemberLeaveSelfDefersUntilTurnEnds)
+{
+    two_member_release_guard_t guard{shared};
+    ASSERT_NO_FATAL_FAILURE (SetUpWithMode (fw::user_spot_execution_mode_t::per_actor));
+    ASSERT_NO_FATAL_FAILURE (create_and_join_member (two_member_a_id, 1, 31));
+    shared->hold_room_leave.store (true, std::memory_order_release);
+
+    ASSERT_NO_FATAL_FAILURE (send_leave_command (two_member_a_id, two_member_a_id));
+    ASSERT_TRUE (shared->a_entered.reached ()) << "Member A handler did not enter";
+    ASSERT_TRUE (shared->a_leave_returned.reached ())
+      << "PerActor leave_actor(self) deadlocked inside member A's turn";
+    ASSERT_TRUE (shared->a_leave_result && *shared->a_leave_result);
+    ASSERT_TRUE (shared->deferred_leave_scheduled_a.reached ())
+      << "PerActor leave_actor(self) did not take the deferred path";
+    EXPECT_FALSE (shared->a_leave_entered.is_set ());
+    EXPECT_FALSE (shared->a_entry_joined_entered.is_set ());
+
+    shared->a_release.set ();
+    ASSERT_TRUE (shared->a_handler_exited.reached ());
+    ASSERT_TRUE (shared->a_leave_entered.reached ()) << "Member A on_leave_actor did not run";
+    shared->a_leave_release.set ();
+    ASSERT_TRUE (shared->a_leave_finished.reached ());
+    ASSERT_TRUE (shared->a_entry_joined_entered.reached ());
+    ASSERT_TRUE (shared->deferred_leave_finished.reached ());
+    EXPECT_FALSE (shared->deferred_leave_failed.load (std::memory_order_acquire));
+    EXPECT_TRUE (shared->a_leave_saw_a_finished.load (std::memory_order_acquire));
+    EXPECT_EQ (std::string (*entry_id), stored_spot (two_member_a_id));
 }
 } // namespace zlink::framework::test::actor_leave_membership

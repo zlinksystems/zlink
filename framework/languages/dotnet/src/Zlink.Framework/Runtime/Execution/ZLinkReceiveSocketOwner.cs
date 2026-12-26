@@ -8,6 +8,7 @@ internal sealed class ZLinkReceiveSocketOwner(Func<ValueTask> close)
     private const int NotStarted = 0;
     private const int Receiving = 1;
     private const int Released = 2;
+    private const int CloseWaiting = 3;
 
     private readonly TaskCompletionSource _receiveEnded = new(
         TaskCreationOptions.RunContinuationsAsynchronously
@@ -31,8 +32,10 @@ internal sealed class ZLinkReceiveSocketOwner(Func<ValueTask> close)
     {
         if (Interlocked.CompareExchange(ref _state, Receiving, NotStarted) != NotStarted)
             return;
-        if (
-            runner.TryRunDetached(
+        bool accepted;
+        try
+        {
+            accepted = runner.TryRunDetached(
                 name,
                 async token =>
                 {
@@ -62,10 +65,16 @@ internal sealed class ZLinkReceiveSocketOwner(Func<ValueTask> close)
                         }
                     }
                 }
-            )
-        )
-            return;
-        Release();
+            );
+        }
+        catch
+        {
+            if (Interlocked.CompareExchange(ref _state, NotStarted, Receiving) != Receiving)
+                Release();
+            throw;
+        }
+        if (!accepted)
+            Release();
     }
 
     /// <summary>
@@ -74,8 +83,26 @@ internal sealed class ZLinkReceiveSocketOwner(Func<ValueTask> close)
     /// </summary>
     internal async ValueTask CloseAsync()
     {
-        if (Interlocked.CompareExchange(ref _state, Released, NotStarted) == NotStarted)
-            _receiveEnded.TrySetResult();
+        while (true)
+        {
+            var state = Volatile.Read(ref _state);
+            if (state == NotStarted)
+            {
+                if (Interlocked.CompareExchange(ref _state, Released, NotStarted) == NotStarted)
+                {
+                    _receiveEnded.TrySetResult();
+                    break;
+                }
+                continue;
+            }
+            if (state == Receiving)
+            {
+                if (Interlocked.CompareExchange(ref _state, CloseWaiting, Receiving) == Receiving)
+                    break;
+                continue;
+            }
+            break;
+        }
         await _receiveEnded.Task.ConfigureAwait(false);
         if (Interlocked.Exchange(ref _ownerClose, null) is { } ownerClose)
         {

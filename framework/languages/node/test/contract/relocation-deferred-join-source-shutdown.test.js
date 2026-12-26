@@ -24,7 +24,6 @@ const {
   ZLinkStreamHeaderFlags
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 const nest = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const telemetry = require('./helpers/telemetry-log-capture');
@@ -58,7 +57,6 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
     const roomId = 'target-room';
     const key = encodeAuthorityKey('actor', actorId);
     const provider = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const settlementStarted = deferred();
     const releaseSettlement = deferred();
     const settlementFinished = deferred();
@@ -140,8 +138,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
     async function start(role) {
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(provider)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(provider);
       if (role === 'source') builder.options({ metrics: { meterProvider } });
       builder.configureDispatch().messageFlow('normal');
       builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createClient, ErrorReply, RESP_TYPES } from 'redis';
 import type { RedisClientType } from 'redis';
-import type { ZLinkRedisLocationOptions, ZLinkRedisRelocationOptions } from './redis-options';
+import type { ZLinkRedisLocationOptions } from './redis-options';
 
 const DEFAULT_REDIS_OPERATION_TIMEOUT_MS = 5000;
 
@@ -21,7 +21,7 @@ export class RedisConnection {
   private disposed = false;
   private readonly operationTimeoutMs?: number;
 
-  constructor(options: ZLinkRedisLocationOptions | ZLinkRedisRelocationOptions) {
+  constructor(options: ZLinkRedisLocationOptions) {
     requireOptions(options);
     this.providedClient = options.client;
     this.operationTimeoutMs = options.operationTimeoutMs ?? DEFAULT_REDIS_OPERATION_TIMEOUT_MS;
@@ -142,7 +142,7 @@ function isClientReady(client: RedisCommandClient): boolean {
   return client.isReady === true;
 }
 
-function requireOptions(options: ZLinkRedisLocationOptions | ZLinkRedisRelocationOptions): void {
+function requireOptions(options: ZLinkRedisLocationOptions): void {
   if (options.keyPrefix.length === 0) {
     throw new Error('Redis Store keyPrefix is required.');
   }

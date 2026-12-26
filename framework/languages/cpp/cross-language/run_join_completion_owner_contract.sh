@@ -24,7 +24,10 @@ dotnet test "${repo_root}/framework/languages/dotnet/tests/Zlink.Framework.UnitT
 (
   cd "${repo_root}/framework/languages/node"
   npm run build
+  node scripts/remove-output.js build/m6c-runtime
   node node_modules/typescript/bin/tsc -p tsconfig.m6c-runtime.json
+  node scripts/generate-channel-header.mjs --into build/m6c-runtime/languages/node/packages/framework/src
+  node scripts/generate-service-wire.mjs --into build/m6c-runtime/languages/node/packages/framework/src
   node --test test/contract/deferred-actor-join.test.js
   node --test build/m6c-runtime/languages/node/test/m6c/m6c-host-relocation.contract.js
 ) >"${log_dir}/node.log" 2>&1

@@ -1071,6 +1071,8 @@ internal sealed class ManualTimeProvider : TimeProvider
 
     internal long TimestampReadCount => Interlocked.Read(ref _timestampReadCount);
 
+    internal Func<TimerCallback, object?, TimeSpan, TimeSpan, ITimer>? TimerFactory { get; set; }
+
     public override DateTimeOffset GetUtcNow() => _utcNow;
 
     public override long GetTimestamp()
@@ -1080,6 +1082,16 @@ internal sealed class ManualTimeProvider : TimeProvider
     }
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override ITimer CreateTimer(
+        TimerCallback callback,
+        object? state,
+        TimeSpan dueTime,
+        TimeSpan period
+    ) =>
+        TimerFactory is { } factory
+            ? factory(callback, state, dueTime, period)
+            : base.CreateTimer(callback, state, dueTime, period);
 
     public void Advance(TimeSpan delta)
     {

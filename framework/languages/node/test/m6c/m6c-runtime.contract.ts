@@ -174,7 +174,13 @@ test('ApplicationSignaled relocation consumes one deferred boundary and reports 
     actorHandlers: {} as never,
     handlers: {} as never
   });
-  assert.throws(() => anyTurn.relocationReadyCall().defer(), /requires ApplicationSignaled/);
+  assert.throws(
+    () => anyTurn.relocationReadyCall().defer(),
+    (error: unknown) =>
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.InvalidOperation &&
+      /requires a SpotWide User Spot with ApplicationSignaled/.test(error.message)
+  );
 });
 
 test('ApplicationSignaled defer without active relocation completes before the next application turn', async () => {

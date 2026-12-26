@@ -10,7 +10,6 @@ const { NestFactory } = require('@nestjs/core');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 
 const timeout = 10_000;
@@ -36,7 +35,6 @@ test(
   async (t) => {
     const mesh = `session-node-${randomUUID()}`;
     const locations = new ZLinkInMemoryProviderLocationStore();
-    const relocations = new MemoryRelocationStore();
     const completed = deferred();
     const closing = [];
     let sessionApp;
@@ -140,8 +138,7 @@ test(
       Injectable()(PlayerFactory);
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(locations)
-        .addRelocationStore(relocations);
+        .addLocationStore(locations);
       builder.configureLocations().pollingIntervalMs(20);
       const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
       route.channel(mesh).server();

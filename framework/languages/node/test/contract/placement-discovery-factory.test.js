@@ -61,28 +61,31 @@ test(
       await spots.getOrCreate('startup-spot', 'room').inMesh('play').timeout(1000).submit();
       assert.equal(actorsCreated, 1);
       assert.equal(spotsCreated, 1);
-      const runtime = host.locationOwner.currentRuntime;
       const discovery = host.spotNodeRuntime.locationAutoConnect;
-      const list = runtime.listLiveMeshNodes.bind(runtime);
-      let projection = 'preparing';
-      t.mock.method(runtime, 'listLiveMeshNodes', async (...args) =>
-        (await list(...args)).map((row) => ({
-          ...row,
-          state: projection === 'serving' ? 1 : 0,
-          ...(projection === 'full'
-            ? {
-                placementWeight: 0,
-                populationCapacity: {
-                  ...row.populationCapacity,
-                  actors: { active: 1, reserved: 0, limit: 1 },
-                  spots: { active: 1, reserved: 0, limit: 1 }
-                }
-              }
-            : {})
-        }))
-      );
-      const refresh = () => discovery.resolver.listLivePeers({ meshName: 'play' });
       const store = host.locationOwner.locationStore();
+      const list = store.listMeshNodes.bind(store);
+      let projection = 'preparing';
+      t.mock.method(store, 'listMeshNodes', async (...args) => {
+        const page = await list(...args);
+        return {
+          ...page,
+          items: page.items.map((row) => ({
+            ...row,
+            state: projection === 'serving' ? 1 : 0,
+            ...(projection === 'full'
+              ? {
+                  placementWeight: 0,
+                  populationCapacity: {
+                    ...row.populationCapacity,
+                    actors: { active: 1, reserved: 0, limit: 1 },
+                    spots: { active: 1, reserved: 0, limit: 1 }
+                  }
+                }
+              : {})
+          }))
+        };
+      });
+      const refresh = () => discovery.resolver.listLivePeers({ meshName: 'play' });
       const reserve = t.mock.method(store, 'reserve');
       for (let round = 1; round <= 40; round++) {
         await t.test(`round ${round}`, async () => {

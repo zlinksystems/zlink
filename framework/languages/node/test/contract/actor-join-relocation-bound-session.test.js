@@ -204,12 +204,6 @@ test('cross-node Actor Join publishes the carried Session binding and committed 
               keyPrefix: mesh + ':location'
             })
           );
-          builder.addRelocationStore(
-            new locations.ZLinkRedisRelocationStore({
-              url: testRedisUrl,
-              keyPrefix: mesh + ':relocation'
-            })
-          );
           const route = builder
             .addRouteMesh(mesh)
             .listen('tcp://127.0.0.1:0')

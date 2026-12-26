@@ -36,6 +36,7 @@ public final class Program {
                                 URI.create(endpoint),
                                 ZLinkStreamDispatchMode.IMMEDIATE,
                                 SampleTimings.RequestTimeout,
+                                SampleTimings.RequestTimeout,
                                 2,
                                 SampleTimings.ConnectTimeout,
                                 false,
@@ -45,6 +46,10 @@ public final class Program {
                                 Duration.ofMillis(250),
                                 Duration.ofSeconds(5),
                                 2.0,
+                                false,
+                                null,
+                                null,
+                                null,
                                 ZLinkProtobufCodec.defaultCodec()));
         return client;
     }

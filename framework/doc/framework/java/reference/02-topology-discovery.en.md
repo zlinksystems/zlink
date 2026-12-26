@@ -36,7 +36,7 @@ ZLinkMeshNodeBuilder play = options.addRouteMesh("play")
 | `.setActivationConcurrency(max)` | Framework default | The concurrent-execution cap for activation admission |
 | `.setDefaultRequestTimeout(timeout)` | This MeshNode's default request timeout | The value `requestToNode`/`requestToChannel` (messaging-execution category) uses when `.timeout(...)` is omitted |
 | `.setInstanceSpotIdleTimeout(timeout)` | `Duration.ZERO` (never reclaims) | The Instance Spot idle reclaim time |
-| `.configureRouterSocket()` | `ZLinkMeshNodeSocketConfig` default | This MeshNode's ROUTER socket HWM/buffer/timeout (`maxMessageSize` defaults to `16_777_216L`, etc.) |
+| `.configureRouterSocket()` | `ZLinkMeshNodeSocketConfig` default | This MeshNode's ROUTER socket HWM/buffer/timeout |
 | `.configureSpotPublisher()` | `ZLinkSpotPublisherConfig` default | The Logical Multicast publisher socket's HWM/timeout/linger |
 | `.objects()` | — | Enters Object role registration. See the Object role registration entry |
 | `.channelName(channelName)` | — | Enters this MeshNode's RouteMesh Channel role registration. See the RouteMesh Channel registration entry |

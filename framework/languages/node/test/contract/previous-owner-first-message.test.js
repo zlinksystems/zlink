@@ -17,7 +17,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
 class Notice {
   constructor(tag) {
@@ -84,7 +83,6 @@ async function startPair(
     scan: (...args) => backing.scan(...args),
     write: (...args) => backing.write(...args)
   };
-  const relocationStore = new MemoryRelocationStore();
   const apps = [];
   const handled = [];
   const joinCompletions = [];
@@ -247,8 +245,7 @@ async function startPair(
 
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(provider)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(provider);
     builder
       .configureLocations()
       .pollingIntervalMs(20)

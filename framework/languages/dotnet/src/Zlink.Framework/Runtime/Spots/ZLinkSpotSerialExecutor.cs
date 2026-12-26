@@ -190,7 +190,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                         preparation.Prepared.TrySetException(failure);
                     }
                     var turn = ZLinkSerialTurn.Current!;
-                    await turn.YieldFrameworkCallAsync(
+                    await turn.SuspendWithoutResumeAsync(
                             async token =>
                             {
                                 var finish = await preparation.Terminal.Task.ConfigureAwait(false);
