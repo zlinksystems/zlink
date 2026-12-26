@@ -11,5 +11,6 @@ namespace zlink::framework::runtime
 inline std::function<void (stateful::relocation_result_t &)> actor_settlement_probe;
 inline std::function<void ()> source_retirement_probe;
 inline std::function<bool ()> reject_boundary_probe;
+inline std::function<bool ()> source_authority_lost_probe;
 } // namespace zlink::framework::runtime
 #endif

@@ -189,6 +189,7 @@ enum class source_exit_t
     spot_cleanup,
     preserve_actor,
     preserve_spot,
+    rejected_spot,
     partial,
     shutdown
 };
@@ -201,8 +202,10 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     const bool preserve =
       action == source_exit_t::preserve_actor || action == source_exit_t::preserve_spot;
+    const bool rejected = action == source_exit_t::rejected_spot;
     const bool spot =
-      action == source_exit_t::spot_cleanup || action == source_exit_t::preserve_spot;
+      action == source_exit_t::spot_cleanup || action == source_exit_t::preserve_spot || rejected;
+    std::atomic<int> cancellations{0};
     std::atomic<int> transfers{0};
     std::atomic<int> retirements{0};
     std::atomic<bool> drained{false};
@@ -211,6 +214,7 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
         ~reset_probes_t ()
         {
             fw::runtime::reject_boundary_probe = {};
+            fw::runtime::source_authority_lost_probe = {};
             fw::runtime::actor_settlement_probe = {};
             fw::runtime::source_retirement_probe = {};
         }
@@ -238,6 +242,13 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
         fw::runtime::actor_settlement_probe = [] (auto &unit) {
             unit.terminal = fw::runtime::stateful::relocation_terminal_t::data_lost;
             unit.reason = fw::runtime::stateful::relocation_reason_t::authority_conflict;
+        };
+    }
+    if (rejected) {
+        evidence->reject_room_restore = true;
+        fw::runtime::source_authority_lost_probe = [&] {
+            ++cancellations;
+            return true;
         };
     }
     if (preserve || action == source_exit_t::partial)
@@ -310,7 +321,12 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
         EXPECT_EQ (transfers.load (), preserve ? 1 : 2);
         EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
     }
-    EXPECT_EQ (retirements.load (), action == source_exit_t::lost || preserve ? 0 : 1);
+    if (rejected) {
+        EXPECT_EQ (cancellations.load (), 1);
+        EXPECT_EQ (transfers.load (), 0);
+        EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    }
+    EXPECT_EQ (retirements.load (), action == source_exit_t::lost || preserve || rejected ? 0 : 1);
     fw::runtime::provider_location_repository_t repository (*store);
     if (action == source_exit_t::shutdown) {
         EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::shutdown_requested);
@@ -343,6 +359,11 @@ TEST (ActorMaintenanceJoin, ActorBoundaryPreservesSource)
 TEST (ActorMaintenanceJoin, SpotBoundaryPreservesSource)
 {
     verify_source_after_relocation (source_exit_t::preserve_spot, false);
+}
+
+TEST (ActorMaintenanceJoin, SpotPreparationRequiresSourceAuthority)
+{
+    verify_source_after_relocation (source_exit_t::rejected_spot, false);
 }
 
 TEST (ActorMaintenanceJoin, PartialBoundaryPreservesCommittedOwnership)
