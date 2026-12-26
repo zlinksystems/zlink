@@ -6,6 +6,8 @@
 #include <zlink/framework/contracts/errors/error.hpp>
 #include <zlink/framework/contracts/locations/options.hpp>
 
+#include <boost/intrusive/set.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -17,7 +19,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 namespace zlink::framework::runtime
@@ -226,6 +227,7 @@ template <typename TValue> class route_cache_table_t final
             std::string version_copy = found->second.meta.store_version;
             const auto attempt_id = route_cache_policy_t::next_attempt_id ();
             _in_flight_attempts.emplace (attempt_id, std::string (key));
+            ++_observed.at (found->first).attempts;
             found->second.meta.active_attempt_id = attempt_id;
             handle = {current_recovery_generation, found->second.meta.entry_id, attempt_id,
                       std::move (version_copy)};
@@ -337,12 +339,15 @@ template <typename TValue> class route_cache_table_t final
         } else {
             record_observed (key, latest_seq, observed_version);
         }
-        if (found == _entries.end ())
+        if (found == _entries.end ()) {
+            index_inactive (_observed.find (key));
             return false;
+        }
         if (!observed_version
             || !route_cache_policy_t::store_versions_equal (found->second.meta.store_version,
                                                             *observed_version)) {
             _entries.erase (found);
+            index_inactive (_observed.find (key));
             return true;
         }
         return false;
@@ -436,6 +441,7 @@ template <typename TValue> class route_cache_table_t final
         record_observed (key, sequence, std::nullopt, true);
         if (const auto found = _entries.find (key); found != _entries.end ())
             _entries.erase (found);
+        index_inactive (_observed.find (key));
     }
 
     bool invalidated_after (std::string_view key, std::uint64_t read_sequence) const
@@ -452,6 +458,7 @@ template <typename TValue> class route_cache_table_t final
     }
     void clear () noexcept
     {
+        _inactive.clear ();
         _entries.clear ();
         _observed.clear ();
         _in_flight_attempts.clear ();
@@ -460,14 +467,25 @@ template <typename TValue> class route_cache_table_t final
     bool contains (std::string_view key) const { return _entries.contains (key); }
     entry_t &at_for_test (const std::string &key) { return _entries.at (key); }
     const entry_t &at_for_test (const std::string &key) const { return _entries.at (key); }
-    void try_emplace_for_test (std::string key) { _entries.try_emplace (std::move (key)); }
+    void try_emplace_for_test (std::string key)
+    {
+        if (!_entries.contains (key))
+            insert_unchecked (std::move (key), TValue{}, {});
+    }
 
   private:
-    struct observed_state_t
+    struct observed_state_t : boost::intrusive::set_base_hook<>
     {
+        std::string_view key; // Owned by the stable _observed map node.
+        std::size_t attempts = 0;
         std::uint64_t sequence = 0;
         std::optional<std::string> version;
         bool invalidated = false;
+
+        bool operator< (const observed_state_t &other) const noexcept
+        {
+            return sequence != other.sequence ? sequence < other.sequence : key < other.key;
+        }
     };
 
     using entries_map_t = std::map<std::string, entry_t, std::less<>>;
@@ -486,10 +504,7 @@ template <typename TValue> class route_cache_table_t final
         if (current_recovery_generation < _recovery_generation)
             return false;
         if (current_recovery_generation > _recovery_generation) {
-            _entries.clear ();
-            _observed.clear ();
-            _in_flight_attempts.clear ();
-            _pruned_sequence_watermark = 0;
+            clear ();
             _recovery_generation = current_recovery_generation;
         }
         return true;
@@ -497,8 +512,13 @@ template <typename TValue> class route_cache_table_t final
 
     void erase_in_flight_attempt (const route_revalidation_handle_t &handle) noexcept
     {
-        if (handle.attempt_id != 0)
-            _in_flight_attempts.erase (handle.attempt_id);
+        const auto attempt = _in_flight_attempts.find (handle.attempt_id);
+        if (attempt == _in_flight_attempts.end ())
+            return;
+        const auto obs = _observed.find (attempt->second);
+        _in_flight_attempts.erase (attempt);
+        if (--obs->second.attempts == 0 && !_entries.contains (obs->first))
+            index_inactive (obs);
     }
 
     std::uint64_t latest_sequence_for (typename entries_map_t::const_iterator found,
@@ -517,7 +537,25 @@ template <typename TValue> class route_cache_table_t final
                 obs->second.sequence = seq;
             obs->second.version.reset ();
         }
+        const auto observation = _observed.find (found->first);
         _entries.erase (found);
+        index_inactive (observation);
+    }
+
+    // Entries and outstanding reads protect their own history outside the inactive budget.
+    // Embedding the hook keeps eviction and attempt release allocation-free.
+    void index_inactive (typename observed_map_t::iterator observation) noexcept
+    {
+        if (observation == _observed.end () || observation->second.attempts != 0)
+            return;
+        _inactive.insert (observation->second);
+        if (_inactive.size () > k_max_observed_sequences) {
+            const auto oldest = _inactive.begin ();
+            _pruned_sequence_watermark = std::max (_pruned_sequence_watermark, oldest->sequence);
+            const auto victim = _observed.find (oldest->key);
+            _inactive.erase (oldest);
+            _observed.erase (victim);
+        }
     }
 
     void record_observed (std::string_view key,
@@ -525,46 +563,25 @@ template <typename TValue> class route_cache_table_t final
                           std::optional<std::string> version,
                           bool invalidated = false)
     {
-        if (const auto obs = _observed.find (key); obs != _observed.end ()) {
-            if (sequence >= obs->second.sequence) {
-                obs->second = {sequence, std::move (version), invalidated};
-            }
-            return;
+        auto obs = _observed.find (key);
+        if (obs == _observed.end ())
+            obs = _observed.try_emplace (std::string (key)).first;
+        auto &state = obs->second;
+        if (state.is_linked ())
+            _inactive.erase (_inactive.iterator_to (state));
+        if (sequence >= state.sequence) {
+            state.key = obs->first;
+            state.sequence = sequence;
+            state.version = std::move (version);
+            state.invalidated = invalidated;
         }
-        if (_observed.size () >= k_max_observed_sequences) {
-            std::unordered_set<std::string_view> protected_keys;
-            if (!_in_flight_attempts.empty ()) {
-                protected_keys.reserve (_in_flight_attempts.size ());
-                for (const auto &[attempt_id, attempt_key] : _in_flight_attempts) {
-                    (void) attempt_id;
-                    protected_keys.emplace (attempt_key);
-                }
-            }
-            auto oldest_tombstone = _observed.end ();
-            for (auto it = _observed.begin (); it != _observed.end (); ++it) {
-                if (_entries.contains (it->first)
-                    || (!protected_keys.empty () && protected_keys.contains (it->first))) {
-                    continue;
-                }
-                if (oldest_tombstone == _observed.end ()
-                    || it->second.sequence < oldest_tombstone->second.sequence) {
-                    oldest_tombstone = it;
-                }
-            }
-            if (oldest_tombstone != _observed.end ()) {
-                if (oldest_tombstone->second.sequence > _pruned_sequence_watermark)
-                    _pruned_sequence_watermark = oldest_tombstone->second.sequence;
-                _observed.erase (oldest_tombstone);
-            }
-        }
-        _observed.emplace (std::string (key),
-                           observed_state_t{sequence, std::move (version), invalidated});
     }
 
     std::uint64_t _recovery_generation = 0;
     std::uint64_t _pruned_sequence_watermark = 0;
     entries_map_t _entries;
     observed_map_t _observed;
+    boost::intrusive::set<observed_state_t> _inactive;
     std::unordered_map<std::uint64_t, std::string> _in_flight_attempts;
 };
 

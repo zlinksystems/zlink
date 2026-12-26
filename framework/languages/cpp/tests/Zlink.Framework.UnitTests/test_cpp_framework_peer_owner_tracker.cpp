@@ -1326,6 +1326,45 @@ TEST (PeerOwnerTracker, RouteCache_ConcurrentInitialSpotMissDoesNotResurrectAfte
     EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
 }
 
+TEST (PeerOwnerTracker, RouteCacheTable_LiveEntriesDoNotConsumeInvalidationHistory)
+{
+    route_cache_table_t<int> table;
+    const auto now = std::chrono::steady_clock::now ();
+    for (int i = 0; i < 50000; ++i)
+        ASSERT_TRUE (table.commit (std::to_string (i), i, now, 1s, at_sec (60), "v", 0, 0, i + 1));
+    table.erase ("1", 50001);
+    table.erase ("2", 50002);
+    EXPECT_TRUE (table.invalidated_after ("1", 50000));
+    EXPECT_FALSE (table.publication_blocked_by_eviction ("cold", 50000));
+    EXPECT_TRUE (table.commit ("cold", 1, now, 1s, at_sec (60), "v", 0, 0, 50000));
+}
+
+TEST (PeerOwnerTracker, RouteCacheTable_LastReleaseReturnsHistoryToInactiveBudget)
+{
+    route_cache_table_t<int> table;
+    location_options_t options;
+    options.route_cache_max_age = 100ms;
+    const auto now = std::chrono::steady_clock::now ();
+    const auto start = [&] (std::uint64_t seq) {
+        EXPECT_TRUE (table.commit ("k", 1, now, 100ms, at_sec (60), "v", 0, 0, seq));
+        auto lookup = table.lookup ("k", now + 150ms, options, 0, at_sec (10));
+        EXPECT_TRUE (lookup.handle);
+        table.erase ("k", seq + 1);
+        return lookup.handle;
+    };
+    const auto first = start (1);
+    const auto second = start (3);
+    for (std::size_t i = 0; i < 3 * table.k_max_observed_sequences; ++i)
+        table.erase (std::to_string (i), 5 + i);
+    EXPECT_FALSE (table.release_retry ("k", first));
+    EXPECT_TRUE (table.invalidated_after ("k", 3));
+    EXPECT_FALSE (table.release_retry ("k", second));
+    EXPECT_FALSE (table.invalidated_after ("k", 3));
+    EXPECT_TRUE (table.publication_blocked_by_eviction ("k", 3));
+    table.clear ();
+    EXPECT_FALSE (table.publication_blocked_by_eviction ("k", 3));
+}
+
 TEST (PeerOwnerTracker, RouteCacheTable_ExplicitInvalidationOrdersColdReadsAcrossPruning)
 {
     route_cache_table_t<std::string> table;
