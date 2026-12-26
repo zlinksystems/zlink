@@ -2446,6 +2446,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                             .sourceAuthorityOwnerGeneration()))
                                             .toList(),
                                     primary.authorityKey(),
+                                    snapshot,
                                     aggregateFence,
                                     payload.applicationVersion(),
                                     OPEN)

@@ -46,6 +46,7 @@ export interface ZLinkRawSocketPort {
   connect(endpoint: string): void;
   disconnect(endpoint: string): void;
   monitor(): ZLinkRawMonitorPort;
+  setLingerMs?(lingerMs: number): void;
   close(): void;
 }
 

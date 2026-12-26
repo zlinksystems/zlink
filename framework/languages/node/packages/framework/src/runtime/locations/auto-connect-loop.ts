@@ -110,6 +110,10 @@ export class ZLinkAutoConnectLoop {
     }
   }
 
+  clearPeers(): void {
+    this.reconciler.clearPeers();
+  }
+
   disconnectPeers(): void {
     this.reconciler.disconnectPeers();
   }

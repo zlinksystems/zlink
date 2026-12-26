@@ -370,13 +370,12 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         host.State.OnInstanceInitializing = current => context = current;
         var spotId = $"close-join-before-commit-{Guid.NewGuid():N}";
         var initial = await host.RequestInstanceAsync(spotId);
-        var activation = await host
-            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
-            .Catalog.TryGetInstanceActivationAsync(
-                spotId,
-                SpotCloseHost.InstanceType,
-                initial.Generation
-            );
+        var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
+        var activation = await catalog.TryGetInstanceActivationAsync(
+            spotId,
+            SpotCloseHost.InstanceType,
+            initial.Generation
+        );
         Assert.NotNull(activation);
         Assert.NotNull(context);
         await LifecycleLaneIsFreeAsync(activation);
@@ -385,7 +384,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         );
         ZLinkSerialExecutionQueue? gate = null;
         host.Store.HoldNextPutFor = spotId;
-        host.State.OnInstanceHandler = async _ =>
+        host.State.OnInstanceHandler = _ =>
         {
             gate = ZLinkSerialTurn.Current!.ExecutionGate!;
             gate.GateOperation = operation =>
@@ -398,15 +397,18 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     ownerYielded.TrySetResult();
             };
             host.State.ContextCloseTask = context.CloseAsync().AsTask();
-            if (joinAfterOwnerYields)
-                await ownerYielded.Task;
-            host.State.JoinedContextCloseTask = context.CloseAsync().AsTask();
+            if (!joinAfterOwnerYields)
+                host.State.JoinedContextCloseTask = context.CloseAsync().AsTask();
+            return Task.CompletedTask;
         };
         try
         {
             await host.RequestInstanceAsync(spotId, "close-twice");
             await ownerYielded.Task.WaitAsync(Wait);
-            // The request reply confirms both Close submissions while the owner is still in the lane.
+            if (joinAfterOwnerYields)
+                host.State.JoinedContextCloseTask = catalog
+                    .CloseFromContextAsync(activation, CancellationToken.None)
+                    .AsTask();
             // Put remains held, so the owner cannot commit before this observation.
             var observed = (
                 Pending: gate!.LifecyclePendingCount,
