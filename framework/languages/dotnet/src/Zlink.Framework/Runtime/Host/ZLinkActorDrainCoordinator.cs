@@ -117,29 +117,95 @@ internal sealed class ZLinkActorDrainCoordinator(
 
         var nextTarget = -1;
         var moves = states.Select(state => MoveActorAsync(state).AsTask()).ToArray();
-        var results = await Task.WhenAll(moves).ConfigureAwait(false);
-        var terminal = results.FirstOrDefault(static result => result.TerminalReason is not null);
+        var outcomes = await Task.WhenAll(moves).ConfigureAwait(false);
         var committedUnitCount = checked(
-            (ulong)results.Sum(static result => checked((long)result.CommittedUnitCount))
+            (ulong)outcomes.Sum(static outcome => checked((long)outcome.Result.CommittedUnitCount))
         );
-        var commitKnowledge = CombineCommitKnowledge(results);
-        var sourceTerminalized = results.All(static result => result.SourceTerminalized);
+        var authorityError = outcomes.Any(static outcome => outcome.Result.AuthorityError);
+        var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
+        foreach (var outcome in outcomes)
+            commitKnowledge = ZLinkRelocationDrainAggregation.CombineCommitKnowledge(
+                commitKnowledge,
+                outcome.Result.CommitKnowledge,
+                committedUnitCount
+            );
+        var terminal = outcomes.FirstOrDefault(static outcome =>
+            outcome.Result.AuthorityError && outcome.Result.TerminalReason is not null
+        );
+        if (terminal.Result.TerminalReason is null)
+            terminal = outcomes.FirstOrDefault(static outcome =>
+                outcome.Result.TerminalReason is not null
+            );
+        var hasNonCancelUnknownCommit = outcomes.Any(static outcome =>
+            outcome.Cancellation is null
+            && ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+                outcome.Result.CommitKnowledge
+            )
+        );
+        var cancellation = outcomes
+            .Select(static outcome => outcome.Cancellation)
+            .FirstOrDefault(static error => error is not null);
+        ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
+            cancellation,
+            authorityError,
+            committedUnitCount,
+            hasNonCancelUnknownCommit
+        );
+        var sourceTerminalized = outcomes.All(static outcome => outcome.Result.SourceTerminalized);
         return new ZLinkActorDrainResult(
-            results.All(static result => result.Completed),
-            terminal.TerminalReason,
+            outcomes.All(static outcome => outcome.Result.Completed),
+            terminal.Result.TerminalReason,
             committedUnitCount,
             commitKnowledge,
-            sourceTerminalized
+            sourceTerminalized,
+            authorityError,
+            hasNonCancelUnknownCommit
         );
 
-        async ValueTask<ZLinkActorDrainResult> MoveActorAsync(ZLinkActorRuntimeState actorState)
+        async ValueTask<(
+            ZLinkActorDrainResult Result,
+            OperationCanceledException? Cancellation
+        )> MoveActorAsync(ZLinkActorRuntimeState actorState)
+        {
+            try
+            {
+                return (await MoveActorCoreAsync(actorState).ConfigureAwait(false), null);
+            }
+            catch (OperationCanceledException error)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                return (
+                    new ZLinkActorDrainResult(
+                        false,
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        0,
+                        ZLinkRelocationCommitKnowledge.Unknown,
+                        false
+                    ),
+                    error
+                );
+            }
+        }
+
+        async ValueTask<ZLinkActorDrainResult> MoveActorCoreAsync(ZLinkActorRuntimeState actorState)
         {
             if (actorState.Handoff.IsSourceMigrationInProgress)
             {
-                await actorState
-                    .Handoff.WaitForSourceCompletionAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                if (actorState.Actor is null)
+                bool Migrated() =>
+                    actorState.Handoff.IsSourceMigrationCommitted && actorState.Actor is null;
+
+                try
+                {
+                    await actorState
+                        .Handoff.WaitForSourceCompletionAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested && Migrated())
+                {
+                    // Preserve a confirmed migration even when cancellation won the wait.
+                }
+                if (Migrated())
                 {
                     return new ZLinkActorDrainResult(
                         true,
@@ -271,7 +337,8 @@ internal sealed class ZLinkActorDrainCoordinator(
                             ? 1UL
                             : 0UL,
                         error.CommitKnowledge,
-                        error.SourceTerminalized
+                        error.SourceTerminalized,
+                        error.InnerException is ZLinkAuthorityGenerationExhaustedException
                     );
                 }
                 catch (ZLinkFrameworkException error)
@@ -315,7 +382,8 @@ internal sealed class ZLinkActorDrainCoordinator(
                         ZLinkActorRelocationFailureException.MapReason(error),
                         0,
                         ZLinkActorRelocationFailureException.MapCommitKnowledge(error),
-                        ZLinkActorRelocationFailureException.GetSourceTerminalized(error)
+                        ZLinkActorRelocationFailureException.GetSourceTerminalized(error),
+                        error is ZLinkAuthorityGenerationExhaustedException
                     );
                 }
             }
@@ -336,21 +404,6 @@ internal sealed class ZLinkActorDrainCoordinator(
                 true
             );
         }
-    }
-
-    private static ZLinkRelocationCommitKnowledge CombineCommitKnowledge(
-        IReadOnlyList<ZLinkActorDrainResult> results
-    )
-    {
-        if (
-            results.Any(static result =>
-                result.CommitKnowledge == ZLinkRelocationCommitKnowledge.Unknown
-            )
-        )
-            return ZLinkRelocationCommitKnowledge.Unknown;
-        return results.Any(static result => result.CommittedUnitCount != 0)
-            ? ZLinkRelocationCommitKnowledge.Committed
-            : ZLinkRelocationCommitKnowledge.NotCommitted;
     }
 
     internal static bool IsTargetLocalRetriable(ZLinkFrameworkException error) =>
@@ -475,7 +528,9 @@ internal readonly record struct ZLinkActorDrainResult(
     ZLinkFrameworkRelocationReason? TerminalReason,
     ulong CommittedUnitCount,
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
-    bool SourceTerminalized = false
+    bool SourceTerminalized = false,
+    bool AuthorityError = false,
+    bool HasNonCancelUnknownCommit = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;
@@ -564,7 +619,9 @@ internal readonly record struct ZLinkRelocationWorkloadDrainResult(
     ZLinkFrameworkRelocationReason? TerminalReason,
     ulong CommittedUnitCount,
     bool SourceTerminalized = false,
-    ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted
+    ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
+    bool AuthorityError = false,
+    bool HasNonCancelUnknownCommit = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;
