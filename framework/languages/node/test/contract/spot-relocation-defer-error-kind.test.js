@@ -141,7 +141,9 @@ test('Entry Spot and Instance Spot contexts do not expose relocationReady', () =
 
 test('User Spot context without relocationReady rejects defer() with InvalidOperation', () => {
   const context = createSpotContext(baseContextOptions());
-  assert.throws(() => context.relocationReady().defer(), isInvalidOperation);
+  const call = context.relocationReady();
+  assert.equal(typeof call.defer, 'function');
+  assert.throws(() => call.defer(), isInvalidOperation);
 });
 
 test('User Spot context rejects relocationReady().defer() before activation with InvalidOperation', async () => {
@@ -151,9 +153,13 @@ test('User Spot context rejects relocationReady().defer() before activation with
   );
 
   for (const mode of ['native', 'without-native', 'relocation']) {
+    let deferReached = false;
     class PrematureDeferSpot {
       constructor(context) {
-        context.relocationReady().defer();
+        const call = context.relocationReady();
+        assert.equal(typeof call.defer, 'function');
+        deferReached = true;
+        call.defer();
       }
     }
     const lifecycle = new ZLinkSpotActivationLifecycle({
@@ -191,6 +197,7 @@ test('User Spot context rejects relocationReady().defer() before activation with
           )
         : lifecycle.create('mesh-a', PrematureDeferSpot, `pre-activation-${mode}`, {});
     await assert.rejects(pending, isInvalidOperation, `Expected InvalidOperation for ${mode}`);
+    assert.equal(deferReached, true, `Expected defer() to be reached for ${mode}`);
   }
 });
 
