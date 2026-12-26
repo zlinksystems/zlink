@@ -178,6 +178,7 @@ EOF
 
     copy_manifests "$SOURCE_ROOT"/bindings/node/package.json \
         "$SOURCE_ROOT"/framework/languages/node/packages/*/package.json \
+        "$SOURCE_ROOT"/.github/workflows/bindings-release.yml \
         "$SOURCE_ROOT"/.github/workflows/framework-release.yml \
         "$SOURCE_ROOT"/.github/workflows/release-dotnet.yml
     printf '1.2.3\n' >"$TEST_ROOT/repo/framework/languages/unity/jspre.expected"
