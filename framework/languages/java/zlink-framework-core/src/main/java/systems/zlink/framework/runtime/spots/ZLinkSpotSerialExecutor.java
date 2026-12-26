@@ -565,6 +565,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                 .submitTurn(
                         () -> CompletableFuture.completedFuture(List.copyOf(timerQueues.values())),
                         true)
+                .exceptionally(ignored -> List.of())
                 .thenAccept(queues -> queues.forEach(ZLinkSerialExecutionQueue::resumePending));
     }
 
@@ -651,11 +652,21 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     CompletionStage<Void> enqueueSpotBarrierNext(Supplier<CompletionStage<Void>> operation) {
         // Readiness keeps application admission held while seal preparation yields the gate
         // (Spot model §5.1). The queue's existing transition owns that admission decision.
-        return spotQueue.enqueueLifecycleTransition(
-                operation,
-                ignored -> CompletableFuture.completedFuture(null),
-                () -> false,
-                ignored -> false);
+        CompletionStage<Void> transition =
+                spotQueue.enqueueLifecycleTransition(
+                        operation,
+                        ignored -> CompletableFuture.completedFuture(null),
+                        () -> false,
+                        ignored -> false);
+        if (!sharedSpotGate) {
+            transition.whenComplete(
+                    (ignored, failure) ->
+                            spotQueue
+                                    .enqueueLifecycleBarrier(
+                                            () -> CompletableFuture.completedFuture(null))
+                                    .whenComplete((done, err) -> resumeTimerQueues()));
+        }
+        return transition;
     }
 
     CompletionStage<Void> enqueueSpotLifecycleAdmission(Supplier<CompletionStage<Void>> operation) {
@@ -665,11 +676,59 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     CompletionStage<Void> enqueueClose(
             Supplier<CompletionStage<Void>> operation,
             java.util.function.BooleanSupplier committed) {
-        return spotQueue.enqueueCloseTransition(
-                operation,
-                ignored -> CompletableFuture.completedFuture(null),
-                committed,
-                ignored -> false);
+        CompletionStage<Void> close =
+                spotQueue.enqueueCloseTransition(
+                        () ->
+                                sharedSpotGate
+                                        ? operation.get()
+                                        : awaitTimerTurnsForClose()
+                                                .thenCompose(ignored -> operation.get()),
+                        ignored -> CompletableFuture.completedFuture(null),
+                        committed,
+                        ignored -> false);
+        if (!sharedSpotGate) {
+            close.whenComplete(
+                    (ignored, failure) -> {
+                        if (!committed.getAsBoolean()) {
+                            spotQueue
+                                    .enqueueLifecycleBarrier(
+                                            () -> CompletableFuture.completedFuture(null))
+                                    .whenComplete((done, err) -> resumeTimerQueues());
+                        }
+                    });
+        }
+        return close;
+    }
+
+    private CompletionStage<Void> awaitTimerTurnsForClose() {
+        CompletionStage<List<ZLinkSerialExecutionQueue>> timers =
+                stateLane
+                        .submitTurn(
+                                () ->
+                                        CompletableFuture.completedFuture(
+                                                List.copyOf(timerQueues.values())),
+                                true)
+                        .exceptionally(ignored -> List.of());
+        return timers.thenCompose(
+                snapshot ->
+                        CompletableFuture.allOf(
+                                snapshot.stream()
+                                        .map(
+                                                queue ->
+                                                        queue.enqueueLifecycleTransition(
+                                                                        () ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                null),
+                                                                        ignored ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                null),
+                                                                        () -> false,
+                                                                        ignored -> false)
+                                                                .exceptionally(ignored -> null)
+                                                                .toCompletableFuture())
+                                        .toArray(CompletableFuture[]::new)));
     }
 
     CompletionStage<Void> discardApplications() {

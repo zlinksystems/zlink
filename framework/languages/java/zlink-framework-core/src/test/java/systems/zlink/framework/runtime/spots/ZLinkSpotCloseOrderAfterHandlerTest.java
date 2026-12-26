@@ -14,6 +14,7 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -205,6 +206,215 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
             actorTurn.get(WAIT_SECONDS, TimeUnit.SECONDS);
             close.get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertEquals(List.of("actor-start", "actor-end", "close-start"), events);
+        } finally {
+            serials.closeAsync().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZLinkUserSpotExecutionMode.class)
+    void messageRunsDuringSuspendedLifecycleEvenWhenCloseIsQueuedBehindIt(
+            ZLinkUserSpotExecutionMode mode) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ZLinkSerialExecutionQueue spotQueue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSpotSerialExecutor serials =
+                new ZLinkSpotSerialExecutor(spotQueue, executor, executor, mode, false);
+        try {
+            List<String> events = new CopyOnWriteArrayList<>();
+            CompletableFuture<Void> joinStarted = new CompletableFuture<>();
+            CompletableFuture<Void> joinIo = new CompletableFuture<>();
+            CompletableFuture<Void> closeStarted = new CompletableFuture<>();
+            CompletableFuture<Void> messageRan = new CompletableFuture<>();
+            AtomicBoolean committed = new AtomicBoolean();
+
+            var join =
+                    serials.enqueueSpotLifecycleAdmission(
+                                    () -> {
+                                        events.add("join-start");
+                                        joinStarted.complete(null);
+                                        return ZLinkSerialExecutionQueue.yieldCurrent(joinIo)
+                                                .thenRun(() -> events.add("join-end"));
+                                    })
+                            .toCompletableFuture();
+            joinStarted.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            var close =
+                    serials.enqueueClose(
+                                    () -> {
+                                        events.add("close-start");
+                                        closeStarted.complete(null);
+                                        committed.set(true);
+                                        return serials.commitClose();
+                                    },
+                                    committed::get)
+                            .toCompletableFuture();
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertFalse(closeStarted.isDone(), "Close must wait behind yielded lifecycle work");
+
+            var message =
+                    serials.executeSpot(
+                                    () -> {
+                                        events.add("message");
+                                        messageRan.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    })
+                            .toCompletableFuture();
+            messageRan.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            message.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertFalse(
+                    closeStarted.isDone(),
+                    "Queued close must not start before the earlier lifecycle work finishes");
+
+            joinIo.complete(null);
+            join.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            close.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(List.of("join-start", "message", "join-end", "close-start"), events);
+        } finally {
+            serials.closeAsync().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void perActorCloseWaitsForRunningAndYieldedTimerCallbacks(boolean yielded) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ZLinkSerialExecutionQueue spotQueue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSpotSerialExecutor serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue, executor, executor, ZLinkUserSpotExecutionMode.PER_ACTOR, false);
+        try {
+            List<String> events = new CopyOnWriteArrayList<>();
+            CompletableFuture<Void> timerStarted = new CompletableFuture<>();
+            CompletableFuture<Void> timerIo = new CompletableFuture<>();
+            CompletableFuture<Void> closeStarted = new CompletableFuture<>();
+            AtomicBoolean committed = new AtomicBoolean();
+
+            var timer =
+                    serials.executeTimer(
+                                    "t",
+                                    ignored -> {
+                                        events.add("timer-start");
+                                        timerStarted.complete(null);
+                                        CompletionStage<Void> work =
+                                                yielded
+                                                        ? ZLinkSerialExecutionQueue.yieldCurrent(
+                                                                timerIo)
+                                                        : timerIo;
+                                        return work.thenRun(() -> events.add("timer-end"));
+                                    })
+                            .toCompletableFuture();
+            timerStarted.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            var close =
+                    serials.enqueueClose(
+                                    () -> {
+                                        events.add("close-start");
+                                        closeStarted.complete(null);
+                                        committed.set(true);
+                                        return serials.commitClose();
+                                    },
+                                    committed::get)
+                            .toCompletableFuture();
+            // Drain both worker threads to ensure close had a chance to run if unguarded.
+            CompletableFuture.allOf(
+                            CompletableFuture.runAsync(() -> {}, executor),
+                            CompletableFuture.runAsync(() -> {}, executor))
+                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertFalse(
+                    closeStarted.isDone(),
+                    "PerActor close must wait for active/yielded timer callback (yielded="
+                            + yielded
+                            + ")");
+
+            timerIo.complete(null);
+            timer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            close.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(List.of("timer-start", "timer-end", "close-start"), events);
+        } finally {
+            serials.closeAsync().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void perActorQueuedTimerTickWaitsWhileCloseIsInProgressAndResumesIfUncommitted()
+            throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ZLinkSerialExecutionQueue spotQueue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSpotSerialExecutor serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue, executor, executor, ZLinkUserSpotExecutionMode.PER_ACTOR, false);
+        try {
+            List<String> events = new CopyOnWriteArrayList<>();
+            CompletableFuture<Void> timer1Started = new CompletableFuture<>();
+            CompletableFuture<Void> timer1Io = new CompletableFuture<>();
+            CompletableFuture<Void> timer2Started = new CompletableFuture<>();
+            CompletableFuture<Void> closeStarted = new CompletableFuture<>();
+            CompletableFuture<Void> closeIo = new CompletableFuture<>();
+
+            var timer1 =
+                    serials.executeTimer(
+                                    "t",
+                                    ignored -> {
+                                        events.add("timer1-start");
+                                        timer1Started.complete(null);
+                                        return timer1Io.thenRun(() -> events.add("timer1-end"));
+                                    })
+                            .toCompletableFuture();
+            timer1Started.get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            var timer2 =
+                    serials.executeTimer(
+                                    "t",
+                                    ignored -> {
+                                        events.add("timer2");
+                                        timer2Started.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    })
+                            .toCompletableFuture();
+
+            var close =
+                    serials.enqueueClose(
+                                    () -> {
+                                        events.add("close-start");
+                                        closeStarted.complete(null);
+                                        return ZLinkSerialExecutionQueue.yieldCurrent(closeIo)
+                                                .thenRun(() -> events.add("close-end"));
+                                    },
+                                    () -> false)
+                            .toCompletableFuture();
+            CompletableFuture.allOf(
+                            CompletableFuture.runAsync(() -> {}, executor),
+                            CompletableFuture.runAsync(() -> {}, executor))
+                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertFalse(closeStarted.isDone(), "Close must wait for running timer1");
+            assertFalse(timer2Started.isDone(), "timer2 must wait behind running timer1");
+
+            timer1Io.complete(null);
+            timer1.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            closeStarted.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            CompletableFuture.allOf(
+                            CompletableFuture.runAsync(() -> {}, executor),
+                            CompletableFuture.runAsync(() -> {}, executor))
+                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertFalse(
+                    timer2Started.isDone(),
+                    "Queued PerActor timer tick must not start while Close is in progress");
+
+            closeIo.complete(null);
+            close.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            timer2Started.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            timer2.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(
+                    List.of("timer1-start", "timer1-end", "close-start", "close-end", "timer2"),
+                    events);
         } finally {
             serials.closeAsync().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
             executor.shutdownNow();

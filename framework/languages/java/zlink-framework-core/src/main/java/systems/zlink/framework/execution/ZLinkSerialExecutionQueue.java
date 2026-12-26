@@ -290,7 +290,7 @@ public final class ZLinkSerialExecutionQueue {
     long nextSequence = 1L;
     private long nextRelocationSerial = 1L;
     volatile Entry active;
-    private Entry suspendedLifecycle;
+    private volatile Entry suspendedLifecycle;
     private volatile ActivationPreparation<?> activationPreparation;
     private boolean drainScheduled;
     private volatile int suspendedApplicationContinuations;
@@ -2259,8 +2259,15 @@ public final class ZLinkSerialExecutionQueue {
             return candidate != null
                     && preparation.admission.getNow(null) == candidate.turnOrigin();
         }
-        Entry lifecycle = suspendedLifecycle == null ? active : suspendedLifecycle;
-        return lifecycle == null || !(lifecycle.operation instanceof LifecycleTransition);
+        if (hasActiveLifecycleTransition(owner)) return false;
+        return owner == this || !hasActiveLifecycleTransition(this);
+    }
+
+    private static boolean hasActiveLifecycleTransition(ZLinkSerialExecutionQueue queue) {
+        Entry current = queue.active;
+        if (current != null && current.operation instanceof LifecycleTransition) return true;
+        Entry suspended = queue.suspendedLifecycle;
+        return suspended != null && suspended.operation instanceof LifecycleTransition;
     }
 
     /** One selection rule shared by capacity preparation and dequeue commit. */
@@ -2275,15 +2282,21 @@ public final class ZLinkSerialExecutionQueue {
         // queued relocation boundary waits for.
         boolean activationFirstReady = !applicationBlocked && activePreparation(owner) != null;
         Entry lifecycleHead = lifecyclePending.peekFirst();
-        // A close or deferred relocation boundary must wait until yielded turns finish their
-        // continuations (06-spot-address-messaging §7).
         if (lifecycleHead != null
-                && (lifecycleHead.relocationBoundary != null
-                        || lifecycleHead.operation instanceof LifecycleTransition)
+                && lifecycleHead.relocationBoundary != null
                 && suspendedContinuations() != 0
                 && continuationPending.isEmpty()
                 && !activationFirstReady) return null;
-        if (timerOwner != null && applicationBlocked) return null;
+        if (timerOwner != null && applicationBlocked) {
+            if (owner.relocation != null) return null;
+            if (!continuationPending.isEmpty()) return continuationPending.peekFirst();
+            if (lifecycleHead != null
+                    && lifecycleHead.operation instanceof LifecycleTransition
+                    && suspendedContinuations() == 0) {
+                return lifecycleHead;
+            }
+            return null;
+        }
         if (applicationBlocked) application = null;
         if (suspendedLifecycle != null) {
             Entry ownerContinuation = null;
@@ -2303,6 +2316,14 @@ public final class ZLinkSerialExecutionQueue {
                     ? nextApplication(applicationContinuation, application)
                     : null;
         }
+        // A close or deferred lifecycle transition waits until yielded handler turns finish
+        // (06-spot-address-messaging §7), without blocking application turns during an earlier
+        // suspended lifecycle operation such as Join.
+        if (lifecycleHead != null
+                && lifecycleHead.operation instanceof LifecycleTransition
+                && suspendedContinuations() != 0
+                && continuationPending.isEmpty()
+                && !activationFirstReady) return null;
         boolean lifecycleReady = !lifecyclePending.isEmpty();
         boolean continuationReady = !continuationPending.isEmpty();
         Entry continuation = continuationPending.peekFirst();
@@ -2505,8 +2526,8 @@ public final class ZLinkSerialExecutionQueue {
             if (active != entry || suspendedLifecycle != null) {
                 throw new IllegalStateException("lifecycle suspension is inconsistent");
             }
-            active = null;
             suspendedLifecycle = entry;
+            active = null;
             entry.result.whenComplete(
                     (ignored, failure) ->
                             sharedSpotGate.post(() -> finishSuspendedLifecycle(entry)));
@@ -2521,8 +2542,8 @@ public final class ZLinkSerialExecutionQueue {
             if (active != entry || suspendedLifecycle != null) {
                 throw new IllegalStateException("lifecycle suspension is inconsistent");
             }
-            active = null;
             suspendedLifecycle = entry;
+            active = null;
             scheduleDrain = requestDrainLocked();
         }
         entry.result.whenComplete((ignored, failure) -> finishSuspendedLifecycle(entry));
