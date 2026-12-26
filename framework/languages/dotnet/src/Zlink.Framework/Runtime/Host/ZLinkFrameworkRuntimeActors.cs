@@ -3106,6 +3106,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ? local
                 : throw SessionOwnerUnavailable(sessionNodeRid);
         if (
+            nodeRuntime.Node is IZLinkBackendRequestSourceFenceObserver sources
+            && sources.HasRequestSourceAcceptance
+        )
+        {
+            var accepted = await sources
+                .AcceptRequestSourceAsync(sessionNodeRid, sessionNodeGeneration, cancellationToken)
+                .ConfigureAwait(false);
+            return accepted ?? throw SessionOwnerUnavailable(sessionNodeRid);
+        }
+        if (
             Services.GetService(typeof(IZLinkMeshNodeLocationResolver))
             is not IZLinkMeshNodeLocationResolver resolver
         )

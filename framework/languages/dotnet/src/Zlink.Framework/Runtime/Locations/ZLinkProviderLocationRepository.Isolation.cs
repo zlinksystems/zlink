@@ -123,9 +123,15 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (markers.Count != 0)
         {
             var keys = markers.Select(marker => marker.Authority).ToHashSet();
+            ZLinkAuthorityKey? firstIsolated = null;
             foreach (var participant in participants)
-                if (keys.Contains(participant))
-                    throw ZLinkLocationStoreFailure.IsolatedAuthority(participant);
+                if (keys.Remove(participant))
+                {
+                    await NotifyAuthorityInvalidatedAsync(participant).ConfigureAwait(false);
+                    firstIsolated ??= participant;
+                }
+            if (firstIsolated is { } isolated)
+                throw ZLinkLocationStoreFailure.IsolatedAuthority(isolated);
         }
         return revision;
     }
@@ -482,6 +488,24 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
     }
 
+    private async ValueTask NotifyAuthorityInvalidatedAsync(ZLinkAuthorityKey authority)
+    {
+        if (AuthorityInvalidatedAsync is { } invalidate)
+            await invalidate(authority).ConfigureAwait(false);
+    }
+
+    private async ValueTask InvalidateIsolatedAuthorityAsync(
+        IsolationMarker marker,
+        ZLinkStoreVersion markerVersion,
+        DateTimeOffset storeNow,
+        CancellationToken cancellationToken
+    )
+    {
+        await NotifyAuthorityInvalidatedAsync(marker.Authority).ConfigureAwait(false);
+        await RecordIsolationTimeAsync(marker, markerVersion, storeNow, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     // A surviving marker closes lookup and recovery even if an external writer
     // replaced the bytes or deleted the authority without completing its release.
     private async ValueTask EnsureAuthorityNotIsolatedAsync(
@@ -495,7 +519,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (existing is not ZLinkStoreReadResult.Found isolated)
             return;
         var retained = DecodeIsolation(markerKey, isolated.Value);
-        await RecordIsolationTimeAsync(
+        await InvalidateIsolatedAuthorityAsync(
                 retained,
                 isolated.Value.Version,
                 isolated.Value.StoreNow,
@@ -587,10 +611,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                     markerVersion = retained.Value.Version;
                     commitTime = retained.Value.StoreNow;
                 }
-                await RecordIsolationTimeAsync(marker, markerVersion, commitTime, cancellationToken)
+                await InvalidateIsolatedAuthorityAsync(
+                        marker,
+                        markerVersion,
+                        commitTime,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-                if (AuthorityObservedAsync is { } observe)
-                    await observe(marker.Authority, null).ConfigureAwait(false);
                 throw;
             }
         }
