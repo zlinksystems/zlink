@@ -43,20 +43,19 @@ public sealed class BoundSessionShutdownNotificationTests
         await owner.StartAsync();
         IHost? gateway = null;
         GatewayOptions? gatewayOptions = null;
-        var gatewayStopped = false;
-        var ownerStopped = false;
         try
         {
-            gateway = await StartGatewayAsync(
-                owner,
-                locations,
-                autoConnect: autoConnect,
-                gateRelay: true
-            );
-            gatewayOptions = gateway.Services.GetRequiredService<GatewayOptions>();
-            var actorId = "actor-" + Guid.NewGuid().ToString("N");
-            await using (var client = await ConnectAndBindAsync(gateway, actorId))
+            try
             {
+                gateway = await StartGatewayAsync(
+                    owner,
+                    locations,
+                    autoConnect: autoConnect,
+                    gateRelay: true
+                );
+                gatewayOptions = gateway.Services.GetRequiredService<GatewayOptions>();
+                var actorId = "actor-" + Guid.NewGuid().ToString("N");
+                await using var client = await ConnectAndBindAsync(gateway, actorId);
                 var actors = owner.Services.GetRequiredService<IZLinkActorClient>();
                 var gatewayFramework =
                     gateway.Services.GetRequiredService<IZLinkFrameworkRuntime>();
@@ -97,35 +96,29 @@ public sealed class BoundSessionShutdownNotificationTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, absent.Kind);
             }
-
-            gatewayStopped = true;
-            await gateway.StopAsync();
-            var completedGateway = gateway;
-            gateway = null;
-            await DisposeHostAsync(completedGateway);
-
-            ownerStopped = true;
-            await owner.StopAsync();
-
-            Assert.Equal(1, Volatile.Read(ref probe.DisconnectCount));
-            Assert.Equal(new[] { "relay-1", "disconnect" }, probe.Timeline.ToArray());
+            finally
+            {
+                gatewayOptions?.ReleaseRelay.TrySetResult();
+                if (gateway is not null)
+                {
+                    try
+                    {
+                        await gateway.StopAsync();
+                    }
+                    finally
+                    {
+                        await DisposeHostAsync(gateway);
+                    }
+                }
+            }
         }
         finally
         {
-            gatewayOptions?.ReleaseRelay.TrySetResult();
-            try
-            {
-                if (gateway is not null && !gatewayStopped)
-                    await gateway.StopAsync();
-            }
-            finally
-            {
-                if (gateway is not null)
-                    await DisposeHostAsync(gateway);
-                if (!ownerStopped)
-                    await owner.StopAsync();
-            }
+            await owner.StopAsync();
         }
+
+        Assert.Equal(1, Volatile.Read(ref probe.DisconnectCount));
+        Assert.Equal(new[] { "relay-1", "disconnect" }, probe.Timeline.ToArray());
     }
 
     [Fact]
