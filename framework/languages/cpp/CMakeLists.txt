@@ -2813,6 +2813,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_app_host.cpp
     "framework-unit;framework-host;framework-config;framework-http;framework-http-e2e")
   add_zlink_framework_test(
+    test_cpp_framework_host_teardown
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_host_teardown.cpp
+    "framework-unit;framework-regression;framework-host"
+    unit)
+  target_use_zlink_gtest_main(test_cpp_framework_host_teardown)
+  add_zlink_framework_test(
     test_cpp_framework_logging_async
     tests/Zlink.Framework.UnitTests/test_cpp_framework_logging_async.cpp
     "framework-unit;framework-regression;framework-config"
