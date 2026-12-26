@@ -358,6 +358,25 @@ struct public_host_runtime_test_access_t
     static void set_dispatch (public_host_runtime_t &host, dispatch_options_t options);
     static bool post_terminal_turn (public_host_runtime_t &host, std::function<void ()> work);
     static bool on_terminal_lane (public_host_runtime_t &host);
+    static std::size_t session_journal_terminal_count (public_host_runtime_t &host)
+    {
+        return host._relocation_session_terminal_lane
+          .run ([&] { return host._session_journal_terminals.size (); })
+          .get ();
+    }
+    static void seed_session_journal_terminal (public_host_runtime_t &host,
+                                               protocol::session_relocation_seal_t seal,
+                                               session_relocation_seal_result_t result)
+    {
+        const public_host_runtime_t::session_relocation_key_t key{
+          seal.relocation.high, seal.relocation.low, seal.actor.actor_id};
+        host._relocation_session_terminal_lane
+          .run ([&] {
+              host._session_journal_terminals.insert_or_assign (
+                key, std::pair{std::move (seal), std::move (result)});
+          })
+          .get ();
+    }
     static void enqueue_lifetime_probe (public_host_runtime_t &host);
 
     static bool restore_saved (public_host_runtime_t &host,

@@ -492,7 +492,6 @@ class spot_node_builder_state_t
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::function<void ()> join_delivery_drain_wait_probe;
 #endif
-    std::shared_ptr<runtime::stateful::relocation_store_port_t> relocation_store;
     std::shared_ptr<runtime::stateful::authority_relocation_port_t> relocation_authority;
     // Address to (type, id) lookup for instance-identity public surfaces.
     std::map<const void *, std::pair<std::string, std::string>> actor_instance_index;
@@ -1749,7 +1748,6 @@ class spot_node_runtime_t
     // actorJoin(28) receiver path, which does not run bind_actor_route.
     static actor_context_t default_actor_context ();
     void set_message_follow_duration (std::chrono::milliseconds duration);
-    void bind_relocation_store (std::shared_ptr<runtime::stateful::relocation_store_port_t> store);
     void bind_relocation_authority (
       std::shared_ptr<runtime::stateful::authority_relocation_port_t> authority);
     task_t<runtime::stateful::frozen_object_state_t>

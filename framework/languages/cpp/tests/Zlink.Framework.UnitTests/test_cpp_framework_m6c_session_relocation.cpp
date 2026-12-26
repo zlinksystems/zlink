@@ -57,7 +57,6 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
         state->spot_state->snapshot.actor_types.push_back ("production.actor");
         return state;
     };
-    auto roots = std::make_shared<memory_relocation_repository_t> ();
     auto authority = std::make_shared<memory_authority_store_t> ();
     auto aggregates = std::make_shared<memory_aggregate_authority_t> (authority);
     std::mutex delay_mutex;
@@ -70,7 +69,7 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
     detail::mesh_node_runtime_t session_owner (make_state ("aggregate-seal-owner"));
     source.bind_delay_owner (delays);
     session_owner.bind_delay_owner (delays);
-    source.configure_relocation_runtime (authority, roots, aggregates);
+    source.configure_relocation_runtime (authority, {}, aggregates);
     // Keep the confirmed seal alive past the coordinator's wait for the second reply.
     const auto seal_wait = 500ms;
     source.configure_spot_route_fence_resolver ({}, detail::default_owner_lease_fencing_margin (),
@@ -236,7 +235,6 @@ void test_application_relocation_remote_production_path (test_context_t &test,
         state->spot_state->snapshot.actor_types.push_back ("production.actor");
         return state;
     };
-    auto roots = std::make_shared<memory_relocation_repository_t> ();
     auto authority = std::make_shared<memory_authority_store_t> ();
     auto source_state = make_state ("production-source");
     source_state->spot_state->dispatch.message_flow (framework::message_flow_log_mode_t::normal);
@@ -292,8 +290,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     source.bind_delay_owner (delays);
     target.bind_delay_owner (delays);
     session_owner.bind_delay_owner (delays);
-    source.configure_relocation_runtime (authority, roots);
-    target.configure_relocation_runtime (authority, roots);
+    source.configure_relocation_runtime (authority, {});
+    target.configure_relocation_runtime (authority, {});
     const auto lost_seal_wait = 500ms;
     if (lose_first_seal)
         source.configure_spot_route_fence_resolver (
@@ -849,11 +847,6 @@ void test_application_relocation_remote_production_path (test_context_t &test,
         test.require (
           !target_gateway.bound_session_route_async (target_actor).result ().value (),
           "bindingAbsent must omit the target Session route from the relocation envelope");
-        {
-            const std::lock_guard lock (roots->mutex);
-            test.require (roots->roots.empty (),
-                          "bindingAbsent must not create a durable Session journal");
-        }
         source.stop ();
         target.stop ();
         session_owner.stop ();
@@ -901,9 +894,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
         && result.target_handoff->sources == std::vector<object_ref_t>{*bound_source_object}
         && result.target_handoff->target_node_id == target.status ().routing_id ().to_string (),
       "production relocation must complete the source handoff without committing source authority");
-    test.require (restored_target == std::optional<object_ref_t>{expected_target}
-                    && roots->roots.size () == 1,
-                  "production relocation must restore the target and retain one handoff root");
+    test.require (restored_target == std::optional<object_ref_t>{expected_target},
+                  "production relocation must restore the target without a Relocation Store");
     // Relocation flow §4.6 requires target dispatch to open before command 44;
     // source completion alone does not order independent completion turns (§11).
     test.require (route_owner_observed_target_ready.load (std::memory_order_acquire),
