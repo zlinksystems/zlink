@@ -1063,7 +1063,9 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
               _runtime, *current->session, current->stream, _stream.name, header, payload,
               std::move (application_permit),
               [this, self = shared_from_this (), current, rid, flow = flow_context_t::current (),
-               header] (const result_t<void> &result, detail::stream_metadata_t metadata = {}) {
+               header, accepted_packet = track_accepted_packet_callback ()] (
+                const result_t<void> &result, detail::stream_metadata_t metadata = {}) {
+                  (void) accepted_packet;
                   trace_stream_host (
                     "core-dispatch-complete", _stream, header,
                     std::string ("result=") + (result ? "success" : "failure")

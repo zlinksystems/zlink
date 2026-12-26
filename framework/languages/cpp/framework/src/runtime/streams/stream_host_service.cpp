@@ -403,6 +403,12 @@ std::size_t stream_host_service_test_access_t::active_session_count (stream_host
     return service.listener_snapshot ().at (0)->active_session_count ();
 }
 
+std::shared_ptr<void>
+stream_host_service_test_access_t::track_accepted_packet_callback (stream_host_service_t &service)
+{
+    return service.listener_snapshot ().at (0)->track_accepted_packet_callback ();
+}
+
 std::shared_ptr<const zlink::routing_id_t>
 stream_host_service_test_access_t::backpressure_next_actor_push (stream_host_service_t &service,
                                                                  zlink::routing_id_t rid)
@@ -682,6 +688,15 @@ void stream_host_service_t::force_close_sessions (stream_close_reason_t reason,
             }
         }
     }
+}
+
+bool stream_host_service_t::wait_for_accepted_callbacks_until (
+  std::chrono::steady_clock::time_point deadline) noexcept
+{
+    const auto listeners = listener_snapshot ();
+    return std::all_of (listeners.begin (), listeners.end (), [deadline] (const auto &listener) {
+        return !listener || listener->wait_for_accepted_callbacks_until (deadline);
+    });
 }
 
 bool stream_host_service_t::drain_sessions_until (

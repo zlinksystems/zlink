@@ -129,6 +129,8 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     void force_close_sessions (stream_close_reason_t reason, std::string_view diagnostic) noexcept;
 
     int shutdown_stop_priority () const noexcept override { return 90; }
+    bool wait_for_accepted_callbacks_until (
+      std::chrono::steady_clock::time_point deadline) noexcept override;
     bool drain_sessions_until (std::chrono::steady_clock::time_point deadline) noexcept override;
     void force_close_sessions () noexcept override;
 
@@ -224,6 +226,7 @@ struct stream_host_service_test_access_t
     // The listener is the one a stream_startup_event_t reports.
     static std::chrono::milliseconds core_linger (const std::weak_ptr<void> &listener);
     static std::size_t active_session_count (stream_host_service_t &service);
+    static std::shared_ptr<void> track_accepted_packet_callback (stream_host_service_t &service);
     static std::function<bool ()> probe_core_session_gate (stream_host_service_t &service,
                                                            const zlink::routing_id_t &rid);
     // The probe is armed only while the returned handle is alive.

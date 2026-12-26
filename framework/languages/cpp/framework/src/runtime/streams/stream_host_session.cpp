@@ -180,6 +180,33 @@ std::size_t stream_host_service_t::listener_t::active_session_count ()
     return active + _retiring_sessions.size ();
 }
 
+std::shared_ptr<void> stream_host_service_t::listener_t::track_accepted_packet_callback ()
+{
+    auto self = shared_from_this ();
+    {
+        const std::lock_guard lock (_accepted_packet_callbacks_mutex);
+        ++_accepted_packet_callbacks;
+    }
+    return std::shared_ptr<void> (this, [self = std::move (self)] (void *) noexcept {
+        bool empty = false;
+        {
+            const std::lock_guard lock (self->_accepted_packet_callbacks_mutex);
+            --self->_accepted_packet_callbacks;
+            empty = self->_accepted_packet_callbacks == 0;
+        }
+        if (empty)
+            self->_accepted_packet_callbacks_changed.notify_all ();
+    });
+}
+
+bool stream_host_service_t::listener_t::wait_for_accepted_callbacks_until (
+  std::chrono::steady_clock::time_point deadline) noexcept
+{
+    std::unique_lock lock (_accepted_packet_callbacks_mutex);
+    return _accepted_packet_callbacks_changed.wait_until (
+      lock, deadline, [this] { return _accepted_packet_callbacks == 0; });
+}
+
 void stream_host_service_t::listener_t::begin_drain_sessions ()
 {
     // The host has sealed new admission. An ingress that accepted a

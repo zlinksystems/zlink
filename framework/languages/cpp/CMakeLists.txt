@@ -4924,6 +4924,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     opentelemetry-cpp::metrics)
   target_include_directories(test_cpp_framework_mesh_router_shutdown_linger PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_session_shutdown_live_peer
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_session_shutdown_live_peer.cpp
+    "framework-unit;framework-regression;liveness;termination;stream-session" "unit")
+  target_use_zlink_gtest_main(test_cpp_framework_session_shutdown_live_peer)
+  target_link_libraries(test_cpp_framework_session_shutdown_live_peer PRIVATE
+    zlink::stream_connector
+    opentelemetry-cpp::metrics)
+  target_include_directories(test_cpp_framework_session_shutdown_live_peer PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
     add_zlink_framework_test(test_cpp_framework_request_native_counts
       tests/Zlink.Framework.UnitTests/test_cpp_framework_request_native_counts.cpp

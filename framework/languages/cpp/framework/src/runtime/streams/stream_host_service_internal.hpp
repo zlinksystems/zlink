@@ -155,6 +155,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void report_admission_error (std::exception_ptr error);
 
     std::size_t active_session_count ();
+    std::shared_ptr<void> track_accepted_packet_callback ();
+    bool
+    wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
 
     void begin_drain_sessions ();
 
@@ -478,6 +481,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::map<std::string, retiring_session_t> _retiring_sessions;
     std::condition_variable _core_sessions_changed;
     std::uint64_t _core_sessions_revision = 0;
+    std::mutex _accepted_packet_callbacks_mutex;
+    std::condition_variable _accepted_packet_callbacks_changed;
+    std::size_t _accepted_packet_callbacks = 0;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     stream_host_shutdown_test_hooks_t _shutdown_test_hooks;
     std::weak_ptr<const zlink::routing_id_t> _test_actor_push_backpressure; // _core_socket_mutex
