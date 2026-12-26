@@ -6,6 +6,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/opaque_store_creation_fixture.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -593,7 +594,7 @@ TEST (LocationStoreId, EveryFormatBatchStopsInAChangedStore)
 TEST (LocationStoreId, StartupInAChangedStoreIsRejectedByName)
 {
     for (const bool prepared : {false, true}) {
-        SCOPED_TRACE (prepared ? "claim" : "format");
+        SCOPED_TRACE (prepared ? "format" : "claim");
         startup_store_t store;
         provider_location_repository_t repository (store);
         if (prepared)
@@ -613,6 +614,70 @@ TEST (LocationStoreId, StartupInAChangedStoreIsRejectedByName)
         }
         EXPECT_TRUE (store.rows ().empty ());
     }
+}
+
+TEST (LocationStoreId, ClaimStopsAtCounterReadWhenStoreWentBack)
+{
+    for (const bool forget_on_read : {false, true}) {
+        SCOPED_TRACE (forget_on_read ? "forget-on-read" : "counter-missing");
+        startup_store_t store;
+        provider_location_repository_t repository (store);
+        (void) claim (repository, "earlier");
+        store.empty ();
+        bool isolation_read = false;
+        bool write_called = false;
+        store.on_read = [&] (const store_key_t &key) {
+            if (forget_on_read && key.value == "zlink:v11:owner-counter")
+                repository.forget_store ();
+            if (key.value == "authority-isolation-revision")
+                isolation_read = true;
+        };
+        store.before_write = [&] (const store_write_request_t &) -> task_t<void> {
+            write_called = true;
+            co_return;
+        };
+        EXPECT_TRUE (claim_finds_changed_store (repository, "host"));
+        EXPECT_FALSE (isolation_read);
+        EXPECT_FALSE (write_called);
+        EXPECT_TRUE (store.rows ().empty ());
+        if (forget_on_read)
+            EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    }
+}
+
+TEST (LocationStoreId, BoundWriteDoesNotRecreateStoreIdAfterForgetStore)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    (void) claim (repository, "earlier");
+    const auto remembered = repository.remembered_store_id ();
+    ASSERT_TRUE (remembered);
+    store.empty ();
+
+    auto attempt = zlink::framework::runtime::provider_location_repository_test_access_t::
+      begin_isolation_attempt (repository, *remembered);
+    repository.forget_store ();
+
+    bool write_called = false;
+    store.before_write = [&] (const store_write_request_t &) -> task_t<void> {
+        write_called = true;
+        co_return;
+    };
+    const store_key_t owner_key{std::string ("owner-lease") + '\0' + "stale"};
+    store_write_request_t request{
+      {store_missing_condition_t{owner_key},
+       store_value_condition_t{store_id_key,
+                               {remembered->bytes.begin (), remembered->bytes.end ()}}},
+      {store_put_t{owner_key, bytes ("{}"), std::chrono::seconds (30)}}};
+    const auto written =
+      zlink::framework::runtime::provider_location_repository_test_access_t::write_as (
+        repository, std::move (request), std::move (attempt))
+        .result ();
+    ASSERT_FALSE (written);
+    EXPECT_EQ (written.error_kind (), framework_error_kind_t::deadline_exceeded);
+    EXPECT_FALSE (write_called);
+    EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    EXPECT_TRUE (store.rows ().empty ());
 }
 
 void expect_startup_refused (startup_store_t &store, const std::string &message)
