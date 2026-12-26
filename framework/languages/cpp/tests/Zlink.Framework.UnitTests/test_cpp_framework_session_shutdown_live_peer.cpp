@@ -168,6 +168,7 @@ struct actor_observations_t
 
 struct session_observations_t
 {
+    std::atomic_uint live_packets{0};
     std::atomic_bool hold_next_relay{false};
     std::atomic_bool suppress_relay_after_hold{false};
     std::atomic_bool relay_entered_signalled{false};
@@ -431,10 +432,13 @@ class live_peer_session_t final : public fw::packet_stream_session_t
                                 const fw::session_message_context_t &dispatch,
                                 const fw::message_t &message) override
     {
-        if (!dispatch.actor)
+        const bool live = dispatch.packet_name == "drain.live";
+        if (!dispatch.actor && !live)
             co_return;
         const auto obs = current_session_obs ();
-        if (dispatch.packet_name == live_peer_relay_msg_t::packet_name) {
+        if (live || dispatch.packet_name == live_peer_relay_msg_t::packet_name) {
+            if (live && obs)
+                ++obs->live_packets;
             if (obs && obs->hold_next_relay.exchange (false, std::memory_order_acq_rel)) {
                 obs->signal_relay_entered ();
                 co_await obs->release_relay->task ();
@@ -442,6 +446,8 @@ class live_peer_session_t final : public fw::packet_stream_session_t
                 if (obs->suppress_relay_after_hold.load (std::memory_order_acquire))
                     co_return;
             }
+            if (live)
+                co_return;
             co_await dispatch.actor->relay (message);
             if (obs)
                 obs->signal_relay_submitted ();
@@ -937,6 +943,71 @@ TEST (SessionShutdownLivePeer, InFlightExplicitDisconnectCompletesBeforeDeadline
     ASSERT_TRUE (pong && *pong);
     EXPECT_EQ ("post-release", pong->value ().value);
     EXPECT_EQ (1, actor_obs->disconnect_count.load (std::memory_order_acquire));
+}
+
+TEST (SessionShutdownLivePeer, ContinuousSendsOnExistingSessionsStopWellBeforeDeadline)
+{
+    fw::completion_owner_t completion;
+    const auto id = unique_id ("live-senders");
+    auto actor_obs = std::make_shared<actor_observations_t> ();
+    auto session_obs = std::make_shared<session_observations_t> ();
+    actor_obs_scope_t actor_scope (actor_obs);
+    session_obs_scope_t session_scope (session_obs);
+
+    auto locations = std::make_shared<rt::in_memory_location_store_t> ();
+    host_t actor_host (locations, id + "-a");
+    host_t session_host (locations, id + "-s", actor_host.mesh_endpoint ());
+    latch_release_guard_t release_guard{actor_obs, session_obs};
+    std::vector<std::unique_ptr<connector_client_t>> peers;
+    const auto send_live = [] (connector_client_t &peer) {
+        peer.connector
+          .send (client::packet_t{.name = "drain.live", .codec = client::codec_t::raw, .payload = {}})
+          .submit ();
+    };
+    for (int i = 0; i < 4; ++i) {
+        peers.push_back (std::make_unique<connector_client_t> (session_host.stream_endpoint ()));
+        (void) session_obs->pop_session (wait_limit);
+        send_live (*peers.back ());
+    }
+    const auto ready_by = std::chrono::steady_clock::now () + wait_limit;
+    while (session_obs->live_packets < peers.size () && std::chrono::steady_clock::now () < ready_by)
+        std::this_thread::sleep_for (1ms);
+    ASSERT_EQ (peers.size (), session_obs->live_packets.load ());
+
+    // Keep the drain open while the other sessions send after the seal.
+    session_obs->hold_next_relay = true;
+    send_live (*peers.front ());
+    ASSERT_TRUE (wait_future (session_obs->relay_entered_future, wait_limit));
+    const auto started = std::chrono::steady_clock::now ();
+    auto shutdown = session_host.state->app.shutdown (shutdown_deadline);
+    wait_until_draining (session_host, wait_limit);
+    std::atomic_uint submissions{0};
+    std::jthread sender ([&] (std::stop_token stop) {
+        while (!stop.stop_requested () && !session_host.state->exited.load ()) {
+            for (auto &peer : peers) {
+                if (!peer->connector.is_connected ())
+                    return;
+                send_live (*peer);
+                ++submissions;
+            }
+            std::this_thread::sleep_for (1ms);
+        }
+    });
+    while (submissions < peers.size () * 10 && std::chrono::steady_clock::now () < started + 1s)
+        std::this_thread::sleep_for (1ms);
+    EXPECT_GE (submissions.load (), peers.size () * 10);
+    session_obs->release ();
+    const auto terminal = shutdown.result_for (wait_limit);
+    const auto elapsed = std::chrono::steady_clock::now () - started;
+    ASSERT_TRUE (session_host.wait_for_exit (wait_limit));
+    sender.request_stop ();
+    sender.join ();
+
+    ASSERT_TRUE (terminal && *terminal);
+    EXPECT_EQ (fw::termination_outcome_t::stopped, terminal->value ().outcome);
+    EXPECT_EQ (fw::termination_reason_t::none, terminal->value ().reason);
+    EXPECT_LT (elapsed, fast_shutdown_bound);
+    EXPECT_EQ (peers.size () + 1, session_obs->live_packets.load ());
 }
 
 TEST (SessionShutdownLivePeer, InFlightRelayCompletesBeforeSingleDisconnectDuringGracefulShutdown)

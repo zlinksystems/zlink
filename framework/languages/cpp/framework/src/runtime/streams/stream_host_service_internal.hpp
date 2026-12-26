@@ -17,6 +17,7 @@
 #include <opentelemetry/metrics/meter.h>
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -170,7 +171,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void report_admission_error (std::exception_ptr error);
 
     std::size_t active_session_count ();
-    std::shared_ptr<void> track_accepted_packet_callback ();
     bool
     wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
 
@@ -425,12 +425,23 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     void drain_pending_core_work () noexcept;
 
+    struct accepted_stream_packet_t
+    {
+        accepted_stream_packet_t (std::shared_ptr<listener_t> listener,
+                                  application_job_queue_t::permit_t permit);
+        ~accepted_stream_packet_t ();
+        accepted_stream_packet_t (const accepted_stream_packet_t &) = delete;
+        accepted_stream_packet_t &operator= (const accepted_stream_packet_t &) = delete;
+
+        std::shared_ptr<listener_t> listener;
+        application_job_queue_t::permit_t permit;
+    };
+
     void dispatch_core_packet (const zlink::routing_id_t &rid,
                                const std::shared_ptr<core_session_t> &current,
                                zlink::message_t payload,
                                stream_header_t header,
-                               application_job_queue_t::permit_t application_permit,
-                               std::shared_ptr<void> accepted_packet);
+                               std::shared_ptr<accepted_stream_packet_t> accepted_packet);
 
     bool process_core_packet (zlink::stream_packet_t &packet,
                               application_job_queue_t::permit_t permit,
@@ -501,7 +512,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::uint64_t _core_sessions_revision = 0;
     std::mutex _accepted_packet_callbacks_mutex;
     std::condition_variable _accepted_packet_callbacks_changed;
-    std::size_t _accepted_packet_callbacks = 0;
+    std::atomic_size_t _accepted_packet_callbacks{0};
+    std::atomic_bool _waiting_for_packet_callbacks{false};
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     stream_host_shutdown_test_hooks_t _shutdown_test_hooks;
     std::weak_ptr<const zlink::routing_id_t> _test_actor_push_backpressure; // _core_socket_mutex

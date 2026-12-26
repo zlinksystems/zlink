@@ -403,12 +403,6 @@ std::size_t stream_host_service_test_access_t::active_session_count (stream_host
     return service.listener_snapshot ().at (0)->active_session_count ();
 }
 
-std::shared_ptr<void>
-stream_host_service_test_access_t::track_accepted_packet_callback (stream_host_service_t &service)
-{
-    return service.listener_snapshot ().at (0)->track_accepted_packet_callback ();
-}
-
 std::shared_ptr<const zlink::routing_id_t>
 stream_host_service_test_access_t::backpressure_next_actor_push (stream_host_service_t &service,
                                                                  zlink::routing_id_t rid)
@@ -630,7 +624,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
 void stream_host_service_t::set_admission_locked (admission_t next) noexcept
 {
     if (_admission.load (std::memory_order_relaxed) != admission_t::sealed)
-        _admission.store (next, std::memory_order_release);
+        _admission.store (next);
 }
 
 stream_host_service_t::listeners_t stream_host_service_t::listener_snapshot ()
