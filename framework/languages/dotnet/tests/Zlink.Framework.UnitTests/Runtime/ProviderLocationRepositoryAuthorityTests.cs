@@ -626,11 +626,29 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     internal static async Task<ZLinkObjectReservation> SeedExpiredPlayerAsync(
         IZLinkLocationRepository repository,
         ManualTimeProvider time,
-        string actorId
+        string actorId,
+        ZLinkObjectMaintenancePolicyKind policy = ZLinkObjectMaintenancePolicyKind.Disabled
     )
     {
         var oldOwner = await repository.ClaimLiveOwnerAsync("ended-play", TimeSpan.FromSeconds(1));
-        var oldPlay = Descriptor("source", oldOwner) with { MeshName = "entry" };
+        var oldPlay = Descriptor("source", oldOwner);
+        oldPlay = oldPlay with
+        {
+            MeshName = "entry",
+            ObjectCapabilities = oldPlay
+                .ObjectCapabilities.Select(capability =>
+                    capability.ObjectKind == ZLinkPlacementObjectKind.Actor
+                    && capability.StableType == "player"
+                        ? capability with
+                        {
+                            Policy = policy,
+                            HasSnapshotAdapter =
+                                policy == ZLinkObjectMaintenancePolicyKind.Snapshot,
+                        }
+                        : capability
+                )
+                .ToArray(),
+        };
         Assert.Equal(
             ZLinkLocationWriteStatus.Stored,
             (
